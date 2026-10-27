@@ -20,6 +20,8 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Single convex planar contour additionally containing polynomial quadratic/cubic B_CURVE edges, including smooth multi-span bounds | Exact `B_SPLINE_CURVE_WITH_KNOTS` edge bounds, analytic polynomial area and whole-curve plane/curvature checks |
 | Certified simple, possibly concave planar LINE/CIRCLE/ELLIPSE and quadratic/cubic polynomial B_CURVE contours with unnested holes | Exact source edges; bounded control-hull certificates and analytic area preserve topology |
 | Rectangular SWEPT_SURF patches with matching open clamped polynomial B_CURVE profiles and straight generators | Exact degree-(p,1) B-spline surfaces, original profile knots, signed sweep parameters and analytic surface flux |
+| Open limited PLANE/CONE and PLANE/ring-TORUS intersection edges | Tolerance-bounded cubic B-splines, support-equation trace checks and unchanged source topology |
+| Single contractible CYLINDER/CONE/ring-TORUS loops with conic or degree-one-to-three spline bounds | Analytic supports, interval UV simplicity/periodicity checks and bounded surface flux |
 | Certified single-span polynomial/rational SWEPT_SURF graph strips and direct transverse plane intersections | Exact intersection curves and tensor supports, rational UV bounds, whole-region gap checks and bounded flux |
 | Rectangular rational quadratic/cubic SWEPT_SURF patches with identical profile weights and convex planar caps | Exact rational tensor surfaces with bounded area/flux verification; general rational B_SURF trims remain unsupported |
 | Single hole-free concave planar LINE/CIRCLE contour with certified minor arcs | Exact source curves and analytic area; chord, departure-cone and sagitta checks certify simplicity |
@@ -913,7 +915,7 @@ errors. Their first remaining geometry obstacles are:
 
 | Bodies | Missing support |
 | --- | --- |
-| 2 | Implicit plane/cone intersection curves and faces trimmed by them |
+| 2 | Singular/closed implicit plane sections and multiply trimmed analytic faces |
 | 2 | NURBS surfaces and implicit intersections with analytic surfaces |
 
 These private figures precede the subsequent B-spline export extensions, which
@@ -983,8 +985,8 @@ Writer-local angular intervals preserve their directions while leaving the
 source model and its native chart parameters unchanged. Existing spherical cut,
 face winding, manifold and positive-volume checks remain in force. Recognition
 shares the boundary comparison budget and does not widen STEP uncertainty.
-Other surface intersections remain unsupported except for the direct
-plane/swept subset below. Partial/ambiguous circular branches retain
+Other surface intersections remain unsupported except for the limited
+plane/cone/torus sections and direct plane/swept subset below. Partial/ambiguous circular branches retain
 their previous limitations.
 This does not establish which SolidWorks feature payload is current or implement
 partition/delta reconstruction.
@@ -1065,3 +1067,41 @@ nine edges and six vertices. Native SolidWorks and library STEP agree in
 independent OCC topology, volume, area and bidirectional solid differences;
 see `openswx-testdata/verification/rational-sweep-001`. This is a rational
 extrusion result, not complete spring or arbitrary NURBS export support.
+
+### Limited plane/cone and plane/torus sections
+
+Open `L/L` INTERSECTION edges on a PLANE and a regular CONE or ring TORUS
+(including recognized toroidal SPUN_SURF supports) can now be exported as
+bounded cubic B-spline approximations. Explicit intersection chart and solver
+settings remain required; the solve tolerance must be at most one sixteenth of
+the export length tolerance. Two opposite accurate face uses must agree on
+support pair, source interval, endpoints and solver settings.
+
+The source chart selects the branch and parameter interval. Actual support
+intersection positions and derivatives drive adaptive Hermite pieces; chart
+polylines are not used as the exported geometry. Outward Bernstein bounds
+check opposite implicit signs across each piece and a nonzero transverse
+derivative over its tube. A monotone chord projection certifies regularity.
+Subdivision, output size and work are bounded. The original source model,
+vertices, edge identities, analytic supports and STEP uncertainty are retained.
+These edges are tolerance-bounded approximations, not exact rational sections.
+
+A single contractible cylinder/cone/ring-torus face loop may contain lines,
+circles, ellipses and positive-weight degree-one-to-three B-splines. Analytic
+parameter bounds check whole-curve membership, winding, joins, nonadjacent
+separation and periodic copies. Boundary flux intervals participate in the
+closed-shell volume sign check. No faces are skipped and no tessellation is
+emitted. A successful whole-loop certificate also establishes spline endpoint
+uniqueness when global endpoint supporting planes cannot do so.
+
+Synthetic tests cover sparse cone/torus charts, partial intervals, opposite
+uses, tolerance/resource failures, cylindrical and toroidal flux, and oblique
+elliptical cylinder cuts. OpenCascade checks the latter's BRep, topology and
+analytic area independently. Private issue models were used only for local
+verification; their geometry and SolidWorks reference exports are not fixtures.
+Three previously rejected bodies now export and import as valid OCCT solids.
+
+Closed or singular branches, cone-apex trims, horn/spindle tori, multiple loops
+on these general analytic patches, and other implicit support pairs remain
+unsupported. This export extension does not resolve saved configuration state
+or establish membership of internal feature bodies.

@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "../src/implicit_section.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <numbers>
+
+#include "../../libopenparasolid/tests/model_test_helpers.h"
+#include "../src/analytic_patch.h"
+#include "openparasolid/evaluate.h"
+
+namespace openswstep {
+namespace {
+using namespace openparasolid;
+using namespace openparasolid::test;
+ModelFixture SectionFixture(bool torus) {
+  ModelFixture f;
+  std::vector<ScalarValue> points;
+  if (torus) {
+    f.Add(54, 20,
+          {Numbers("center", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("major_radius", {3}), Numbers("minor_radius", {1}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    const double length = std::hypot(.3, 1.);
+    f.Add(50, 21,
+          {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+           Numbers("normal", {.3 / length, 0, 1 / length}, FieldType::kVector),
+           Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    for (unsigned i = 0; i < 5; ++i) {
+      const double v = -.5 + .25 * i, r = 3 + std::cos(v),
+                   x = -std::sin(v) / .3;
+      for (double value : {x, std::sqrt(r * r - x * x), std::sin(v)})
+        points.emplace_back(value);
+    }
+  } else {
+    const double scale = std::sqrt(2.);
+    f.Add(52, 20,
+          {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("radius", {1}), Numbers("sin_half_angle", {1 / scale}),
+           Numbers("cos_half_angle", {1 / scale}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    f.Add(50, 21,
+          {Numbers("origin", {.5, 0, 0}, FieldType::kVector),
+           Numbers("normal", {1, 0, 0}, FieldType::kVector),
+           Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    // Two source help points deliberately do not resolve the intervening
+    // hyperbola. Its support equations, not chart interpolation, determine it.
+    for (double y : {-.8, .8})
+      for (double value : {.5, y, std::hypot(.5, y) - 1})
+        points.emplace_back(value);
+  }
+  f.Add(38, 30,
+        {{{"surface", FieldType::kPointer, 1006, 2, true},
+          {uint64_t{21}, uint64_t{20}}},
+         Pointer("chart", 31, 40),
+         Pointer("start", 32, 41),
+         Pointer("end", 33, 41),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(40, 31,
+        {Numbers("base_parameter", {0}),
+         Numbers("base_scale", {1}),
+         Integer("chart_count", static_cast<int64_t>(points.size() / 3)),
+         Numbers("chordal_error", {.2}),
+         Numbers("angular_error", {1}),
+         {{"parameter_error", FieldType::kDouble, 0, 2, true},
+          {std::monostate{}, std::monostate{}}},
+         Array("positions", FieldType::kIntersectionPoint, points)});
+  f.Add(41, 32,
+        {ByteValue("type", 'L', FieldType::kCharacter),
+         Array("positions", FieldType::kIntersectionPoint,
+               {points[0], points[1], points[2]})});
+  f.Add(41, 33,
+        {ByteValue("type", 'L', FieldType::kCharacter),
+         Array("positions", FieldType::kIntersectionPoint,
+               {points[points.size() - 3], points[points.size() - 2],
+                points.back()})});
+  return f;
+}
+Result<internal::IntersectionCurveRecovery> Recover(bool torus,
+                                                    uint64_t& checks,
+                                                    unsigned invalid = 0,
+                                                    bool partial = false) {
+  using Return = Result<internal::IntersectionCurveRecovery>;
+  const auto fixture = SectionFixture(torus);
+  const auto model = ModelBuilder::Build(fixture.report);
+  if (!model.ok()) return Return::Err(model.error());
+  const IntersectionEvaluationOptions options{1e-8, 1e-10};
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{30},
+                                               options.chart_tolerance,
+                                               options.solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  double first = chart.value().parameterization.parameters.front(),
+         last = chart.value().parameterization.parameters.back();
+  if (partial) {
+    first = std::lerp(first, last, .1);
+    last = std::lerp(first, last, .9);
+  }
+  std::array<BoundFinGeometry, 2> fins{
+      BoundFinGeometry{{NodeId{50},
+                        NodeId{40},
+                        NodeId{60},
+                        NodeId{61},
+                        NodeId{30},
+                        {},
+                        TopologySense::kForward},
+                       NodeId{70},
+                       NodeId{20},
+                       NodeId{30},
+                       first,
+                       last,
+                       options},
+      BoundFinGeometry{{NodeId{51},
+                        NodeId{40},
+                        NodeId{61},
+                        NodeId{60},
+                        NodeId{30},
+                        {},
+                        TopologySense::kReverse},
+                       NodeId{71},
+                       NodeId{21},
+                       NodeId{30},
+                       last,
+                       first,
+                       options}};
+  if (invalid == 1) fins[1].use.sense = TopologySense::kForward;
+  if (invalid == 2) fins[1].intersection.reset();
+  if (invalid == 3) fins[1].surface = NodeId{20};
+  if (invalid == 4) fins[0].start -= 1;
+  if (invalid == 5) fins[0].intersection->solve_tolerance = 1e-4;
+  if (invalid == 6) fins[1].intersection->chart_tolerance *= 2;
+  if (invalid == 7) fins[1].intersection->solve_tolerance *= 2;
+  if (invalid == 8)
+    fins[0].intersection->solve_tolerance =
+        std::numeric_limits<double>::quiet_NaN();
+  if (invalid == 9) fins[1].use.fin = fins[0].use.fin;
+  const std::array<const BoundFinGeometry*, 2> uses{&fins[0], &fins[1]};
+  const auto& source =
+      model.value().geometry()[*model.value().FindNode(NodeId{30})->geometry];
+  return internal::RecoverImplicitPlaneSection(model.value(), source, uses,
+                                               1e-7, checks);
+}
+TEST(ImplicitSection, ReconstructsTorusAndConeSectionsFromSupports) {
+  for (bool torus : {false, true})
+    for (bool partial : {false, true}) {
+      uint64_t checks = 10000000;
+      const auto result = Recover(torus, checks, 0, partial);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      const auto& spline =
+          std::get<NurbsCurveGeometry>(result.value().geometry);
+      EXPECT_GT(spline.axis.control_count, 4u);
+      EXPECT_EQ(spline.axis.degree, 3);
+      ASSERT_EQ(result.value().uses.size(), 2u);
+      EXPECT_EQ(result.value().uses[0].start, result.value().uses[1].end);
+      EXPECT_GT(checks, 0u);
+      EXPECT_LT(checks, 10000000u);
+      for (unsigned i = 0; i <= 300; ++i) {
+        const auto value = EvaluateCurve(
+            spline, std::lerp(spline.axis.knots.front(),
+                              spline.axis.knots.back(), i / 300.));
+        ASSERT_TRUE(value.ok());
+        const auto p = value.value().position;
+        if (torus) {
+          EXPECT_NEAR(.3 * p.x + p.z, 0, 1e-10);
+          EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - 3, p.z), 1, 1e-7);
+        } else {
+          EXPECT_NEAR(p.x, .5, 1e-10);
+          EXPECT_NEAR(std::hypot(p.x, p.y), 1 + p.z, 1e-7);
+        }
+      }
+    }
+}
+TEST(ImplicitSection, RejectsUnpairedAndUnboundedRequests) {
+  for (unsigned bad = 1; bad <= 9; ++bad) {
+    uint64_t checks = 10000000;
+    EXPECT_FALSE(Recover(true, checks, bad).ok()) << bad;
+  }
+  uint64_t checks = 1;
+  const auto result = Recover(true, checks);
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.error().code, ErrorCode::kResourceLimit);
+}
+struct Loop {
+  std::vector<GeometryPayload> geometry;
+  std::vector<std::pair<double, double>> intervals;
+  std::vector<internal::PlanarCurve> Curves() const {
+    std::vector<internal::PlanarCurve> out;
+    for (std::size_t i = 0; i < geometry.size(); ++i)
+      out.push_back({&geometry[i], intervals[i].first, intervals[i].second});
+    return out;
+  }
+};
+Loop CylinderLoop(double turn = 1.2) {
+  const auto x = 2 * std::cos(turn), y = 2 * std::sin(turn);
+  return {{CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2},
+           LineGeometry{{x, y, 0}, {0, 0, 1}},
+           CircleGeometry{{0, 0, 1}, {0, 0, 1}, {1, 0, 0}, 2},
+           LineGeometry{{2, 0, 0}, {0, 0, 1}}},
+          {{0, turn}, {0, 1}, {turn, 0}, {1, 0}}};
+}
+TEST(AnalyticPatch, BoundsCylinderFluxAndPreservesWinding) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  for (double angle : {.4, 1.2, 5.8}) {
+    auto loop = CylinderLoop(angle);
+    uint64_t checks = 10000000;
+    const auto patch = internal::ValidateAnalyticPatch(
+        loop.Curves(), cylinder, true, {1, -2, 3}, 1e-7, checks);
+    ASSERT_TRUE(patch.ok()) << patch.error().message;
+    const double expected =
+        2 * (4 * angle - 2 * std::sin(angle) - 4 * (std::cos(angle) - 1));
+    EXPECT_LE(patch.value().volume6.low, expected);
+    EXPECT_GE(patch.value().volume6.high, expected);
+    checks = 10000000;
+    EXPECT_FALSE(internal::ValidateAnalyticPatch(loop.Curves(), cylinder, false,
+                                                 {}, 1e-7, checks)
+                     .ok());
+  }
+}
+TEST(AnalyticPatch, RejectsOffSurfaceAndResourceExhaustion) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  auto loop = CylinderLoop();
+  std::get<CircleGeometry>(loop.geometry[0]).radius += .01;
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticPatch(loop.Curves(), cylinder, true,
+                                               {}, 1e-7, checks)
+                   .ok());
+  loop = CylinderLoop();
+  checks = 1;
+  const auto result = internal::ValidateAnalyticPatch(loop.Curves(), cylinder,
+                                                      true, {}, 1e-7, checks);
+  ASSERT_FALSE(result.ok());
+  EXPECT_EQ(result.error().code, ErrorCode::kResourceLimit);
+}
+TEST(AnalyticPatch, RejectsCrossingEllipticCutsAndPeriodicOverlap) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  auto loop = CylinderLoop(2.2);
+  const double scale = std::hypot(1., .2);
+  loop.geometry[2] = EllipseGeometry{{0, 0, 0},
+                                     {-.2 / scale, 0, 1 / scale},
+                                     {1 / scale, 0, .2 / scale},
+                                     2 * scale,
+                                     2};
+  loop.intervals[1].second = .4 * std::cos(2.2);
+  loop.intervals[3].first = .4;
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticPatch(loop.Curves(), cylinder, true,
+                                               {}, 1e-7, checks)
+                   .ok());
+  loop = CylinderLoop();
+  const auto repeated = loop;
+  loop.geometry.insert(loop.geometry.end(), repeated.geometry.begin(),
+                       repeated.geometry.end());
+  loop.intervals.insert(loop.intervals.end(), repeated.intervals.begin(),
+                        repeated.intervals.end());
+  checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticPatch(loop.Curves(), cylinder, true,
+                                               {}, 1e-7, checks)
+                   .ok());
+}
+TEST(AnalyticPatch, BoundsRegularTorusFlux) {
+  constexpr double a = -.4, b = .6, u = 1.2;
+  const auto ring = [](double v) {
+    return GeometryPayload{CircleGeometry{
+        {0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)}};
+  };
+  const auto meridian = [](double v) {
+    return GeometryPayload{CircleGeometry{{3 * std::cos(v), 3 * std::sin(v), 0},
+                                          {std::sin(v), -std::cos(v), 0},
+                                          {std::cos(v), std::sin(v), 0},
+                                          1}};
+  };
+  Loop loop{{ring(a), meridian(u), ring(b), meridian(0)},
+            {{0, u}, {a, b}, {u, 0}, {b, a}}};
+  const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+  uint64_t checks = 10000000;
+  const auto patch = internal::ValidateAnalyticPatch(loop.Curves(), torus, true,
+                                                     {}, 1e-7, checks);
+  ASSERT_TRUE(patch.ok()) << patch.error().message;
+  const double expected = 2 * u *
+                          (10 * (std::sin(b) - std::sin(a)) + 4.5 * (b - a) +
+                           .75 * (std::sin(2 * b) - std::sin(2 * a)));
+  EXPECT_LE(patch.value().volume6.low, expected);
+  EXPECT_GE(patch.value().volume6.high, expected);
+}
+}  // namespace
+}  // namespace openswstep

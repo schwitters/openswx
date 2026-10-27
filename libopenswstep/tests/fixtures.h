@@ -1422,6 +1422,30 @@ inline ModelFixture RuledPatchFixture(double span, bool inward,
                 arc.sense);
   return f;
 }
+// Synthetic cylinder cut by z = 2 + x/4; the upper bound is an ellipse.
+inline ModelFixture ObliqueCutCylinderPatch() {
+  constexpr double turn = 1.2;
+  const double x = std::cos(turn), y = std::sin(turn);
+  auto f = Polyhedron({{1, 0, 0}, {x, y, 0}, {x, y, 2 + x / 4}, {1, 0, 2.25}},
+                      {{0, 1, 2, 3}});
+  RemoveNode(f, 700);
+  f.Add(51, 700,
+        {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector), Numbers("radius", {1}),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  Set(f, 300, "sense", '+');
+  CircleBasis(f, 4000, {0, 0, 0});
+  RemoveNode(f, 4002);
+  const double length = std::hypot(1., .25);
+  f.Add(32, 4002,
+        {Numbers("center", {0, 0, 2}, FieldType::kVector),
+         Numbers("normal", {-.25 / length, 0, 1 / length}, FieldType::kVector),
+         Numbers("x_axis", {1 / length, 0, .25 / length}, FieldType::kVector),
+         Numbers("major_radius", {length}), Numbers("minor_radius", {1}),
+         ByteValue("sense", '-', FieldType::kCharacter)});
+  return f;
+}
 inline ModelFixture CylinderPatchFixture(double span = std::acos(-1.) / 2,
                                          bool inward = false,
                                          double top_phase = 0) {

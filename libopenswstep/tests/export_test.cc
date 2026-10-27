@@ -3390,7 +3390,19 @@ TEST(OpenSwStep, IntegratesPartialCylinderFluxWithTransverseTranslations) {
       internal::CylinderPatchVolume6(cylinder, patch, {1e6 + 1, -2e6, 3e6}),
       2 * std::numbers::pi - 4, 1e-12);
 }
-TEST(OpenSwStep, RejectsUnimplementedOrMismatchedCylinderPatchArcs) {
+TEST(OpenSwStep, PreservesObliqueEllipticCylinderBounds) {
+  for (const auto& fixture :
+       {test::ObliqueCutCylinderPatch(),
+        test::RotateAndTranslate(test::ObliqueCutCylinderPatch())}) {
+    const auto result = Export(fixture);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+    EXPECT_EQ(result.value().statistics.edges, 4);
+    EXPECT_EQ(result.value().statistics.vertices, 4);
+    CheckReferences(result.value());
+  }
+}
+TEST(OpenSwStep, SupportsEllipticCylinderBoundsAndRejectsMismatches) {
   // Reject foreign bases before invoking evaluators that require a solver.
   const GeometryPayload intersection = IntersectionCurveGeometry{};
   std::array<internal::PlanarCurve, 4> curves;
@@ -3409,9 +3421,12 @@ TEST(OpenSwStep, RejectsUnimplementedOrMismatchedCylinderPatchArcs) {
        test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
        test::Numbers("major_radius", {1}), test::Numbers("minor_radius", {1}),
        test::ByteValue("sense", '+', FieldType::kCharacter)});
-  const auto unsupported = Export(ellipse);
-  ASSERT_FALSE(unsupported.ok());
-  EXPECT_EQ(unsupported.error().code, ErrorCode::kUnsupportedFormat);
+  const auto supported = Export(ellipse);
+  ASSERT_TRUE(supported.ok()) << supported.error().message;
+  CheckReferences(supported.value());
+  for (auto& node : ellipse.report.nodes)
+    if (node.index == 4000) node.fields[3].values = {1.1};
+  EXPECT_FALSE(Export(ellipse).ok());
   auto wrong = test::CylinderPatchFixture();
   test::Set(wrong, 4002, "sense", '+');
   const auto result = Export(wrong);
