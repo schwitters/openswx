@@ -303,6 +303,8 @@ CASES = {
     "oblique-cone-sector": (6,9,5,1,"volume",13*math.pi/6),
     "narrowing-cone-sector": (6,9,5,1,"volume",7*math.pi/24),
     "oblique-narrowing-cone-sector": (6,9,5,1,"volume",7*math.pi/24),
+    "oblique-cut-cylinder-patch": (4, 4, 1, 0, "area", 2.4 + .25*math.sin(1.2)),
+    "oblique-cut-cylinder-patch-transformed": (4, 4, 1, 0, "area", 2.4 + .25*math.sin(1.2)),
     "cylinder-patch": (4, 4, 1, 0, "area", math.pi),
     "cylinder-half-patch": (4, 4, 1, 0, "area", 2*math.pi),
     "cylinder-major-patch": (4, 4, 1, 0, "area", 3*math.pi),

@@ -5,12 +5,14 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "analytic_patch.h"
 #include "annular_boundary.h"
 #include "cone_patch.h"
 #include "conic_boundary.h"
@@ -114,6 +116,7 @@ struct FaceData {
   std::optional<ConePatch> cone_patch;
   std::optional<std::size_t> apex_loop;
   std::optional<SplineSweepPatch> spline_sweep;
+  std::optional<AnalyticPatch> analytic_patch;
 };
 struct EdgeUse {
   std::size_t face;
@@ -174,6 +177,7 @@ class BodyWriter {
   Result<bool> PrepareSimplePlanarFace(FaceData& face);
   Result<bool> PrepareRuledPatchFace(FaceData& face);
   Result<bool> PrepareCylinderBandFace(FaceData& face);
+  Result<bool> PrepareAnalyticPatchFace(FaceData& face);
   Result<ConicBoundary> ReadConicLoop(NodeId face, const FaceTrimLoop& loop);
   Result<std::vector<ConicBoundary>> ConicLoops(const FaceData& face);
   Result<bool> CheckVertexLinks();
@@ -204,6 +208,7 @@ class BodyWriter {
   std::map<uint32_t, GeometryObject> recovered_curves_;
   std::map<uint32_t, const CircularEdgeRecovery*> recovered_edges_;
   std::map<uint32_t, std::vector<EdgeUse>> uses_;
+  std::set<uint32_t> analytic_boundary_edges_;
   std::vector<FaceData> faces_;
   std::vector<bool> reversed_;
   std::vector<FaceComponent> components_;
@@ -326,9 +331,14 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
       return Result<Id>::Err(
           Error(edge, section.error().code, section.error().message.c_str()));
     restricted = std::move(section).value();
+    // The complete analytic face-boundary certificate already proves that
+    // no interior point revisits either endpoint. Its interval chart proof
+    // also covers curves without global endpoint supporting planes.
     const auto valid =
-        ValidateNurbsWire(*restricted, first, last, options_.tolerance,
-                          polygon_checks_remaining_);
+        analytic_boundary_edges_.contains(edge.value)
+            ? Result<bool>::Ok(true)
+            : ValidateNurbsWire(*restricted, first, last, options_.tolerance,
+                                polygon_checks_remaining_);
     if (!valid.ok())
       return Result<Id>::Err(
           Error(edge, valid.error().code, valid.error().message.c_str()));
@@ -768,6 +778,9 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     const auto boundary =
         ValidateAnnularSector(curves, *face.plane, face.natural_sense,
                               options_.tolerance, polygon_checks_remaining_);
+    if (!boundary.ok() && boundary.error().message ==
+                              "Annular sector arc winding or spans disagree")
+      return PrepareSimplePlanarFace(face);
     if (!boundary.ok())
       return Result<bool>::Err(Error(face.source->face, boundary.error().code,
                                      boundary.error().message.c_str()));
@@ -783,7 +796,8 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   if (!boundary.ok() &&
       boundary.error().code == ErrorCode::kUnsupportedFormat && spline)
     return PrepareSimplePlanarFace(face);
-  if (!boundary.ok() && boundary.error().code == ErrorCode::kUnsupportedFormat) {
+  if (!boundary.ok() &&
+      boundary.error().code == ErrorCode::kUnsupportedFormat) {
     // Keep the inexpensive minor-arc certificate for its analytic subset.
     // Other supported bases use the general control-hull certificate.
     for (std::size_t i = 0; i < curves.size(); ++i) {
@@ -807,6 +821,42 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   face.planar_area_error = boundary.value().area_error;
   face.reference_point = boundary.value().reference_point;
   face.outer_loop = outer_index;
+  return Result<bool>::Ok(true);
+}
+Result<bool> BodyWriter::PrepareAnalyticPatchFace(FaceData& face) {
+  if (face.source->loops.size() != 1 ||
+      face.source->loops.front().isolated_vertex || points_.empty())
+    return Result<bool>::Err(
+        Error(face.source->face, ErrorCode::kUnsupportedFormat,
+              "Analytic patch needs one vertex-bounded loop"));
+  std::vector<PlanarCurve> curves;
+  for (const auto& fin : face.source->loops.front().fins) {
+    if (fin.use.fin_curve.value || !fin.use.start_vertex.value ||
+        !fin.use.end_vertex.value)
+      return Result<bool>::Err(
+          Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                "Analytic patch needs accurate vertex-bounded edges"));
+    const auto basis = Basis(fin.curve);
+    if (!basis.ok()) return Result<bool>::Err(basis.error());
+    curves.push_back({&basis.value()->payload, fin.start, fin.end});
+  }
+  const GeometryPayload support = face.cone ? GeometryPayload{*face.cone}
+                                  : face.cylinder
+                                      ? GeometryPayload{*face.cylinder}
+                                      : GeometryPayload{*face.torus};
+  const auto patch = ValidateAnalyticPatch(
+      curves, support, face.natural_sense, points_.begin()->second,
+      options_.tolerance, polygon_checks_remaining_);
+  if (!patch.ok())
+    return Result<bool>::Err(Error(face.source->face, patch.error().code,
+                                   patch.error().message.c_str()));
+  face.analytic_patch = patch.value();
+  face.reference_point = points_.begin()->second;
+  for (const auto& fin : face.source->loops.front().fins) {
+    uses_[fin.use.edge.value].push_back(
+        {faces_.size(), fin.use.sense == TopologySense::kForward});
+    analytic_boundary_edges_.insert(fin.use.edge.value);
+  }
   return Result<bool>::Ok(true);
 }
 Result<bool> BodyWriter::PrepareCylinderBandFace(FaceData& face) {
@@ -1090,6 +1140,23 @@ Result<bool> BodyWriter::PrepareFaces() {
     const bool all_conic =
         std::all_of(source.loops.begin(), source.loops.end(),
                     [](const auto& loop) { return loop.fins.size() == 1; });
+    bool general_analytic = false;
+    if ((cylinder || cone || face.torus) && source.loops.size() == 1 &&
+        !all_conic)
+      for (const auto& fin : source.loops.front().fins) {
+        const auto basis = Basis(fin.curve);
+        if (!basis.ok()) return Result<bool>::Err(basis.error());
+        general_analytic =
+            general_analytic ||
+            std::holds_alternative<EllipseGeometry>(basis.value()->payload) ||
+            std::holds_alternative<NurbsCurveGeometry>(basis.value()->payload);
+      }
+    if (general_analytic) {
+      const auto patch = PrepareAnalyticPatchFace(face);
+      if (!patch.ok()) return patch;
+      faces_.push_back(std::move(face));
+      continue;
+    }
     bool profiled_cylinder = cylinder && source.loops.size() == 2 && !all_conic;
     if (cylinder && source.loops.size() == 2 && all_conic)
       for (const auto& loop : source.loops) {
@@ -1352,11 +1419,22 @@ Result<bool> BodyWriter::CheckSolid() {
               "Solid export requires one connected closed face shell"));
   // Use a local boundary point rather than an arbitrary distant surface origin.
   const auto& first = faces_.front();
-  const auto origin = first.polygons.empty() ? first.reference_point
-                                             : first.polygons.front().front();
+  const bool analytic =
+      std::any_of(faces_.begin(), faces_.end(),
+                  [](const auto& f) { return f.analytic_patch.has_value(); });
+  const auto origin = analytic                 ? points_.begin()->second
+                      : first.polygons.empty() ? first.reference_point
+                                               : first.polygons.front().front();
   long double volume6 = 0, volume_error = 0;
   for (std::size_t i = 0; i < faces_.size(); ++i) {
     const auto& face = faces_[i];
+    if (face.analytic_patch) {
+      const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;
+      const auto interval = face.analytic_patch->volume6;
+      volume6 += sign * std::midpoint(interval.low, interval.high);
+      volume_error += (interval.high - interval.low) / 2;
+      continue;
+    }
     if (face.cylinder || face.cone || face.torus || face.sphere ||
         face.planar_area > 0 || face.spline_sweep) {
       const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;

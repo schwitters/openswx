@@ -151,7 +151,16 @@ struct StepDocument {
 /// Swept_surf, p. 67). Rational strips require identical stored profile
 /// weights; explicit rational UV curves have degree p+1 and certified 3D
 /// lifting error. Weighted flux uses a W^3 denominator and bounded outward
-/// integration. Multispan variable strips, trim wrappers, other implicit
+/// integration. Open limited PLANE/CONE and PLANE/ring-TORUS intersections
+/// (including recognized toroidal SPUN_SURF) support tolerance-bounded cubic
+/// B_CURVE recovery with paired accurate uses and explicit solver settings.
+/// Support-equation Bernstein bounds certify regular trace tubes; source charts
+/// select the branch rather than defining an interpolated polyline. Single
+/// contractible analytic trim loops use interval UV separation and bounded
+/// surface flux. Source topology and export uncertainty remain unchanged
+/// (XT 5.2.1: Curves; 5.2.2: Surfaces). Closed/singular sections, apex trims and
+/// multiply trimmed general analytic patches remain unsupported.
+/// Multispan variable strips, trim wrappers, other implicit
 /// intersections and multiply trimmed sweeps remain unsupported. Supports
 /// simple concave planar LINE/CIRCLE/ELLIPSE and polynomial quadratic or cubic
 /// B_CURVE loops, with disjoint unnested holes. Bounded Bezier control hull

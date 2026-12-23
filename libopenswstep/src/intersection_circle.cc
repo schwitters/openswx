@@ -8,6 +8,7 @@
 #include <map>
 #include <numbers>
 
+#include "implicit_section.h"
 #include "openparasolid/evaluate.h"
 #include "spun_sphere.h"
 #include "swept_intersection.h"
@@ -179,6 +180,7 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
                 geometry.value()->payload))
           continue;
         if ((!IsSweptPlaneIntersection(model, *geometry.value()) &&
+             !IsImplicitPlaneSection(model, *geometry.value()) &&
              loop.fins.size() != 1) ||
             fin.use.fin_curve.value || !fin.intersection)
           return Return::Err(Unsupported(
@@ -192,6 +194,13 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
           Unsupported("Intersection circle requires two paired face uses"));
     const auto source = Geometry(model, uses[0]->curve);
     if (!source.ok()) return Return::Err(source.error());
+    if (IsImplicitPlaneSection(model, *source.value())) {
+      const auto recovered = RecoverImplicitPlaneSection(
+          model, *source.value(), uses, tolerance, remaining_checks);
+      if (!recovered.ok()) return Return::Err(recovered.error());
+      result.push_back(recovered.value());
+      continue;
+    }
     if (IsSweptPlaneIntersection(model, *source.value())) {
       const auto recovered = RecoverSweptPlaneIntersection(
           model, *source.value(), uses, body.vertices, tolerance,
