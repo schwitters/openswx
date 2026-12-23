@@ -83,6 +83,13 @@ struct ExportOptions {
   /// Limits for building the source model graph.
   openparasolid::ModelOptions model;
   /// Limits and optional intersection settings for complete body binding.
+  /// binding.intersection is empty by default. For metre-based inputs, a
+  /// starting profile is IntersectionEvaluationOptions with chart_tolerance
+  /// 1e-7 and solve_tolerance 1e-9, at export tolerance 1e-6 or 1e-7.
+  /// All distance goals use source units; scale them for millimetre inputs.
+  /// Limited plane/cone/torus recovery requires solve_tolerance <= tolerance/16.
+  /// These settings enable supported solves, not saved-state selection or
+  /// unsupported geometry. See README.md, "Explicit intersection settings".
   openparasolid::BodyGeometryBindingOptions binding;
   /// Optional directed fin intervals; supplied intervals take precedence.
   /// Missing closed tolerant-ring intervals may be resolved by the exporter

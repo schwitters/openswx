@@ -6,6 +6,54 @@ commit `91889db` (conical frustum export); dated reviews track later changes.
 Update the relevant work item when a boundary is extended. This is a work list,
 not a promise of universal Parasolid compatibility.
 
+## Saved-state integration priority, 2026-12-23
+
+[External feedback #3](https://github.com/schwitters/openswx/issues/3) reports
+31/47 selected solid parts exported on `72291dc`. Those are downstream
+measurements, not a locally reproduced corpus result or certified final-state
+coverage. Five failures lacked explicit intersection options; the later
+`fd65985` extension addresses some limited cone/torus sections and analytic
+trims, but must be retested against their actual cases. Do not extrapolate a
+new success rate from error labels alone.
+
+The highest open integration priority is saved-state reconstruction and complete
+body membership. The reporter's example where 32 intermediate candidates export
+and the final solid fails demonstrates why successful export is not selection
+evidence. `ResolveSavedGeometry` already separates configuration, partition,
+history, state and membership statuses. Complete delta replay and final-body
+membership certification remain open; the API must retain those distinctions.
+
+Next verification steps:
+
+1. Capture original minimal SolidWorks models, recording version/service pack,
+   exact configuration name, last-active configuration, rebuild/save sequence,
+   expected solid/sheet body counts and native STEP exports for each state.
+2. Compare configuration selectors, partition/WORLD identifiers, PMARK ancestry
+   and BODY ownership across controlled before/after saves. Establish delta
+   operation dependencies and target ownership before extending replay.
+3. Reconstruct only fully supported histories. Require one consistent target
+   state and its complete body set; incomplete/ambiguous histories remain
+   explicitly unresolved or unsupported. Verify against native body counts,
+   topology, dimensions and volume/area; file-local payload order is not truth.
+
+Requested synthetic coupons for contribution or local generation:
+
+- A plate with a late hole or pocket, saved before/after that feature, including
+  a rollback-and-restore sequence. The intermediate plate must be visibly
+  distinguishable from the final solid.
+- Two configurations with different suppressed features, alternately activated,
+  rebuilt and saved. Include an inactive configuration that requires rebuilding.
+- A two-solid part where a later feature deletes or combines one body, plus a
+  mixed solid/sheet variant to verify complete membership and body kinds.
+- Separate minimal cross-bore/complex-trim models for exporter regressions, with
+  explicit solver settings and native STEP references, independently of state
+  selection.
+
+Use contributor-owned, deliberately constructed geometry and an explicit license
+for redistributable fixtures. Existing private models remain local evidence and
+must not be copied into the test repository. Exporter regressions and saved-state
+reconstruction are separate acceptance criteria.
+
 ## Systematic trimming work, 2026-10-26
 
 The older counts below are historical corpus measurements, not current
@@ -26,7 +74,7 @@ membership. Advancing one stage does not establish success at the next.
 | P2 | Torus sectors bounded by complete meridians | Extended for regular ring supports: two whole-circle/profile certificates and opposite winding select minor or major azimuth sectors. Original native 90°/270° revolutions now export completely and have zero two-way solid differences against native STEP. Partial meridians and general contours remain open. |
 | P2 | Negative-major-radius torus branches | Open. Valid XT lemon branches require an exact STEP support/normal/trim equivalence proof; changing the radius sign or applying the ring certificate is insufficient. |
 | P2 | Tolerant support pairs outside PLANE/SPUN_SURF | Extended for vertex-bounded CYLINDER/rational B_SURF minor arcs with affine pcurves. Outward tensor bounds certify whole traces; existing circle or isolated plane-intersection masters are checked. Source allowances remain opt-in. General support pairs remain open. |
-| P3 | Final-body membership when configuration partitions contain no bodies | Open. Multiple internal payloads can correspond to multiple native bodies; neither taking the last candidate nor unioning all candidates certifies the saved target state. A successfully exported internal body can also differ completely from the native final body; exporter success is not membership evidence. |
+| P0 | Final-body membership and saved-state reconstruction, including empty configuration partitions | Open. Multiple internal payloads can correspond to multiple native bodies; neither taking the last candidate nor unioning all candidates certifies the saved target state. A successfully exported internal body can also differ completely from the native final body; exporter success is not membership evidence. |
 
 ### Partial polynomial spline intervals
 
