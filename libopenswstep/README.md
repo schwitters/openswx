@@ -719,28 +719,99 @@ Link the CMake target `openswstep`; both source libraries are public dependencie
 Public headers are in `include/openswstep` and use Doxygen contracts.
 
 ```cpp
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+
 #include <openswstep/export.h>
 
-openswstep::ExportOptions options;
-options.length_unit = openswstep::LengthUnit::kMetre;
-options.product_name = "Example part";
-options.tolerance = 1e-7;
+// The caller explicitly selects this file-local payload and BODY. This
+// function does not establish that they belong to the final saved state.
+openparasolid::Result<uint64_t> ExportSelectedBody(
+    const std::filesystem::path& input_path, std::size_t payload_index,
+    uint32_t body_id, const std::filesystem::path& output_path) {
+  openswstep::ExportOptions options;
+  options.length_unit = openswstep::LengthUnit::kMetre;
+  options.product_name = "Selected SolidWorks body";
+  options.tolerance = 1e-6;
 
-// payload_index is the explicit zero-based index in
-// openswx::ExtractParasolidStreams(inspection).payloads.
-// body_id is the explicit decoded stream-local BODY index in that payload.
-auto step = openswstep::ExportSolidWorksFile(
-    input_path, payload_index, openparasolid::NodeId{body_id}, options);
-if (!step.ok()) {
-  // Handle step.error().code, offset and message.
-  return;
-}
-auto written = openswstep::WriteStepFile(step.value(), output_path);
-if (!written.ok()) {
-  // Handle the output I/O failure.
-  return;
+  openparasolid::IntersectionEvaluationOptions intersection;
+  intersection.chart_tolerance = 1e-7;
+  intersection.solve_tolerance = 1e-9;
+  options.binding.intersection = intersection;
+
+  // payload_index indexes ExtractParasolidStreams(inspection).payloads;
+  // body_id is a decoded BODY identifier local to that payload.
+  auto step = openswstep::ExportSolidWorksFile(
+      input_path, payload_index, openparasolid::NodeId{body_id}, options);
+  if (!step.ok()) {
+    return openparasolid::Result<uint64_t>::Err(step.error());
+  }
+  return openswstep::WriteStepFile(step.value(), output_path);
 }
 ```
+
+### Explicit intersection settings
+
+The example is a recommended starting profile for metre-based inputs, not an
+automatic library default or a guarantee for every file. In particular,
+`ExportOptions{}.binding.intersection` is empty: an encountered INTERSECTION
+curve requires explicit settings and can otherwise report
+`Intersection interval requires explicit solver settings`.
+
+| Setting | Example (metres) | Meaning |
+| --- | --- | --- |
+| `options.tolerance` | `1e-6` (1 micrometre) | Absolute binding tolerance and base STEP length uncertainty; transmitted edge tolerances can raise output uncertainty when enabled. |
+| `intersection.chart_tolerance` | `1e-7` (0.1 micrometres) | Membership allowance for stored chart points on their supports; not a polyline fitting tolerance. |
+| `intersection.solve_tolerance` | `1e-9` (1 nanometre) | Residual goal for supported interior intersection solves and preferred chart-normal refinement. |
+
+All three distances use source coordinate units. For coordinates actually
+stored in millimetres, use `kMillimetre` and multiply those three example
+values by 1000. Changing `length_unit` alone does not rescale coordinates.
+The remaining intersection settings keep their defaults: strict chart
+parameter bounds (`chart_parameter_tolerance = 0`) and the existing regularity
+checks without additional caller thresholds.
+
+Limited plane/cone and plane/ring-torus recovery additionally requires
+`solve_tolerance <= options.tolerance / 16`; the example also satisfies this
+with an export tolerance of `1e-7` metres. Source scale and numerical conditioning
+still matter. Inspect a failure before changing tolerances or resource caps;
+there is no automatic tolerance escalation. Populating these options enables
+supported solves, but does not add unsupported surface types, resolve ambiguous
+trims, or establish that a body is current.
+
+### Saved configuration and body selection
+
+Use `openswx::ResolveSavedGeometry(input_path, configuration_name)` from
+`<openswx/saved_geometry.h>` to inspect the stored associations before selecting
+an export candidate. Its successful `Result` means that an owned report was
+produced, not that the final geometry was reconstructed. Inspect these stages
+independently:
+
+- `configuration_status` and `partition_status`: stored configuration and
+  partition associations, with evidence and provenance.
+- `state_evidence.history_path_status`: structural PMARK ancestry only.
+  Matching base/target identifiers do not prove final-body membership.
+- `state_status` and `body_membership_status`: reconstruction and final-body
+  membership capability, separately from candidate decoding.
+- `candidates`, `evidence` and `limitations`: file-local payload/BODY locators,
+  storage roles and reasons for unresolved or unsupported results.
+
+The current resolver does not replay the complete delta history or certify the
+complete final set of bodies. `was_last_active` records manifest evidence;
+`needs_rebuild == false` is not a reconstruction certificate. A downstream
+final-model download must not promote a candidate solely because it is last,
+largest, successfully exported, or from the preferred partition. An explicitly
+labelled candidate preview can expose the uncertainty; a final-state operation
+must remain unavailable when required state/membership evidence is missing.
+For multibody parts, all bodies must belong to the same resolved state; taking
+the union of internal feature payloads is not a substitute.
+
+The [saved-state integration priority](../libopenparasolid/OPEN_ISSUES.md#saved-state-integration-priority-2026-12-23)
+records the next verification steps and requested original test models.
+
+
+### Other entry points and resource limits
 
 `ExportPayload` takes an already selected `openswx::ParasolidPayload`.
 `ExportParasolid` takes extracted binary bytes and an optional matching
