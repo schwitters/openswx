@@ -621,6 +621,16 @@ level. Values can be text, `int`, `double`, `bool` or
 `std::chrono::year_month_day`. Text in the form of a SolidWorks formula is
 evaluated when SolidWorks opens the file.
 
+`SetCutListProperty` and `RemoveCutListProperty` do the same for the items of a
+weldment cut list, in all configurations at once:
+
+```cpp
+if (!openswx::SetCutListProperty(editor, "Tube<1>", "PartNo", "4711"s).ok()) return 1;
+```
+
+SolidWorks applies these edits when it opens the file, but restores values that
+it determines itself, such as length and quantity.
+
 ---
 
 ### 6. Using libopenbom in your own project

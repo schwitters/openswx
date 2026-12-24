@@ -242,5 +242,155 @@ TEST(PropertyEditorTest, RejectsUnexpectedStructure) {
   }
 }
 
+// ── Cut lists ────────────────────────────────────────────────────────────────
+
+const std::string kPartNo =
+    "<CustomProperty Name=\"PartNo\" Description=\"7\" PropertyEditable=\"TRUE\" "
+    "Type=\"Text\">7</CustomProperty>";
+const std::string kLength =
+    "<CustomProperty Name=\"Length\" Description=\"&quot;LENGTH@@@Tube&lt;1&gt;"
+    "&quot;\" PropertyEditable=\"TRUE\" Type=\"Text\">150</CustomProperty>";
+const std::string kQuantity = "<Quantity id=\"\">2</Quantity>";
+
+std::string CutList(const std::string& first, const std::string& second = {}) {
+  return "<Configuration id=\"2\" Name=\"A\">"
+         "<Feature Name=\"Tube&lt;1&gt;\" Type=\"Cut-List-Item\" id=\"5\">" +
+         first + "</Feature><Feature Name=\"Plate\" id=\"6\">" + second +
+         "</Feature></Configuration>\r\n";
+}
+
+constexpr const char* kCutListStream =
+    "docProps/Config-2-Cutlist-Properties.xml";
+
+ContainerEditor MakeCutListEditor(const std::string& xml) {
+  auto editor = MakeEditor(Wrap(kCodePage));
+  if (!editor.SetStream(kCutListStream, ToBytes(xml)).ok())
+    throw std::runtime_error("cut list");
+  return editor;
+}
+
+TEST(CutListEditorTest, ReplacesOnlyTheGivenItem) {
+  auto editor =
+      MakeCutListEditor(CutList(kPartNo + kLength + kQuantity, kPartNo));
+  const auto replaced =
+      SetCutListProperty(editor, "Tube<1>", "PARTNO", "a<\"b\">\r\nc");
+  ASSERT_TRUE(replaced.ok()) << replaced.error();
+  EXPECT_TRUE(replaced.value());
+  EXPECT_EQ(Xml(editor, kCutListStream),
+            CutList("<CustomProperty Name=\"PartNo\" Description=\"a&lt;&quot;b"
+                    "&quot;&gt;&#xA;c\" Type=\"Text\" PropertyEditable=\"TRUE\" "
+                    "ModifiedByAPI=\"TRUE\">a&lt;\"b\"&gt;\nc</CustomProperty>" +
+                        kLength + kQuantity,
+                    kPartNo));
+  const auto items = ReadCutList(editor, 2);
+  ASSERT_TRUE(items.ok());
+  ASSERT_EQ(items.value().size(), 2u);
+  EXPECT_EQ(items.value()[0].properties.at("PartNo"), "a<\"b\">\nc");
+  EXPECT_EQ(items.value()[1].properties.at("PartNo"), "7");
+}
+
+TEST(CutListEditorTest, AddsAndRemovesNewProperties) {
+  using namespace std::chrono_literals;
+  const std::string xml = CutList(kPartNo + kQuantity);
+  auto editor = MakeCutListEditor(xml);
+  const auto added = SetCutListProperty(editor, "Tube<1>", "New", 1.5);
+  ASSERT_TRUE(added.ok()) << added.error();
+  EXPECT_FALSE(added.value());
+  EXPECT_EQ(Xml(editor, kCutListStream),
+            CutList(kPartNo + kQuantity +
+                    "<CustomProperty Name=\"New\" Description=\"1.5\" "
+                    "Type=\"number\" AddedByAPI=\"TRUE\" "
+                    "PropertyEditable=\"TRUE\">1.5</CustomProperty>"));
+
+  // Further changes keep the mark of a new property.
+  ASSERT_TRUE(SetCutListProperty(editor, "Tube<1>", "New", 2024y / 2 / 29)
+                  .ok());
+  EXPECT_NE(Xml(editor, kCutListStream)
+                .find("Description=\"2024-02-29\" Type=\"Date\" AddedByAPI="
+                      "\"TRUE\" PropertyEditable=\"TRUE\" ModifiedByAPI=\"TRUE\""),
+            std::string::npos);
+  const auto removed = RemoveCutListProperty(editor, "Tube<1>", "new");
+  ASSERT_TRUE(removed.ok());
+  EXPECT_TRUE(removed.value());
+  EXPECT_EQ(Xml(editor, kCutListStream), xml);
+}
+
+TEST(CutListEditorTest, MarksRemovedPropertiesOfTheModel) {
+  auto editor = MakeCutListEditor(CutList(kPartNo + kLength + kQuantity));
+  const auto removed = RemoveCutListProperty(editor, "Tube<1>", "Length");
+  ASSERT_TRUE(removed.ok()) << removed.error();
+  EXPECT_TRUE(removed.value());
+  std::string deleted = kLength;
+  deleted.insert(deleted.find(">150"),
+                 " Deleted=\"1\" ModifiedByAPI=\"FALSE\" AddedByAPI=\"FALSE\"");
+  EXPECT_EQ(Xml(editor, kCutListStream),
+            CutList(kPartNo + deleted + kQuantity));
+  EXPECT_FALSE(ReadCutList(editor, 2).value()[0].properties.contains("Length"));
+  EXPECT_FALSE(RemoveCutListProperty(editor, "Tube<1>", "Length").value());
+
+  // The tag may contain other kinds of quotes.
+  auto quotes = MakeCutListEditor(CutList(
+      "<CustomProperty Name='a\">' Type=\"it's\">1</CustomProperty>"));
+  ASSERT_TRUE(RemoveCutListProperty(quotes, "Tube<1>", "a\">").ok());
+  EXPECT_NE(Xml(quotes, kCutListStream).find("it's\" Deleted=\"1\""),
+            std::string::npos);
+
+  // Setting it again replaces the mark.
+  const auto added = SetCutListProperty(editor, "Tube<1>", "Length", true);
+  ASSERT_TRUE(added.ok());
+  EXPECT_FALSE(added.value());
+  EXPECT_EQ(Xml(editor, kCutListStream).find("Deleted"), std::string::npos);
+  const auto items = ReadCutList(editor, 2);
+  EXPECT_EQ(items.value()[0].typed_properties[1].value, PropertyValue(true));
+}
+
+TEST(CutListEditorTest, EditsAllConfigurationsWithTheItem) {
+  constexpr const char* kOther = "docProps/Config-0-Cutlist-Properties.xml";
+  constexpr const char* kEmpty = "docProps/Config-1-Cutlist-Properties.xml";
+  const std::string empty = "<Configuration id=\"1\" Name=\"B\"/>\r\n";
+  auto editor = MakeCutListEditor(CutList(kPartNo));
+  ASSERT_TRUE(editor.SetStream(kOther, ToBytes(CutList(kLength))).ok());
+  ASSERT_TRUE(editor.SetStream(kEmpty, ToBytes(empty)).ok());
+  const auto replaced = SetCutListProperty(editor, "Tube<1>", "PartNo", "8");
+  ASSERT_TRUE(replaced.ok()) << replaced.error();
+  EXPECT_TRUE(replaced.value());
+  for (const int configuration : {0, 2})
+    EXPECT_EQ(
+        ReadCutList(editor, configuration).value()[0].properties.at("PartNo"),
+        "8");
+  EXPECT_EQ(Xml(editor, kEmpty), empty);
+
+  // An error in one configuration leaves the others unchanged.
+  const std::string before = Xml(editor, kOther);
+  ASSERT_TRUE(editor.SetStream(kEmpty, ToBytes("<Configuration>")).ok());
+  EXPECT_FALSE(RemoveCutListProperty(editor, "Tube<1>", "PartNo").ok());
+  EXPECT_EQ(Xml(editor, kOther), before);
+}
+
+TEST(CutListEditorTest, RejectsWithoutChanges) {
+  std::string fixed = kPartNo;
+  fixed.replace(fixed.find("TRUE"), 4, "FALSE");
+  const std::string xml = CutList(fixed);
+  auto editor = MakeCutListEditor(xml);
+  EXPECT_FALSE(SetCutListProperty(editor, "Tube<1>", "PartNo", 1).ok());
+  EXPECT_FALSE(RemoveCutListProperty(editor, "Tube<1>", "PartNo").ok());
+  EXPECT_FALSE(SetCutListProperty(editor, "Tube<2>", "New", 1).ok());
+  EXPECT_FALSE(RemoveCutListProperty(editor, "Tube<2>", "New").ok());
+  EXPECT_FALSE(ReadCutList(editor, 1).ok());
+  EXPECT_FALSE(SetCutListProperty(editor, "Tube<1>", "", 1).ok());
+  EXPECT_FALSE(SetCutListProperty(editor, "Tube<1>", "New", "\x01").ok());
+  EXPECT_EQ(Xml(editor, kCutListStream), xml);
+
+  for (const std::string& broken :
+       {std::string("<Configuration>"), CutList("<!-- -->"),
+        CutList("<CustomProperty Name=\"P\"/>"),
+        std::string("<Configuration><Feature Name=\"Tube&lt;1&gt;\"/>"
+                    "</Configuration>")}) {
+    auto other = MakeCutListEditor(broken);
+    EXPECT_FALSE(SetCutListProperty(other, "Tube<1>", "New", 1).ok());
+    EXPECT_EQ(Xml(other, kCutListStream), broken);
+  }
+}
+
 }  // namespace
 }  // namespace openswx

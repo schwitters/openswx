@@ -4,7 +4,7 @@
 #pragma once
 
 /// @file property_editor.h
-/// @brief Edits custom properties in modern SolidWorks files.
+/// @brief Edits custom and cut-list properties in modern SolidWorks files.
 
 #include <chrono>
 #include <cstdint>
@@ -69,5 +69,36 @@ using NewPropertyValue = std::variant<std::string, int32_t, double, bool,
 [[nodiscard]] Result<bool> RemoveProperty(ContainerEditor& editor,
                                           std::optional<int> configuration,
                                           std::string_view name);
+
+/// @brief Returns the cut list stored for a configuration, including edits that
+/// are not saved yet.
+[[nodiscard]] Result<std::vector<CutListItem>> ReadCutList(
+    const ContainerEditor& editor, int configuration);
+
+/// @brief Replaces the value of a cut-list property, or adds the property.
+///
+/// @p item is the exact name as in CutListItem::name, e.g. `"Tube<1>"`. The edit
+/// applies to all configurations with this item, because they share its
+/// properties in SolidWorks. Names of properties are compared as in
+/// SetProperty().
+///
+/// The edit is marked in the same way as by Document Manager. SolidWorks applies
+/// marked edits when it opens the file, except for values that it determines
+/// itself: always length, angles and quantity, for some items also others. This
+/// also applies to edits by Document Manager.
+///
+/// Fails without changes if the name or value cannot be stored, if the property
+/// is not editable, or if no configuration has such an item.
+/// @return true if an existing property was replaced, false if it was added.
+[[nodiscard]] Result<bool> SetCutListProperty(ContainerEditor& editor,
+                                              std::string_view item,
+                                              std::string_view name,
+                                              const NewPropertyValue& value);
+
+/// @brief Removes a cut-list property. See SetCutListProperty().
+/// @return false if the item does not have the property.
+[[nodiscard]] Result<bool> RemoveCutListProperty(ContainerEditor& editor,
+                                                 std::string_view item,
+                                                 std::string_view name);
 
 }  // namespace openswx

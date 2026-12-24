@@ -154,8 +154,8 @@ struct CutListItem {
   /// name.  The `QUANTITY` key is also present here when stored explicitly.
   std::map<std::string, std::string> properties;
 
-  /// The same properties in file order, with type and formula. Values of types
-  /// other than `Text` are kept as text with @ref PropertyType::kUnknown.
+  /// The same properties in file order, with type and formula. Dates are kept as
+  /// entered, not as ISO 8601 text.
   std::vector<TypedProperty> typed_properties;
 };
 

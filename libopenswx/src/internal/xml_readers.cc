@@ -110,6 +110,18 @@ std::optional<std::array<double, 16>> ParseTransformAttr(
 }
 
 
+// Maps the type names of cut-list properties. SolidWorks and Document Manager
+// use different capitalization.
+std::string VariantTypeOfCutListType(std::string_view type,
+                                     std::string_view value) {
+  if (type == "Text") return "lpstr";
+  if (type == "Number" || type == "number")
+    return value.find_first_of(".eE") == std::string_view::npos ? "i4" : "r8";
+  if (type == "Yes or no" || type == "Yes or No") return "bool";
+  if (type == "Date") return "date";
+  return {};
+}
+
 }  // namespace
 
 // ── Public implementations ───────────────────────────────────────────────────
@@ -258,6 +270,8 @@ std::vector<CutListItem> ParseCutlistXml(std::span<const uint8_t> xml_bytes) {
     for (pugi::xml_node prop : feat.children("CustomProperty")) {
       std::string prop_name = prop.attribute("Name").as_string();
       if (prop_name.empty()) continue;
+      // Marked by Document Manager until SolidWorks saves the file.
+      if (prop.attribute("Deleted").as_bool()) continue;
 
       // The text content of <CustomProperty> is the resolved value.
       std::string value = prop.child_value();
@@ -270,18 +284,16 @@ std::vector<CutListItem> ParseCutlistXml(std::span<const uint8_t> xml_bytes) {
       }
       if (!item.properties.emplace(prop_name, value).second) continue;
 
-      TypedProperty typed;
-      typed.name = std::move(prop_name);
-      typed.stored_type = prop.attribute("Type").as_string();
-      typed.type = typed.stored_type == "Text" ? PropertyType::kText
-                                               : PropertyType::kUnknown;
-      typed.value = value;
+      const std::string stored_type = prop.attribute("Type").as_string();
+      TypedProperty typed = MakeTypedProperty(
+          std::move(prop_name), VariantTypeOfCutListType(stored_type, value),
+          value);
+      typed.stored_type = stored_type;
       // Description holds the text as entered: the formula of a linked
       // property, otherwise the value itself.
       const std::string_view entered =
           Trim(prop.attribute("Description").as_string());
       if (!entered.empty() && entered != value) typed.expression = entered;
-      typed.raw_value = std::move(value);
       item.typed_properties.push_back(std::move(typed));
     }
 

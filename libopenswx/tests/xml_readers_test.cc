@@ -176,13 +176,24 @@ TEST(XmlReadersTest, ParsesTypedCutListProperties) {
   <CustomProperty Name="Other" Description="5" Type="Special">5</CustomProperty>
   <CustomProperty Name="LENGTH" Description="duplicate" Type="Text">duplicate</CustomProperty>
   <CustomProperty Name="QUANTITY" Description="2" Type="Text">2</CustomProperty>
+  <CustomProperty Name="Removed" Description="x" Type="Text" Deleted="1">x</CustomProperty>
+  <CustomProperty Name="Count" Description="-7" Type="number">-7</CustomProperty>
+  <CustomProperty Name="Factor" Description="1.25" Type="Number">1.25</CustomProperty>
+  <CustomProperty Name="Painted" Description="No" Type="Yes or no">No</CustomProperty>
+  <CustomProperty Name="Checked" Description="29/02/2024" Type="Date">29/02/2024</CustomProperty>
 </Feature></Configuration>)"));
   ASSERT_EQ(items.size(), 1u);
   EXPECT_EQ(items[0].quantity, 2);
   EXPECT_EQ(items[0].properties.at("LENGTH"), "150");
+  EXPECT_FALSE(items[0].properties.contains("Removed"));
 
   const auto& properties = items[0].typed_properties;
-  ASSERT_EQ(properties.size(), 5u);
+  ASSERT_EQ(properties.size(), 9u);
+  EXPECT_EQ(properties[5].value, PropertyValue(int64_t{-7}));
+  EXPECT_EQ(properties[5].stored_type, "number");
+  EXPECT_EQ(properties[6].value, PropertyValue(1.25));
+  EXPECT_EQ(properties[7].value, PropertyValue(false));
+  EXPECT_EQ(properties[8].type, PropertyType::kDate);
   EXPECT_EQ(properties[0].name, "LENGTH");
   EXPECT_EQ(properties[0].type, PropertyType::kText);
   EXPECT_EQ(properties[0].stored_type, "Text");

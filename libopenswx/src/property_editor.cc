@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -145,6 +146,11 @@ bool IsXmlText(std::string_view text) {
   return true;
 }
 
+bool IsPropertyName(std::string_view name) {
+  return !name.empty() && IsXmlText(name) &&
+         name.find_first_of("\t\r\n") == std::string_view::npos;
+}
+
 std::string Escape(std::string_view text, bool attribute) {
   std::string escaped;
   for (const char c : text) {
@@ -152,6 +158,8 @@ std::string Escape(std::string_view text, bool attribute) {
     else if (c == '<') escaped += "&lt;";
     else if (c == '>') escaped += "&gt;";
     else if (c == '"' && attribute) escaped += "&quot;";
+    else if (c == '\t' && attribute) escaped += "&#x9;";
+    else if (c == '\n' && attribute) escaped += "&#xA;";
     else escaped += c;
   }
   return escaped;
@@ -310,6 +318,177 @@ bool BelongsTo(const Element& element, uint32_t id) {
           element.id == id + internal::kExpressionIdOffset);
 }
 
+// ── Cut lists ────────────────────────────────────────────────────────────────
+//
+//   <Configuration id="0" Name="Default">
+//     <Feature Name="Tube&lt;1&gt;" ..>
+//       <CustomProperty Name="PartNo" Description="7" PropertyEditable="TRUE"
+//         Type="Text">7</CustomProperty>
+//       <Quantity id="">1</Quantity> ..
+//
+// Description holds the text as entered, the content its evaluated value. The
+// stream is a copy of data in the model. SolidWorks only applies edits that are
+// marked: AddedByAPI, ModifiedByAPI or, with the element still present, Deleted.
+
+constexpr std::string_view kCutListEndTag = "</CustomProperty>";
+
+struct CutListProperty {
+  std::size_t begin{};
+  std::size_t end{};
+  std::string name;
+  bool editable{};
+  bool added{};
+  bool deleted{};
+};
+
+struct CutListFeature {
+  std::vector<CutListProperty> properties;
+  std::size_t end{};  // position of the end tag
+};
+
+struct CutListStream {
+  std::string name;
+  std::string xml;
+};
+
+Result<CutListStream> LoadCutList(const ContainerEditor& editor,
+                                  std::string name) {
+  CutListStream stream{std::move(name), {}};
+  const auto bytes = editor.ReadStream(stream.name);
+  if (!bytes.ok()) return Result<CutListStream>::Err(bytes.error());
+  stream.xml.assign(bytes.value().begin(), bytes.value().end());
+  return Result<CutListStream>::Ok(std::move(stream));
+}
+
+// Returns the first item with this name, or std::nullopt if there is none.
+Result<std::optional<CutListFeature>> FindFeature(const CutListStream& stream,
+                                                  std::string_view item) {
+  using Found = Result<std::optional<CutListFeature>>;
+  const auto unexpected = [&] {
+    return Found::Err("Unexpected structure in stream: " + stream.name);
+  };
+  const std::string_view xml = stream.xml;
+  pugi::xml_document document;
+  if (xml.find("<!") != std::string_view::npos ||
+      !document.load_buffer(xml.data(), xml.size(), pugi::parse_default,
+                            pugi::encoding_utf8))
+    return unexpected();
+  for (const pugi::xml_node node :
+       document.document_element().children("Feature")) {
+    if (node.attribute("Name").as_string() != item) continue;
+    CutListFeature feature;
+    std::size_t position = static_cast<std::size_t>(node.offset_debug());
+    for (const pugi::xml_node child : node.children()) {
+      const auto offset = child.offset_debug();
+      if (offset < 1 || static_cast<std::size_t>(offset) <= position)
+        return unexpected();
+      position = static_cast<std::size_t>(offset) - 1;
+      if (std::string_view(child.name()) != "CustomProperty") continue;
+      CutListProperty property;
+      property.begin = position;
+      property.end = xml.find(kCutListEndTag, position);
+      if (property.end == std::string_view::npos) return unexpected();
+      property.end += kCutListEndTag.size();
+      position = property.end;
+      property.name = child.attribute("Name").as_string();
+      property.editable = child.attribute("PropertyEditable").as_bool(true);
+      property.added = child.attribute("AddedByAPI").as_bool();
+      property.deleted = child.attribute("Deleted").as_bool();
+      feature.properties.push_back(std::move(property));
+    }
+    feature.end = xml.find("</Feature>", position);
+    if (feature.end == std::string_view::npos) return unexpected();
+    return Found::Ok(std::move(feature));
+  }
+  return Found::Ok(std::nullopt);
+}
+
+const CutListProperty* FindProperty(const CutListFeature& feature,
+                                    std::string_view name, bool deleted) {
+  if (name.empty()) return nullptr;
+  const CutListProperty* match = nullptr;
+  const std::string folded = FoldCase(name);
+  for (const CutListProperty& property : feature.properties) {
+    if (property.deleted != deleted) continue;
+    if (property.name == name) return &property;
+    if (!match && FoldCase(property.name) == folded) match = &property;
+  }
+  return match;
+}
+
+// Returns the element with the marks that Document Manager sets on removal.
+std::string MarkDeleted(std::string_view element) {
+  std::size_t tag_end = 0;  // quoted values may contain '>'
+  for (char quote = 0; tag_end < element.size(); ++tag_end) {
+    const char c = element[tag_end];
+    if (!quote && c == '>') break;
+    if (quote ? c == quote : c == '"' || c == '\'') quote = quote ? 0 : c;
+  }
+  std::string tag(element.substr(0, tag_end));
+  for (const std::string key : {" ModifiedByAPI=\"", " AddedByAPI=\""}) {
+    const std::size_t begin = tag.find(key);
+    if (begin == std::string::npos) continue;
+    const std::size_t end = tag.find('"', begin + key.size());
+    if (end != std::string::npos) tag.erase(begin, end + 1 - begin);
+  }
+  return tag + " Deleted=\"1\" ModifiedByAPI=\"FALSE\" AddedByAPI=\"FALSE\"" +
+         std::string(element.substr(tag_end));
+}
+
+// Applies an edit to the stream, checked like in Store().
+std::optional<std::string> ApplyChecked(CutListStream& stream,
+                                        std::string_view item,
+                                        std::string_view name,
+                                        const Edit& edit,
+                                        std::string_view expected) {
+  stream.xml = Apply(stream.xml, {edit});
+  const auto feature = FindFeature(stream, item);
+  if (!feature.ok()) return feature.error();
+  const CutListProperty* found =
+      feature.value() ? FindProperty(*feature.value(), name, false) : nullptr;
+  const std::string_view text =
+      found ? std::string_view(stream.xml)
+                  .substr(found->begin, found->end - found->begin)
+            : std::string_view();
+  if (text != expected) return "Unexpected structure in stream: " + stream.name;
+  return std::nullopt;
+}
+
+// Returns an error, or true if the property existed.
+using CutListEdit =
+    std::function<Result<bool>(CutListStream&, const CutListFeature&)>;
+
+// Applies an edit to the item in the cut lists of all configurations. SolidWorks
+// only reads that of the active configuration, but uses it for all of them.
+// The editor stays unchanged if one of them fails.
+Result<bool> EditCutLists(ContainerEditor& editor, std::string_view item,
+                          const CutListEdit& edit) {
+  std::vector<CutListStream> edited;
+  bool existed = false;
+  for (const std::string& name : editor.stream_names()) {
+    if (!name.starts_with("docProps/Config-") ||
+        !name.ends_with("-Cutlist-Properties.xml"))
+      continue;
+    auto loaded = LoadCutList(editor, name);
+    if (!loaded.ok()) return Result<bool>::Err(loaded.error());
+    CutListStream stream = std::move(loaded).value();
+    const auto feature = FindFeature(stream, item);
+    if (!feature.ok()) return Result<bool>::Err(feature.error());
+    if (!feature.value()) continue;
+    const auto result = edit(stream, *feature.value());
+    if (!result.ok()) return result;
+    existed = existed || result.value();
+    edited.push_back(std::move(stream));
+  }
+  if (edited.empty())
+    return Result<bool>::Err("No such cut-list item: " + std::string(item));
+  for (const CutListStream& stream : edited) {
+    const auto stored = editor.SetStream(stream.name, AsBytes(stream.xml));
+    if (!stored.ok()) return stored;
+  }
+  return Result<bool>::Ok(existed);
+}
+
 }  // namespace
 
 Result<std::vector<TypedProperty>> ReadProperties(
@@ -324,10 +503,7 @@ Result<std::vector<TypedProperty>> ReadProperties(
 Result<bool> SetProperty(ContainerEditor& editor,
                          std::optional<int> configuration,
                          std::string_view name, const NewPropertyValue& value) {
-  // Line breaks and tabs in attributes would be read back as spaces.
-  if (name.empty() || !IsXmlText(name) ||
-      name.find_first_of("\t\r\n") != std::string_view::npos)
-    return Result<bool>::Err("Invalid property name");
+  if (!IsPropertyName(name)) return Result<bool>::Err("Invalid property name");
   const auto encoded = Encode(value);
   if (!encoded)
     return Result<bool>::Err("Value cannot be stored for property: " +
@@ -395,6 +571,86 @@ Result<bool> RemoveProperty(ContainerEditor& editor,
                                Apply(xml, edits), {}))
     return Result<bool>::Err(*error);
   return Result<bool>::Ok(true);
+}
+
+Result<std::vector<CutListItem>> ReadCutList(const ContainerEditor& editor,
+                                             int configuration) {
+  using Items = Result<std::vector<CutListItem>>;
+  const std::string name = "docProps/Config-" + std::to_string(configuration) +
+                           "-Cutlist-Properties.xml";
+  if (!editor.Contains(name))
+    return Items::Err("No cut list stored for configuration index " +
+                      std::to_string(configuration));
+  const auto stream = LoadCutList(editor, name);
+  if (!stream.ok()) return Items::Err(stream.error());
+  return Items::Ok(internal::ParseCutlistXml(AsBytes(stream.value().xml)));
+}
+
+Result<bool> SetCutListProperty(ContainerEditor& editor, std::string_view item,
+                                std::string_view name,
+                                const NewPropertyValue& value) {
+  if (!IsPropertyName(name)) return Result<bool>::Err("Invalid property name");
+  const auto encoded = Encode(value);
+  if (!encoded)
+    return Result<bool>::Err("Value cannot be stored for property: " +
+                             std::string(name));
+  // Type names as written by Document Manager.
+  std::string_view type = "Text";
+  if (encoded->type == "i4" || encoded->type == "r8") type = "number";
+  if (encoded->type == "bool") type = "Yes or No";
+  if (encoded->type == "filetime") type = "Date";
+  // The date without time. SolidWorks stores line breaks as a line feed here.
+  std::string text =
+      type == "Date" ? encoded->text.substr(0, 10) : encoded->text;
+  std::erase(text, '\r');
+
+  return EditCutLists(
+      editor, item,
+      [&](CutListStream& stream, const CutListFeature& feature) {
+        const CutListProperty* active = FindProperty(feature, name, false);
+        const CutListProperty* existing =
+            active ? active : FindProperty(feature, name, true);
+        if (existing && !existing->editable)
+          return Result<bool>::Err("Cut-list property is not editable: " +
+                                   existing->name);
+        std::string element = "<CustomProperty Name=\"" +
+                              Escape(existing ? existing->name : name, true) +
+                              "\" Description=\"" + Escape(text, true) +
+                              "\" Type=\"" + std::string(type) + "\"";
+        if (!existing || existing->added) element += " AddedByAPI=\"TRUE\"";
+        element += " PropertyEditable=\"TRUE\"";
+        if (existing) element += " ModifiedByAPI=\"TRUE\"";
+        element += ">" + Escape(text, false) + std::string(kCutListEndTag);
+        const Edit edit =
+            existing ? Edit{existing->begin, existing->end, element}
+                     : Edit{feature.end, feature.end, element};
+        if (const auto error =
+                ApplyChecked(stream, item, name, edit, element))
+          return Result<bool>::Err(*error);
+        return Result<bool>::Ok(active != nullptr);
+      });
+}
+
+Result<bool> RemoveCutListProperty(ContainerEditor& editor,
+                                   std::string_view item,
+                                   std::string_view name) {
+  return EditCutLists(
+      editor, item,
+      [&](CutListStream& stream, const CutListFeature& feature) {
+        const CutListProperty* existing = FindProperty(feature, name, false);
+        if (!existing) return Result<bool>::Ok(false);
+        if (!existing->editable)
+          return Result<bool>::Err("Cut-list property is not editable: " +
+                                   existing->name);
+        Edit edit{existing->begin, existing->end, {}};
+        // A property that the model knows has to stay with a mark.
+        if (!existing->added)
+          edit.text = MarkDeleted(std::string_view(stream.xml).substr(
+              existing->begin, existing->end - existing->begin));
+        if (const auto error = ApplyChecked(stream, item, name, edit, {}))
+          return Result<bool>::Err(*error);
+        return Result<bool>::Ok(true);
+      });
 }
 
 }  // namespace openswx
