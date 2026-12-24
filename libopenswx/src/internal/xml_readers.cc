@@ -266,7 +266,21 @@ std::vector<CutListItem> ParseCutlistXml(std::span<const uint8_t> xml_bytes) {
             std::from_chars(value.data(), value.data() + value.size(), qty);
         if (ec == std::errc{}) item.quantity = qty;
       }
-      item.properties.emplace(std::move(prop_name), std::move(value));
+      if (!item.properties.emplace(prop_name, value).second) continue;
+
+      TypedProperty typed;
+      typed.name = std::move(prop_name);
+      typed.stored_type = prop.attribute("Type").as_string();
+      typed.type = typed.stored_type == "Text" ? PropertyType::kText
+                                               : PropertyType::kUnknown;
+      typed.value = value;
+      // Description holds the text as entered: the formula of a linked
+      // property, otherwise the value itself.
+      const std::string_view entered =
+          Trim(prop.attribute("Description").as_string());
+      if (!entered.empty() && entered != value) typed.expression = entered;
+      typed.raw_value = std::move(value);
+      item.typed_properties.push_back(std::move(typed));
     }
 
     // Fallback: read <Quantity> element if QUANTITY property is missing.

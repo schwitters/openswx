@@ -28,6 +28,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "openswx/container.h"
@@ -44,7 +45,9 @@ using openswx::Configuration;
 using openswx::Document;
 using openswx::DocumentType;
 using openswx::MassProperties;
+using openswx::PropertyType;
 using openswx::Sheet;
+using openswx::TypedProperty;
 
 json SerializeMassProperties(const MassProperties& mp) {
   return json{
@@ -81,6 +84,33 @@ std::string Base64Encode(const std::vector<uint8_t>& png) {
   return b64;
 }
 
+const char* PropertyTypeName(PropertyType type) {
+  switch (type) {
+    case PropertyType::kText:    return "text";
+    case PropertyType::kInteger: return "integer";
+    case PropertyType::kFloat:   return "float";
+    case PropertyType::kBoolean: return "boolean";
+    case PropertyType::kDate:    return "date";
+    case PropertyType::kUnknown: break;
+  }
+  return "unknown";
+}
+
+json SerializeTypedProperties(const std::vector<TypedProperty>& properties) {
+  json out = json::array();
+  for (const auto& property : properties) {
+    json entry{{"name", property.name},
+               {"type", PropertyTypeName(property.type)},
+               {"stored_type", property.stored_type},
+               {"raw_value", property.raw_value}};
+    std::visit([&](const auto& value) { entry["value"] = value; },
+               property.value);
+    if (property.expression) entry["expression"] = *property.expression;
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
 json SerializeConfiguration(const Configuration& cfg) {
   json jcfg;
   jcfg["name"]  = cfg.name;
@@ -91,6 +121,7 @@ json SerializeConfiguration(const Configuration& cfg) {
   // Properties.
   jcfg["properties"] = json::object();
   for (const auto& [k, v] : cfg.properties) jcfg["properties"][k] = v;
+  jcfg["typed_properties"] = SerializeTypedProperties(cfg.typed_properties);
 
   // Mass properties.
   if (cfg.mass_properties)
@@ -108,6 +139,7 @@ json SerializeConfiguration(const Configuration& cfg) {
     ji["quantity"] = item.quantity;
     ji["properties"] = json::object();
     for (const auto& [k, v] : item.properties) ji["properties"][k] = v;
+    ji["typed_properties"] = SerializeTypedProperties(item.typed_properties);
     jcl.push_back(std::move(ji));
   }
   jcfg["cut_list"] = std::move(jcl);
@@ -146,6 +178,7 @@ json SerializeDocument(const Document& doc) {
   j["global_properties"] = json::object();
   for (const auto& [k, v] : doc.global_properties)
     j["global_properties"][k] = v;
+  j["typed_properties"] = SerializeTypedProperties(doc.typed_properties);
 
   j["configurations"] = json::array();
   for (const auto& cfg : doc.configurations)

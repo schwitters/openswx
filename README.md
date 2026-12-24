@@ -49,7 +49,7 @@ Extracted data per document:
 - **Document type** (part / assembly / drawing)
 - **Model version** number
 - **Global custom properties** (`docProps/custom.xml`, or OLE property sets in legacy files)
-- **Typed custom properties** per file and per configuration: value type, stored text and formula (`typed_properties`)
+- **Typed custom properties** per file, configuration and cut-list item: value type, stored text and formula (`typed_properties`)
 - **Document preview** PNG thumbnail
 - Per **configuration**: name, custom properties, mass properties (CoG, volume, surface area, mass, inertia tensor), preview PNG, cut-list items (weldments), assembly component references
 - Per **drawing sheet**: name, preview PNG, view references
@@ -139,6 +139,10 @@ docker run --rm \
   openswx:latest \
   /files/example.SLDPRT
 ```
+
+Besides the plain property maps, the JSON output lists `typed_properties` for the
+file, each configuration and each cut-list item. Entries contain `name`, `type`,
+`stored_type`, `value`, `raw_value` and, for linked properties, `expression`.
 
 Inspect or extract every decoded stream in a modern SolidWorks container:
 

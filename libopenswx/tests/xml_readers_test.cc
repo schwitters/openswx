@@ -167,5 +167,33 @@ TEST(XmlReadersTest, ParsesTypedProperties) {
   EXPECT_EQ(broken.value, PropertyValue(std::string("12 mm")));
 }
 
+TEST(XmlReadersTest, ParsesTypedCutListProperties) {
+  const auto items = ParseCutlistXml(ToBytes(R"(<Configuration Name="Default">
+<Feature Name="Tube&lt;1&gt;">
+  <CustomProperty Name="LENGTH" Description="&quot;LENGTH@@@Tube&lt;1&gt;@part.SLDPRT&quot;" Type="Text">150</CustomProperty>
+  <CustomProperty Name="Material" Description=" 1.0038 " Type="Text">1.0038</CustomProperty>
+  <CustomProperty Name="Coating" Description="" Type="Text"></CustomProperty>
+  <CustomProperty Name="Other" Description="5" Type="Special">5</CustomProperty>
+  <CustomProperty Name="LENGTH" Description="duplicate" Type="Text">duplicate</CustomProperty>
+  <CustomProperty Name="QUANTITY" Description="2" Type="Text">2</CustomProperty>
+</Feature></Configuration>)"));
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items[0].quantity, 2);
+  EXPECT_EQ(items[0].properties.at("LENGTH"), "150");
+
+  const auto& properties = items[0].typed_properties;
+  ASSERT_EQ(properties.size(), 5u);
+  EXPECT_EQ(properties[0].name, "LENGTH");
+  EXPECT_EQ(properties[0].type, PropertyType::kText);
+  EXPECT_EQ(properties[0].stored_type, "Text");
+  EXPECT_EQ(properties[0].raw_value, "150");
+  EXPECT_EQ(properties[0].expression, "\"LENGTH@@@Tube<1>@part.SLDPRT\"");
+  EXPECT_FALSE(properties[1].expression.has_value());
+  EXPECT_EQ(properties[2].raw_value, "");
+  EXPECT_FALSE(properties[2].expression.has_value());
+  EXPECT_EQ(properties[3].type, PropertyType::kUnknown);
+  EXPECT_EQ(properties[3].value, PropertyValue(std::string("5")));
+}
+
 }  // namespace
 }  // namespace openswx::internal

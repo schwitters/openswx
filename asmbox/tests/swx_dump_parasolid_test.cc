@@ -269,4 +269,59 @@ TEST_F(ParasolidCliTest, ProducesEmptyManifestAndRejectsConflictingActions) {
   EXPECT_EQ(Manifest()["non_parasolid_block_count"], 1);
 }
 
+TEST_F(ParasolidCliTest, PrintsTypedProperties) {
+  const auto properties = [](const std::string &entries) {
+    return "<Properties xmlns:vt='vt'><propertySection "
+           "name='UserDefinedProperties'>" +
+           entries + "</propertySection></Properties>";
+  };
+  const std::vector<std::pair<std::string, std::string>> streams = {
+      {"docProps/custom.xml",
+       properties("<property name='Mass' pid='2'><vt:lpstr>1.5</vt:lpstr>"
+                  "</property><property name='' pid='16777218'>"
+                  "<vt:lpstr>formula</vt:lpstr></property>"
+                  "<property name='Count' pid='3'><vt:i4>7</vt:i4></property>"
+                  "<property name='Ok' pid='4'><vt:bool>No</vt:bool>"
+                  "</property>")},
+      {"docProps/Config-0-Properties.xml",
+       properties("<property name='Ratio' pid='2'><vt:r8>2.5</vt:r8>"
+                  "</property>")},
+      {"docProps/Config-0-Cutlist-Properties.xml",
+       "<Configuration Name='Default'><Feature Name='Tube'><CustomProperty "
+       "Name='Length' Description='link' Type='Text'>150</CustomProperty>"
+       "</Feature></Configuration>"}};
+  std::vector<uint8_t> file;
+  for (const auto &[name, xml] : streams) {
+    const auto chunk = openswx::test::MakeModernChunkFile(
+        name, std::span<const uint8_t>(
+                  reinterpret_cast<const uint8_t *>(xml.data()), xml.size()));
+    file.insert(file.end(), chunk.begin() + (file.empty() ? 0 : 12),
+                chunk.end());
+  }
+  WriteBytes(root / "input.SLDPRT", file);
+  ASSERT_EQ(std::system((ShellQuote(SWX_DUMP_EXECUTABLE) + " " +
+                         ShellQuote(root / "input.SLDPRT") + " > " +
+                         ShellQuote(root / "document.json"))
+                            .c_str()),
+            0);
+  std::ifstream in(root / "document.json");
+  const auto document = json::parse(in);
+  EXPECT_EQ(document["typed_properties"], json::parse(R"([
+    {"name": "Mass", "type": "text", "stored_type": "lpstr",
+     "value": "1.5", "raw_value": "1.5", "expression": "formula"},
+    {"name": "Count", "type": "integer", "stored_type": "i4",
+     "value": 7, "raw_value": "7"},
+    {"name": "Ok", "type": "boolean", "stored_type": "bool",
+     "value": false, "raw_value": "No"}])"));
+  ASSERT_EQ(document["configurations"].size(), 1u);
+  const auto &configuration = document["configurations"][0];
+  EXPECT_EQ(configuration["typed_properties"], json::parse(R"([
+    {"name": "Ratio", "type": "float", "stored_type": "r8",
+     "value": 2.5, "raw_value": "2.5"}])"));
+  ASSERT_EQ(configuration["cut_list"].size(), 1u);
+  EXPECT_EQ(configuration["cut_list"][0]["typed_properties"], json::parse(R"([
+    {"name": "Length", "type": "text", "stored_type": "Text",
+     "value": "150", "raw_value": "150", "expression": "link"}])"));
+}
+
 } // namespace

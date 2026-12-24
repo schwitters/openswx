@@ -25,13 +25,6 @@ PropertyType TypeFromName(std::string_view name) {
   return PropertyType::kUnknown;
 }
 
-std::string_view Trim(std::string_view text) {
-  constexpr std::string_view kSpace = " \t\r\n";
-  const auto first = text.find_first_not_of(kSpace);
-  if (first == std::string_view::npos) return {};
-  return text.substr(first, text.find_last_not_of(kSpace) - first + 1);
-}
-
 template <typename T>
 std::optional<T> ParseNumber(std::string_view text) {
   T value{};
@@ -53,6 +46,13 @@ std::optional<bool> ParseBool(std::string_view text) {
 }
 
 }  // namespace
+
+std::string_view Trim(std::string_view text) {
+  constexpr std::string_view kSpace = " \t\r\n";
+  const auto first = text.find_first_not_of(kSpace);
+  if (first == std::string_view::npos) return {};
+  return text.substr(first, text.find_last_not_of(kSpace) - first + 1);
+}
 
 TypedProperty MakeTypedProperty(std::string name, std::string stored_type,
                                 std::string raw_value) {

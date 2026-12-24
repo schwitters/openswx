@@ -63,13 +63,13 @@ struct TypedProperty {
   PropertyType type{PropertyType::kText};
 
   /// Variant type name as used in OOXML without the `vt:` prefix, e.g. `lpstr`,
-  /// `i4` or `blob`.
+  /// `i4` or `blob`. Cut-list items use SolidWorks names instead, e.g. `Text`.
   std::string stored_type;
 
   PropertyValue value;
 
-  /// Value as text. Surrounding whitespace is kept, unlike in the string maps
-  /// of modern files. Empty for legacy files if the type is unknown.
+  /// Value as text. Surrounding whitespace is kept for file and configuration
+  /// properties, unlike in the string maps of modern files. Empty for legacy files if the type is unknown.
   std::string raw_value;
 
   /// Formula of a property linked to the model, e.g.
@@ -128,6 +128,10 @@ struct CutListItem {
   /// All custom properties attached to this cut-list item, keyed by property
   /// name.  The `QUANTITY` key is also present here when stored explicitly.
   std::map<std::string, std::string> properties;
+
+  /// The same properties in file order, with type and formula. Values of types
+  /// other than `Text` are kept as text with @ref PropertyType::kUnknown.
+  std::vector<TypedProperty> typed_properties;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
