@@ -212,5 +212,55 @@ TEST(SwxDocumentTest, ReportsSameErrorsForFilesAndMemory) {
   EXPECT_FALSE(SwxDocument::Parse({}, DocumentType::kPart).ok());
 }
 
+TEST(SwxDocumentTest, ReadsBitmapPreviews) {
+  // One black pixel with a two-colour palette, preceded by the bitmap size.
+  std::vector<uint8_t> stream;
+  for (const uint32_t value : {52u, 40u, 1u, 1u}) test::AppendU32Le(&stream, value);
+  stream.insert(stream.end(), {1, 0, 1, 0});  // planes, bits per pixel
+  for (int i = 0; i < 6; ++i) test::AppendU32Le(&stream, 0);
+  stream.insert(stream.end(), {0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0});
+  const auto file = MakeLegacyFile({{"Preview", stream},
+                                    {"Config-2-Preview", stream},
+                                    {"Config-2-Properties", {0}}});
+  const auto result = SwxDocument::Parse(file, DocumentType::kPart);
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& bmp = result.value().doc().preview_bmp;
+  ASSERT_EQ(bmp.size(), 66u);
+  EXPECT_EQ(std::vector<uint8_t>(bmp.begin(), bmp.begin() + 14),
+            (std::vector<uint8_t>{'B', 'M', 66, 0, 0, 0, 0, 0, 0, 0, 62, 0, 0,
+                                  0}));
+  EXPECT_TRUE(std::equal(bmp.begin() + 14, bmp.end(), stream.begin() + 4,
+                         stream.end()));
+  ASSERT_EQ(result.value().configurations().size(), 1u);
+  EXPECT_EQ(result.value().configurations()[0].preview_bmp, bmp);
+  EXPECT_FALSE(result.value().doc().length_unit.has_value());
+
+  // A size that does not match the stream.
+  stream[0] = 51;
+  const auto damaged = SwxDocument::Parse(MakeLegacyFile({{"Preview", stream}}),
+                                          DocumentType::kPart);
+  ASSERT_TRUE(damaged.ok()) << damaged.error();
+  EXPECT_TRUE(damaged.value().doc().preview_bmp.empty());
+}
+
+TEST(SwxDocumentTest, ReadsLengthUnit) {
+  const auto unit = [](const std::string& code) {
+    const std::string xml =
+        "<Properties xmlns:vt='vt'><propertySection "
+        "name='UserDefinedProperties'><property name='SW_UnitsLinear' pid='2'>"
+        "<vt:i4>" + code + "</vt:i4></property></propertySection></Properties>";
+    const auto file = test::MakeModernChunkFile(
+        "docProps/ISolidWorksInformation.xml",
+        {reinterpret_cast<const uint8_t*>(xml.data()), xml.size()});
+    auto result = SwxDocument::Parse(file, DocumentType::kPart);
+    EXPECT_TRUE(result.ok());
+    return result.value().doc().length_unit;
+  };
+  EXPECT_EQ(unit("0"), LengthUnit::kMillimeter);
+  EXPECT_EQ(unit("3"), LengthUnit::kInch);
+  EXPECT_FALSE(unit("11").has_value());
+  EXPECT_FALSE(unit("x").has_value());
+}
+
 }  // namespace
 }  // namespace openswx

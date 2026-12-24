@@ -3,8 +3,10 @@
 
 #include "internal/xml_readers.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -300,6 +302,41 @@ std::vector<CutListItem> ParseCutlistXml(std::span<const uint8_t> xml_bytes) {
   return items;
 }
 
+std::optional<BoundingBox> ParseBoundingBox(std::span<const uint8_t> xml_bytes,
+                                            int config_index) {
+  pugi::xml_document doc;
+  if (!LoadXml(xml_bytes, doc)) return std::nullopt;
+  const pugi::xml_node root = doc.document_element();
+  // The first file entry is the document itself.
+  const std::string_view own_file =
+      root.child("swHeader").child("swFile").attribute("id").as_string();
+  if (own_file.empty()) return std::nullopt;
+  const std::string index = std::to_string(config_index);
+
+  for (pugi::xml_node model : root.child("swModelList").children("swModel")) {
+    if (index != model.attribute("swConfigurationId").as_string() ||
+        own_file != model.attribute("swFileRef").as_string())
+      continue;
+    std::array<double, 6> values{};
+    std::string_view text = model.attribute("swBoundingBox").as_string();
+    for (double& value : values) {
+      text.remove_prefix(std::min(text.find_first_not_of(' '), text.size()));
+      const auto result =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      if (result.ec != std::errc{} || !std::isfinite(value))
+        return std::nullopt;
+      text.remove_prefix(static_cast<std::size_t>(result.ptr - text.data()));
+    }
+    if (!Trim(text).empty()) return std::nullopt;
+    BoundingBox box{{values[0], values[1], values[2]},
+                    {values[3], values[4], values[5]}};
+    for (std::size_t i = 0; i < 3; ++i)
+      if (box.min[i] > box.max[i]) return std::nullopt;
+    return box;
+  }
+  return std::nullopt;
+}
+
 std::vector<Component> ParseComponents(std::span<const uint8_t> xml_bytes,
                                         int config_index) {
   pugi::xml_document doc;
@@ -373,6 +410,7 @@ std::vector<Component> ParseComponents(std::span<const uint8_t> xml_bytes,
         comp.exclude_from_bom = ParseBoolAttr(ref.attribute("swExcludeFromBOM"));
       }
 
+      comp.is_virtual = ParseBoolAttr(ref.attribute("swIsVirtualComponent"));
       comp.configuration_name =
           ref.attribute("swConfigurationName").as_string();
       comp.component_reference =

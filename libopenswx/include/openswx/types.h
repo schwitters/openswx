@@ -110,6 +110,31 @@ struct MassProperties {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// LengthUnit / BoundingBox
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// @brief Display unit for lengths, with the values of `swLengthUnit_e`.
+enum class LengthUnit {
+  kMillimeter = 0,
+  kCentimeter = 1,
+  kMeter = 2,
+  kInch = 3,
+  kFoot = 4,
+  kFeetAndInches = 5,
+  kAngstrom = 6,
+  kNanometer = 7,
+  kMicrometer = 8,
+  kMil = 9,
+  kMicroinch = 10,
+};
+
+/// @brief Axis-aligned box in metres.
+struct BoundingBox {
+  std::array<double, 3> min{};
+  std::array<double, 3> max{};
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // CutListItem
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -163,6 +188,10 @@ struct Component {
   bool is_suppressed{};     ///< True if the component is suppressed.
   bool is_hidden{};         ///< True if the component is hidden in the viewport.
   bool exclude_from_bom{};  ///< True if excluded from bill-of-materials.
+
+  /// True if the component is stored inside the assembly instead of in its own
+  /// file. The @ref path then refers to a temporary location.
+  bool is_virtual{};
 
   /// Placement of this instance within the parent assembly's coordinate
   /// system, as a column-major 4x4 homogeneous transform: elements
@@ -232,9 +261,17 @@ struct Configuration {
   /// save time.  Absent for configurations that have never been evaluated.
   std::optional<MassProperties> mass_properties;
 
+  /// Bounding box in model coordinates as of the last save. Stored for
+  /// assemblies only.
+  std::optional<BoundingBox> bounding_box;
+
   /// Raw PNG bytes of the configuration preview thumbnail.
   /// Empty when no preview is available.
   std::vector<uint8_t> preview_png;
+
+  /// Bitmap preview of this configuration as a complete BMP file. Empty if the
+  /// file stores none for this configuration.
+  std::vector<uint8_t> preview_bmp;
 
   /// Cut-list items (weldment part files only).
   /// Empty for ordinary parts and all assemblies.
@@ -324,6 +361,14 @@ struct Document {
   /// Raw PNG bytes of the document-level preview thumbnail.
   /// Empty when no preview is stored in the file.
   std::vector<uint8_t> preview_png;
+
+  /// Bitmap preview of the document as a complete BMP file, usually with RLE
+  /// compression. Unlike the PNG, legacy files store it as well.
+  std::vector<uint8_t> preview_bmp;
+
+  /// Unit in which SolidWorks displays lengths. All lengths in this structure
+  /// are in metres regardless of it. Absent for legacy files.
+  std::optional<LengthUnit> length_unit;
 
   /// One entry per configuration, ordered by ascending Config-N index.
   ///

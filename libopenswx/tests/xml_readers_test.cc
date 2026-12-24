@@ -195,5 +195,37 @@ TEST(XmlReadersTest, ParsesTypedCutListProperties) {
   EXPECT_EQ(properties[3].value, PropertyValue(std::string("5")));
 }
 
+TEST(XmlReadersTest, ReadsVirtualComponentFlag) {
+  std::string xml = kCompInstanceTree;
+  const std::string anchor = "swName=\"part-1\"";
+  xml.insert(xml.find(anchor), "swIsVirtualComponent=\"YES\" ");
+  const auto components = ParseComponents(ToBytes(xml), 0);
+  ASSERT_EQ(components.size(), 3u);
+  EXPECT_TRUE(components[0].is_virtual);
+  EXPECT_FALSE(components[1].is_virtual);
+  EXPECT_FALSE(components[2].is_virtual);
+}
+
+TEST(XmlReadersTest, ReadsBoundingBoxOfOwnModel) {
+  const auto parse = [](const std::string& value, int index) {
+    return ParseBoundingBox(
+        ToBytes("<swSolidWorks><swHeader><swFile id='1'/><swFile id='2'/>"
+                "</swHeader><swModelList>"
+                "<swModel swFileRef='2' swConfigurationId='3' "
+                "swBoundingBox='9 9 9 9 9 9'/>"
+                "<swModel swFileRef='1' swConfigurationId='3' swBoundingBox='" +
+                value + "'/></swModelList></swSolidWorks>"),
+        index);
+  };
+  const auto box = parse("-0.5 0 1e-3 0.5 2 3.25", 3);
+  ASSERT_TRUE(box.has_value());
+  EXPECT_EQ(box->min, (std::array<double, 3>{-0.5, 0, 1e-3}));
+  EXPECT_EQ(box->max, (std::array<double, 3>{0.5, 2, 3.25}));
+  EXPECT_FALSE(parse("-0.5 0 1e-3 0.5 2 3.25", 0).has_value());
+  for (const char* bad : {"", "1 2 3", "0 0 0 1 1 1 1", "0 0 0 1 x 1",
+                          "0 0 0 1 nan 1", "2 0 0 1 1 1"})
+    EXPECT_FALSE(parse(bad, 3).has_value()) << bad;
+}
+
 }  // namespace
 }  // namespace openswx::internal

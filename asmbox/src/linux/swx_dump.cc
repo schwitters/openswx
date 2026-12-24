@@ -44,6 +44,7 @@ using nlohmann::json;
 using openswx::Configuration;
 using openswx::Document;
 using openswx::DocumentType;
+using openswx::LengthUnit;
 using openswx::MassProperties;
 using openswx::PropertyType;
 using openswx::Sheet;
@@ -111,6 +112,23 @@ json SerializeTypedProperties(const std::vector<TypedProperty>& properties) {
   return out;
 }
 
+const char* LengthUnitName(LengthUnit unit) {
+  switch (unit) {
+    case LengthUnit::kMillimeter:    return "mm";
+    case LengthUnit::kCentimeter:    return "cm";
+    case LengthUnit::kMeter:         return "m";
+    case LengthUnit::kInch:          return "in";
+    case LengthUnit::kFoot:          return "ft";
+    case LengthUnit::kFeetAndInches: return "ft-in";
+    case LengthUnit::kAngstrom:      return "angstrom";
+    case LengthUnit::kNanometer:     return "nm";
+    case LengthUnit::kMicrometer:    return "um";
+    case LengthUnit::kMil:           return "mil";
+    case LengthUnit::kMicroinch:     return "uin";
+  }
+  return "unknown";
+}
+
 json SerializeConfiguration(const Configuration& cfg) {
   json jcfg;
   jcfg["name"]  = cfg.name;
@@ -126,6 +144,10 @@ json SerializeConfiguration(const Configuration& cfg) {
   // Mass properties.
   if (cfg.mass_properties)
     jcfg["mass_properties"] = SerializeMassProperties(*cfg.mass_properties);
+
+  if (cfg.bounding_box)
+    jcfg["bounding_box"] = {{"min", cfg.bounding_box->min},
+                            {"max", cfg.bounding_box->max}};
 
   // Preview PNG as base64.
   if (!cfg.preview_png.empty())
@@ -155,6 +177,7 @@ json SerializeConfiguration(const Configuration& cfg) {
         {"is_suppressed", c.is_suppressed},
         {"is_hidden", c.is_hidden},
         {"exclude_from_bom", c.exclude_from_bom},
+        {"is_virtual", c.is_virtual},
         {"transform", json(std::vector<double>(c.transform.begin(),
                                                c.transform.end()))},
     });
@@ -174,6 +197,7 @@ json SerializeDocument(const Document& doc) {
   }
 
   j["version"] = doc.version;
+  if (doc.length_unit) j["length_unit"] = LengthUnitName(*doc.length_unit);
 
   j["global_properties"] = json::object();
   for (const auto& [k, v] : doc.global_properties)

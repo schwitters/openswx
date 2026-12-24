@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <set>
 
 #include "internal/cmgrhdr_reader.h"
@@ -146,6 +147,47 @@ std::vector<uint8_t> GetPreviewPng(const StreamMap& streams,
   return ExtractPng(span);
 }
 
+// ── Bitmap previews ──────────────────────────────────────────────────────────
+
+// Preview streams hold a size and a device-independent bitmap without the BMP
+// file header. Returns a complete BMP file, or an empty vector if the stream has
+// another layout.
+std::vector<uint8_t> GetPreviewBmp(const StreamMap& streams,
+                                   const std::string& stream_name) {
+  constexpr uint32_t kFileHeaderSize = 14;
+  constexpr uint32_t kInfoHeaderSize = 40;
+  const auto stream = internal::GetStream(streams, stream_name);
+  if (stream.size() < 4 + kInfoHeaderSize ||
+      stream.size() > std::numeric_limits<uint32_t>::max() - kFileHeaderSize)
+    return {};
+  const auto read = [&stream](std::size_t offset, std::size_t size) {
+    uint32_t value = 0;
+    for (std::size_t i = 0; i < size; ++i)
+      value |= static_cast<uint32_t>(stream[offset + i]) << (8 * i);
+    return value;
+  };
+  const uint32_t size = read(0, 4);
+  const uint32_t bits = read(18, 2);
+  const uint32_t compression = read(20, 4);
+  uint32_t colors = read(36, 4);
+  if (size != stream.size() - 4 || read(4, 4) != kInfoHeaderSize ||
+      compression > 2 ||
+      (bits != 1 && bits != 4 && bits != 8 && bits != 24 && bits != 32))
+    return {};
+  if (colors == 0 && bits <= 8) colors = 1u << bits;
+  if (colors > 256 || kInfoHeaderSize + colors * 4 > size) return {};
+
+  std::vector<uint8_t> bmp = {'B', 'M'};
+  bmp.reserve(kFileHeaderSize + size);
+  for (const uint32_t value :
+       {kFileHeaderSize + size, 0u,
+        kFileHeaderSize + kInfoHeaderSize + colors * 4})
+    for (int shift = 0; shift < 32; shift += 8)
+      bmp.push_back(static_cast<uint8_t>(value >> shift));
+  bmp.insert(bmp.end(), stream.begin() + 4, stream.end());
+  return bmp;
+}
+
 // ── Property sources ──────────────────────────────────────────────────────────
 //
 // Modern files store properties as XML in docProps/, legacy OLE2 files as binary
@@ -197,6 +239,20 @@ std::map<std::string, std::string> LoadSwInformation(const StreamMap& streams) {
   if (!xml.empty()) return internal::ParseSwInformation(xml);
   return internal::ParseOlepsUserDefined(
       internal::GetStream(streams, "ISolidWorksInformation"));
+}
+
+std::optional<LengthUnit> LoadLengthUnit(const StreamMap& streams) {
+  const auto info = LoadSwInformation(streams);
+  const auto it = info.find("SW_UnitsLinear");
+  if (it == info.end()) return std::nullopt;
+  const std::string& text = it->second;
+  int code = -1;
+  const auto result =
+      std::from_chars(text.data(), text.data() + text.size(), code);
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size() ||
+      code < 0 || code > static_cast<int>(LengthUnit::kMicroinch))
+    return std::nullopt;
+  return static_cast<LengthUnit>(code);
 }
 
 std::optional<MassProperties> LoadMassProperties(const StreamMap& streams,
@@ -355,6 +411,8 @@ Configuration BuildConfiguration(
       streams, "Config-" + std::to_string(n) + "-PreviewPNG");
   if (cfg.preview_png.empty())
     cfg.preview_png = GetPreviewPng(streams, "PreviewPNG");
+  cfg.preview_bmp =
+      GetPreviewBmp(streams, "Config-" + std::to_string(n) + "-Preview");
 
   // Cut list (weldment parts).
   std::string cl_key =
@@ -367,8 +425,10 @@ Configuration BuildConfiguration(
   if (doc_type == DocumentType::kAssembly) {
     auto cit_span =
         internal::GetStream(streams, "swXmlContents/COMPINSTANCETREE");
-    if (!cit_span.empty())
+    if (!cit_span.empty()) {
       cfg.components = internal::ParseComponents(cit_span, n);
+      cfg.bounding_box = internal::ParseBoundingBox(cit_span, n);
+    }
   }
 
   // Fallback 1: if name still empty, check the "Configuration" user property
@@ -494,6 +554,8 @@ Result<SwxDocument> SwxDocument::Parse(std::span<const uint8_t> data,
 
   // Step 4: Document preview.
   doc.preview_png = GetPreviewPng(streams, "PreviewPNG");
+  doc.preview_bmp = GetPreviewBmp(streams, "Preview");
+  doc.length_unit = LoadLengthUnit(streams);
 
   if (doc.type == DocumentType::kDrawing) {
     // Step 5a: Drawing — build sheets.
