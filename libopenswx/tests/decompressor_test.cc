@@ -86,5 +86,48 @@ TEST(DecompressorTest, InflateZlbDecompressesValidBlock) {
   EXPECT_EQ(std::string(result->begin(), result->end()), payload);
 }
 
+// Appends one {uncompressed size, compressed size, zlib data} frame.
+void AppendZlbFrame(std::vector<uint8_t>* block, const std::string& payload) {
+  const std::vector<uint8_t> compressed = test::DeflateZlib(
+      std::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
+  test::AppendU32Le(block, static_cast<uint32_t>(payload.size()));
+  test::AppendU32Le(block, static_cast<uint32_t>(compressed.size()));
+  block->insert(block->end(), compressed.begin(), compressed.end());
+}
+
+TEST(DecompressorTest, InflateZlbConcatenatesZlibFrames) {
+  std::vector<uint8_t> block(16, 0);
+  AppendZlbFrame(&block, "first ");
+  AppendZlbFrame(&block, "second");
+  block.insert(block.end(), 8, 0);  // terminator
+
+  const auto result = InflateZlb(block);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(std::string(result->begin(), result->end()), "first second");
+}
+
+TEST(DecompressorTest, InflateZlbAcceptsBlockWithoutFrames) {
+  const std::vector<uint8_t> block(24, 0);
+  const auto result = InflateZlb(block);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result->empty());
+}
+
+TEST(DecompressorTest, InflateZlbRejectsDamagedLaterFrame) {
+  std::vector<uint8_t> block(16, 0);
+  AppendZlbFrame(&block, "first ");
+  AppendZlbFrame(&block, "second");
+  block.pop_back();
+  EXPECT_FALSE(InflateZlb(block).has_value());
+}
+
+TEST(DecompressorTest, InflateZlbRejectsWrongDeclaredSize) {
+  std::vector<uint8_t> block(16, 0);
+  AppendZlbFrame(&block, "payload");
+  block[16] = 6;
+  EXPECT_FALSE(InflateZlb(block).has_value());
+}
+
 }  // namespace
 }  // namespace openswx::internal

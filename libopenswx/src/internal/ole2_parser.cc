@@ -4,8 +4,12 @@
 #include "internal/ole2_parser.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "internal/byte_reader.h"
@@ -36,6 +40,13 @@ constexpr uint8_t kTypeRoot    = 5;
 // Size of a directory entry (always 128 bytes).
 constexpr std::size_t kDirEntrySize = 128;
 
+// The CFB header structure is 512 bytes. It occupies a whole sector when
+// sectors are larger, so sector 0 of a v4 file starts at offset 4096.
+constexpr std::size_t kHeaderSize = 512;
+
+// Limits path growth for damaged directories; real files nest a few levels.
+constexpr std::size_t kMaxStorageDepth = 256;
+
 // ── Data structures ──────────────────────────────────────────────────────────
 
 struct OleHeader {
@@ -65,7 +76,7 @@ class OleReader {
   explicit OleReader(std::span<const uint8_t> data) noexcept : data_(data) {}
 
   [[nodiscard]] bool Init();
-  void PopulateStreams(StreamMap& out) const;
+  void PopulateStreams(StreamMap& out);
 
  private:
   [[nodiscard]] bool ParseHeader();
@@ -75,25 +86,33 @@ class OleReader {
   [[nodiscard]] bool ReadMiniStream();
 
   // Read a chain of regular sectors starting at start_sector, up to size bytes.
-  [[nodiscard]] std::vector<uint8_t> ReadSectorChain(uint32_t start_sector,
-                                                      uint64_t size) const;
+  // Returns std::nullopt if the chain contains a cycle.
+  [[nodiscard]] std::optional<std::vector<uint8_t>> ReadSectorChain(
+      uint32_t start_sector, uint64_t max_size) const;
 
   // Read a chain of mini-sectors, up to size bytes.
-  [[nodiscard]] std::vector<uint8_t> ReadMiniSectorChain(
+  // Returns std::nullopt if the chain contains a cycle.
+  [[nodiscard]] std::optional<std::vector<uint8_t>> ReadMiniSectorChain(
       uint32_t start_mini_sector, uint64_t size) const;
 
-  // Decode and return the data for a directory entry.
-  [[nodiscard]] std::vector<uint8_t> ReadEntryData(
+  // Return the stored data of a stream entry, or std::nullopt if it is damaged.
+  [[nodiscard]] std::optional<std::vector<uint8_t>> ReadEntryData(
       const DirEntry& entry) const;
 
-  // Recursively enumerate the red-black sibling tree rooted at node_idx.
-  // For each stream entry, appends to out with the full path.
-  void TraverseSiblingTree(uint32_t node_idx, const std::string& parent_path,
-                            StreamMap& out) const;
+  // Read, decompress and store one stream.
+  void AddStream(const DirEntry& entry, const std::string& path,
+                 StreamMap& out);
 
-  // Returns the absolute file offset of sector N.
-  [[nodiscard]] std::size_t SectorOffset(uint32_t sector) const noexcept {
-    return 512 + static_cast<std::size_t>(sector) * header_.sector_size;
+  // Returns the bytes of sector N, shortened at the end of the file. Empty if
+  // the sector starts outside the file.
+  [[nodiscard]] std::span<const uint8_t> Sector(uint32_t sector) const noexcept {
+    if (sector >= sector_count_) return {};
+    const std::size_t offset =
+        first_sector_offset_ +
+        static_cast<std::size_t>(sector) * header_.sector_size;
+    return data_.subspan(
+        offset, std::min<std::size_t>(header_.sector_size,
+                                      data_.size() - offset));
   }
 
   std::span<const uint8_t> data_;
@@ -102,12 +121,19 @@ class OleReader {
   std::vector<uint32_t> mini_fat_;
   std::vector<DirEntry> dir_;
   std::vector<uint8_t> mini_stream_data_;
+  std::size_t first_sector_offset_ = kHeaderSize;
+  // Sectors in the file, including a truncated last one. No valid chain can
+  // be longer.
+  std::size_t sector_count_ = 0;
+  // Stored stream bytes that may still be read. Streams never share sectors,
+  // so a valid file cannot hold more stream data than its own size.
+  std::size_t remaining_stream_bytes_ = 0;
 };
 
 // ── OleReader::Init and helpers ──────────────────────────────────────────────
 
 bool OleReader::ParseHeader() {
-  if (data_.size() < 512) return false;
+  if (data_.size() < kHeaderSize) return false;
 
   // Sector size: 2^(sector_size_shift).
   // Standard: 2^9=512 (v3) or 2^12=4096 (v4).
@@ -117,6 +143,13 @@ bool OleReader::ParseHeader() {
                       (static_cast<uint16_t>(data_[31]) << 8);
   if (ss_shift < 6 || ss_shift > 14) return false;
   header_.sector_size = 1u << ss_shift;
+  first_sector_offset_ =
+      std::max<std::size_t>(kHeaderSize, header_.sector_size);
+  if (data_.size() > first_sector_offset_) {
+    sector_count_ =
+        (data_.size() - first_sector_offset_ - 1) / header_.sector_size + 1;
+  }
+  remaining_stream_bytes_ = data_.size();
 
   uint16_t mss_shift = static_cast<uint16_t>(data_[32]) |
                        (static_cast<uint16_t>(data_[33]) << 8);
@@ -134,39 +167,41 @@ bool OleReader::ParseHeader() {
 }
 
 bool OleReader::BuildFat() {
+  const std::size_t entries_per_sector = header_.sector_size / 4;
+  // Entries for sectors beyond the end of the file are never used.
+  const std::size_t max_fat_sectors = sector_count_ / entries_per_sector + 1;
+
   // Collect FAT sector indices from header DIFAT and any chained DIFAT sectors.
   std::vector<uint32_t> fat_sectors;
-  fat_sectors.reserve(128);
-
   for (uint32_t s : header_.difat) {
     if (s == kFreeSect || s == kEndOfChain || s == kFatSect) break;
     fat_sectors.push_back(s);
   }
 
   uint32_t difat_sec = header_.first_difat_sector;
-  while (difat_sec != kEndOfChain && difat_sec != kFreeSect) {
-    std::size_t off = SectorOffset(difat_sec);
-    if (off >= data_.size()) break;
-    uint32_t entries = header_.sector_size / 4;
-    for (uint32_t i = 0; i + 1 < entries; ++i) {
-      uint32_t s = ReadU32LeAt(data_, off + i * 4);
+  std::size_t steps = 0;
+  while (difat_sec != kEndOfChain && difat_sec != kFreeSect &&
+         fat_sectors.size() < max_fat_sectors) {
+    const auto sector = Sector(difat_sec);
+    if (sector.empty()) break;
+    if (++steps > sector_count_) return false;  // cycle
+    for (std::size_t i = 0; i + 1 < entries_per_sector; ++i) {
+      uint32_t s = ReadU32LeAt(sector, i * 4);
       if (s == kFreeSect || s == kEndOfChain || s == kFatSect) break;
       fat_sectors.push_back(s);
     }
     // Last entry in the DIFAT sector is the next DIFAT sector.
-    difat_sec = ReadU32LeAt(data_, off + (entries - 1) * 4);
+    difat_sec = ReadU32LeAt(sector, (entries_per_sector - 1) * 4);
   }
+  if (fat_sectors.size() > max_fat_sectors) fat_sectors.resize(max_fat_sectors);
 
   // Read FAT entries from each FAT sector.
-  uint32_t entries_per_sector = header_.sector_size / 4;
   fat_.clear();
   fat_.reserve(fat_sectors.size() * entries_per_sector);
-
   for (uint32_t fs : fat_sectors) {
-    std::size_t off = SectorOffset(fs);
-    for (uint32_t i = 0; i < entries_per_sector; ++i) {
-      fat_.push_back(ReadU32LeAt(data_, off + i * 4));
-    }
+    const auto sector = Sector(fs);
+    for (std::size_t i = 0; i < entries_per_sector; ++i)
+      fat_.push_back(ReadU32LeAt(sector, i * 4));
   }
 
   return !fat_.empty();
@@ -174,14 +209,15 @@ bool OleReader::BuildFat() {
 
 bool OleReader::BuildMiniFat() {
   uint32_t sec = header_.first_mini_fat_sector;
-  uint32_t entries_per_sector = header_.sector_size / 4;
+  const std::size_t entries_per_sector = header_.sector_size / 4;
 
+  std::size_t steps = 0;
   while (sec != kEndOfChain && sec != kFreeSect) {
-    std::size_t off = SectorOffset(sec);
-    if (off >= data_.size()) break;
-    for (uint32_t i = 0; i < entries_per_sector; ++i) {
-      mini_fat_.push_back(ReadU32LeAt(data_, off + i * 4));
-    }
+    const auto sector = Sector(sec);
+    if (sector.empty()) break;
+    if (++steps > sector_count_) return false;  // cycle
+    for (std::size_t i = 0; i < entries_per_sector; ++i)
+      mini_fat_.push_back(ReadU32LeAt(sector, i * 4));
     if (sec >= fat_.size()) break;
     sec = fat_[sec];
   }
@@ -190,9 +226,10 @@ bool OleReader::BuildMiniFat() {
 
 bool OleReader::ReadDirectory() {
   // Read all directory sectors into a flat byte buffer.
-  std::vector<uint8_t> dir_data =
-      ReadSectorChain(header_.first_dir_sector,
-                      UINT64_MAX);  // read until chain ends
+  const auto chain = ReadSectorChain(header_.first_dir_sector,
+                                     UINT64_MAX);  // read until chain ends
+  if (!chain) return false;
+  const std::vector<uint8_t>& dir_data = *chain;
 
   std::size_t entry_count = dir_data.size() / kDirEntrySize;
   dir_.resize(entry_count);
@@ -229,7 +266,12 @@ bool OleReader::ReadDirectory() {
     de.right = ReadU32LeAt({e, kDirEntrySize}, 72);
     de.child = ReadU32LeAt({e, kDirEntrySize}, 76);
     de.start_sector = ReadU32LeAt({e, kDirEntrySize}, 116);
-    de.size = static_cast<uint64_t>(ReadU32LeAt({e, kDirEntrySize}, 120));
+    de.size = ReadU32LeAt({e, kDirEntrySize}, 120);
+    // The upper half is only defined for v4; v3 writers may leave garbage.
+    if (header_.sector_size >= 4096) {
+      de.size |= static_cast<uint64_t>(ReadU32LeAt({e, kDirEntrySize}, 124))
+                 << 32;
+    }
   }
 
   return !dir_.empty();
@@ -241,8 +283,9 @@ bool OleReader::ReadMiniStream() {
   // instead of the spec-mandated type=root(5).  Accept both.
   if (dir_.empty()) return false;
   if (dir_[0].type != kTypeRoot && dir_[0].type != kTypeStorage) return false;
-  mini_stream_data_ =
-      ReadSectorChain(dir_[0].start_sector, dir_[0].size);
+  auto mini_stream = ReadSectorChain(dir_[0].start_sector, dir_[0].size);
+  if (!mini_stream) return false;
+  mini_stream_data_ = std::move(*mini_stream);
   return true;
 }
 
@@ -253,28 +296,22 @@ bool OleReader::Init() {
 
 // ── Sector chain readers ─────────────────────────────────────────────────────
 
-std::vector<uint8_t> OleReader::ReadSectorChain(uint32_t start_sector,
-                                                  uint64_t max_size) const {
+std::optional<std::vector<uint8_t>> OleReader::ReadSectorChain(
+    uint32_t start_sector, uint64_t max_size) const {
   std::vector<uint8_t> result;
 
   uint32_t sec = start_sector;
-  while (sec != kEndOfChain && sec != kFreeSect && sec != kFatSect) {
-    std::size_t off = SectorOffset(sec);
-    if (off >= data_.size()) break;
+  std::size_t steps = 0;
+  while (sec != kEndOfChain && sec != kFreeSect && sec != kFatSect &&
+         result.size() < max_size) {
+    auto sector = Sector(sec);
+    if (sector.empty()) break;
+    if (++steps > sector_count_) return std::nullopt;  // cycle
 
-    std::size_t to_read = std::min(
-        static_cast<std::size_t>(header_.sector_size),
-        data_.size() - off);
-
-    if (max_size != UINT64_MAX) {
-      to_read = std::min(to_read,
-                         static_cast<std::size_t>(max_size - result.size()));
-    }
-
-    result.insert(result.end(), data_.begin() + off,
-                  data_.begin() + off + to_read);
-
-    if (max_size != UINT64_MAX && result.size() >= max_size) break;
+    const uint64_t wanted = max_size - result.size();
+    if (sector.size() > wanted)
+      sector = sector.first(static_cast<std::size_t>(wanted));
+    result.insert(result.end(), sector.begin(), sector.end());
 
     if (sec >= fat_.size()) break;
     sec = fat_[sec];
@@ -283,23 +320,27 @@ std::vector<uint8_t> OleReader::ReadSectorChain(uint32_t start_sector,
   return result;
 }
 
-std::vector<uint8_t> OleReader::ReadMiniSectorChain(
+std::optional<std::vector<uint8_t>> OleReader::ReadMiniSectorChain(
     uint32_t start_mini_sector, uint64_t size) const {
   std::vector<uint8_t> result;
+  const std::span<const uint8_t> container(mini_stream_data_);
+  const std::size_t mini_sector_count =
+      container.size() / header_.mini_sector_size + 1;
 
   uint32_t ms = start_mini_sector;
+  std::size_t steps = 0;
   while (ms != kEndOfChain && ms != kFreeSect && result.size() < size) {
-    std::size_t off =
+    if (ms >= mini_sector_count) break;
+    const std::size_t off =
         static_cast<std::size_t>(ms) * header_.mini_sector_size;
-    if (off >= mini_stream_data_.size()) break;
+    if (off >= container.size()) break;
+    if (++steps > mini_sector_count) return std::nullopt;  // cycle
 
-    std::size_t to_read = std::min(
-        static_cast<std::size_t>(header_.mini_sector_size),
-        static_cast<std::size_t>(size - result.size()));
-    to_read = std::min(to_read, mini_stream_data_.size() - off);
-
-    result.insert(result.end(), mini_stream_data_.begin() + off,
-                  mini_stream_data_.begin() + off + to_read);
+    const std::size_t to_read = static_cast<std::size_t>(std::min<uint64_t>(
+        std::min<std::size_t>(header_.mini_sector_size, container.size() - off),
+        size - result.size()));
+    const auto sector = container.subspan(off, to_read);
+    result.insert(result.end(), sector.begin(), sector.end());
 
     if (ms >= mini_fat_.size()) break;
     ms = mini_fat_[ms];
@@ -308,71 +349,100 @@ std::vector<uint8_t> OleReader::ReadMiniSectorChain(
   return result;
 }
 
-std::vector<uint8_t> OleReader::ReadEntryData(const DirEntry& entry) const {
-  if (entry.type != kTypeStream) return {};
-  if (entry.size < header_.mini_stream_cutoff) {
+std::optional<std::vector<uint8_t>> OleReader::ReadEntryData(
+    const DirEntry& entry) const {
+  // Do not start copying a stream that cannot fit in the remaining budget.
+  if (entry.size > remaining_stream_bytes_) return std::nullopt;
+  if (entry.size < header_.mini_stream_cutoff)
     return ReadMiniSectorChain(entry.start_sector, entry.size);
-  }
   return ReadSectorChain(entry.start_sector, entry.size);
 }
 
 // ── Directory traversal ──────────────────────────────────────────────────────
 
-void OleReader::TraverseSiblingTree(uint32_t node_idx,
-                                    const std::string& parent_path,
-                                    StreamMap& out) const {
-  if (node_idx == kNoEntry || node_idx >= dir_.size()) return;
+void OleReader::AddStream(const DirEntry& entry, const std::string& path,
+                          StreamMap& out) {
+  static constexpr std::string_view kZipSuffix = "__Zip";  // raw deflate
+  static constexpr std::string_view kZlbSuffix = "__ZLB";  // 24-byte header
 
-  const DirEntry& node = dir_[node_idx];
-  if (node.type == kTypeEmpty) return;
+  if (out.contains(path)) return;
+  auto raw = ReadEntryData(entry);
+  if (!raw) return;
+  remaining_stream_bytes_ -= raw->size();
 
-  // In-order traversal of the red-black sibling tree.
-  TraverseSiblingTree(node.left, parent_path, out);
-
-  // Build the full path for this entry.
-  std::string path =
-      parent_path.empty() ? node.name : parent_path + "/" + node.name;
-
-  // Skip entries whose path contains control characters (OLE2 metadata).
-  bool has_control = false;
-  for (char c : path)
-    if (static_cast<unsigned char>(c) < 0x20) { has_control = true; break; }
-
-  if (!has_control) {
-    if (node.type == kTypeStream) {
-      if (out.find(path) == out.end()) {
-        std::vector<uint8_t> raw = ReadEntryData(node);
-
-        // Decompress __Zip-suffixed streams (raw deflate).
-        static constexpr std::string_view kZipSuffix = "__Zip";
-        if (path.size() > kZipSuffix.size() &&
-            path.ends_with(kZipSuffix)) {
-          auto decompressed = InflateRaw(raw);
-          if (decompressed) {
-            std::string base_name =
-                path.substr(0, path.size() - kZipSuffix.size());
-            if (out.find(base_name) == out.end())
-              out.emplace(std::move(base_name), std::move(*decompressed));
-          }
-        } else {
-          out.emplace(path, std::move(raw));
-        }
-      }
-    } else if (node.type == kTypeStorage && node.child != kNoEntry) {
-      // Recurse into the storage's children tree.
-      TraverseSiblingTree(node.child, path, out);
-    }
+  const bool is_zip =
+      path.size() > kZipSuffix.size() && path.ends_with(kZipSuffix);
+  const bool is_zlb =
+      path.size() > kZlbSuffix.size() && path.ends_with(kZlbSuffix);
+  if (!is_zip && !is_zlb) {
+    out.emplace(path, std::move(*raw));
+    return;
   }
 
-  TraverseSiblingTree(node.right, parent_path, out);
+  std::string base_name = path.substr(0, path.size() - kZipSuffix.size());
+  if (out.contains(base_name)) return;
+  auto decompressed = is_zip ? InflateRaw(*raw) : InflateZlb(*raw);
+  if (decompressed) out.emplace(std::move(base_name), std::move(*decompressed));
 }
 
-void OleReader::PopulateStreams(StreamMap& out) const {
+void OleReader::PopulateStreams(StreamMap& out) {
   if (dir_.empty()) return;
-  // Root entry (index 0) is the virtual root storage.
-  // Its children tree starts at dir_[0].child.
-  if (dir_[0].child != kNoEntry)
-    TraverseSiblingTree(dir_[0].child, "", out);
+
+  // In-order traversal of the red-black sibling trees, descending into each
+  // storage when it is reached. The explicit stack keeps damaged, degenerate
+  // trees from exhausting the call stack; `seen` breaks cycles.
+  struct Pending {
+    uint32_t node_idx;
+    std::string parent_path;
+    std::size_t depth;
+    bool left_done;
+  };
+  std::vector<bool> seen(dir_.size(), false);
+  seen[0] = true;  // Root entry: the virtual root storage.
+  std::vector<Pending> stack;
+  const auto push = [&](uint32_t idx, const std::string& parent_path,
+                        std::size_t depth) {
+    if (idx == kNoEntry || idx >= dir_.size() || seen[idx]) return;
+    if (dir_[idx].type == kTypeEmpty) return;
+    seen[idx] = true;
+    stack.push_back({idx, parent_path, depth, false});
+  };
+
+  push(dir_[0].child, "", 0);
+  while (!stack.empty()) {
+    if (!stack.back().left_done) {
+      stack.back().left_done = true;
+      const Pending& top = stack.back();
+      // Copy: push() may reallocate the stack.
+      const std::string parent_path = top.parent_path;
+      push(dir_[top.node_idx].left, parent_path, top.depth);
+      continue;
+    }
+
+    const Pending item = std::move(stack.back());
+    stack.pop_back();
+    const DirEntry& node = dir_[item.node_idx];
+    // Pushed first so that it is visited after the children below.
+    push(node.right, item.parent_path, item.depth);
+
+    // OLE property set names start with \x05, e.g. "\x05SummaryInformation".
+    std::string_view name = node.name;
+    if (name.starts_with('\x05')) name.remove_prefix(1);
+    // Skip other entries with control characters (OLE2 metadata).
+    if (std::any_of(name.begin(), name.end(), [](char c) {
+          return static_cast<unsigned char>(c) < 0x20;
+        }))
+      continue;
+
+    std::string path = item.parent_path;
+    if (!path.empty()) path += '/';
+    path += name;
+    if (node.type == kTypeStream) {
+      AddStream(node, path, out);
+    } else if (node.type == kTypeStorage && item.depth < kMaxStorageDepth) {
+      push(node.child, path, item.depth + 1);
+    }
+  }
 }
 
 }  // namespace

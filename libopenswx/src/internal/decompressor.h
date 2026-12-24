@@ -26,11 +26,14 @@ InflateZlib(std::span<const uint8_t> compressed,
             std::size_t *consumed_size = nullptr);
 
 // Decompresses a ZLB block:
-//   Offset  0  : 16-byte identification hash (ignored)
-//   Offset 16  : uint32 LE uncompressed size
-//   Offset 20  : uint32 LE compressed size
-//   Offset 24  : raw deflate data
-// Returns nullopt if the block is too short or decompression fails.
+//   Offset  0  : 16-byte marker (ignored)
+//   Offset 16  : one or more frames, concatenated in the output:
+//                  uint32 LE uncompressed size
+//                  uint32 LE compressed size
+//                  zlib data (raw deflate is accepted as well)
+//   End        : optional terminator, a frame header with both sizes 0
+// Returns nullopt if any frame is truncated, fails to decompress or does not
+// match its declared size.
 [[nodiscard]] std::optional<std::vector<uint8_t>> InflateZlb(
     std::span<const uint8_t> zlb_block);
 

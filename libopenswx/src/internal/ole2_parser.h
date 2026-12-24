@@ -6,8 +6,9 @@
 // internal/ole2_parser.h — Minimal OLE2 Compound Document parser.
 //
 // Parses legacy SolidWorks files (pre-2015) stored in OLE2/CFB format
-// (magic bytes D0 CF 11 E0).  Streams whose names end in "__Zip" are
-// raw-deflate decompressed; the suffix is stripped from the key.
+// (magic bytes D0 CF 11 E0).  Streams whose names end in "__Zip" or
+// "__ZLB" are decompressed; the suffix is stripped from the key.  The \x05
+// prefix of OLE property set names ("\x05SummaryInformation") is stripped too.
 // See format-spec.md §4 and Microsoft [MS-CFB] for format details.
 
 #include <cstdint>
@@ -21,7 +22,8 @@ namespace openswx::internal {
 [[nodiscard]] bool IsOle2(std::span<const uint8_t> data) noexcept;
 
 // Parses an OLE2 file and populates streams with all readable streams.
-// Returns false if the file header is malformed.
+// Returns false if the header, sector tables or directory are malformed.
+// Damaged individual streams are skipped.
 [[nodiscard]] bool ParseOle2Format(std::span<const uint8_t> data,
                                     StreamMap& streams);
 

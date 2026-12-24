@@ -7,6 +7,9 @@
 
 #include <cstring>
 #include <limits>
+#include <utility>
+
+#include "internal/byte_reader.h"
 
 namespace openswx::internal {
 
@@ -87,23 +90,34 @@ InflateZlib(std::span<const uint8_t> compressed, std::size_t hint_uncompressed,
 
 std::optional<std::vector<uint8_t>> InflateZlb(
     std::span<const uint8_t> zlb_block) {
-  // Minimum: 16 (hash) + 4 (usz) + 4 (csz) = 24 bytes header.
-  if (zlb_block.size() < 24) return std::nullopt;
+  constexpr std::size_t kMarkerSize = 16;
+  constexpr std::size_t kFrameHeaderSize = 8;
+  if (zlb_block.size() < kMarkerSize + kFrameHeaderSize) return std::nullopt;
 
-  uint32_t usz = static_cast<uint32_t>(zlb_block[16]) |
-                 (static_cast<uint32_t>(zlb_block[17]) << 8) |
-                 (static_cast<uint32_t>(zlb_block[18]) << 16) |
-                 (static_cast<uint32_t>(zlb_block[19]) << 24);
+  std::vector<uint8_t> result;
+  auto rest = zlb_block.subspan(kMarkerSize);
+  while (!rest.empty()) {
+    if (rest.size() < kFrameHeaderSize) return std::nullopt;
+    const std::size_t usz = ReadU32LeAt(rest, 0);
+    const std::size_t csz = ReadU32LeAt(rest, 4);
+    rest = rest.subspan(kFrameHeaderSize);
+    if (usz == 0 && csz == 0) break;  // terminator
+    if (usz == 0 || csz == 0 || csz > rest.size()) return std::nullopt;
+    if (usz > kMaxInflatedSize - result.size()) return std::nullopt;
 
-  uint32_t csz = static_cast<uint32_t>(zlb_block[20]) |
-                 (static_cast<uint32_t>(zlb_block[21]) << 8) |
-                 (static_cast<uint32_t>(zlb_block[22]) << 16) |
-                 (static_cast<uint32_t>(zlb_block[23]) << 24);
+    const auto payload = rest.first(csz);
+    auto frame = InflateRawImpl(payload.data(), csz, usz, 15);
+    if (!frame) frame = InflateRawImpl(payload.data(), csz, usz, -15);
+    if (!frame || frame->size() != usz) return std::nullopt;
 
-  // Subtract rather than add: 24 + csz can wrap in 32-bit arithmetic.
-  if (csz > zlb_block.size() - 24) return std::nullopt;
-
-  return InflateRawImpl(zlb_block.data() + 24, csz, usz, -15);
+    if (result.empty()) {
+      result = std::move(*frame);
+    } else {
+      result.insert(result.end(), frame->begin(), frame->end());
+    }
+    rest = rest.subspan(csz);
+  }
+  return result;
 }
 
 }  // namespace openswx::internal
