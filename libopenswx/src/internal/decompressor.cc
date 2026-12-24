@@ -100,7 +100,8 @@ std::optional<std::vector<uint8_t>> InflateZlb(
                  (static_cast<uint32_t>(zlb_block[22]) << 16) |
                  (static_cast<uint32_t>(zlb_block[23]) << 24);
 
-  if (24 + csz > zlb_block.size()) return std::nullopt;
+  // Subtract rather than add: 24 + csz can wrap in 32-bit arithmetic.
+  if (csz > zlb_block.size() - 24) return std::nullopt;
 
   return InflateRawImpl(zlb_block.data() + 24, csz, usz, -15);
 }

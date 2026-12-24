@@ -48,6 +48,20 @@ TEST(DecompressorTest, InflateZlbRejectsInvalidCompressedLength) {
   EXPECT_FALSE(InflateZlb(block).has_value());
 }
 
+TEST(DecompressorTest, InflateZlbRejectsOverflowingCompressedLength) {
+  const std::string payload = "zlb payload";
+  std::vector<uint8_t> block = test::MakeZlbBlock(
+      std::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
+  // Adding the 24-byte header to 0xFFFFFFF0 wraps to 8 in 32-bit arithmetic.
+  block[20] = 0xF0;
+  block[21] = 0xFF;
+  block[22] = 0xFF;
+  block[23] = 0xFF;
+
+  EXPECT_FALSE(InflateZlb(block).has_value());
+}
+
 TEST(DecompressorTest, InflateZlbRejectsOversizedDeclaredOutput) {
   const std::string payload = "zlb payload";
   std::vector<uint8_t> block = test::MakeZlbBlock(
