@@ -460,49 +460,50 @@ std::vector<Sheet> BuildSheets(const StreamMap& streams) {
 
 }  // namespace
 
-// ── SwxDocument::Open ─────────────────────────────────────────────────────────
+// ── SwxDocument ───────────────────────────────────────────────────────────────
 
 Result<SwxDocument> SwxDocument::Open(const std::filesystem::path& path) {
-  // Step 1: Read file into memory.
   auto file_result = ReadFile(path);
   if (!file_result.ok())
     return Result<SwxDocument>::Err(file_result.error());
-  const std::vector<uint8_t>& file_data = file_result.value();
+  return Parse(file_result.value(), InferDocumentType(path));
+}
 
-  // Step 2: Parse into stream map.
-  auto stream_result =
-      ParseFile(std::span<const uint8_t>(file_data));
+Result<SwxDocument> SwxDocument::Parse(std::span<const uint8_t> data,
+                                       DocumentType type) {
+  // Step 1: Parse into stream map.
+  if (data.empty()) return Result<SwxDocument>::Err("Document data is empty");
+  auto stream_result = ParseFile(data);
   if (!stream_result.ok())
     return Result<SwxDocument>::Err(stream_result.error());
   StreamMap streams = std::move(stream_result).value();
 
   if (streams.empty())
-    return Result<SwxDocument>::Err("No streams found in file: " +
-                                    path.string());
+    return Result<SwxDocument>::Err("No streams found in document");
 
-  // Step 3: Build the Document.
+  // Step 2: Build the Document.
   Document doc;
-  doc.type    = InferDocumentType(path);
+  doc.type    = type;
   doc.version = ExtractVersion(streams);
 
-  // Step 4: Global properties.
+  // Step 3: Global properties.
   // User-defined properties take precedence over document metadata.
   doc.global_properties = LoadCustomProperties(streams);
   doc.global_properties.merge(LoadCoreProperties(streams));
   doc.typed_properties = LoadTypedProperties(streams);
 
-  // Step 5: Document preview.
+  // Step 4: Document preview.
   doc.preview_png = GetPreviewPng(streams, "PreviewPNG");
 
   if (doc.type == DocumentType::kDrawing) {
-    // Step 6a: Drawing — build sheets.
+    // Step 5a: Drawing — build sheets.
     doc.sheets = BuildSheets(streams);
     doc.replacement_references = internal::ExtractUtf16CadReferences(
         internal::GetStream(streams, "SwDocMgrTempStorage/ReplaceRef"));
     doc.header_references = internal::ExtractUtf16CadReferences(
         internal::GetStream(streams, "Header2"));
   } else {
-    // Step 6b: Part / Assembly — build configurations.
+    // Step 5b: Part / Assembly — build configurations.
 
     // Pre-parse CMgrHdr2 for config-name resolution (highest priority source).
     // Versions >= 2070 (0x0816) use "CMgrHdr2"; older files use "CMgrHdr".

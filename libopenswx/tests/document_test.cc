@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -167,6 +168,48 @@ TEST(SwxDocumentTest, RejectsModernFileWithoutRecoverableStreams) {
   const auto result = SwxDocument::Open(file.path());
   ASSERT_FALSE(result.ok());
   EXPECT_NE(result.error().find("No streams found"), std::string::npos);
+}
+
+TEST(SwxDocumentTest, ParsesDocumentsFromMemory) {
+  const std::string xml =
+      "<Properties xmlns:vt='vt'><propertySection name='UserDefinedProperties'>"
+      "<property name='Material' pid='2'><vt:lpstr>Steel</vt:lpstr></property>"
+      "</propertySection></Properties>";
+  test::OlepsBuilder custom(std::nullopt);
+  custom.AddNames({{2, "Material"}});
+  custom.AddText(2, "Steel");
+  std::vector<std::vector<uint8_t>> files = {
+      test::MakeModernChunkFile(
+          "docProps/custom.xml",
+          {reinterpret_cast<const uint8_t*>(xml.data()), xml.size()}),
+      MakeLegacyFile(
+          {{"\x05" "DocumentSummaryInformation", custom.Build()}})};
+  for (auto& bytes : files) {
+    auto result = SwxDocument::Parse(bytes, DocumentType::kAssembly);
+    ASSERT_TRUE(result.ok()) << result.error();
+    // The result must not refer to the input.
+    std::fill(bytes.begin(), bytes.end(), uint8_t{0});
+    EXPECT_EQ(result.value().type(), DocumentType::kAssembly);
+    EXPECT_EQ(result.value().global_properties().at("Material"), "Steel");
+    EXPECT_EQ(result.value().configurations().size(), 1u);
+  }
+}
+
+TEST(SwxDocumentTest, ReportsSameErrorsForFilesAndMemory) {
+  const std::vector<std::vector<uint8_t>> inputs = {
+      {0x50, 0x4B, 0x03, 0x04},
+      {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1},
+      {1, 2, 3},
+      MakeLegacyFile({})};
+  for (const auto& bytes : inputs) {
+    TempFile file("openswx-memory-error-test.SLDPRT", bytes);
+    const auto opened = SwxDocument::Open(file.path());
+    const auto parsed = SwxDocument::Parse(bytes, DocumentType::kPart);
+    ASSERT_FALSE(opened.ok());
+    ASSERT_FALSE(parsed.ok());
+    EXPECT_EQ(parsed.error(), opened.error());
+  }
+  EXPECT_FALSE(SwxDocument::Parse({}, DocumentType::kPart).ok());
 }
 
 }  // namespace

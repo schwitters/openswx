@@ -34,6 +34,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 
@@ -117,8 +118,8 @@ class [[nodiscard]] Result {
 /// Container inspection, geometry and drawing export remain limited to the
 /// modern format.  3DExperience (ZIP/OPC) files are not supported.
 ///
-/// **Thread safety:** Multiple threads may call @ref Open() concurrently on
-/// different file paths.  A single `SwxDocument` instance must not be accessed
+/// **Thread safety:** Multiple threads may call @ref Open() and @ref Parse()
+/// concurrently.  A single `SwxDocument` instance must not be accessed
 /// from multiple threads simultaneously.
 ///
 /// **Ownership:** All data returned through @ref doc() and the convenience
@@ -152,6 +153,18 @@ class SwxDocument {
   ///       the returned @ref Document are left empty.
   [[nodiscard]] static Result<SwxDocument> Open(
       const std::filesystem::path& path);
+
+  /// @brief Parses a SolidWorks file that is already in memory.
+  ///
+  /// Behaves like @ref Open(), which uses the same parser after reading the
+  /// file.  @p data is only read during the call; the result owns its data.
+  ///
+  /// @param data Complete contents of the file.
+  /// @param type Document type.  It is not checked against the contents; a
+  ///             wrong type leaves the type-specific fields empty or
+  ///             incomplete.
+  [[nodiscard]] static Result<SwxDocument> Parse(std::span<const uint8_t> data,
+                                                 DocumentType type);
 
   /// @brief Returns the fully parsed document.
   ///

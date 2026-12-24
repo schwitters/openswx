@@ -27,6 +27,24 @@ void AppendEmbeddedParasolid(std::vector<uint8_t>* stream,
   stream->insert(stream->end(), compressed.begin(), compressed.end());
 }
 
+TEST(ContainerTest, InspectsBytesInMemory) {
+  const std::vector<uint8_t> payload = {1, 2, 3, 4};
+  std::vector<uint8_t> file =
+      test::MakeModernChunkFile("Contents/Definition", payload);
+  const std::size_t size = file.size();
+  const auto result = InspectContainer(std::span<const uint8_t>(file));
+  ASSERT_TRUE(result.ok()) << result.error();
+  // The result must not refer to the input.
+  std::fill(file.begin(), file.end(), uint8_t{0});
+  EXPECT_EQ(result.value().file_size, size);
+  ASSERT_EQ(result.value().streams.size(), 1u);
+  EXPECT_EQ(result.value().streams[0].decoded_data, payload);
+
+  EXPECT_FALSE(InspectContainer(std::span<const uint8_t>()).ok());
+  const std::vector<uint8_t> zip = {0x50, 0x4B, 0x03, 0x04};
+  EXPECT_FALSE(InspectContainer(std::span<const uint8_t>(zip)).ok());
+}
+
 TEST(ContainerTest, InspectsModernFile) {
   const std::string payload = "drawing-data";
   const std::vector<uint8_t> file = test::MakeModernChunkFile(

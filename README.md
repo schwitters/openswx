@@ -581,6 +581,14 @@ for (const auto& cfg : doc.configurations) {
 }
 ```
 
+If the file is already in memory, pass its bytes and the document type:
+
+```cpp
+auto result = openswx::SwxDocument::Parse(bytes, openswx::DocumentType::kPart);
+```
+
+`openswx::InspectContainer` accepts bytes as well.
+
 ---
 
 ### 6. Using libopenbom in your own project

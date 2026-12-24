@@ -58,9 +58,13 @@ Result<ContainerInspection> InspectContainer(
   if (!read_result.ok()) {
     return Result<ContainerInspection>::Err(read_result.error());
   }
+  return InspectContainer(std::span<const uint8_t>(read_result.value()));
+}
 
-  const auto& data = read_result.value();
-  const std::span<const uint8_t> bytes(data);
+Result<ContainerInspection> InspectContainer(std::span<const uint8_t> bytes) {
+  if (bytes.empty()) {
+    return Result<ContainerInspection>::Err("Container data is empty");
+  }
   if (internal::IsOle2(bytes)) {
     return Result<ContainerInspection>::Err(
         "SolidWorks pre-2015 format (OLE2/CFB) is not supported");

@@ -152,6 +152,11 @@ struct ParasolidExtraction {
 [[nodiscard]] Result<ContainerInspection> InspectContainer(
     const std::filesystem::path& path);
 
+/// Inspects the complete contents of a file that is already in memory. The
+/// data is only read during the call; the result owns its data.
+[[nodiscard]] Result<ContainerInspection> InspectContainer(
+    std::span<const uint8_t> bytes);
+
 /// Finds and inflates valid Parasolid transmit payloads embedded in a decoded
 /// stream such as `SectionBodies/View-N`.  Invalid marker candidates are
 /// ignored, so unrelated serialized records surrounding the payloads are safe.
