@@ -66,46 +66,6 @@ std::map<std::string, std::string> ExtractAllSections(
   return out;
 }
 
-// Parses the comma-separated double string produced by SW for mass properties.
-// Format: 14 doubles separated by ", " (see format-spec.md §7.3).
-std::optional<MassProperties> ParseMassPropString(std::string_view str) {
-  std::array<double, 14> vals{};
-  std::size_t idx = 0;
-  std::size_t pos = 0;
-
-  while (idx < 14 && pos < str.size()) {
-    // Skip whitespace and commas.
-    while (pos < str.size() &&
-           (str[pos] == ' ' || str[pos] == ',')) {
-      ++pos;
-    }
-    if (pos >= str.size()) break;
-
-    // Find end of token.
-    std::size_t end = str.find_first_of(", ", pos);
-    std::string_view token =
-        str.substr(pos, end == std::string_view::npos ? end : end - pos);
-
-    double v = 0.0;
-    auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(),
-                                     v, std::chars_format::general);
-    if (ec != std::errc{}) return std::nullopt;
-    vals[idx++] = v;
-    pos = (end == std::string_view::npos) ? str.size() : end;
-  }
-
-  if (idx < 12) return std::nullopt;  // need at least CoG+vol+surf+mass+inertia
-
-  MassProperties mp;
-  mp.center_of_gravity = {vals[0], vals[1], vals[2]};
-  mp.volume            = vals[3];
-  mp.surface_area      = vals[4];
-  mp.mass              = vals[5];
-  mp.moments_of_inertia  = {vals[6], vals[7], vals[8]};
-  mp.products_of_inertia = {vals[9], vals[10], vals[11]};
-  return mp;
-}
-
 // Converts "NO"/"YES"/"TRUE"/"FALSE" strings to bool.
 bool ParseBoolAttr(const pugi::xml_attribute& attr) noexcept {
   std::string_view v = attr.as_string();
@@ -155,6 +115,46 @@ std::map<std::string, std::string> ParsePropertyXml(
   if (!LoadXml(xml_bytes, doc)) return {};
   pugi::xml_node root = doc.document_element();
   return ExtractAllSections(root);
+}
+
+// Parses the comma-separated double string produced by SW for mass properties.
+// Format: 14 doubles separated by ", " (see format-spec.md §7.3).
+std::optional<MassProperties> ParseMassPropString(std::string_view str) {
+  std::array<double, 14> vals{};
+  std::size_t idx = 0;
+  std::size_t pos = 0;
+
+  while (idx < 14 && pos < str.size()) {
+    // Skip whitespace and commas.
+    while (pos < str.size() &&
+           (str[pos] == ' ' || str[pos] == ',')) {
+      ++pos;
+    }
+    if (pos >= str.size()) break;
+
+    // Find end of token.
+    std::size_t end = str.find_first_of(", ", pos);
+    std::string_view token =
+        str.substr(pos, end == std::string_view::npos ? end : end - pos);
+
+    double v = 0.0;
+    auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(),
+                                     v, std::chars_format::general);
+    if (ec != std::errc{}) return std::nullopt;
+    vals[idx++] = v;
+    pos = (end == std::string_view::npos) ? str.size() : end;
+  }
+
+  if (idx < 12) return std::nullopt;  // need at least CoG+vol+surf+mass+inertia
+
+  MassProperties mp;
+  mp.center_of_gravity = {vals[0], vals[1], vals[2]};
+  mp.volume            = vals[3];
+  mp.surface_area      = vals[4];
+  mp.mass              = vals[5];
+  mp.moments_of_inertia  = {vals[6], vals[7], vals[8]};
+  mp.products_of_inertia = {vals[9], vals[10], vals[11]};
+  return mp;
 }
 
 std::optional<MassProperties> ParseMassProperties(

@@ -45,6 +45,7 @@ add_library(openswx STATIC
   src/internal/decompressor.cc
   src/internal/modern_parser.cc
   src/internal/ole2_parser.cc
+  src/internal/oleps_reader.cc
   src/internal/reference_reader.cc
   src/internal/xml_readers.cc
   src/internal/sheet_name_reader.cc
@@ -89,6 +90,7 @@ if(BUILD_TESTING)
     tests/drawing_view_geometry_test.cc
     tests/modern_parser_test.cc
     tests/ole2_parser_test.cc
+    tests/oleps_reader_test.cc
     tests/xml_readers_test.cc
     tests/reference_reader_test.cc
     tests/svg_writer_test.cc

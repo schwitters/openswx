@@ -166,6 +166,9 @@ TEST(SwxScanTest, CategorizesKnownParserErrors) {
   EXPECT_EQ(CategorizeOpenError(
                 "ZIP/OPC (3DExperience) format is not yet supported"),
             "unsupported_zip_opc_format");
+  EXPECT_EQ(CategorizeOpenError(
+                "Failed to parse SolidWorks pre-2015 format (OLE2/CFB)"),
+            "parse_error");
 }
 
 }  // namespace

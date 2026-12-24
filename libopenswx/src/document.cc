@@ -13,6 +13,7 @@
 #include "internal/decompressor.h"
 #include "internal/modern_parser.h"
 #include "internal/ole2_parser.h"
+#include "internal/oleps_reader.h"
 #include "internal/reference_reader.h"
 #include "internal/sheet_name_reader.h"
 #include "internal/stream_store.h"
@@ -49,7 +50,7 @@ Result<std::vector<uint8_t>> ReadFile(const std::filesystem::path& path) {
 // ── Format detection and parsing ─────────────────────────────────────────────
 //
 // Detection order:
-//   1. OLE2 (pre-2015) — magic D0 CF 11 E0  → error (unsupported)
+//   1. OLE2 (pre-2015) — magic D0 CF 11 E0  → ParseOle2Format()
 //   2. ZIP / OPC (3DExperience) — magic 50 4B 03 04  → error (unsupported)
 //   3. SW chunk format (2015+) — marker 14 00 06 00 08 00 in first 64 B
 //
@@ -60,9 +61,9 @@ Result<StreamMap> ParseFile(std::span<const uint8_t> data) {
   StreamMap streams;
 
   if (internal::IsOle2(data)) {
-    return Result<StreamMap>::Err(
-        "SolidWorks pre-2015 format (OLE2/CFB) is not supported. "
-        "Resave the file with SolidWorks 2015 or later.");
+    if (!internal::ParseOle2Format(data, streams))
+      return Result<StreamMap>::Err(
+          "Failed to parse SolidWorks pre-2015 format (OLE2/CFB)");
 
   } else if (internal::IsZipOpc(data)) {
     // 3DExperience / Open Packaging Convention — not yet supported.
@@ -145,14 +146,75 @@ std::vector<uint8_t> GetPreviewPng(const StreamMap& streams,
   return ExtractPng(span);
 }
 
+// ── Property sources ──────────────────────────────────────────────────────────
+//
+// Modern files store properties as XML in docProps/, legacy OLE2 files as binary
+// property sets at the root.
+
+// Returns the user-defined file-level properties.
+std::map<std::string, std::string> LoadCustomProperties(
+    const StreamMap& streams) {
+  auto xml = internal::GetStream(streams, "docProps/custom.xml");
+  if (!xml.empty()) return internal::ParsePropertyXml(xml);
+  return internal::ParseOlepsUserDefined(
+      internal::GetStream(streams, "DocumentSummaryInformation"));
+}
+
+// Returns author, title, dates and similar document metadata.
+std::map<std::string, std::string> LoadCoreProperties(
+    const StreamMap& streams) {
+  auto xml = internal::GetStream(streams, "docProps/core.xml");
+  if (!xml.empty()) return internal::ParseCoreXml(xml);
+  return internal::ParseOlepsSummaryInformation(
+      internal::GetStream(streams, "SummaryInformation"));
+}
+
+// Returns the properties stored for configuration index N only.
+std::map<std::string, std::string> LoadConfigurationProperties(
+    const StreamMap& streams, int n) {
+  const std::string name = "Config-" + std::to_string(n) + "-Properties";
+  auto xml = internal::GetStream(streams, "docProps/" + name + ".xml");
+  if (!xml.empty()) return internal::ParsePropertyXml(xml);
+  return internal::ParseOlepsUserDefined(internal::GetStream(streams, name));
+}
+
+// Returns the SW system properties.
+std::map<std::string, std::string> LoadSwInformation(const StreamMap& streams) {
+  auto xml =
+      internal::GetStream(streams, "docProps/ISolidWorksInformation.xml");
+  if (!xml.empty()) return internal::ParseSwInformation(xml);
+  return internal::ParseOlepsUserDefined(
+      internal::GetStream(streams, "ISolidWorksInformation"));
+}
+
+std::optional<MassProperties> LoadMassProperties(const StreamMap& streams,
+                                                 int n) {
+  auto xml =
+      internal::GetStream(streams, "docProps/ISolidWorksInformation.xml");
+  if (!xml.empty()) return internal::ParseMassProperties(xml, n);
+  const auto info = LoadSwInformation(streams);
+  const auto it = info.find("SW-MassProp-Config-" + std::to_string(n));
+  if (it == info.end()) return std::nullopt;
+  return internal::ParseMassPropString(it->second);
+}
+
 // ── Configuration discovery ───────────────────────────────────────────────────
 
 // Returns the sorted set of configuration indices N found in the stream map
-// by looking for "Contents/Config-N" or "docProps/Config-N-Properties.xml".
+// by looking for "Contents/Config-N", "docProps/Config-N-Properties.xml" or the
+// legacy "Config-N-Properties".
 std::set<int> DiscoverConfigIndices(const StreamMap& streams) {
   std::set<int> indices;
 
   for (const auto& [name, _] : streams) {
+    if (name.starts_with("Config-") && name.ends_with("-Properties")) {
+      int n = 0;
+      const char* end = name.data() + name.size();
+      auto [ptr, ec] = std::from_chars(name.data() + 7, end, n);
+      if (ec == std::errc{} && std::string_view(ptr, end) == "-Properties")
+        indices.insert(n);
+      continue;
+    }
     // Match "docProps/Config-N-..." or "Contents/Config-N..." patterns.
     for (const char* prefix :
          {"docProps/Config-", "Contents/Config-"}) {
@@ -267,27 +329,12 @@ Configuration BuildConfiguration(
       cfg.derived_from_index = it->second.parent_index;
   }
 
-  // Custom properties: merge file-level (custom.xml) with config-level.
-  auto global_span =
-      internal::GetStream(streams, "docProps/custom.xml");
-  if (!global_span.empty())
-    cfg.properties = internal::ParsePropertyXml(global_span);
+  // Custom properties: config-level values override file-level ones.
+  cfg.properties = LoadCustomProperties(streams);
+  for (auto& [k, v] : LoadConfigurationProperties(streams, n))
+    cfg.properties.insert_or_assign(k, std::move(v));
 
-  std::string cfg_props_key =
-      "docProps/Config-" + std::to_string(n) + "-Properties.xml";
-  auto cfg_props_span = internal::GetStream(streams, cfg_props_key);
-  if (!cfg_props_span.empty()) {
-    // Config-level properties override global ones with the same name.
-    auto cfg_props = internal::ParsePropertyXml(cfg_props_span);
-    for (auto& [k, v] : cfg_props)
-      cfg.properties.insert_or_assign(k, std::move(v));
-  }
-
-  // Mass properties from ISolidWorksInformation.xml.
-  auto sw_info_span =
-      internal::GetStream(streams, "docProps/ISolidWorksInformation.xml");
-  if (!sw_info_span.empty())
-    cfg.mass_properties = internal::ParseMassProperties(sw_info_span, n);
+  cfg.mass_properties = LoadMassProperties(streams, n);
 
   // Preview PNG.
   cfg.preview_png = GetPreviewPng(
@@ -324,20 +371,36 @@ Configuration BuildConfiguration(
   // the Configuration property above was absent (single-config files where
   // no per-config XML properties provide the name).
   if (cfg.name.empty() && n == 0) {
-    auto sw_info_span2 =
-        internal::GetStream(streams, "docProps/ISolidWorksInformation.xml");
-    if (!sw_info_span2.empty()) {
-      auto info = internal::ParseSwInformation(sw_info_span2);
-      auto cfg_it = info.find("SW-Configuration Name");
-      if (cfg_it != info.end() && !cfg_it->second.empty())
-        cfg.name = cfg_it->second;
-    }
+    const auto info = LoadSwInformation(streams);
+    auto cfg_it = info.find("SW-Configuration Name");
+    if (cfg_it != info.end()) cfg.name = cfg_it->second;
   }
 
   return cfg;
 }
 
 // ── Drawing sheet builder ─────────────────────────────────────────────────────
+
+// Splits the '@'-separated "SW-All Sheet Names" property. Before SolidWorks 2006
+// only "SW-Sheet Name", the active sheet, is stored.
+std::vector<std::string> SheetNamesFromSwInformation(const StreamMap& streams) {
+  const auto info = LoadSwInformation(streams);
+  auto it = info.find("SW-All Sheet Names");
+  if (it == info.end()) {
+    it = info.find("SW-Sheet Name");
+    if (it == info.end() || it->second.empty()) return {};
+    return {it->second};
+  }
+  std::vector<std::string> names;
+  std::string_view rest = it->second;
+  while (!rest.empty()) {
+    const auto end = rest.find('@');
+    if (end != 0) names.emplace_back(rest.substr(0, end));
+    if (end == std::string_view::npos) break;
+    rest.remove_prefix(end + 1);
+  }
+  return names;
+}
 
 std::vector<Sheet> BuildSheets(const StreamMap& streams) {
   // Primary source: swXmlContents/KeyWords — contains sheet names AND views.
@@ -365,10 +428,10 @@ std::vector<Sheet> BuildSheets(const StreamMap& streams) {
   }
 
   // Fallback: build sheets from SheetPreviews/SheetNames (no view data).
+  // Older files only list the names in the SW system properties.
   auto names_span = internal::GetStream(streams, "SheetPreviews/SheetNames");
-  if (names_span.empty()) return {};
-
-  auto names = internal::ParseSheetNames(names_span);
+  auto names = names_span.empty() ? SheetNamesFromSwInformation(streams)
+                                  : internal::ParseSheetNames(names_span);
   std::vector<Sheet> sheets;
   sheets.reserve(names.size());
   for (std::size_t i = 0; i < names.size(); ++i) {
@@ -409,19 +472,9 @@ Result<SwxDocument> SwxDocument::Open(const std::filesystem::path& path) {
   doc.version = ExtractVersion(streams);
 
   // Step 4: Global properties.
-  // Primary source: docProps/custom.xml (user-defined, takes precedence).
-  auto custom_span = internal::GetStream(streams, "docProps/custom.xml");
-  if (!custom_span.empty())
-    doc.global_properties = internal::ParsePropertyXml(custom_span);
-
-  // Supplement with OOXML core properties (Author, Title, LastSavedBy, …).
-  // Only fills keys not already set by custom.xml.
-  auto core_span = internal::GetStream(streams, "docProps/core.xml");
-  if (!core_span.empty()) {
-    auto core_props = internal::ParseCoreXml(core_span);
-    for (auto& [k, v] : core_props)
-      doc.global_properties.emplace(std::move(k), std::move(v));
-  }
+  // User-defined properties take precedence over document metadata.
+  doc.global_properties = LoadCustomProperties(streams);
+  doc.global_properties.merge(LoadCoreProperties(streams));
 
   // Step 5: Document preview.
   doc.preview_png = GetPreviewPng(streams, "PreviewPNG");
@@ -503,23 +556,15 @@ Result<SwxDocument> SwxDocument::Open(const std::filesystem::path& path) {
         if (cfg.name.empty()) unnamed.push_back(&cfg);
 
       if (unnamed.size() == 1) {
-        auto sw_info_span =
-            internal::GetStream(streams, "docProps/ISolidWorksInformation.xml");
-        if (!sw_info_span.empty()) {
-          auto info = internal::ParseSwInformation(sw_info_span);
-          auto it = info.find("SW-Configuration Name");
-          if (it != info.end() && !it->second.empty()) {
-            // Only assign if no other config already uses this name.
-            bool name_taken = false;
-            for (const auto& cfg : doc.configurations)
-              if (!cfg.name.empty() && cfg.name == it->second) {
-                name_taken = true;
-                break;
-              }
-            if (!name_taken)
-              unnamed[0]->name = it->second;
-          }
-        }
+        const auto info = LoadSwInformation(streams);
+        auto it = info.find("SW-Configuration Name");
+        // Only assign if no other config already uses this name.
+        if (it != info.end() &&
+            std::none_of(doc.configurations.begin(), doc.configurations.end(),
+                         [&](const Configuration& cfg) {
+                           return cfg.name == it->second;
+                         }))
+          unnamed[0]->name = it->second;
       }
     }
 

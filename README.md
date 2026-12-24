@@ -37,7 +37,7 @@ unsupported-geometry diagnostics. See the
 
 ### libopenswx
 
-A C++20 static library that reads modern SolidWorks files and identifies unsupported legacy containers:
+A C++20 static library that reads modern SolidWorks files and the metadata of legacy files:
 
 | Format | Versions | Detection |
 |--------|----------|-----------|
@@ -48,7 +48,7 @@ Extracted data per document:
 
 - **Document type** (part / assembly / drawing)
 - **Model version** number
-- **Global custom properties** (`docProps/custom.xml`)
+- **Global custom properties** (`docProps/custom.xml`, or OLE property sets in legacy files)
 - **Document preview** PNG thumbnail
 - Per **configuration**: name, custom properties, mass properties (CoG, volume, surface area, mass, inertia tensor), preview PNG, cut-list items (weldments), assembly component references
 - Per **drawing sheet**: name, preview PNG, view references
@@ -682,6 +682,7 @@ libopenswx::ParseFile()
       │
       ├─ ParsePropertyXml()         docProps/custom.xml, Config-N-Properties.xml
       ├─ ParseMassProperties()      docProps/ISolidWorksInformation.xml
+      ├─ ParseOleps...()            the same data in legacy OLE property sets
       ├─ ParseCutlistXml()          docProps/Config-N-Cutlist-Properties.xml
       ├─ ParseComponents()          swXmlContents/COMPINSTANCETREE
       ├─ ParseSheetNames()          SheetPreviews/SheetNames

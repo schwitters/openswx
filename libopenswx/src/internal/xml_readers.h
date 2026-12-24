@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "openswx/types.h"
@@ -34,6 +35,10 @@ namespace openswx::internal {
 // property.  Returns nullopt if the property is absent or malformed.
 [[nodiscard]] std::optional<MassProperties> ParseMassProperties(
     std::span<const uint8_t> xml_bytes, int config_index);
+
+// Parses the comma-separated value of a "SW-MassProp-Config-N" property.
+[[nodiscard]] std::optional<MassProperties> ParseMassPropString(
+    std::string_view str);
 
 // Extracts all SW system properties (SW-Dateiname, SW-Configuration Name,
 // SW-Last Saved By, …) from ISolidWorksInformation.xml.

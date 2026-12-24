@@ -111,7 +111,9 @@ std::string CategorizeOpenError(std::string_view error) {
     return "unrecognized_format";
   }
   if (error.find("Failed to parse modern SW format") !=
-      std::string_view::npos) {
+          std::string_view::npos ||
+      error.find("Failed to parse SolidWorks pre-2015 format") !=
+          std::string_view::npos) {
     return "parse_error";
   }
   return "unknown_error";

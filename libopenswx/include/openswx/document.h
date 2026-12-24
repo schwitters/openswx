@@ -13,7 +13,7 @@
 /// | Format                              | Extension(s)              | Status      |
 /// |-------------------------------------|---------------------------|-------------|
 /// | SolidWorks 2015+ (chunk format)     | .SLDPRT / .SLDASM / .SLDDRW | Supported   |
-/// | SolidWorks pre-2015 (OLE2/CFB)      | .SLDPRT / .SLDASM / .SLDDRW | Error       |
+/// | SolidWorks pre-2015 (OLE2/CFB)      | .SLDPRT / .SLDASM / .SLDDRW | Metadata    |
 /// | 3DExperience (ZIP/OPC)              | .SLDPRT / .SLDASM / .SLDDRW | Error       |
 ///
 /// **Quick start**
@@ -112,8 +112,10 @@ class [[nodiscard]] Result {
 /// dependency.
 ///
 /// **Supported format:** SolidWorks 2015 and later (modern chunk/stream format).
-/// Files saved by SolidWorks 2014 or earlier (OLE2/CFB format) are rejected
-/// with an error.  3DExperience (ZIP/OPC) files are also not supported.
+/// Files saved by SolidWorks 2014 or earlier (OLE2/CFB format) are read from
+/// binary property sets with the same fields, as far as the file stores them.
+/// Container inspection, geometry and drawing export remain limited to the
+/// modern format.  3DExperience (ZIP/OPC) files are not supported.
 ///
 /// **Thread safety:** Multiple threads may call @ref Open() concurrently on
 /// different file paths.  A single `SwxDocument` instance must not be accessed
@@ -142,7 +144,7 @@ class SwxDocument {
   /// @return `Result::Ok(doc)` on success.
   /// @return `Result::Err(message)` on any of the following:
   ///   - The file cannot be opened or read.
-  ///   - The file has an unsupported format (OLE2/pre-2015, ZIP/OPC).
+  ///   - The file has an unsupported format (ZIP/OPC).
   ///   - The file header is corrupt or unrecognised.
   ///
   /// @note Malformed *streams* inside an otherwise valid file do not cause
