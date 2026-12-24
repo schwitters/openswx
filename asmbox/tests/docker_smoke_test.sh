@@ -24,7 +24,7 @@ trap cleanup EXIT
 
 "${CONTAINER_BIN}" run --rm --entrypoint swx_dump "${IMAGE_TAG}" \
   >/tmp/openswx_swx_dump.out 2>&1 || true
-if ! grep -q "Usage: swx_dump <SolidWorks file>" /tmp/openswx_swx_dump.out; then
+if ! grep -q "^Usage: swx_dump " /tmp/openswx_swx_dump.out; then
   echo "swx_dump usage output not detected"
   cat /tmp/openswx_swx_dump.out
   exit 1
