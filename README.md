@@ -598,7 +598,7 @@ Replace, add or remove streams in modern files with the container editor:
 auto opened = openswx::ContainerEditor::Open("part.SLDPRT");
 if (!opened.ok()) return 1;
 auto editor = std::move(opened).value();
-if (!editor.SetStream("ThirdPty/example", bytes).ok()) return 1;
+if (!editor.SetStream("ThirdPty/Example", bytes).ok()) return 1;
 if (!editor.Save("copy.SLDPRT").ok()) return 1;
 ```
 
@@ -644,6 +644,23 @@ if (!replaced.ok() || !replaced.value()) return 1;  // error or no such referenc
 `ReadReferences` lists the stored paths. The new file should be a moved, renamed
 or edited version of the old one. SolidWorks updates the remaining data, such as
 component names, when it opens and saves the file.
+
+Add-ins can keep their own data in a file. A single stream is stored as
+`ThirdPty/<name>` and is edited with `SetStream`. Stores with several streams and
+nested storages have their own functions:
+
+```cpp
+#include "openswx/third_party_editor.h"
+
+openswx::ThirdPartyStore store = {{"Settings/colors", bytes}, {"version", {1}}};
+if (!openswx::SetThirdPartyStore(editor, "MyAddIn", store).ok()) return 1;
+
+auto names = openswx::ReadThirdPartyStoreNames(editor);
+auto contents = openswx::ReadThirdPartyStore(editor, "MyAddIn");
+auto removed = openswx::RemoveThirdPartyStore(editor, "MyAddIn");
+```
+
+Add-ins read this data with `IGet3rdPartyStorage` and `IGet3rdPartyStorageStore`.
 
 ---
 
