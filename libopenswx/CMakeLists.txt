@@ -26,6 +26,7 @@ configure_file(
 
 add_library(openswx STATIC
   src/container.cc
+  src/container_editor.cc
   src/document.cc
   src/saved_geometry.cc
   src/saved_geometry_history.cc
@@ -43,6 +44,7 @@ add_library(openswx STATIC
   src/drawing_probe.cc
   src/svg_writer.cc
   src/internal/decompressor.cc
+  src/internal/file_writer.cc
   src/internal/modern_parser.cc
   src/internal/ole2_parser.cc
   src/internal/oleps_reader.cc
@@ -81,6 +83,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(libopenswx_tests
     tests/container_test.cc
+    tests/container_editor_test.cc
     tests/saved_geometry_test.cc
     tests/saved_geometry_history_test.cc
     tests/cmgrhdr_reader_test.cc

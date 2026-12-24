@@ -590,6 +590,21 @@ auto result = openswx::SwxDocument::Parse(bytes, openswx::DocumentType::kPart);
 
 `openswx::InspectContainer` accepts bytes as well.
 
+Replace, add or remove streams in modern files with the container editor:
+
+```cpp
+#include "openswx/container_editor.h"
+
+auto opened = openswx::ContainerEditor::Open("part.SLDPRT");
+if (!opened.ok()) return 1;
+auto editor = std::move(opened).value();
+if (!editor.SetStream("ThirdPty/example", bytes).ok()) return 1;
+if (!editor.Save("copy.SLDPRT").ok()) return 1;
+```
+
+All other bytes of the file are kept. The editor does not check whether edited
+streams are consistent with each other.
+
 ---
 
 ### 6. Using libopenbom in your own project
