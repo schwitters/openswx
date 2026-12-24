@@ -605,6 +605,22 @@ if (!editor.Save("copy.SLDPRT").ok()) return 1;
 All other bytes of the file are kept. The editor does not check whether edited
 streams are consistent with each other.
 
+Change custom properties of the file or of one configuration in the same way:
+
+```cpp
+#include "openswx/property_editor.h"
+
+using namespace std::string_literals;
+if (!openswx::SetProperty(editor, std::nullopt, "Material", "1.4301"s).ok()) return 1;
+if (!openswx::SetProperty(editor, 0, "Quantity", 5).ok()) return 1;
+if (!openswx::RemoveProperty(editor, 0, "Obsolete").ok()) return 1;
+```
+
+The second argument is the configuration index; `std::nullopt` selects the file
+level. Values can be text, `int`, `double`, `bool` or
+`std::chrono::year_month_day`. Text in the form of a SolidWorks formula is
+evaluated when SolidWorks opens the file.
+
 ---
 
 ### 6. Using libopenbom in your own project
