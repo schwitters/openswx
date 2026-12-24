@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace openswx {
@@ -33,6 +34,49 @@ enum class DocumentType {
   kPart,      ///< Part file (.SLDPRT)
   kAssembly,  ///< Assembly file (.SLDASM)
   kDrawing,   ///< Drawing file (.SLDDRW)
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TypedProperty
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// @brief Kind of value declared for a custom property.
+enum class PropertyType {
+  kText,     ///< Text.
+  kInteger,  ///< Integer number.
+  kFloat,    ///< Floating-point number.
+  kBoolean,  ///< Yes/No.
+  kDate,     ///< Date, stored as ISO 8601 text.
+  kUnknown,  ///< Any other type; see TypedProperty::stored_type.
+};
+
+/// @brief Value of a custom property.
+///
+/// Holds `int64_t`, `double` or `bool` for the corresponding @ref PropertyType,
+/// and text for all other types. Also holds text if the stored value cannot be
+/// converted to the declared type, so check the alternative before use.
+using PropertyValue = std::variant<std::string, int64_t, double, bool>;
+
+/// @brief A custom property as stored in the file.
+struct TypedProperty {
+  std::string name;
+  PropertyType type{PropertyType::kText};
+
+  /// Variant type name as used in OOXML without the `vt:` prefix, e.g. `lpstr`,
+  /// `i4` or `blob`.
+  std::string stored_type;
+
+  PropertyValue value;
+
+  /// Value as text. Surrounding whitespace is kept, unlike in the string maps
+  /// of modern files. Empty for legacy files if the type is unknown.
+  std::string raw_value;
+
+  /// Formula of a property linked to the model, e.g.
+  /// `"SW-Mass@part.SLDPRT"` including the quotes. @ref value then holds the
+  /// result of the last save. Absent for literal values. A few files store the
+  /// formula as the value instead; it is not evaluated.
+  std::optional<std::string> expression;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -176,6 +220,10 @@ struct Configuration {
   /// both define the same key.
   std::map<std::string, std::string> properties;
 
+  /// Properties stored for this configuration only, in file order, with type
+  /// and formula. File-level properties are in Document::typed_properties.
+  std::vector<TypedProperty> typed_properties;
+
   /// Precomputed mass properties, present only when SolidWorks stored them at
   /// save time.  Absent for configurations that have never been evaluated.
   std::optional<MassProperties> mass_properties;
@@ -263,6 +311,11 @@ struct Document {
   /// `docProps/core.xml` (Dublin Core metadata such as `Author`,
   /// `CreateDateTime`, `LastSavedBy`).
   std::map<std::string, std::string> global_properties;
+
+  /// User-defined file-level properties in file order, with type and formula.
+  /// Unlike @ref global_properties, this excludes document metadata such as
+  /// `CreateDateTime`.
+  std::vector<TypedProperty> typed_properties;
 
   /// Raw PNG bytes of the document-level preview thumbnail.
   /// Empty when no preview is stored in the file.

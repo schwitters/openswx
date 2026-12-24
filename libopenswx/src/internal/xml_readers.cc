@@ -6,10 +6,13 @@
 #include <array>
 #include <charconv>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string_view>
 
 #include <pugixml.hpp>
+
+#include "internal/typed_property.h"
 
 namespace openswx::internal {
 
@@ -115,6 +118,55 @@ std::map<std::string, std::string> ParsePropertyXml(
   if (!LoadXml(xml_bytes, doc)) return {};
   pugi::xml_node root = doc.document_element();
   return ExtractAllSections(root);
+}
+
+std::vector<TypedProperty> ParseTypedPropertyXml(
+    std::span<const uint8_t> xml_bytes) {
+  pugi::xml_document doc;
+  // Without trimming, and keeping values that consist of whitespace.
+  const auto parsed =
+      doc.load_buffer(xml_bytes.data(), xml_bytes.size(),
+                      pugi::parse_default | pugi::parse_ws_pcdata_single);
+  if (parsed.status != pugi::status_ok) return {};
+
+  std::vector<TypedProperty> out;
+  std::vector<uint32_t> ids;
+  std::set<std::string> names;
+  std::map<uint32_t, std::string> expressions;
+  for (pugi::xml_node section :
+       doc.document_element().children("propertySection")) {
+    if (std::string_view(section.attribute("name").as_string()) !=
+        "UserDefinedProperties")
+      continue;
+    for (pugi::xml_node node : section.children("property")) {
+      const std::string name = node.attribute("name").as_string();
+      const uint32_t id = node.attribute("pid").as_uint();
+      // The value is the first vt:* child. <FPVals> repeats it for display.
+      std::string stored_type = "lpstr";
+      std::string text;
+      for (pugi::xml_node child : node.children()) {
+        const std::string_view tag = child.name();
+        if (!tag.starts_with("vt:")) continue;
+        stored_type = tag.substr(3);
+        text = child.child_value();
+        break;
+      }
+      if (name.empty()) {
+        if (id >= kExpressionIdOffset)
+          expressions.emplace(id - kExpressionIdOffset, std::move(text));
+        continue;
+      }
+      if (!names.insert(name).second) continue;  // first definition wins
+      out.push_back(
+          MakeTypedProperty(name, std::move(stored_type), std::move(text)));
+      ids.push_back(id);
+    }
+  }
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    const auto it = expressions.find(ids[i]);
+    if (it != expressions.end()) out[i].expression = it->second;
+  }
+  return out;
 }
 
 // Parses the comma-separated double string produced by SW for mass properties.

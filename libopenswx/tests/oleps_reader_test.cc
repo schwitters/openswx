@@ -153,5 +153,27 @@ TEST(OlepsReaderTest, LimitsValuesSharingText) {
   EXPECT_LE(total, 4 * data.size());
 }
 
+TEST(OlepsReaderTest, ReadsTypesAndFormulas) {
+  OlepsBuilder set(uint16_t{65001});
+  set.AddNames({{4, "Mass"}, {2, "Count"}, {3, "Ok"}, {5, "Blob"}});
+  set.Add(2, 3, {7, 0, 0, 0});
+  set.Add(3, 11, {0, 0});
+  set.AddText(4, "12.5");
+  set.AddText(0x01000004, "\"SW-Mass@part.SLDPRT\"");
+  set.Add(5, 65, {1, 0, 0, 0, 7});
+  const auto properties = ParseTypedOlepsUserDefined(set.Build());
+  ASSERT_EQ(properties.size(), 4u);
+  EXPECT_EQ(properties[0].name, "Mass");
+  EXPECT_EQ(properties[0].type, PropertyType::kText);
+  EXPECT_EQ(properties[0].raw_value, "12.5");
+  EXPECT_EQ(properties[0].expression, "\"SW-Mass@part.SLDPRT\"");
+  EXPECT_EQ(properties[1].value, PropertyValue(int64_t{7}));
+  EXPECT_EQ(properties[1].stored_type, "i4");
+  EXPECT_FALSE(properties[1].expression.has_value());
+  EXPECT_EQ(properties[2].value, PropertyValue(false));
+  EXPECT_EQ(properties[3].type, PropertyType::kUnknown);
+  EXPECT_EQ(properties[3].stored_type, "blob");
+}
+
 }  // namespace
 }  // namespace openswx::internal

@@ -160,6 +160,18 @@ std::map<std::string, std::string> LoadCustomProperties(
       internal::GetStream(streams, "DocumentSummaryInformation"));
 }
 
+// Returns the user-defined properties of configuration index N, or of the file
+// level without N, with type and formula.
+std::vector<TypedProperty> LoadTypedProperties(
+    const StreamMap& streams, std::optional<int> n = std::nullopt) {
+  const std::string name =
+      n ? "Config-" + std::to_string(*n) + "-Properties" : "custom";
+  auto xml = internal::GetStream(streams, "docProps/" + name + ".xml");
+  if (!xml.empty()) return internal::ParseTypedPropertyXml(xml);
+  return internal::ParseTypedOlepsUserDefined(
+      internal::GetStream(streams, n ? name : "DocumentSummaryInformation"));
+}
+
 // Returns author, title, dates and similar document metadata.
 std::map<std::string, std::string> LoadCoreProperties(
     const StreamMap& streams) {
@@ -334,6 +346,8 @@ Configuration BuildConfiguration(
   for (auto& [k, v] : LoadConfigurationProperties(streams, n))
     cfg.properties.insert_or_assign(k, std::move(v));
 
+  cfg.typed_properties = LoadTypedProperties(streams, n);
+
   cfg.mass_properties = LoadMassProperties(streams, n);
 
   // Preview PNG.
@@ -475,6 +489,7 @@ Result<SwxDocument> SwxDocument::Open(const std::filesystem::path& path) {
   // User-defined properties take precedence over document metadata.
   doc.global_properties = LoadCustomProperties(streams);
   doc.global_properties.merge(LoadCoreProperties(streams));
+  doc.typed_properties = LoadTypedProperties(streams);
 
   // Step 5: Document preview.
   doc.preview_png = GetPreviewPng(streams, "PreviewPNG");

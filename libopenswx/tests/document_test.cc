@@ -120,6 +120,13 @@ TEST(SwxDocumentTest, ReadsLegacyPartMetadata) {
                                         {"Author", "custom author"},
                                         {"Finish", "none"},
                                         {"Configuration", "Default"}}));
+  // Typed properties keep both levels apart, including overridden values.
+  ASSERT_EQ(doc.typed_properties.size(), 3u);
+  EXPECT_EQ(doc.typed_properties[0].name, "Material");
+  EXPECT_EQ(doc.typed_properties[0].raw_value, "Steel");
+  ASSERT_EQ(cfg.typed_properties.size(), 2u);
+  EXPECT_EQ(cfg.typed_properties[0].name, "Material");
+  EXPECT_EQ(cfg.typed_properties[0].raw_value, "Aluminium");
   ASSERT_TRUE(cfg.mass_properties.has_value());
   EXPECT_DOUBLE_EQ(cfg.mass_properties->volume, 4.0);
   EXPECT_DOUBLE_EQ(cfg.mass_properties->mass, 6.0);

@@ -10,10 +10,12 @@
 #include <chrono>
 #include <cstdio>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include "internal/byte_reader.h"
+#include "internal/typed_property.h"
 
 namespace openswx::internal {
 
@@ -250,6 +252,22 @@ class Section {
     return names;
   }
 
+  // Returns the OOXML name of the value type at offset.
+  [[nodiscard]] std::string ReadTypeName(uint32_t offset) const {
+    const auto type = ReaderAt(offset).ReadU16Le();
+    if (!type) return "unknown";
+    static constexpr std::pair<uint16_t, const char*> kNames[] = {
+        {kVtI1, "i1"},       {kVtUi1, "ui1"},       {kVtI2, "i2"},
+        {kVtUi2, "ui2"},     {kVtI4, "i4"},         {kVtUi4, "ui4"},
+        {kVtI8, "i8"},       {kVtUi8, "ui8"},       {kVtR4, "r4"},
+        {kVtR8, "r8"},       {kVtBool, "bool"},     {kVtLpstr, "lpstr"},
+        {kVtLpwstr, "lpwstr"}, {kVtFiletime, "filetime"}, {65, "blob"},
+    };
+    for (const auto& [code, name] : kNames)
+      if (code == *type) return name;
+    return "vt" + std::to_string(*type);
+  }
+
   // Returns the value at offset as text, or std::nullopt if it is truncated or
   // has an unsupported type.
   [[nodiscard]] std::optional<std::string> ReadValue(uint32_t offset) {
@@ -358,20 +376,35 @@ std::optional<Section> FindSection(Bytes data, const FormatId& format_id) {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-std::map<std::string, std::string> ParseOlepsUserDefined(Bytes data) {
+std::vector<TypedProperty> ParseTypedOlepsUserDefined(Bytes data) {
   auto section = FindSection(data, kUserDefinedProperties);
   if (!section) return {};
-  const auto names = section->ReadDictionary();
+  const auto& offsets = section->offsets();
 
-  std::map<std::string, std::string> out;
-  // Formulas of linked properties are stored unnamed at id + 0x01000000; the
-  // named entry holds the evaluated value.
-  for (const auto& [id, name] : names) {
+  std::vector<TypedProperty> out;
+  std::set<std::string> seen;
+  for (auto& [id, name] : section->ReadDictionary()) {
     if (id == kDictionaryId || id == kCodePageId) continue;
-    const auto offset = section->offsets().find(id);
-    if (offset == section->offsets().end() || out.contains(name)) continue;
-    out.emplace(name, section->ReadValue(offset->second).value_or(""));
+    const auto offset = offsets.find(id);
+    if (offset == offsets.end() || !seen.insert(name).second) continue;
+    auto property = MakeTypedProperty(
+        std::move(name), section->ReadTypeName(offset->second),
+        section->ReadValue(offset->second).value_or(""));
+    // Formulas are stored unnamed, the named entry holds the evaluated value.
+    if (id < kExpressionIdOffset) {
+      const auto formula = offsets.find(id + kExpressionIdOffset);
+      if (formula != offsets.end())
+        property.expression = section->ReadValue(formula->second);
+    }
+    out.push_back(std::move(property));
   }
+  return out;
+}
+
+std::map<std::string, std::string> ParseOlepsUserDefined(Bytes data) {
+  std::map<std::string, std::string> out;
+  for (auto& property : ParseTypedOlepsUserDefined(data))
+    out.emplace(std::move(property.name), std::move(property.raw_value));
   return out;
 }
 

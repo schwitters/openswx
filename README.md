@@ -49,6 +49,7 @@ Extracted data per document:
 - **Document type** (part / assembly / drawing)
 - **Model version** number
 - **Global custom properties** (`docProps/custom.xml`, or OLE property sets in legacy files)
+- **Typed custom properties** per file and per configuration: value type, stored text and formula (`typed_properties`)
 - **Document preview** PNG thumbnail
 - Per **configuration**: name, custom properties, mass properties (CoG, volume, surface area, mass, inertia tensor), preview PNG, cut-list items (weldments), assembly component references
 - Per **drawing sheet**: name, preview PNG, view references

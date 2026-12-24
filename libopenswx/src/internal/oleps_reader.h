@@ -20,12 +20,19 @@
 #include <map>
 #include <span>
 #include <string>
+#include <vector>
+
+#include "openswx/types.h"
 
 namespace openswx::internal {
 
-// Returns the named properties of the UserDefinedProperties section as text.
-// Properties with an unsupported value type map to an empty string. Returns an
-// empty map if the section is absent or malformed.
+// Returns the named properties of the UserDefinedProperties section in file
+// order, with type and formula. The text of unsupported value types is empty.
+// Returns an empty vector if the section is absent or malformed.
+[[nodiscard]] std::vector<TypedProperty> ParseTypedOlepsUserDefined(
+    std::span<const uint8_t> data);
+
+// Returns the text of the same properties by name.
 [[nodiscard]] std::map<std::string, std::string> ParseOlepsUserDefined(
     std::span<const uint8_t> data);
 

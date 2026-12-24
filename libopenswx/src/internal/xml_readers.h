@@ -28,6 +28,11 @@ namespace openswx::internal {
 [[nodiscard]] std::map<std::string, std::string> ParsePropertyXml(
     std::span<const uint8_t> xml_bytes);
 
+// Returns the same properties in file order with type and formula. Values keep
+// surrounding whitespace.
+[[nodiscard]] std::vector<TypedProperty> ParseTypedPropertyXml(
+    std::span<const uint8_t> xml_bytes);
+
 // ── docProps/ISolidWorksInformation.xml ──────────────────────────────────────
 //
 // Same schema as ParsePropertyXml.  Additionally extracts the cached mass

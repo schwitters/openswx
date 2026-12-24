@@ -107,5 +107,65 @@ TEST(XmlReadersTest, ParseKeywordsAcceptsLocalizedSheetsAndSkipsSheetFormats) {
   EXPECT_EQ(sheets[2].name, "CzechSlovak");
 }
 
+TypedProperty Find(const std::vector<TypedProperty>& properties,
+                   const std::string& name) {
+  for (const auto& property : properties)
+    if (property.name == name) return property;
+  ADD_FAILURE() << "missing property " << name;
+  return {};
+}
+
+TEST(XmlReadersTest, ParsesTypedProperties) {
+  const std::string xml = R"(<?xml version="1.0" encoding="UTF-8"?>
+<Properties xmlns:vt="vt">
+<propertySection name="DocumentSummaryInformation">
+  <property name="hidden" pid="2"><vt:lpstr>x</vt:lpstr></property>
+</propertySection>
+<propertySection name="UserDefinedProperties">
+  <property name="" pid="1"><vt:i2>65001</vt:i2></property>
+  <property name="Text" pid="3"><vt:lpstr> a &amp; b </vt:lpstr><FPVals><vt:lpstr>shown</vt:lpstr></FPVals></property>
+  <property name="Mass" pid="4"><vt:lpstr>0.10</vt:lpstr></property>
+  <property name="" pid="16777220"><vt:lpstr>"SW-Mass@part.SLDPRT"</vt:lpstr></property>
+  <property name="Count" pid="5"><vt:i4>-10</vt:i4></property>
+  <property name="Ratio" pid="6"><vt:r8>2.5</vt:r8></property>
+  <property name="Approved" pid="7"><vt:bool>Yes</vt:bool></property>
+  <property name="Date" pid="8"><vt:filetime>2011-11-11T11:00:00Z</vt:filetime></property>
+  <property name="Links" pid="9"><vt:blob>AAAA</vt:blob></property>
+  <property name="Broken" pid="10"><vt:i4>12 mm</vt:i4></property>
+  <property name="Space" pid="11"><vt:lpstr> </vt:lpstr></property>
+  <property name="Text" pid="12"><vt:lpstr>duplicate</vt:lpstr></property>
+</propertySection></Properties>)";
+  const auto properties = ParseTypedPropertyXml(
+      {reinterpret_cast<const uint8_t*>(xml.data()), xml.size()});
+  ASSERT_EQ(properties.size(), 9u);
+  EXPECT_EQ(properties[0].name, "Text");
+
+  const auto text = Find(properties, "Text");
+  EXPECT_EQ(text.type, PropertyType::kText);
+  EXPECT_EQ(text.stored_type, "lpstr");
+  EXPECT_EQ(text.value, PropertyValue(std::string(" a & b ")));
+  EXPECT_FALSE(text.expression.has_value());
+
+  const auto mass = Find(properties, "Mass");
+  EXPECT_EQ(mass.raw_value, "0.10");
+  EXPECT_EQ(mass.expression, "\"SW-Mass@part.SLDPRT\"");
+
+  EXPECT_EQ(Find(properties, "Count").value, PropertyValue(int64_t{-10}));
+  EXPECT_EQ(Find(properties, "Ratio").value, PropertyValue(2.5));
+  EXPECT_EQ(Find(properties, "Approved").value, PropertyValue(true));
+  EXPECT_EQ(Find(properties, "Approved").raw_value, "Yes");
+  EXPECT_EQ(Find(properties, "Date").type, PropertyType::kDate);
+  EXPECT_EQ(Find(properties, "Space").raw_value, " ");
+
+  const auto links = Find(properties, "Links");
+  EXPECT_EQ(links.type, PropertyType::kUnknown);
+  EXPECT_EQ(links.stored_type, "blob");
+  EXPECT_EQ(links.raw_value, "AAAA");
+
+  const auto broken = Find(properties, "Broken");
+  EXPECT_EQ(broken.type, PropertyType::kInteger);
+  EXPECT_EQ(broken.value, PropertyValue(std::string("12 mm")));
+}
+
 }  // namespace
 }  // namespace openswx::internal

@@ -49,6 +49,7 @@ add_library(openswx STATIC
   src/internal/reference_reader.cc
   src/internal/xml_readers.cc
   src/internal/sheet_name_reader.cc
+  src/internal/typed_property.cc
 )
 
 target_include_directories(openswx
