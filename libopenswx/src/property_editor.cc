@@ -17,6 +17,7 @@
 
 #include "internal/typed_property.h"
 #include "internal/xml_readers.h"
+#include "internal/xml_text.h"
 
 namespace openswx {
 
@@ -93,76 +94,23 @@ std::optional<std::vector<Element>> FindElements(std::string_view xml) {
   return elements;
 }
 
-// Converts ASCII and Latin-1 letters to lower case.
-std::string FoldCase(std::string_view text) {
-  std::string folded(text);
-  for (std::size_t i = 0; i < folded.size(); ++i) {
-    const auto byte = static_cast<uint8_t>(folded[i]);
-    const bool latin1 = i > 0 && static_cast<uint8_t>(folded[i - 1]) == 0xC3 &&
-                        byte >= 0x80 && byte <= 0x9E && byte != 0x97;
-    if ((byte >= 'A' && byte <= 'Z') || latin1)
-      folded[i] = static_cast<char>(byte + 0x20);
-  }
-  return folded;
-}
-
 // Returns the property with this name, preferring the exact spelling.
 const Element* FindProperty(const std::vector<Element>& elements,
                             std::string_view name) {
   if (name.empty()) return nullptr;
   const Element* match = nullptr;
-  const std::string folded = FoldCase(name);
+  const std::string folded = internal::FoldCase(name);
   for (const Element& element : elements) {
     if (element.dictionary) continue;
     if (element.name == name) return &element;
-    if (!match && FoldCase(element.name) == folded) match = &element;
+    if (!match && internal::FoldCase(element.name) == folded) match = &element;
   }
   return match;
 }
 
-// Returns true for valid UTF-8 without characters that XML 1.0 excludes.
-bool IsXmlText(std::string_view text) {
-  for (std::size_t i = 0; i < text.size();) {
-    const auto lead = static_cast<uint8_t>(text[i++]);
-    if (lead < 0x80) {
-      if (lead < 0x20 && lead != '\t' && lead != '\n' && lead != '\r')
-        return false;
-      continue;
-    }
-    const int extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : 1;
-    if (lead < 0xC2 || lead > 0xF4) return false;
-    uint32_t code = lead & (0x3Fu >> extra);
-    for (int k = 0; k < extra; ++k, ++i) {
-      if (i == text.size()) return false;
-      const auto next = static_cast<uint8_t>(text[i]);
-      if ((next & 0xC0) != 0x80) return false;
-      code = code << 6 | (next & 0x3Fu);
-    }
-    if (extra == 2 && code < 0x800) return false;
-    if (extra == 3 && (code < 0x10000 || code > 0x10FFFF)) return false;
-    if (code >= 0xD800 && code <= 0xDFFF) return false;
-    if (code == 0xFFFE || code == 0xFFFF) return false;
-  }
-  return true;
-}
-
 bool IsPropertyName(std::string_view name) {
-  return !name.empty() && IsXmlText(name) &&
+  return !name.empty() && internal::IsXmlText(name) &&
          name.find_first_of("\t\r\n") == std::string_view::npos;
-}
-
-std::string Escape(std::string_view text, bool attribute) {
-  std::string escaped;
-  for (const char c : text) {
-    if (c == '&') escaped += "&amp;";
-    else if (c == '<') escaped += "&lt;";
-    else if (c == '>') escaped += "&gt;";
-    else if (c == '"' && attribute) escaped += "&quot;";
-    else if (c == '\t' && attribute) escaped += "&#x9;";
-    else if (c == '\n' && attribute) escaped += "&#xA;";
-    else escaped += c;
-  }
-  return escaped;
 }
 
 struct Encoded {
@@ -177,7 +125,7 @@ std::optional<Encoded> Encode(const NewPropertyValue& value) {
       [](const auto& v) -> std::optional<Encoded> {
         using T = std::decay_t<decltype(v)>;
         if constexpr (std::is_same_v<T, std::string>) {
-          if (!IsXmlText(v)) return std::nullopt;
+          if (!internal::IsXmlText(v)) return std::nullopt;
           return Encoded{"lpstr", 30, v};
         } else if constexpr (std::is_same_v<T, bool>) {
           return Encoded{"bool", 11, v ? "Yes" : "No"};
@@ -214,7 +162,8 @@ std::string FormatProperty(std::string_view xml,
     return xml.find(text) != std::string_view::npos;
   };
   const bool is_text = value.type == "lpstr";
-  std::string out = "<property name=\"" + Escape(name, true) + "\" pid=\"" +
+  std::string out = "<property name=\"" + internal::EscapeXmlAttribute(name) +
+                    "\" pid=\"" +
                     std::to_string(id) + "\"";
   if (is_text && contains(" IsEquation=\"")) out += " IsEquation=\"False\"";
   if (contains(" TypeID=\""))
@@ -225,7 +174,7 @@ std::string FormatProperty(std::string_view xml,
   std::string element = "<" + tag;
   if (is_text && !value.text.empty() && internal::Trim(value.text).empty())
     element += " xml:space=\"preserve\"";
-  element += ">" + Escape(value.text, false) + "</" + tag + ">";
+  element += ">" + internal::EscapeXmlText(value.text) + "</" + tag + ">";
   out += element;
 
   // Dates have a different, language-dependent format there.
@@ -407,11 +356,11 @@ const CutListProperty* FindProperty(const CutListFeature& feature,
                                     std::string_view name, bool deleted) {
   if (name.empty()) return nullptr;
   const CutListProperty* match = nullptr;
-  const std::string folded = FoldCase(name);
+  const std::string folded = internal::FoldCase(name);
   for (const CutListProperty& property : feature.properties) {
     if (property.deleted != deleted) continue;
     if (property.name == name) return &property;
-    if (!match && FoldCase(property.name) == folded) match = &property;
+    if (!match && internal::FoldCase(property.name) == folded) match = &property;
   }
   return match;
 }
@@ -536,7 +485,7 @@ Result<bool> SetProperty(ContainerEditor& editor,
       return Result<bool>::Err("No free property identifier");
     property = FormatProperty(xml, elements, name, id, *encoded);
     std::string dictionary = "<" + std::string(kDictionary) + " name=\"" +
-                             Escape(name, true) + "\" pid=\"" +
+                             internal::EscapeXmlAttribute(name) + "\" pid=\"" +
                              std::to_string(id) + "\"></" +
                              std::string(kDictionary) + ">";
     // Dictionary elements may precede the last properties.
@@ -614,13 +563,13 @@ Result<bool> SetCutListProperty(ContainerEditor& editor, std::string_view item,
           return Result<bool>::Err("Cut-list property is not editable: " +
                                    existing->name);
         std::string element = "<CustomProperty Name=\"" +
-                              Escape(existing ? existing->name : name, true) +
-                              "\" Description=\"" + Escape(text, true) +
+                              internal::EscapeXmlAttribute(existing ? existing->name : name) +
+                              "\" Description=\"" + internal::EscapeXmlAttribute(text) +
                               "\" Type=\"" + std::string(type) + "\"";
         if (!existing || existing->added) element += " AddedByAPI=\"TRUE\"";
         element += " PropertyEditable=\"TRUE\"";
         if (existing) element += " ModifiedByAPI=\"TRUE\"";
-        element += ">" + Escape(text, false) + std::string(kCutListEndTag);
+        element += ">" + internal::EscapeXmlText(text) + std::string(kCutListEndTag);
         const Edit edit =
             existing ? Edit{existing->begin, existing->end, element}
                      : Edit{feature.end, feature.end, element};

@@ -29,6 +29,7 @@ add_library(openswx STATIC
   src/container_editor.cc
   src/document.cc
   src/property_editor.cc
+  src/reference_editor.cc
   src/saved_geometry.cc
   src/saved_geometry_history.cc
   src/drawing_appearance.cc
@@ -53,6 +54,7 @@ add_library(openswx STATIC
   src/internal/xml_readers.cc
   src/internal/sheet_name_reader.cc
   src/internal/typed_property.cc
+  src/internal/xml_text.cc
 )
 
 target_include_directories(openswx
@@ -86,6 +88,7 @@ if(BUILD_TESTING)
     tests/container_test.cc
     tests/container_editor_test.cc
     tests/property_editor_test.cc
+    tests/reference_editor_test.cc
     tests/saved_geometry_test.cc
     tests/saved_geometry_history_test.cc
     tests/cmgrhdr_reader_test.cc

@@ -631,6 +631,20 @@ if (!openswx::SetCutListProperty(editor, "Tube<1>", "PartNo", "4711"s).ok()) ret
 SolidWorks applies these edits when it opens the file, but restores values that
 it determines itself, such as length and quantity.
 
+Change the path of a part or assembly that an assembly or drawing refers to:
+
+```cpp
+#include "openswx/reference_editor.h"
+
+auto replaced = openswx::ReplaceReference(editor, "bolt.SLDPRT",
+                                          "D:\\parts\\bolt M8.SLDPRT");
+if (!replaced.ok() || !replaced.value()) return 1;  // error or no such reference
+```
+
+`ReadReferences` lists the stored paths. The new file should be a moved, renamed
+or edited version of the old one. SolidWorks updates the remaining data, such as
+component names, when it opens and saves the file.
+
 ---
 
 ### 6. Using libopenbom in your own project
