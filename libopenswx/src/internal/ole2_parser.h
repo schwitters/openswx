@@ -7,7 +7,8 @@
 //
 // Parses legacy SolidWorks files (pre-2015) stored in OLE2/CFB format
 // (magic bytes D0 CF 11 E0).  Streams whose names end in "__Zip" or
-// "__ZLB" are decompressed; the suffix is stripped from the key.  The \x05
+// "__ZLB" are decompressed; the suffix is stripped from the key.  If both exist,
+// "__Zip" is an outdated copy from an older version and is ignored.  The \x05
 // prefix of OLE property set names ("\x05SummaryInformation") is stripped too.
 // See format-spec.md §4 and Microsoft [MS-CFB] for format details.
 

@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -99,9 +100,12 @@ class OleReader {
   [[nodiscard]] std::optional<std::vector<uint8_t>> ReadEntryData(
       const DirEntry& entry) const;
 
-  // Read, decompress and store one stream.
+  // Read, decompress and store one stream. "__Zip" streams are only collected.
   void AddStream(const DirEntry& entry, const std::string& path,
                  StreamMap& out);
+
+  // Store the collected "__Zip" streams that no "__ZLB" stream replaces.
+  void AddZipStreams(StreamMap& out);
 
   // Returns the bytes of sector N, shortened at the end of the file. Empty if
   // the sector starts outside the file.
@@ -128,6 +132,10 @@ class OleReader {
   // Stored stream bytes that may still be read. Streams never share sectors,
   // so a valid file cannot hold more stream data than its own size.
   std::size_t remaining_stream_bytes_ = 0;
+  // Base names of "__ZLB" streams, including damaged ones.
+  std::set<std::string> zlb_names_;
+  // "__Zip" streams with their base names.
+  std::vector<std::pair<const DirEntry*, std::string>> zip_streams_;
 };
 
 // ── OleReader::Init and helpers ──────────────────────────────────────────────
@@ -362,27 +370,41 @@ std::optional<std::vector<uint8_t>> OleReader::ReadEntryData(
 
 void OleReader::AddStream(const DirEntry& entry, const std::string& path,
                           StreamMap& out) {
-  static constexpr std::string_view kZipSuffix = "__Zip";  // raw deflate
+  static constexpr std::string_view kZipSuffix = "__Zip";  // PKWARE implode
   static constexpr std::string_view kZlbSuffix = "__ZLB";  // 24-byte header
 
   if (out.contains(path)) return;
+  // Both suffixes have the same length.
+  std::string base_name;
+  if (path.size() > kZipSuffix.size())
+    base_name = path.substr(0, path.size() - kZipSuffix.size());
+  if (!base_name.empty() && path.ends_with(kZipSuffix)) {
+    zip_streams_.emplace_back(&entry, std::move(base_name));
+    return;
+  }
+  const bool is_zlb = !base_name.empty() && path.ends_with(kZlbSuffix);
+  if (is_zlb) zlb_names_.insert(base_name);
+
   auto raw = ReadEntryData(entry);
   if (!raw) return;
   remaining_stream_bytes_ -= raw->size();
-
-  const bool is_zip =
-      path.size() > kZipSuffix.size() && path.ends_with(kZipSuffix);
-  const bool is_zlb =
-      path.size() > kZlbSuffix.size() && path.ends_with(kZlbSuffix);
-  if (!is_zip && !is_zlb) {
+  if (!is_zlb) {
     out.emplace(path, std::move(*raw));
     return;
   }
-
-  std::string base_name = path.substr(0, path.size() - kZipSuffix.size());
   if (out.contains(base_name)) return;
-  auto decompressed = is_zip ? InflateRaw(*raw) : InflateZlb(*raw);
+  auto decompressed = InflateZlb(*raw);
   if (decompressed) out.emplace(std::move(base_name), std::move(*decompressed));
+}
+
+void OleReader::AddZipStreams(StreamMap& out) {
+  for (const auto& [entry, name] : zip_streams_) {
+    if (zlb_names_.contains(name) || out.contains(name)) continue;
+    const auto raw = ReadEntryData(*entry);
+    if (!raw) continue;
+    remaining_stream_bytes_ -= raw->size();
+    if (auto data = Explode(*raw)) out.emplace(name, std::move(*data));
+  }
 }
 
 void OleReader::PopulateStreams(StreamMap& out) {
@@ -443,6 +465,7 @@ void OleReader::PopulateStreams(StreamMap& out) {
       push(node.child, path, item.depth + 1);
     }
   }
+  AddZipStreams(out);
 }
 
 }  // namespace

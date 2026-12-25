@@ -63,6 +63,21 @@ inline std::vector<uint8_t> DeflateZlib(std::span<const uint8_t> input) {
   return output;
 }
 
+// Returns PKWARE "implode" data that stores the input as plain literals.
+inline std::vector<uint8_t> Implode(std::span<const uint8_t> input) {
+  std::vector<uint8_t> out = {0, 4};
+  std::size_t bit = 0;
+  const auto put = [&](unsigned value, unsigned count) {
+    for (unsigned i = 0; i < count; ++i, ++bit) {
+      if (bit % 8 == 0) out.push_back(0);
+      out.back() |= static_cast<uint8_t>((value >> i & 1u) << (bit % 8));
+    }
+  };
+  for (const uint8_t byte : input) put(byte * 2u, 9);
+  put(0xFF01, 16);  // end mark
+  return out;
+}
+
 inline std::vector<uint8_t> MakeZlbBlock(std::span<const uint8_t> payload) {
   const std::vector<uint8_t> compressed = DeflateRaw(payload);
   std::vector<uint8_t> block(24, 0);

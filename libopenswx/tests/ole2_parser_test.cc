@@ -101,7 +101,7 @@ TEST(Ole2ParserTest, DecompressesZipAndZlbStreams) {
   const auto payload = Bytes("compressed payload");
   StreamMap streams;
   ASSERT_TRUE(ParseOle2Format(
-      SingleStreamFile("Data__Zip", test::DeflateRaw(payload)), streams));
+      SingleStreamFile("Data__Zip", test::Implode(payload)), streams));
   EXPECT_EQ(streams["Data"], payload);
 
   streams.clear();
@@ -109,6 +109,27 @@ TEST(Ole2ParserTest, DecompressesZipAndZlbStreams) {
       SingleStreamFile("Data__ZLB", test::MakeZlbBlock(payload)), streams));
   EXPECT_EQ(streams["Data"], payload);
   EXPECT_FALSE(streams.contains("Data__ZLB"));
+}
+
+TEST(Ole2ParserTest, IgnoresOutdatedZipStreams) {
+  const auto current = test::MakeZlbBlock(Bytes("current"));
+  const auto outdated = test::Implode(Bytes("outdated"));
+  for (const bool damaged : {false, true}) {
+    CfbBuilder cfb;
+    cfb.SetHeader(56, 0);
+    const uint32_t zip = cfb.AddChain(outdated);
+    const uint32_t zlb = cfb.AddChain(damaged ? Bytes("damaged") : current);
+    cfb.AddEntry("Root Entry", kRoot);
+    cfb.AddEntry("Data__Zip", kStream, zip, outdated.size());
+    cfb.AddEntry("Data__ZLB", kStream, zlb, damaged ? 7 : current.size());
+    cfb.SetLinks(0, kFree, kFree, 1);
+    cfb.SetLinks(1, kFree, 2, kFree);
+    cfb.WriteDirectory();
+    StreamMap streams;
+    ASSERT_TRUE(ParseOle2Format(cfb.file(), streams));
+    EXPECT_EQ(streams.size(), damaged ? 0u : 1u);
+    if (!damaged) EXPECT_EQ(streams["Data"], Bytes("current"));
+  }
 }
 
 TEST(Ole2ParserTest, ReadsNestedMiniStreamsAndSkipsMiniCycles) {

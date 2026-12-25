@@ -129,5 +129,35 @@ TEST(DecompressorTest, InflateZlbRejectsWrongDeclaredSize) {
   EXPECT_FALSE(InflateZlb(block).has_value());
 }
 
+TEST(DecompressorTest, ExplodesPlainAndCodedLiterals) {
+  const auto text = [](const std::optional<std::vector<uint8_t>>& data) {
+    return data ? std::string(data->begin(), data->end()) : "error";
+  };
+  EXPECT_EQ(text(Explode(std::to_array<uint8_t>(
+                {0x00, 0x04, 0x82, 0x24, 0x25, 0x8F, 0x80, 0x7F}))),
+            "AIAIAIAIAIAIA");
+  // Coded literals and copies with lengths of 8, 2 and 300.
+  const std::array<uint8_t, 24> coded = {
+      0x01, 0x06, 0x20, 0xA1, 0xC2, 0x23, 0xEB, 0x74, 0xDB, 0xF4, 0x40, 0x02,
+      0xA8, 0xC2, 0x04, 0x2B, 0xCF, 0xEC, 0x05, 0x90, 0x0C, 0x04, 0xFC, 0x03};
+  EXPECT_EQ(text(Explode(coded)),
+            "<swModel \xC3\xB6/><swModelel" + std::string(300, 'l'));
+  EXPECT_EQ(text(Explode(test::Implode({}))), "");
+  for (std::size_t size = 0; size < coded.size(); ++size)
+    EXPECT_FALSE(Explode(std::span(coded).first(size)).has_value()) << size;
+}
+
+TEST(DecompressorTest, ExplodeRejectsInvalidData) {
+  auto data = test::Implode({});
+  data[0] = 2;
+  EXPECT_FALSE(Explode(data).has_value());
+  data[0] = 0;
+  data[1] = 7;
+  EXPECT_FALSE(Explode(data).has_value());
+  // A copy from before the beginning of the output.
+  EXPECT_FALSE(Explode(std::to_array<uint8_t>({0, 4, 0x07, 0, 0, 0, 0}))
+                   .has_value());
+}
+
 }  // namespace
 }  // namespace openswx::internal

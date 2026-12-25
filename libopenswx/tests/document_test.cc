@@ -133,6 +133,40 @@ TEST(SwxDocumentTest, ReadsLegacyPartMetadata) {
   EXPECT_DOUBLE_EQ(cfg.mass_properties->mass, 6.0);
 }
 
+TEST(SwxDocumentTest, ReadsComponentsOfOldAssemblies) {
+  const std::string xml = R"(<swSolidWorks><swHeader>
+    <swFile id="3" swDocType="ASSEMBLY" swPath="C:\a.sldasm"/>
+    <swFile id="6" swDocType="PART" swPath="C:\b.sldprt"/></swHeader>
+    <swModelList><swModel id="5" swName="b" swConfigurationId="0" swFileRef="6"/>
+    <swModel id="2" swName="a" swConfigurationName="Default"
+      swConfigurationId="0" swFileRef="3">
+      <swReference id="4" swName="b" swReferenceNumber="2"
+        swConfigurationName="Long" swSuppressed="NO" swHidden="YES"
+        swModelRef="5" swTransform="1 0 0 0 0 1 0 0 0 0 1 0 7 8 9 1"/>
+    </swModel></swModelList></swSolidWorks>)";
+  const auto stream = test::Implode(test::Bytes(xml));
+  test::CfbBuilder cfb;
+  cfb.SetHeader(56, 0);  // store small streams in regular sectors
+  cfb.AddEntry("Root Entry", test::kRoot);
+  const uint32_t storage = cfb.AddEntry("swXmlContents", test::kStorage);
+  const uint32_t tree = cfb.AddEntry("COMPINSTANCETREE__Zip", test::kStream,
+                                     cfb.AddChain(stream), stream.size());
+  cfb.SetLinks(0, test::kFree, test::kFree, storage);
+  cfb.SetLinks(storage, test::kFree, test::kFree, tree);
+  cfb.WriteDirectory();
+  const auto result = SwxDocument::Parse(cfb.file(), DocumentType::kAssembly);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().configurations().size(), 1u);
+  const auto& components = result.value().configurations()[0].components;
+  ASSERT_EQ(components.size(), 1u);
+  EXPECT_EQ(components[0].name, "b");
+  EXPECT_EQ(components[0].path, "C:\\b.sldprt");
+  EXPECT_EQ(components[0].configuration_name, "Long");
+  EXPECT_TRUE(components[0].is_hidden);
+  EXPECT_FALSE(components[0].is_suppressed);
+  EXPECT_EQ(components[0].transform[13], 8);
+}
+
 TEST(SwxDocumentTest, ReadsLegacyDrawingSheetNames) {
   const auto sheet_names = [](std::string_view property,
                               std::string_view value) {

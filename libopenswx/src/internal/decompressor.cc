@@ -5,6 +5,8 @@
 
 #include <zlib.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -72,6 +74,47 @@ InflateRawImpl(const uint8_t *data, std::size_t size,
   return out;
 }
 
+// Canonical Huffman code of the PKWARE format.
+class ExplodeCode {
+ public:
+  // `runs` lists the code lengths of consecutive symbols: the low four bits
+  // are the length, the high four bits the number of repetitions.
+  template <std::size_t N>
+  explicit ExplodeCode(const std::array<uint8_t, N>& runs) {
+    std::vector<uint8_t> lengths;
+    for (const uint8_t run : runs)
+      lengths.insert(lengths.end(), (run >> 4) + 1u, run & 15);
+    for (std::size_t length = 1; length <= kMaxLength; ++length) {
+      for (std::size_t i = 0; i < lengths.size(); ++i) {
+        if (lengths[i] != length) continue;
+        symbols_.push_back(static_cast<uint8_t>(i));
+        ++counts_[length];
+      }
+    }
+  }
+
+  // Reads a symbol with `next_bit`. The bits of codes are stored inverted.
+  template <typename NextBit>
+  std::optional<unsigned> Read(NextBit next_bit) const {
+    unsigned code = 0;
+    unsigned first = 0;  // first code of the current length
+    std::size_t index = 0;
+    for (std::size_t length = 1; length <= kMaxLength; ++length) {
+      code = code << 1 | (next_bit() ^ 1u);
+      first <<= 1;
+      if (code < first + counts_[length]) return symbols_[index + code - first];
+      index += counts_[length];
+      first += counts_[length];
+    }
+    return std::nullopt;
+  }
+
+ private:
+  static constexpr std::size_t kMaxLength = 13;
+  std::array<unsigned, kMaxLength + 1> counts_{};
+  std::vector<uint8_t> symbols_;
+};
+
 }  // namespace
 
 std::optional<std::vector<uint8_t>> InflateRaw(
@@ -118,6 +161,78 @@ std::optional<std::vector<uint8_t>> InflateZlb(
     rest = rest.subspan(csz);
   }
   return result;
+}
+
+std::optional<std::vector<uint8_t>> Explode(
+    std::span<const uint8_t> compressed) {
+  static const ExplodeCode literal_code(std::to_array<uint8_t>(
+      {11,  124, 8,   7,   28,  7,   188, 13,  76,  4,   10,  8,   12,  10,
+       12,  10,  8,   23,  8,   9,   7,   6,   7,   8,   7,   6,   55,  8,
+       23,  24,  12,  11,  7,   9,   11,  12,  6,   7,   22,  5,   7,   24,
+       6,   11,  9,   6,   7,   22,  7,   11,  38,  7,   9,   8,   25,  11,
+       8,   11,  9,   12,  8,   12,  5,   38,  5,   38,  5,   11,  7,   5,
+       6,   21,  6,   10,  53,  8,   7,   24,  10,  27,  44,  253, 253, 253,
+       252, 252, 252, 13,  12,  45,  12,  45,  12,  61,  12,  45,  44,  173}));
+  static const ExplodeCode length_code(
+      std::to_array<uint8_t>({2, 35, 36, 53, 38, 23}));
+  static const ExplodeCode distance_code(
+      std::to_array<uint8_t>({2, 20, 53, 230, 247, 151, 248}));
+  // Copy length for each symbol of length_code, plus the value of extra bits.
+  constexpr std::array<uint16_t, 16> kLengthBase = {
+      3, 2, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 40, 72, 136, 264};
+  constexpr std::array<uint8_t, 16> kLengthBits = {0, 0, 0, 0, 0, 0, 0, 0,
+                                                   1, 2, 3, 4, 5, 6, 7, 8};
+  constexpr std::size_t kEndLength = 519;
+
+  if (compressed.size() < 2) return std::nullopt;
+  const bool coded_literals = compressed[0] == 1;
+  const unsigned distance_bits = compressed[1];
+  if (compressed[0] > 1 || distance_bits < 4 || distance_bits > 6)
+    return std::nullopt;
+
+  const std::size_t bit_count = compressed.size() * 8;
+  std::size_t position = 16;
+  // Returns 0 behind the end, which is checked after each step.
+  const auto next_bit = [&]() -> unsigned {
+    const std::size_t bit = position++;
+    return bit < bit_count ? compressed[bit / 8] >> (bit % 8) & 1u : 0u;
+  };
+  const auto next_bits = [&](unsigned count) {
+    unsigned value = 0;
+    for (unsigned i = 0; i < count; ++i) value |= next_bit() << i;
+    return value;
+  };
+
+  std::vector<uint8_t> out;
+  while (position < bit_count) {
+    if (next_bit() == 0) {
+      const auto literal =
+          coded_literals ? literal_code.Read(next_bit) : next_bits(8);
+      if (!literal || position > bit_count || out.size() >= kMaxInflatedSize)
+        return std::nullopt;
+      out.push_back(static_cast<uint8_t>(*literal));
+      continue;
+    }
+    const auto symbol = length_code.Read(next_bit);
+    if (!symbol) return std::nullopt;
+    const std::size_t length =
+        kLengthBase[*symbol] + next_bits(kLengthBits[*symbol]);
+    if (length == kEndLength) {
+      if (position > bit_count) return std::nullopt;
+      return out;
+    }
+    const auto high = distance_code.Read(next_bit);
+    if (!high) return std::nullopt;
+    const unsigned low_bits = length == 2 ? 2 : distance_bits;
+    const std::size_t distance =
+        (std::size_t{*high} << low_bits) + next_bits(low_bits) + 1;
+    if (position > bit_count || distance > out.size() ||
+        length > kMaxInflatedSize - out.size())
+      return std::nullopt;
+    for (std::size_t i = 0; i < length; ++i)
+      out.push_back(out[out.size() - distance]);
+  }
+  return std::nullopt;
 }
 
 }  // namespace openswx::internal

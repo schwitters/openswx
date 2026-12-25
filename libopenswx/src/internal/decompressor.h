@@ -3,7 +3,7 @@
 
 #pragma once
 
-// internal/decompressor.h — zlib raw-deflate decompression wrapper.
+// internal/decompressor.h — decompression of zlib and PKWARE streams.
 
 #include <cstdint>
 #include <optional>
@@ -36,5 +36,11 @@ InflateZlib(std::span<const uint8_t> compressed,
 // match its declared size.
 [[nodiscard]] std::optional<std::vector<uint8_t>> InflateZlb(
     std::span<const uint8_t> zlb_block);
+
+// Decompresses data of the PKWARE Data Compression Library ("implode"), which
+// old SolidWorks versions use for streams named "__Zip".
+// Returns nullopt if the data is damaged or truncated.
+[[nodiscard]] std::optional<std::vector<uint8_t>> Explode(
+    std::span<const uint8_t> compressed);
 
 }  // namespace openswx::internal
