@@ -159,7 +159,7 @@ TEST(SwxDocumentTest, ReadsComponentsOfOldAssemblies) {
   ASSERT_EQ(result.value().configurations().size(), 1u);
   const auto& components = result.value().configurations()[0].components;
   ASSERT_EQ(components.size(), 1u);
-  EXPECT_EQ(components[0].name, "b");
+  EXPECT_EQ(components[0].name, "b-2");
   EXPECT_EQ(components[0].path, "C:\\b.sldprt");
   EXPECT_EQ(components[0].configuration_name, "Long");
   EXPECT_TRUE(components[0].is_hidden);

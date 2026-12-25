@@ -407,7 +407,12 @@ std::vector<Component> ParseComponents(std::span<const uint8_t> xml_bytes,
 
     for (pugi::xml_node ref : m.children("swReference")) {
       Component comp;
+      // The instance number is stored separately from the document name.
       comp.name = ref.attribute("swName").as_string();
+      const std::string_view number =
+          ref.attribute("swReferenceNumber").as_string();
+      if (!comp.name.empty() && !number.empty())
+        comp.name.append("-").append(number);
 
       // An abbreviated swReference (missing swSuppressed) encodes a suppressed
       // component.  SolidWorks omits the full attribute set for these entries

@@ -21,11 +21,11 @@ std::vector<uint8_t> ToBytes(const std::string& text) {
 // (id=1, the document itself — always the first <swFile> entry) owning one
 // assembly-level <swModel> (swFileRef="1") with three <swReference>
 // children:
-//   - "part-1": a normal, fully-specified component with a non-identity
-//     swTransform.
-//   - "part-2": an abbreviated (suppressed) component, missing swSuppressed
+//   - "part-1-1": a normal, fully-specified component with a non-identity
+//     swTransform. Its document is named "part-1".
+//   - "part-1-12": an abbreviated (suppressed) component, missing swSuppressed
 //     and swTransform entirely.
-//   - "part-3": fully-specified but with a malformed swTransform (wrong
+//   - "part-3": without an instance number and with a malformed swTransform (wrong
 //     token count), which must also fall back to the identity default.
 const char kCompInstanceTree[] = R"(<?xml version="1.0" encoding="UTF-8"?>
 <swSolidWorks>
@@ -35,12 +35,13 @@ const char kCompInstanceTree[] = R"(<?xml version="1.0" encoding="UTF-8"?>
   </swHeader>
   <swModelList>
     <swModel id="10" swFileRef="1" swConfigurationId="0" swConfigurationName="Standard">
-      <swReference id="20" swName="part-1" swComponentReference=""
+      <swReference id="20" swName="part-1" swReferenceNumber="1"
+          swComponentReference=""
           swConfigurationId="0" swConfigurationName="Standard"
           swSuppressed="NO" swHidden="NO" swExcludeFromBOM="NO"
           swModelRef="11"
           swTransform="1 0 0 0 0 1 0 0 0 0 1 0 2 3 4 1" swTransformStamp="1"/>
-      <swReference id="21" swName="part-2" swModelRef="11"/>
+      <swReference id="21" swName="part-1" swReferenceNumber="12" swModelRef="11"/>
       <swReference id="22" swName="part-3" swComponentReference=""
           swConfigurationId="0" swConfigurationName="Standard"
           swSuppressed="NO" swHidden="NO" swExcludeFromBOM="NO"
@@ -62,7 +63,7 @@ TEST(XmlReadersTest, ParseComponentsExtractsTransform) {
   ASSERT_EQ(components.size(), 3u);
 
   const Component& normal = components[0];
-  EXPECT_EQ(normal.name, "part-1");
+  EXPECT_EQ(normal.name, "part-1-1");
   EXPECT_EQ(normal.path, "C:\\part.SLDPRT");
   const std::array<double, 16> expected = {1, 0, 0, 0, 0, 1, 0, 0,
                                            0, 0, 1, 0, 2, 3, 4, 1};
@@ -76,7 +77,7 @@ TEST(XmlReadersTest, ParseComponentsDefaultsToIdentityWhenAttributeAbsent) {
   ASSERT_EQ(components.size(), 3u);
 
   const Component& suppressed = components[1];
-  EXPECT_EQ(suppressed.name, "part-2");
+  EXPECT_EQ(suppressed.name, "part-1-12");
   EXPECT_TRUE(suppressed.is_suppressed);
   EXPECT_EQ(suppressed.transform, kIdentityTransform);
 }
