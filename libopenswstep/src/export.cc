@@ -24,13 +24,18 @@ Result<bool> ValidateOptions(const ExportOptions& options) {
                               "ASCII product name (maximum 1024 bytes)"});
   return Result<bool>::Ok(true);
 }
-}  // namespace internal
-openparasolid::Result<StepDocument> ExportBody(
-    const openparasolid::Model& model, openparasolid::NodeId body,
-    const ExportOptions& options) {
-  using openparasolid::Result;
-  const auto valid = internal::ValidateOptions(options);
-  if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
+Result<BodyShape> ExportShape(const openparasolid::Model& model,
+                              openparasolid::NodeId body,
+                              const ExportOptions& options) {
+  const auto build = [&](const openparasolid::BodyGeometryBinding& bound_body,
+                         const ExportOptions& writer_options) {
+    auto shape = BuildBody(model, bound_body, writer_options);
+    if (!shape.ok()) return shape;
+    auto value = std::move(shape).value();
+    for (const auto& vertex : bound_body.vertices)
+      value.vertices.push_back(vertex.position);
+    return Result<BodyShape>::Ok(std::move(value));
+  };
   auto binding_options = options.binding;
   binding_options.face.use_source_edge_tolerances =
       options.use_source_edge_tolerances;
@@ -40,10 +45,10 @@ openparasolid::Result<StepDocument> ExportBody(
   if (!bound.ok() &&
       bound.error().code == openparasolid::ErrorCode::kUnsupportedFormat) {
     uint64_t remaining = options.max_polygon_checks;
-    const auto recovered = internal::ResolveClosedTolerantRingIntervals(
+    const auto recovered = ResolveClosedTolerantRingIntervals(
         model, body, options.fin_intervals, options.tolerance,
         options.use_source_edge_tolerances, binding_options, remaining);
-    if (!recovered.ok()) return Result<StepDocument>::Err(recovered.error());
+    if (!recovered.ok()) return Result<BodyShape>::Err(recovered.error());
     if (!recovered.value().empty()) {
       auto intervals = options.fin_intervals;
       intervals.insert(intervals.end(), recovered.value().begin(),
@@ -51,14 +56,28 @@ openparasolid::Result<StepDocument> ExportBody(
       bound = openparasolid::BindBodyGeometryWithOverrides(
           model, body, intervals, options.wire_intervals, options.tolerance,
           binding_options);
-      if (!bound.ok()) return Result<StepDocument>::Err(bound.error());
+      if (!bound.ok()) return Result<BodyShape>::Err(bound.error());
       auto writer_options = options;
       writer_options.max_polygon_checks = remaining;
-      return internal::BuildBody(model, bound.value(), writer_options);
+      return build(bound.value(), writer_options);
     }
   }
-  if (!bound.ok()) return Result<StepDocument>::Err(bound.error());
-  return internal::BuildBody(model, bound.value(), options);
+  if (!bound.ok()) return Result<BodyShape>::Err(bound.error());
+  return build(bound.value(), options);
+}
+}  // namespace internal
+openparasolid::Result<StepDocument> ExportBody(
+    const openparasolid::Model& model, openparasolid::NodeId body,
+    const ExportOptions& options) {
+  using openparasolid::Result;
+  const auto valid = internal::ValidateOptions(options);
+  if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
+  const auto shape = internal::ExportShape(model, body, options);
+  if (!shape.ok()) return Result<StepDocument>::Err(shape.error());
+  internal::StepWriter writer(options);
+  const auto items = writer.Append(shape.value());
+  return writer.Finish(shape.value().representation, items,
+                       shape.value().statistics);
 }
 openparasolid::Result<StepDocument> ExportParasolid(
     std::span<const uint8_t> data, openparasolid::NodeId body,

@@ -157,7 +157,7 @@ class BodyWriter {
               isolated_loops_.emplace(loop.loop.value,
                                       loop.isolated_vertex->vertex);
   }
-  Result<StepDocument> Build();
+  Result<BodyShape> Build();
 
  private:
   Result<const GeometryObject*> Geometry(NodeId id) const;
@@ -185,8 +185,8 @@ class BodyWriter {
   Result<bool> CheckVertexLinks();
   Result<bool> OrientFaces();
   Result<bool> CheckSolid();
-  Result<StepDocument> Wires();
-  Result<StepDocument> Faces();
+  Result<BodyShape> Wires();
+  Result<BodyShape> Faces();
   Result<Id> Face(std::size_t index);
 
   const Model& model_;
@@ -1875,27 +1875,27 @@ Result<Id> BodyWriter::Face(std::size_t index) {
   ++statistics_.faces;
   return Result<Id>::Ok(result);
 }
-Result<StepDocument> BodyWriter::Faces() {
+Result<BodyShape> BodyWriter::Faces() {
   if (!body_.wires.empty())
-    return Result<StepDocument>::Err(
+    return Result<BodyShape>::Err(
         Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
               "Mixed face and wire geometry is not yet supported"));
   const auto prepared = PrepareFaces();
-  if (!prepared.ok()) return Result<StepDocument>::Err(prepared.error());
+  if (!prepared.ok()) return Result<BodyShape>::Err(prepared.error());
   const auto links = CheckVertexLinks();
-  if (!links.ok()) return Result<StepDocument>::Err(links.error());
+  if (!links.ok()) return Result<BodyShape>::Err(links.error());
   const auto oriented = OrientFaces();
-  if (!oriented.ok()) return Result<StepDocument>::Err(oriented.error());
+  if (!oriented.ok()) return Result<BodyShape>::Err(oriented.error());
   if (solid_) {
     const auto solid = CheckSolid();
-    if (!solid.ok()) return Result<StepDocument>::Err(solid.error());
+    if (!solid.ok()) return Result<BodyShape>::Err(solid.error());
   }
   std::vector<Id> shells;
   for (const auto& component : components_) {
     std::vector<Id> faces;
     for (const auto index : component.faces) {
       const auto face = Face(index);
-      if (!face.ok()) return Result<StepDocument>::Err(face.error());
+      if (!face.ok()) return Result<BodyShape>::Err(face.error());
       faces.push_back(face.value());
     }
     shells.push_back(writer_.Add(
@@ -1904,7 +1904,7 @@ Result<StepDocument> BodyWriter::Faces() {
     ++statistics_.shells;
   }
   if (vertices_.size() + singular_vertices_.size() != points_.size())
-    return Result<StepDocument>::Err(
+    return Result<BodyShape>::Err(
         Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
               "Body contains vertices outside its exported face boundaries"));
   if (solid_) {
@@ -1913,23 +1913,23 @@ Result<StepDocument> BodyWriter::Faces() {
                     ',' + Reference(shells.front()) + ')');
     statistics_.solids = 1;
     const std::array<Id, 1> items{solid};
-    return writer_.Finish("ADVANCED_BREP_SHAPE_REPRESENTATION", items,
+    return writer_.Shape("ADVANCED_BREP_SHAPE_REPRESENTATION", items,
                           statistics_);
   }
   const auto surface =
       writer_.Add("SHELL_BASED_SURFACE_MODEL(''," + References(shells) + ')');
   const std::array<Id, 1> items{surface};
-  return writer_.Finish("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", items,
+  return writer_.Shape("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", items,
                         statistics_);
 }
-Result<StepDocument> BodyWriter::Wires() {
+Result<BodyShape> BodyWriter::Wires() {
   if (solid_)
-    return Result<StepDocument>::Err(
+    return Result<BodyShape>::Err(
         Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
               "Solid body has no exportable faces"));
   if (body_.wires.empty()) {
     if (body_.vertices.empty())
-      return Result<StepDocument>::Err(
+      return Result<BodyShape>::Err(
           Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
                 "Empty body has no STEP representation"));
     std::vector<Id> points;
@@ -1938,7 +1938,7 @@ Result<StepDocument> BodyWriter::Wires() {
     const auto geometry =
         writer_.Add("GEOMETRIC_CURVE_SET(''," + References(points) + ')');
     const std::array<Id, 1> items{geometry};
-    return writer_.Finish(
+    return writer_.Shape(
         "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION", items,
         statistics_);
   }
@@ -1946,40 +1946,40 @@ Result<StepDocument> BodyWriter::Wires() {
   for (const auto& wire : body_.wires) {
     const auto edge = Edge(wire.use.edge, wire.use.curve, wire.use.start_vertex,
                            wire.use.end_vertex, wire.start, wire.end);
-    if (!edge.ok()) return Result<StepDocument>::Err(edge.error());
+    if (!edge.ok()) return Result<BodyShape>::Err(edge.error());
     sets.push_back(writer_.Add("CONNECTED_EDGE_SET('',(" +
                                Reference(edge.value()) + "))"));
   }
   if (vertices_.size() != points_.size())
-    return Result<StepDocument>::Err(
+    return Result<BodyShape>::Err(
         Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
               "Mixed wire edges and isolated vertices are not yet supported"));
   const auto wires =
       writer_.Add("EDGE_BASED_WIREFRAME_MODEL(''," + References(sets) + ')');
   const std::array<Id, 1> items{wires};
-  return writer_.Finish("EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION", items,
+  return writer_.Shape("EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION", items,
                         statistics_);
 }
-Result<StepDocument> BodyWriter::Build() {
+Result<BodyShape> BodyWriter::Build() {
   const auto* node = model_.FindNode(body_.topology.boundary.body);
   if (!node)
-    return Result<StepDocument>::Err(Error(body_.topology.boundary.body,
+    return Result<BodyShape>::Err(Error(body_.topology.boundary.body,
                                            ErrorCode::kInvalidRecord,
                                            "Body is unavailable"));
   for (const auto& reference : node->references)
     if (reference.field == "child" && reference.target.value)
-      return Result<StepDocument>::Err(
+      return Result<BodyShape>::Err(
           Error(node->id, ErrorCode::kUnsupportedFormat,
                 "Compound body export needs explicit child grouping"));
   if (body_.topology.boundary.kind == BodyKind::kGeneral)
-    return Result<StepDocument>::Err(
+    return Result<BodyShape>::Err(
         Error(node->id, ErrorCode::kUnsupportedFormat,
               "General body export is not yet supported"));
   if (body_.topology.boundary.kind == BodyKind::kWire && !body_.faces.empty())
-    return Result<StepDocument>::Err(Error(node->id, ErrorCode::kInvalidRecord,
+    return Result<BodyShape>::Err(Error(node->id, ErrorCode::kInvalidRecord,
                                            "Wire body contains face geometry"));
   if (body_.topology.boundary.kind == BodyKind::kSheet && body_.faces.empty())
-    return Result<StepDocument>::Err(Error(node->id,
+    return Result<BodyShape>::Err(Error(node->id,
                                            ErrorCode::kUnsupportedFormat,
                                            "Sheet body has no face geometry"));
   solid_ = body_.topology.boundary.kind == BodyKind::kSolid;
@@ -2002,18 +2002,18 @@ Result<StepDocument> BodyWriter::Build() {
   return body_.faces.empty() ? Wires() : Faces();
 }
 }  // namespace
-Result<StepDocument> BuildBody(const Model& model,
-                               const BodyGeometryBinding& body,
-                               const ExportOptions& options) {
+Result<BodyShape> BuildBody(const Model& model,
+                            const BodyGeometryBinding& body,
+                            const ExportOptions& options) {
   uint64_t remaining = options.max_polygon_checks;
   const auto recovered =
       RecoverTolerantCircles(model, body, options.tolerance,
                              options.use_source_edge_tolerances, remaining);
-  if (!recovered.ok()) return Result<StepDocument>::Err(recovered.error());
+  if (!recovered.ok()) return Result<BodyShape>::Err(recovered.error());
   const auto intersections =
       RecoverIntersectionCurves(model, body, options.tolerance, remaining);
   if (!intersections.ok())
-    return Result<StepDocument>::Err(intersections.error());
+    return Result<BodyShape>::Err(intersections.error());
   if (recovered.value().empty() && intersections.value().empty())
     return BodyWriter(model, body, options, {}, remaining).Build();
   auto normalized = body;

@@ -67,7 +67,9 @@ analytic surfaces and shared circular boundaries. Complete conical frustums and
 conical tubes also retain their analytic surfaces. Source units, payload
 selection and body identity are
 explicit. Unsupported geometry returns a typed
-error; it is never silently omitted or tessellated. See the
+error; it is never silently omitted or tessellated. Complete parts and
+assemblies are exported with their product structure by `ExportModel` and the
+command-line tool `swx2step`, which list every missing component. See the
 [API, supported scope and validation](libopenswstep/README.md).
 
 ### libopenbom

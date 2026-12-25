@@ -753,6 +753,55 @@ openparasolid::Result<uint64_t> ExportSelectedBody(
 }
 ```
 
+### Complete parts and assemblies
+
+`ExportModel` from `<openswstep/assembly.h>` exports one configuration of a part
+or an assembly. It selects the bodies with `ResolveSavedGeometry` and uses the
+settings of the example above.
+
+```cpp
+#include <openswstep/assembly.h>
+
+const auto document = openswstep::ExportModel("machine.sldasm");
+if (document.ok() && document.value().complete())
+  openswstep::WriteStepFile(document.value(), "machine.step");
+```
+
+```sh
+swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
+         [--incomplete-parts] INPUT OUTPUT.step
+```
+
+- **Structure:** each part is written once for each used configuration, and each
+  subassembly remains a product with placed components. Names can contain any
+  Unicode character.
+- **Configuration:** without a name, the one that was active when the file was
+  saved (`openswx::Document::active_configuration`).
+- **Component files:** they are searched beside the assembly, beside the exported
+  file and in the additional folders, also in subfolders of the stored path.
+  Upper and lower case are ignored. `ModelExportOptions::resolver` replaces this
+  search. Virtual components are read from the assembly file.
+- **Assembly features:** SolidWorks stores a part that such a feature has
+  changed, for example a hole through several parts, in the assembly. The export
+  uses these bodies. The part becomes a product of its own for this component,
+  and so do the subassemblies that contain it. The assignment can be read in
+  files of SolidWorks 2025. In files of 2005 and 2006 it has another layout; other
+  versions are untested. If it cannot be read, the parts are exported unchanged
+  and `unsupported_assembly_feature` is reported.
+- **Visibility:** suppressed components are left out. Hidden ones are exported,
+  except with `include_hidden = false` or `--no-hidden`.
+
+`ModelDocument::issues` lists every component that is missing or doubtful with
+its path in the assembly, file, configuration, reason and number of uses. A part
+with a body that cannot be exported is left out completely unless
+`allow_incomplete_parts` is set. `complete()` returns whether nothing is missing;
+like the body selection below, it does not certify that the stored bodies are up
+to date. `swx2step` prints the same list and returns 0 for a complete document,
+1 for an error, 2 for wrong arguments and 3 if something is missing.
+
+Not supported are mirrored or scaled placements (none in 91 sample assemblies),
+wire bodies, colours and mates.
+
 ### Explicit intersection settings
 
 The example is a recommended starting profile for metre-based inputs, not an
@@ -869,7 +918,7 @@ most 1024 bytes. The timestamp is export metadata, not a source creation date.
 `WriteStepFile` replaces its destination only after serialization has succeeded.
 It checks open/write/close errors. File writing is not transactional: an I/O
 failure may leave a partial target. Keep the previous file separately if needed.
-There is no export CLI.
+The command-line tool for complete files is `swx2step`, see below.
 
 ## Build and test
 

@@ -16,7 +16,7 @@ endif()
 set(OPENSWSTEP_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated_include)
 configure_file(include/openswstep/version.h.in
   ${OPENSWSTEP_GENERATED_INCLUDE_DIR}/openswstep/version.h @ONLY)
-add_library(openswstep STATIC src/analytic_patch.cc src/implicit_section.cc src/export.cc src/intersection_circle.cc src/step_writer.cc src/planar_boundary.cc src/convex_boundary.cc src/simple_boundary.cc src/spline_sweep.cc src/variable_sweep.cc src/swept_intersection.cc src/rational_graph.cc src/strip_pcurve.cc src/rational_integral.cc src/curved_hole.cc src/conic_boundary.cc src/torus_boundary.cc src/torus_meridian.cc src/spun_torus.cc src/spun_sphere.cc src/tolerant_circle.cc src/tolerant_cylinder.cc src/sphere_boundary.cc src/cylinder_patch.cc src/cylinder_band.cc src/cone_patch.cc src/annular_boundary.cc src/nurbs_wire.cc src/body_writer.cc src/source.cc)
+add_library(openswstep STATIC src/analytic_patch.cc src/assembly.cc src/assembly_bodies.cc src/implicit_section.cc src/export.cc src/intersection_circle.cc src/step_writer.cc src/planar_boundary.cc src/convex_boundary.cc src/simple_boundary.cc src/spline_sweep.cc src/variable_sweep.cc src/swept_intersection.cc src/rational_graph.cc src/strip_pcurve.cc src/rational_integral.cc src/curved_hole.cc src/conic_boundary.cc src/torus_boundary.cc src/torus_meridian.cc src/spun_torus.cc src/spun_sphere.cc src/tolerant_circle.cc src/tolerant_cylinder.cc src/sphere_boundary.cc src/cylinder_patch.cc src/cylinder_band.cc src/cone_patch.cc src/annular_boundary.cc src/nurbs_wire.cc src/body_writer.cc src/source.cc)
 target_compile_features(openswstep PUBLIC cxx_std_20)
 target_include_directories(openswstep PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -27,12 +27,19 @@ target_compile_options(openswstep PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow -fno-exceptions>
   $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
 
+option(OPENSWSTEP_BUILD_TOOLS "Build the swx2step command-line tool" ON)
+if(OPENSWSTEP_BUILD_TOOLS)
+  add_executable(swx2step tools/swx2step.cc)
+  target_link_libraries(swx2step PRIVATE openswstep)
+  install(TARGETS swx2step RUNTIME DESTINATION bin)
+endif()
+
 if(BUILD_TESTING)
   find_package(ZLIB REQUIRED)
   if(NOT TARGET GTest::gtest_main)
     find_package(GTest REQUIRED)
   endif()
-  add_executable(libopenswstep_tests tests/export_test.cc tests/implicit_section_test.cc tests/spline_boundary_test.cc tests/tolerant_cylinder_test.cc tests/swept_intersection_test.cc tests/rational_strip_test.cc)
+  add_executable(libopenswstep_tests tests/assembly_test.cc tests/export_test.cc tests/implicit_section_test.cc tests/spline_boundary_test.cc tests/tolerant_cylinder_test.cc tests/swept_intersection_test.cc tests/rational_strip_test.cc)
   target_link_libraries(libopenswstep_tests PRIVATE openswstep GTest::gtest_main ZLIB::ZLIB)
   include(GoogleTest)
   gtest_discover_tests(libopenswstep_tests)

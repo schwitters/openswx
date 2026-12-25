@@ -378,6 +378,10 @@ struct Document {
   /// assembly files.  Empty for drawing files.
   std::vector<Configuration> configurations;
 
+  /// Name of the configuration that was active when the file was saved. Empty
+  /// if the file does not tell, or for drawing files.
+  std::string active_configuration;
+
   /// Drawing sheets in order of appearance.
   /// Always empty for part and assembly files.
   std::vector<Sheet> sheets;

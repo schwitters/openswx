@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "openswstep/version.h"
 
@@ -31,6 +32,43 @@ std::string Quote(std::string_view text) {
   for (char ch : text) {
     result += ch;
     if (ch == '\'' || ch == '\\') result += ch;
+  }
+  return result + '\'';
+}
+std::string QuoteUtf8(std::string_view text) {
+  constexpr char kHex[] = "0123456789ABCDEF";
+  std::string result = "'";
+  for (std::size_t i = 0; i < text.size();) {
+    const auto lead = static_cast<unsigned char>(text[i]);
+    if (lead >= 32 && lead <= 126) {
+      result += text[i];
+      if (lead == '\'' || lead == '\\') result += text[i];
+      ++i;
+      continue;
+    }
+    std::size_t length = lead < 0x80             ? 1
+                         : (lead & 0xE0) == 0xC0 ? 2
+                         : (lead & 0xF0) == 0xE0 ? 3
+                         : (lead & 0xF8) == 0xF0 ? 4
+                                                 : 0;
+    uint32_t code = length < 2 ? lead : lead & (0xFFu >> (length + 1));
+    bool valid = length >= 2 && length <= text.size() - i;
+    for (std::size_t k = 1; valid && k < length; ++k) {
+      const auto next = static_cast<unsigned char>(text[i + k]);
+      valid = (next & 0xC0) == 0x80;
+      code = code << 6 | (next & 0x3Fu);
+    }
+    if (!valid || code < 0x80 || code > 0x10FFFF ||
+        (code >= 0xD800 && code < 0xE000)) {
+      result += '_';  // control character or damaged text
+      ++i;
+      continue;
+    }
+    const unsigned digits = code > 0xFFFF ? 8 : 4;
+    result += digits == 8 ? "\\X4\\" : "\\X2\\";
+    for (unsigned k = digits; k-- > 0;) result += kHex[code >> (4 * k) & 15u];
+    result += "\\X0\\";
+    i += length;
   }
   return result + '\'';
 }
@@ -91,6 +129,70 @@ Id StepWriter::Placement(Vector3 origin, Vector3 normal, Vector3 x_axis) {
   return Add("AXIS2_PLACEMENT_3D(''," + Reference(point) + ',' +
              Reference(axis) + ',' + Reference(x) + ')');
 }
+Id StepWriter::Context() {
+  const auto prefix =
+      options_.length_unit == LengthUnit::kMillimetre ? ".MILLI." : "$";
+  const auto length = Add(std::string("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(") +
+                          prefix + ",.METRE.))");
+  const auto angle =
+      Add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
+  const auto solid_angle =
+      Add("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
+  const auto uncertainty = Add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(" +
+                               Number(uncertainty_) + ")," + Reference(length) +
+                               ",'distance_accuracy_value','')");
+  return Add("(GEOMETRIC_REPRESENTATION_CONTEXT(3) "
+             "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((" +
+          Reference(uncertainty) + ")) GLOBAL_UNIT_ASSIGNED_CONTEXT((" +
+          Reference(length) + ',' + Reference(angle) + ',' +
+          Reference(solid_angle) + ")) REPRESENTATION_CONTEXT('','3D'))");
+}
+Result<BodyShape> StepWriter::Shape(std::string_view representation,
+                                    std::span<const Id> items,
+                                    ExportStatistics statistics) {
+  if (error_) return Result<BodyShape>::Err(*error_);
+  return Result<BodyShape>::Ok({std::move(entities_), count_, uncertainty_,
+                                std::string(representation),
+                                {items.begin(), items.end()},
+                                statistics, {}});
+}
+std::vector<Id> StepWriter::Append(const BodyShape& shape) {
+  if (error_) return {};
+  if (shape.count > options_.max_entities - count_) {
+    error_ =
+        ParseError{ErrorCode::kResourceLimit, 0, "STEP entity limit exceeded"};
+    return {};
+  }
+  std::string text;
+  if (count_ == 0) {
+    text = shape.entities;
+  } else {
+    text.reserve(shape.entities.size() + shape.entities.size() / 8);
+    bool quoted = false;
+    for (std::size_t i = 0; i < shape.entities.size();) {
+      const char ch = shape.entities[i++];
+      text += ch;
+      if (ch == '\'') quoted = !quoted;
+      if (ch != '#' || quoted) continue;
+      Id id = 0;
+      while (i < shape.entities.size() && shape.entities[i] >= '0' &&
+             shape.entities[i] <= '9')
+        id = id * 10 + static_cast<Id>(shape.entities[i++] - '0');
+      text += std::to_string(id + count_);
+    }
+  }
+  if (text.size() > options_.max_output_bytes - entities_.size()) {
+    error_ = ParseError{ErrorCode::kResourceLimit, 0,
+                        "STEP output byte limit exceeded"};
+    return {};
+  }
+  entities_ += text;
+  std::vector<Id> items;
+  for (const auto id : shape.items) items.push_back(id + count_);
+  count_ += shape.count;
+  IncludeSourceTolerance(shape.uncertainty);
+  return items;
+}
 Result<StepDocument> StepWriter::Finish(std::string_view representation,
                                         std::span<const Id> items,
                                         ExportStatistics statistics) {
@@ -114,32 +216,20 @@ Result<StepDocument> StepWriter::Finish(std::string_view representation,
           Reference(definition_context) + ')');
   const auto shape =
       Add("PRODUCT_DEFINITION_SHAPE('',''," + Reference(definition) + ')');
-  const auto prefix =
-      options_.length_unit == LengthUnit::kMillimetre ? ".MILLI." : "$";
-  const auto length = Add(std::string("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(") +
-                          prefix + ",.METRE.))");
-  const auto angle =
-      Add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
-  const auto solid_angle =
-      Add("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
-  const auto uncertainty = Add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(" +
-                               Number(uncertainty_) + ")," + Reference(length) +
-                               ",'distance_accuracy_value','')");
-  const auto context =
-      Add("(GEOMETRIC_REPRESENTATION_CONTEXT(3) "
-          "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((" +
-          Reference(uncertainty) + ")) GLOBAL_UNIT_ASSIGNED_CONTEXT((" +
-          Reference(length) + ',' + Reference(angle) + ',' +
-          Reference(solid_angle) + ")) REPRESENTATION_CONTEXT('','3D'))");
+  const auto context = Context();
   const auto representation_id =
       Add(std::string(representation) + '(' + Quote(options_.product_name) +
           ',' + References(items) + ',' + Reference(context) + ')');
   Add("SHAPE_DEFINITION_REPRESENTATION(" + Reference(shape) + ',' +
       Reference(representation_id) + ')');
+  return Document("Exact source B-rep", statistics);
+}
+Result<StepDocument> StepWriter::Document(std::string_view description,
+                                          ExportStatistics statistics) {
   if (error_) return Result<StepDocument>::Err(*error_);
   const std::string header =
-      "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Exact source "
-      "B-rep'),'2;1');\n"
+      "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((" + Quote(description) +
+      "),'2;1');\n"
       "FILE_NAME('model.step','1970-01-01T00:00:00',(''),(''),"
       "'libopenswstep " OPENSWSTEP_VERSION_STRING
       "','openswx','');\n"

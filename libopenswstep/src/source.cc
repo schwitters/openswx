@@ -57,10 +57,11 @@ openparasolid::Result<StepDocument> ExportSolidWorksFile(
   return ExportPayload(extraction.payloads[payload_index], body, options,
                        catalog);
 }
-openparasolid::Result<uint64_t> WriteStepFile(
-    const StepDocument& document, const std::filesystem::path& output) {
+namespace internal {
+Result<uint64_t> WriteText(const std::string& text,
+                           const std::filesystem::path& output) {
   using namespace openparasolid;
-  if (document.text.size() >
+  if (text.size() >
       static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
     return Result<uint64_t>::Err({ErrorCode::kResourceLimit, 0,
                                   "STEP document exceeds file writer range"});
@@ -68,12 +69,17 @@ openparasolid::Result<uint64_t> WriteStepFile(
   if (!file)
     return Result<uint64_t>::Err(
         {ErrorCode::kIo, 0, "Cannot open STEP output file"});
-  file.write(document.text.data(),
-             static_cast<std::streamsize>(document.text.size()));
+  file.write(text.data(),
+             static_cast<std::streamsize>(text.size()));
   file.close();
   if (!file)
     return Result<uint64_t>::Err(
         {ErrorCode::kIo, 0, "Cannot write or close STEP output file"});
-  return Result<uint64_t>::Ok(document.text.size());
+  return Result<uint64_t>::Ok(text.size());
+}
+}  // namespace internal
+openparasolid::Result<uint64_t> WriteStepFile(
+    const StepDocument& document, const std::filesystem::path& output) {
+  return internal::WriteText(document.text, output);
 }
 }  // namespace openswstep

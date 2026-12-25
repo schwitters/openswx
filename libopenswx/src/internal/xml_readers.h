@@ -68,6 +68,11 @@ namespace openswx::internal {
 [[nodiscard]] std::optional<BoundingBox> ParseBoundingBox(
     std::span<const uint8_t> xml_bytes, int config_index);
 
+// Returns the name of the configuration that was active when the file was
+// saved, from the stream swXmlContents/Features; empty if unknown.
+[[nodiscard]] std::string ParseMostRecentConfiguration(
+    std::span<const uint8_t> xml_bytes);
+
 // Returns all (swConfigurationId → swConfigurationName) mappings found in
 // the COMPINSTANCETREE for the document's own models (i.e. <swModel> elements
 // that belong to the file being parsed).

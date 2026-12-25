@@ -467,6 +467,25 @@ std::vector<Component> ParseComponents(std::span<const uint8_t> xml_bytes,
   return components;
 }
 
+std::string ParseMostRecentConfiguration(std::span<const uint8_t> xml_bytes) {
+  pugi::xml_document doc;
+  if (!LoadXml(xml_bytes, doc)) return {};
+  std::string name;
+  for (const pugi::xml_node node : doc.document_element().children()) {
+    // The elements can have a namespace prefix.
+    if (!std::string_view(node.name()).ends_with("swConfigurationList"))
+      continue;
+    for (const pugi::xml_node configuration : node.children()) {
+      if (std::string_view(configuration.attribute("swMostRecentConfiguration")
+                               .as_string()) != "YES")
+        continue;
+      if (!name.empty()) return {};  // ambiguous
+      name = configuration.attribute("swName").as_string();
+    }
+  }
+  return name;
+}
+
 std::map<int, std::string> ParseConfigNames(
     std::span<const uint8_t> xml_bytes) {
   pugi::xml_document doc;

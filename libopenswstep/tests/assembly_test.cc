@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswstep/assembly.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "../../libopenparasolid/src/base_catalog.h"
+#include "../../libopenswx/tests/modern_file_builder.h"
+#include "../src/assembly_bodies.h"
+#include "fixtures.h"
+
+namespace openswstep {
+namespace {
+using openparasolid::FieldType;
+using openparasolid::Vector3;
+using openswx::test::AppendAll;
+using openswx::test::AppendU16;
+using openswx::test::AppendU32;
+using openswx::test::Bytes;
+using openswx::test::Streams;
+using Kind = ModelExportIssueKind;
+
+Bytes Text(std::string_view text) { return {text.begin(), text.end()}; }
+
+// Writes the nodes in the built-in layout, so that no catalog is needed.
+// Fields that the fixture does not set are null.
+Bytes Partition(const test::ModelFixture& fixture) {
+  openparasolid::SchemaCatalog catalog;
+  openparasolid::internal::AddValueAndTopologyDefinitions(catalog);
+  openparasolid::internal::AddGeometryDefinitions(catalog);
+  Bytes out{'P', 'S', 0, 0};
+  const std::string_view description =
+      ": TRANSMIT FILE (partition) created by modeller version 1234567";
+  const std::string_view schema = "SCH_1234567_12345_13006";
+  test::U16(out, static_cast<uint16_t>(description.size()));
+  AppendAll(out, Text(description));
+  out.push_back(static_cast<uint8_t>(schema.size()));
+  AppendAll(out, Text(schema));
+  test::U16(out, 204);
+  test::U32(out, 0);
+  std::map<uint16_t, bool> defined;
+  for (const auto& node : fixture.report.nodes) {
+    const auto definition = std::find_if(
+        catalog.base_types.begin(), catalog.base_types.end(),
+        [&](const auto& type) { return type.node_type == node.node_type; });
+    if (definition == catalog.base_types.end()) return {};
+    test::U16(out, node.node_type);
+    if (!defined[node.node_type]) out.push_back(255);
+    defined[node.node_type] = true;
+    test::CompactIndex(out, node.index);
+    const auto& names =
+        fixture.report.schemas[node.schema_index].definition.fields;
+    for (const auto& field : definition->fields) {
+      if (!field.transmitted) continue;
+      const openparasolid::DecodedField* found = nullptr;
+      for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i].name == field.name) found = &node.fields[i];
+      const std::size_t count = std::max<uint32_t>(field.elements, 1) *
+                                openparasolid::ComponentCount(field.type);
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto* value =
+            found && i < found->values.size() ? &found->values[i] : nullptr;
+        const auto* number = value ? std::get_if<uint64_t>(value) : nullptr;
+        if (field.type == FieldType::kPointer) {
+          test::CompactIndex(out, number ? static_cast<uint32_t>(*number) : 0);
+        } else if (field.type == FieldType::kByte ||
+                   field.type == FieldType::kCharacter) {
+          out.push_back(number ? static_cast<uint8_t>(*number) : 0);
+        } else if (field.type == FieldType::kLogical) {
+          out.push_back(0);
+        } else if (field.type == FieldType::kShort) {
+          test::U16(out, 0);
+        } else if (field.type == FieldType::kInteger) {
+          test::U32(out, 0);
+        } else {
+          test::F64(out, value ? std::get<double>(*value)
+                               : std::bit_cast<double>(0xc2bc928f996e0000ULL));
+        }
+      }
+    }
+  }
+  test::U16(out, 1);
+  test::CompactIndex(out, 0);
+  Bytes wrapped{0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2,
+                0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef, 0x99};
+  const auto compressed = openswx::test::DeflateZlib(out);
+  AppendU32(wrapped, out.size());
+  AppendU32(wrapped, compressed.size());
+  AppendAll(wrapped, compressed);
+  return wrapped;
+}
+// A box with one corner at (x, 0, 0) and the given height.
+test::ModelFixture Box(double x = 0, double height = 1) {
+  std::vector<Vector3> points;
+  for (const double z : {0., height})
+    for (const auto& [px, py] :
+         {std::pair{0., 0.}, {1., 0.}, {1., 1.}, {0., 1.}})
+      points.push_back({x + px, py, z});
+  return test::Polyhedron(points,
+                          {{3, 2, 1, 0},
+                           {4, 5, 6, 7},
+                           {0, 1, 5, 4},
+                           {1, 2, 6, 5},
+                           {2, 3, 7, 6},
+                           {3, 0, 4, 7}},
+                          true);
+}
+
+// Both bodies in one stream; the nodes of the second one get new numbers.
+test::ModelFixture Both(test::ModelFixture first,
+                        const test::ModelFixture& second) {
+  constexpr uint32_t kOffset = 10000;
+  for (const auto& node : second.report.nodes) {
+    std::vector<openparasolid::test::ModelField> fields;
+    const auto& definition =
+        second.report.schemas[node.schema_index].definition;
+    for (std::size_t i = 0; i < node.fields.size(); ++i) {
+      auto values = node.fields[i].values;
+      if (definition.fields[i].type == FieldType::kPointer)
+        if (auto& id = std::get<uint64_t>(values[0]); id != 0) id += kOffset;
+      fields.push_back({definition.fields[i], std::move(values)});
+    }
+    first.Add(node.node_type, node.index + kOffset, std::move(fields));
+  }
+  return first;
+}
+
+struct Child {
+  std::string name;  // "part-1"
+  std::string path;  // stored path
+  std::string configuration = "Default";
+  std::string transform = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1";
+  std::string attributes = "";
+  bool suppressed = false;
+  bool hidden = false;
+};
+std::string Tree(const std::vector<Child>& children, const std::string& type,
+                 const std::vector<std::string>& configurations) {
+  std::string files =
+      R"(<swFile id="1" swDocType=")" + type + R"(" swPath="C:\own"/>)";
+  std::string references, models, own;
+  for (std::size_t i = 0; i < children.size(); ++i) {
+    const auto& child = children[i];
+    const auto id = std::to_string(i);
+    const auto dash = child.name.rfind('-');
+    files += "<swFile id=\"5" + id + "\" swDocType=\"PART\" swPath=\"" +
+             child.path + "\"/>";
+    models += "<swModel id=\"7" + id + "\" swFileRef=\"5" + id +
+              "\" swConfigurationId=\"0\"/>";
+    references += "<swReference id=\"9" + id + "\" swName=\"" +
+                  child.name.substr(0, dash) + "\" swReferenceNumber=\"" +
+                  child.name.substr(dash + 1) + "\" swConfigurationName=\"" +
+                  child.configuration + "\" swSuppressed=\"" +
+                  (child.suppressed ? "YES" : "NO") + "\" swHidden=\"" +
+                  (child.hidden ? "YES" : "NO") + "\" swModelRef=\"7" + id +
+                  "\" swTransform=\"" + child.transform + "\" " +
+                  child.attributes + "/>";
+  }
+  for (std::size_t i = 0; i < configurations.size(); ++i)
+    own += "<swModel id=\"3" + std::to_string(i) +
+           "\" swFileRef=\"1\" swConfigurationId=\"" + std::to_string(i) +
+           "\" swConfigurationName=\"" + configurations[i] + "\">" +
+           references + "</swModel>";
+  return "<swSolidWorks><swHeader>" + files + "</swHeader><swModelList>" + own +
+         models + "</swModelList></swSolidWorks>";
+}
+Streams PartStreams(const test::ModelFixture& body) {
+  return {
+      {"swXmlContents/COMPINSTANCETREE", Text(Tree({}, "PART", {"Default"}))},
+      {"swXmlContents/KeyWords",
+       Text("<Keywords><Configuration Name='Default' id='0' "
+            "SourceIndex='0'/></Keywords>")},
+      {"Contents/Config-0-Partition", Partition(body)}};
+}
+Streams AssemblyStreams(const std::vector<Child>& children,
+                        const std::vector<std::string>& configurations = {
+                            "Default"}) {
+  Streams streams{{"swXmlContents/COMPINSTANCETREE",
+                   Text(Tree(children, "ASSEMBLY", configurations))}};
+  for (std::size_t i = 0;
+       configurations.size() > 1 && i < configurations.size(); ++i)
+    streams.push_back({"Contents/Config-" + std::to_string(i), Text("data")});
+  return streams;
+}
+
+// The table of changed bodies as an MFC archive.
+class Table {
+ public:
+  explicit Table(std::size_t entries) {
+    Tag("moAttachment_c");
+    AppendU32(bytes, 0);
+    Tag("suObArray");
+    AppendU16(bytes, entries);
+  }
+  void Entry(const std::vector<std::string>& component,
+             const std::string& stream) {
+    Tag("moComponentAttachment_c");
+    Tag("moChainComponent_c");
+    AppendU16(bytes, 0);
+    Tag("moReferenceChain_c");
+    AppendU16(bytes, 0);
+    Tag("moExtFeatureList_c");
+    AppendU32(bytes, component.size());
+    for (const auto& name : component) {
+      if (features_.contains(name)) {
+        AppendU16(bytes, features_[name]);  // reference to an earlier object
+        continue;
+      }
+      features_[name] = Tag("moExtFeature_c");
+      Document();
+      bytes.push_back(0);
+      String("");
+      AppendU32(bytes, 0xffffffff);
+      bytes.insert(bytes.end(), 5, 0);
+      Handle(name);
+      AppendU16(bytes, 0);
+      AppendU32(bytes, 0xffffffff);
+    }
+    AppendU32(bytes, 7);
+    String("");
+    AppendU32(bytes, 0xffffffff);
+    AppendU32(bytes, 7);
+    Tag("suObList");
+    AppendU16(bytes, stream.empty() ? 0 : 1);
+    if (!stream.empty()) {
+      Tag("moExtObject_c");
+      Document();
+      bytes.insert(bytes.end(), 18, 0);
+      String("Default");
+      bytes.insert(bytes.end(), 16, 0);
+    }
+    String(stream.empty() ? "__NullBody__" : "");
+    AppendU32(bytes, 34);
+    if (stream.empty())
+      AppendU16(bytes, 0);
+    else
+      Position();
+    bytes.insert(bytes.end(), 14, 0);
+    String(stream.empty() ? "Config-0_unused" : stream);
+    const uint32_t bodies = stream.empty() ? 0 : 1;
+    AppendU32(bytes, bodies + 1);
+    AppendU32(bytes, 0xffffffff);
+    AppendU32(bytes, 2);
+    bytes.insert(bytes.end(), 8 * bodies, 1);
+    AppendU32(bytes, 0);
+    AppendU32(bytes, 0xffffffff);
+    AppendU32(bytes, 3);
+    AppendU32(bytes, 0);
+    AppendU32(bytes, bodies);
+    if (bodies) {
+      AppendU32(bytes, 6);
+      Tag("suObArray");
+      AppendU16(bytes, 1);
+      Position();
+    }
+    AppendU32(bytes, bodies);
+    if (bodies) {
+      AppendU32(bytes, 1);
+      bytes.insert(bytes.end(), 8, 1);
+    }
+    AppendU32(bytes, 0);
+  }
+  Bytes bytes;
+
+ private:
+  uint32_t Tag(const std::string& name) {
+    if (classes_.contains(name)) {
+      AppendU16(bytes, 0x8000 | classes_[name]);
+    } else {
+      AppendU16(bytes, 0xffff);
+      AppendU16(bytes, 1);
+      AppendU16(bytes, name.size());
+      AppendAll(bytes, Text(name));
+      classes_[name] = next_++;
+    }
+    return next_++;
+  }
+  void String(const std::string& text) {
+    AppendAll(bytes, {0xff, 0xfe, 0xff, static_cast<uint8_t>(text.size())});
+    for (const char ch : text) AppendU16(bytes, static_cast<uint8_t>(ch));
+  }
+  void Handle(const std::string& text) {
+    Tag("moCStringHandle_c");
+    String(text);
+  }
+  void Document() {
+    Handle("C:\\path");
+    Handle("name");
+    bytes.insert(bytes.end(), 7, 0);
+    for (int i = 0; i < 3; ++i) String("");
+  }
+  void Position() {
+    Tag("moReplaceBodyPosition_c");
+    bytes.insert(bytes.end(), 12, 0xff);
+  }
+  uint32_t next_ = 1;
+  std::map<std::string, uint32_t> classes_, features_;
+};
+
+std::size_t Count(const std::string& text, std::string_view part) {
+  std::size_t count = 0;
+  for (auto at = text.find(part); at != text.npos; at = text.find(part, at + 1))
+    ++count;
+  return count;
+}
+
+class AssemblyTest : public testing::Test {
+ protected:
+  std::filesystem::path root;
+  void SetUp() override {
+    root = std::filesystem::path(testing::TempDir()) /
+           ("openswstep-assembly-" +
+            std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+  }
+  void TearDown() override {
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+  }
+  void Write(const std::filesystem::path& name, const Streams& streams) {
+    WriteBytes(name, openswx::test::MakeModernFile(streams));
+  }
+  void WriteBytes(const std::filesystem::path& name, const Bytes& bytes) {
+    std::filesystem::create_directories((root / name).parent_path());
+    std::ofstream out(root / name, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+  }
+  ModelDocument Export(const std::string& name = "top.sldasm",
+                       const ModelExportOptions& options = {}) {
+    auto result = ExportModel(root / name, options);
+    EXPECT_TRUE(result.ok()) << result.error().message;
+    return result.ok() ? std::move(result).value() : ModelDocument{};
+  }
+  // The kinds of all issues; each must name the expected component.
+  static std::vector<Kind> Kinds(const ModelDocument& document) {
+    std::vector<Kind> kinds;
+    for (const auto& issue : document.issues) kinds.push_back(issue.kind);
+    return kinds;
+  }
+};
+using Issues = std::vector<Kind>;
+
+TEST_F(AssemblyTest, ExportsPart) {
+  Write("box.sldprt", PartStreams(Box()));
+  const auto document = Export("box.sldprt");
+  EXPECT_TRUE(document.complete());
+  EXPECT_EQ(Kinds(document), Issues{});
+  EXPECT_EQ(document.statistics.parts, 1u);
+  EXPECT_EQ(document.statistics.bodies, 1u);
+  EXPECT_EQ(document.statistics.assemblies, 0u);
+  EXPECT_EQ(Count(document.text, "=ADVANCED_FACE("), 6u);
+  EXPECT_NE(document.text.find("PRODUCT('box [Default]','box'"),
+            std::string::npos);
+  const auto written = WriteStepFile(document, root / "box.step");
+  ASSERT_TRUE(written.ok());
+  EXPECT_EQ(written.value(), document.text.size());
+  EXPECT_FALSE(WriteStepFile(ModelDocument{}, root / "empty.step").ok());
+}
+TEST_F(AssemblyTest, KeepsStructureNamesAndPlacements) {
+  Write("box.sldprt", PartStreams(Box()));
+  Write("sub.sldasm",
+        AssemblyStreams({{"box-1", "D:\\old\\box.sldprt"},
+                         {"box-2", "D:\\old\\box.sldprt", "Default",
+                          "0 1 0 0 -1 0 0 0 0 0 1 0 2 3 4 1"}}));
+  Write("top.sldasm", AssemblyStreams({{"sub-1", "D:\\old\\sub.sldasm"},
+                                       {"sub-2", "D:\\old\\sub.sldasm"},
+                                       {"O'Größe-1", "D:\\old\\BOX.SLDPRT"}}));
+  const auto document = Export();
+  EXPECT_TRUE(document.complete());
+  EXPECT_EQ(document.statistics.parts, 1u);
+  EXPECT_EQ(document.statistics.assemblies, 2u);
+  EXPECT_EQ(document.statistics.occurrences, 5u);
+  EXPECT_EQ(Count(document.text, "=MANIFOLD_SOLID_BREP("), 1u);
+  EXPECT_EQ(Count(document.text, "=NEXT_ASSEMBLY_USAGE_OCCURRENCE("), 5u);
+  EXPECT_EQ(Count(document.text, "=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION("),
+            5u);
+  EXPECT_NE(document.text.find(R"('O''Gr\X2\00F6\X0\\X2\00DF\X0\e-1')"),
+            std::string::npos);
+  // Origin, z axis and x axis of box-2, which is turned around z.
+  const auto point = document.text.find("=CARTESIAN_POINT('',(2.,3.,4.))");
+  ASSERT_NE(point, std::string::npos);
+  const auto placement = document.text.substr(point, 200);
+  const auto z = placement.find("=DIRECTION('',(0.,0.,1.))");
+  const auto x = placement.find("=DIRECTION('',(0.,1.,0.))");
+  EXPECT_LT(z, x);
+  EXPECT_LT(x, placement.find("=AXIS2_PLACEMENT_3D("));
+  // Every reference has a definition.
+  std::set<std::string> defined, used;
+  for (std::size_t at = 0;
+       (at = document.text.find('#', at)) != document.text.npos;) {
+    const auto end = document.text.find_first_not_of("0123456789", at + 1);
+    (document.text[end] == '=' ? defined : used)
+        .insert(document.text.substr(at, end - at));
+    at = end;
+  }
+  for (const auto& id : used) EXPECT_TRUE(defined.contains(id)) << id;
+}
+TEST_F(AssemblyTest, ReportsEverythingThatIsMissing) {
+  Write("box.sldprt", PartStreams(Box()));
+  WriteBytes("broken.sldprt", Text("no SolidWorks file"));
+  auto empty = PartStreams(Box());
+  empty.pop_back();
+  Write("empty.sldprt", empty);
+  Write("top.sldasm",
+        AssemblyStreams({{"box-1", "box.sldprt"},
+                         {"gone-1", "C:\\gone.sldprt"},
+                         {"gone-2", "C:\\gone.sldprt"},
+                         {"broken-1", "broken.sldprt"},
+                         {"empty-1", "empty.sldprt"},
+                         {"box-2", "box.sldprt", "Unknown"},
+                         {"box-3", "box.sldprt", "Default",
+                          "-1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"},
+                         {"box-4", "box.sldprt", "Default",
+                          "2 0 0 0 0 2 0 0 0 0 2 0 0 0 0 1"},
+                         {"top-1", "top.sldasm"},
+                         {"lost^top-1", "C:\\temp\\lost^top.sldprt", "Default",
+                          "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1",
+                          "swIsVirtualComponent=\"YES\""}}));
+  const auto document = Export();
+  EXPECT_FALSE(document.complete());
+  EXPECT_EQ(document.statistics.occurrences, 1u);
+  EXPECT_EQ(Kinds(document),
+            (Issues{Kind::kFileNotFound, Kind::kUnreadableFile,
+                    Kind::kNoStoredBodies, Kind::kConfigurationNotFound,
+                    Kind::kUnsupportedPlacement, Kind::kUnsupportedPlacement,
+                    Kind::kCyclicReference, Kind::kFileNotFound}));
+  ASSERT_EQ(document.issues.size(), 8u);
+  EXPECT_EQ(document.issues[0].component, "gone-1");
+  EXPECT_EQ(document.issues[0].file, "C:\\gone.sldprt");
+  EXPECT_EQ(document.issues[0].references, 2u);
+  for (const auto& issue : document.issues) {
+    EXPECT_TRUE(issue.omitted);
+    EXPECT_FALSE(issue.message.empty());
+    EXPECT_NE(std::string(ToString(issue.kind)), "unknown");
+  }
+}
+TEST_F(AssemblyTest, LeavesOutSuppressedAndOptionallyHiddenComponents) {
+  Write("box.sldprt", PartStreams(Box()));
+  Child suppressed{"box-1", "box.sldprt"}, hidden{"box-2", "box.sldprt"};
+  suppressed.suppressed = true;
+  hidden.hidden = true;
+  Write("top.sldasm",
+        AssemblyStreams({suppressed, hidden, {"box-3", "box.sldprt"}}));
+  EXPECT_EQ(Export().statistics.occurrences, 2u);
+  ModelExportOptions options;
+  options.include_hidden = false;
+  const auto document = Export("top.sldasm", options);
+  EXPECT_EQ(document.statistics.occurrences, 1u);
+  EXPECT_TRUE(document.complete());
+}
+TEST_F(AssemblyTest, SelectsConfiguration) {
+  Write("box.sldprt", PartStreams(Box()));
+  auto streams = AssemblyStreams({{"box-1", "box.sldprt"}}, {"One", "Two"});
+  Write("top.sldasm", streams);
+  EXPECT_NE(Export().text.find("'top [One]'"), std::string::npos);
+  ModelExportOptions options;
+  options.configuration = "Two";
+  EXPECT_NE(Export("top.sldasm", options).text.find("'top [Two]'"),
+            std::string::npos);
+  options.configuration = "Three";
+  const auto missing = Export("top.sldasm", options);
+  EXPECT_TRUE(missing.text.empty());
+  EXPECT_EQ(Kinds(missing), Issues{Kind::kConfigurationNotFound});
+  streams.push_back(
+      {"swXmlContents/Features", Text(R"(<swSolidWorks><swConfigurationList>
+         <swConfiguration swName="One"/>
+         <swConfiguration swName="Two" swMostRecentConfiguration="YES"/>
+         </swConfigurationList></swSolidWorks>)")});
+  Write("active.sldasm", streams);
+  EXPECT_NE(Export("active.sldasm").text.find("'active [Two]'"),
+            std::string::npos);
+}
+TEST_F(AssemblyTest, FindsComponentFiles) {
+  Write("a/top.sldasm",
+        AssemblyStreams({{"box-1", "C:\\x\\Parts\\Box.sldprt"}}));
+  EXPECT_EQ(Kinds(Export("a/top.sldasm")), Issues{Kind::kFileNotFound});
+  Write("b/box.SLDPRT", PartStreams(Box()));
+  ModelExportOptions options;
+  options.search_directories = {root / "b"};
+  EXPECT_TRUE(Export("a/top.sldasm", options).complete());
+  // A stored subfolder precedes a file of the same name beside the assembly.
+  Write("a/parts/box.sldprt", PartStreams(Box(0, 5)));
+  Write("a/box.sldprt", PartStreams(Box(0, 9)));
+  const auto nested = Export("a/top.sldasm");
+  EXPECT_TRUE(nested.complete());
+  EXPECT_NE(nested.text.find(",5."), std::string::npos);
+  EXPECT_EQ(nested.text.find(",9."), std::string::npos);
+  options.resolver = [&](const openswx::Component& component,
+                         const std::filesystem::path& assembly)
+      -> std::optional<std::filesystem::path> {
+    EXPECT_EQ(component.name, "box-1");
+    EXPECT_EQ(assembly.filename(), "top.sldasm");
+    return root / "a/box.sldprt";
+  };
+  EXPECT_NE(Export("a/top.sldasm", options).text.find(",9."),
+            std::string::npos);
+}
+TEST_F(AssemblyTest, ReadsVirtualComponents) {
+  const Child child{"part^top-1", "C:\\temp\\part^top.sldprt", "Default",
+                    "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1",
+                    "swIsVirtualComponent=\"YES\""};
+  for (const std::string name : {"part", "part-sldprt"}) {
+    auto streams = AssemblyStreams({child});
+    streams.push_back({"VirtualComp/" + name,
+                       openswx::test::MakeModernFile(PartStreams(Box()))});
+    Write("top.sldasm", streams);
+    const auto document = Export();
+    EXPECT_TRUE(document.complete()) << name;
+    EXPECT_EQ(document.statistics.parts, 1u);
+  }
+}
+TEST_F(AssemblyTest, StopsAtLimits) {
+  Write("box.sldprt", PartStreams(Box()));
+  Write("sub.sldasm", AssemblyStreams({{"box-1", "box.sldprt"}}));
+  Write("top.sldasm",
+        AssemblyStreams({{"sub-1", "sub.sldasm"}, {"box-1", "box.sldprt"}}));
+  ModelExportOptions options;
+  options.max_depth = 1;
+  const auto flat = Export("top.sldasm", options);
+  EXPECT_EQ(Kinds(flat), Issues{Kind::kLimitExceeded});
+  // The same part is still exported where the depth is allowed.
+  EXPECT_EQ(flat.statistics.occurrences, 1u);
+  options = {};
+  options.max_occurrences = 2;
+  EXPECT_EQ(Kinds(Export("top.sldasm", options)), Issues{Kind::kLimitExceeded});
+  options = {};
+  options.max_documents = 2;
+  EXPECT_EQ(Kinds(Export("top.sldasm", options)),
+            (Issues{Kind::kLimitExceeded, Kind::kLimitExceeded}));
+  options = {};
+  options.max_output_bytes = 1000;
+  EXPECT_FALSE(ExportModel(root / "top.sldasm", options).ok());
+  options = {};
+  options.max_documents = 0;
+  EXPECT_FALSE(ExportModel(root / "top.sldasm", options).ok());
+  EXPECT_FALSE(ExportModel(root / "missing.sldasm").ok());
+}
+TEST_F(AssemblyTest, UsesBodiesChangedByTheAssembly) {
+  Write("box.sldprt", PartStreams(Box()));
+  Write("sub.sldasm",
+        AssemblyStreams({{"box-1", "box.sldprt"}, {"box-2", "box.sldprt"}}));
+  auto streams = AssemblyStreams({{"box-1", "box.sldprt"},
+                                  {"sub-1", "sub.sldasm"},
+                                  {"sub-2", "sub.sldasm"}});
+  Table table(3);
+  table.Entry({"box-1"}, "");
+  table.Entry({"sub-1", "box-1"}, "");
+  table.Entry({"sub-1", "box-2"}, "Config-0_caBodyPartition_1");
+  streams.push_back({"Contents/Config-0-Attachment", table.bytes});
+  streams.push_back(
+      {"Attachments/Config-0_caBodyPartition_1", Partition(Box(0, 5))});
+  Write("top.sldasm", streams);
+  const auto document = Export();
+  EXPECT_TRUE(document.complete());
+  // Only one component differs, and with it one of the two subassemblies.
+  EXPECT_EQ(document.statistics.parts, 2u);
+  EXPECT_EQ(document.statistics.assemblies, 3u);
+  EXPECT_EQ(document.statistics.occurrences, 7u);
+  EXPECT_NE(document.text.find(",5."), std::string::npos);
+
+  // Without a usable table, the parts are unchanged, but this is reported.
+  auto damaged = streams;
+  damaged[1].second.pop_back();
+  Write("top.sldasm", damaged);
+  const auto unchanged = Export();
+  EXPECT_FALSE(unchanged.complete());
+  EXPECT_EQ(Kinds(unchanged), Issues{Kind::kUnsupportedAssemblyFeature});
+  EXPECT_EQ(unchanged.statistics.occurrences, 5u);
+  EXPECT_EQ(unchanged.text.find(",5."), std::string::npos);
+
+  // An unknown component, and a body that cannot be read.
+  Table unknown(1);
+  unknown.Entry({"other-1"}, "Config-0_caBodyPartition_1");
+  streams[1].second = unknown.bytes;
+  Write("top.sldasm", streams);
+  EXPECT_EQ(Kinds(Export()), Issues{Kind::kUnsupportedAssemblyFeature});
+  Table missing(1);
+  missing.Entry({"box-1"}, "Config-0_caBodyPartition_2");
+  streams[1].second = missing.bytes;
+  Write("top.sldasm", streams);
+  EXPECT_EQ(Kinds(Export()), Issues{Kind::kUnsupportedAssemblyFeature});
+}
+TEST_F(AssemblyTest, ReplacesOnlyTheChangedBodyOfAPart) {
+  Write("two.sldprt", PartStreams(Both(Box(), Box(3))));
+  ASSERT_EQ(Export("two.sldprt").statistics.bodies, 2u);
+  auto streams = AssemblyStreams({{"two-1", "two.sldprt"}});
+  Table table(1);
+  table.Entry({"two-1"}, "Config-0_caBody_1");
+  streams.push_back({"Contents/Config-0-Attachment", table.bytes});
+  streams.push_back({"Attachments/Config-0_caBody_1", Partition(Box(3, 5))});
+  Write("top.sldasm", streams);
+  const auto document = Export();
+  EXPECT_TRUE(document.complete());
+  EXPECT_EQ(document.statistics.bodies, 2u);
+  EXPECT_GT(Count(document.text, "CARTESIAN_POINT('',(0.,0.,1.))"), 0u);
+  EXPECT_EQ(Count(document.text, "CARTESIAN_POINT('',(3.,0.,1.))"), 0u);
+  EXPECT_GT(Count(document.text, "CARTESIAN_POINT('',(3.,0.,5.))"), 0u);
+
+  // It is unknown which body a separate one replaces.
+  streams.back().second = Partition(Box(7, 5));
+  Write("top.sldasm", streams);
+  const auto unknown = Export();
+  EXPECT_EQ(Kinds(unknown), Issues{Kind::kUnsupportedAssemblyFeature});
+  EXPECT_EQ(unknown.statistics.bodies, 2u);
+}
+TEST(ChangedBodiesTest, ReadsTheCompleteStreamOnly) {
+  Table table(3);
+  table.Entry({"a-1"}, "first");
+  table.Entry({"b-1", "a-1"}, "");
+  table.Entry({"b-1", "c-1"}, "second");
+  const auto bodies = internal::ReadChangedBodies(table.bytes);
+  ASSERT_TRUE(bodies);
+  ASSERT_EQ(bodies->size(), 2u);
+  EXPECT_EQ((*bodies)[0].component, std::vector<std::string>{"a-1"});
+  EXPECT_EQ((*bodies)[0].stream, "first");
+  EXPECT_EQ((*bodies)[1].component, (std::vector<std::string>{"b-1", "c-1"}));
+  EXPECT_EQ((*bodies)[1].stream, "second");
+  for (std::size_t size = 0; size < table.bytes.size(); ++size)
+    EXPECT_FALSE(
+        internal::ReadChangedBodies(std::span(table.bytes).first(size)));
+  auto longer = table.bytes;
+  longer.push_back(0);
+  EXPECT_FALSE(internal::ReadChangedBodies(longer));
+  // Damaged data must neither crash nor read outside of the stream.
+  for (std::size_t i = 0; i < table.bytes.size(); ++i)
+    for (const uint8_t value : {0x00, 0x01, 0x7f, 0x80, 0xff}) {
+      auto damaged = table.bytes;
+      damaged[i] = value;
+      (void)internal::ReadChangedBodies(damaged);
+    }
+}
+}  // namespace
+}  // namespace openswstep

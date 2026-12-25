@@ -677,6 +677,19 @@ Result<SwxDocument> SwxDocument::Parse(std::span<const uint8_t> data,
     }
   }
 
+  // Step 6: Configuration that was active when the file was saved.
+  for (const std::string& name :
+       {internal::ParseMostRecentConfiguration(
+            internal::GetStream(streams, "swXmlContents/Features")),
+        LoadSwInformation(streams)["SW-Configuration Name"]}) {
+    const bool exists =
+        std::any_of(doc.configurations.begin(), doc.configurations.end(),
+                    [&](const Configuration& cfg) { return cfg.name == name; });
+    if (name.empty() || !exists) continue;
+    doc.active_configuration = name;
+    break;
+  }
+
   return Result<SwxDocument>::Ok(SwxDocument(std::move(doc)));
 }
 
