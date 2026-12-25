@@ -8,6 +8,7 @@
 #include <numeric>
 
 #include "openparasolid/evaluate.h"
+#include "spun_sphere.h"
 #include "spun_torus.h"
 #include "sweep_bounds.h"
 
@@ -83,7 +84,65 @@ Polynomial Offset(Polynomial a, b::Interval shift) {
 struct Implicit {
   Vector3 origin, x, y, z;
   double radius = 0, major = 0, slope = 0;
-  bool torus = false;
+  bool torus = false, plane = false, sphere = false;
+  // Implicit function along the cubic, zero on the surface.
+  Polynomial Value(const Cubic& controls) const {
+    const auto c = Coordinates(controls, {});
+    if (plane) return Product(c[2], Polynomial(4, b::Exact(1)));
+    if (!sphere) return Residual(controls, {});
+    return Offset(Sum(Sum(Product(c[0], c[0]), Product(c[1], c[1])),
+                      Product(c[2], c[2])),
+                  b::Mul(b::Exact(-radius), b::Exact(radius)));
+  }
+  // Derivatives along the directions for all points of the cubic's hull,
+  // widened by the tube in every direction.
+  std::array<b::Interval, 2> Derivatives(
+      const Cubic& controls, const std::array<Vector3, 2>& directions,
+      double tube) const {
+    const auto c = Coordinates(controls, {});
+    std::array<b::Interval, 3> h{};
+    const std::array<Vector3, 3> axes{x, y, z};
+    for (unsigned k = 0; k < 3; ++k) {
+      h[k] = {b::kInfinity, -b::kInfinity};
+      for (auto value : c[k]) {
+        h[k].low = std::min(h[k].low, value.low);
+        h[k].high = std::max(h[k].high, value.high);
+      }
+      for (const auto direction : directions)
+        h[k] = b::Add(h[k], b::Mul(b::Dot(b::Vec(axes[k]), b::Vec(direction)),
+                                   b::Enclose(-tube, tube)));
+    }
+    b::Vector gradient{};
+    if (plane) {
+      gradient[2] = b::Exact(1);
+    } else if (torus) {
+      auto sum = b::Sub(b::Mul(b::Exact(major), b::Exact(major)),
+                        b::Mul(b::Exact(radius), b::Exact(radius)));
+      for (auto v : h) sum = b::Add(sum, b::Mul(v, v));
+      const auto radial =
+          b::Sub(sum, b::Mul(b::Exact(2),
+                             b::Mul(b::Exact(major), b::Exact(major))));
+      gradient = {b::Mul(b::Exact(4), b::Mul(h[0], radial)),
+                  b::Mul(b::Exact(4), b::Mul(h[1], radial)),
+                  b::Mul(b::Exact(4), b::Mul(h[2], sum))};
+    } else {
+      for (unsigned k = 0; k < 3; ++k) gradient[k] = b::Mul(b::Exact(2), h[k]);
+      if (!sphere) {
+        const auto r =
+            b::Add(b::Exact(radius), b::Mul(b::Exact(slope), h[2]));
+        // The other nappe of a cone belongs to a different surface sheet.
+        if (r.low <= 0) return {b::Unbounded(), b::Unbounded()};
+        gradient[2] = b::Mul(b::Exact(-2), b::Mul(b::Exact(slope), r));
+      }
+    }
+    std::array<b::Interval, 2> out{};
+    for (unsigned j = 0; j < 2; ++j)
+      for (unsigned k = 0; k < 3; ++k)
+        out[j] = b::Add(out[j],
+                        b::Mul(gradient[k], b::Dot(b::Vec(axes[k]),
+                                                   b::Vec(directions[j]))));
+    return out;
+  }
   std::array<Polynomial, 3> Coordinates(const Cubic& controls,
                                         Vector3 offset) const {
     std::array<Polynomial, 3> out;
@@ -160,6 +219,24 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     out.z = cone->axis;
     out.radius = cone->radius;
     out.slope = cone->sin_half_angle / cone->cos_half_angle;
+  } else if (const auto* cylinder =
+                 std::get_if<CylinderGeometry>(&source.payload)) {
+    out.origin = cylinder->origin;
+    out.x = cylinder->x_axis;
+    out.z = cylinder->axis;
+    out.radius = cylinder->radius;
+  } else if (const auto* plane = std::get_if<PlaneGeometry>(&source.payload)) {
+    out.plane = true;
+    out.origin = plane->origin;
+    out.x = plane->x_axis;
+    out.z = plane->normal;
+  } else if (const auto* sphere =
+                 std::get_if<SphereGeometry>(&source.payload)) {
+    out.sphere = true;
+    out.origin = sphere->center;
+    out.x = sphere->x_axis;
+    out.z = sphere->axis;
+    out.radius = sphere->radius;
   } else {
     TorusGeometry torus;
     if (const auto* t = std::get_if<TorusGeometry>(&source.payload))
@@ -172,6 +249,12 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
       if (!circle)
         return Result<Implicit>::Err(
             Unsupported("Implicit section spun profile is not circular"));
+      const auto spherical = RecognizeSpunSphere(*s, *circle, tolerance / 32);
+      if (spherical.ok()) {
+        GeometryObject equivalent = source;
+        equivalent.payload = spherical.value().geometry;
+        return ReadImplicit(model, equivalent, tolerance);
+      }
       const auto recognized = RecognizeSpunTorus(*s, *circle, tolerance / 32);
       if (!recognized.ok()) return Result<Implicit>::Err(recognized.error());
       torus = recognized.value().geometry;
@@ -383,6 +466,242 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
   curve.axis.multiplicities.back() = 4;
   curve.axis.control_count =
       static_cast<uint32_t>(curve.controls.values.size() / 3);
+  IntersectionCurveRecovery result{uses[0]->use.edge, std::move(curve), {}};
+  for (const auto* use : uses)
+    result.uses.push_back({use->use.fin, use->start, use->end});
+  return Return::Ok(std::move(result));
+}
+namespace {
+bool IsImplicitSupport(const Model& model, NodeId id) {
+  const auto* g = Geometry(model, id);
+  return g && (std::holds_alternative<PlaneGeometry>(g->payload) ||
+               std::holds_alternative<CylinderGeometry>(g->payload) ||
+               std::holds_alternative<ConeGeometry>(g->payload) ||
+               std::holds_alternative<SphereGeometry>(g->payload) ||
+               std::holds_alternative<TorusGeometry>(g->payload) ||
+               std::holds_alternative<SpunSurfaceGeometry>(g->payload));
+}
+// Files can store equal surfaces twice, one for the face and one for the
+// intersection. Only the kinds are compared here: the face boundary checks prove
+// that the recovered curve lies on the surface of the face.
+bool SameSupport(const Model& model, NodeId a, NodeId c) {
+  if (a == c) return true;
+  const auto *x = Geometry(model, a), *y = Geometry(model, c);
+  return x && y && x->payload.index() == y->payload.index();
+}
+// Largest absolute value of the polynomial, raised to the common degree.
+long double Bound(const Polynomial& p) {
+  long double out = 0;
+  for (auto v : p) {
+    if (!b::Valid(v)) return b::kInfinity;
+    out = std::max({out, std::abs(v.low), std::abs(v.high)});
+  }
+  return out;
+}
+// Krawczyk test for (F1,F2)=0 in the cross-section square |u|,|v|<=tube around
+// every point of the cubic. The image of the square under the preconditioned
+// Newton step lies strictly inside it, so each square has exactly one zero.
+bool CertifiedPair(const std::array<Implicit, 2>& f, const Cubic& p,
+                   double tube, uint64_t& checks) {
+  constexpr uint64_t kPairWork = 4096;
+  if (!b::Spend(checks, kPairWork)) return false;
+  const auto chord = Sub(p[3], p[0]);
+  const double length = Length(chord);
+  if (!std::isfinite(length) || length <= 0) return false;
+  for (unsigned i = 0; i < 3; ++i)
+    if (b::Dot(b::Diff(p[i + 1], p[i]), b::Vec(chord)).low <= 0) return false;
+  const auto t = Scale(chord, 1 / length);
+  const auto a = std::abs(t.x) < .6   ? Vector3{1, 0, 0}
+                 : std::abs(t.y) < .6 ? Vector3{0, 1, 0}
+                                      : Vector3{0, 0, 1};
+  auto e1 = Cross(t, a);
+  e1 = Scale(e1, 1 / Length(e1));
+  const std::array<Vector3, 2> e{e1, Cross(t, e1)};
+  const std::array<std::array<b::Interval, 2>, 2> j{
+      f[0].Derivatives(p, e, tube), f[1].Derivatives(p, e, tube)};
+  std::array<std::array<long double, 2>, 2> m{};
+  for (unsigned r = 0; r < 2; ++r)
+    for (unsigned c = 0; c < 2; ++c) {
+      if (!b::Valid(j[r][c])) return false;
+      m[r][c] = std::midpoint(j[r][c].low, j[r][c].high);
+    }
+  const auto determinant = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+  if (!std::isfinite(determinant) || determinant == 0) return false;
+  const std::array<std::array<long double, 2>, 2> inverse{
+      {{m[1][1] / determinant, -m[0][1] / determinant},
+       {-m[1][0] / determinant, m[0][0] / determinant}}};
+  const std::array<long double, 2> residual{Bound(f[0].Value(p)),
+                                            Bound(f[1].Value(p))};
+  for (unsigned r = 0; r < 2; ++r) {
+    b::Interval radius{};
+    for (unsigned c = 0; c < 2; ++c) {
+      const auto product = b::Add(b::Mul(b::Exact(inverse[r][0]), j[0][c]),
+                                  b::Mul(b::Exact(inverse[r][1]), j[1][c]));
+      const auto error = b::Sub(b::Exact(r == c ? 1 : 0), product);
+      if (!b::Valid(error)) return false;
+      radius = b::Add(
+          radius, b::Mul(b::Exact(std::max(std::abs(error.low),
+                                           std::abs(error.high))),
+                         b::Exact(tube)));
+      radius = b::Add(radius, b::Mul(b::Exact(std::abs(inverse[r][c])),
+                                     b::Exact(residual[c])));
+    }
+    if (!b::Valid(radius) || radius.high >= tube) return false;
+  }
+  return true;
+}
+}  // namespace
+bool IsImplicitIntersection(const Model& model, const GeometryObject& curve) {
+  const auto* c = std::get_if<IntersectionCurveGeometry>(&curve.payload);
+  if (!c || !IsImplicitSupport(model, c->surfaces[0]) ||
+      !IsImplicitSupport(model, c->surfaces[1]))
+    return false;
+  const auto plane = [&](NodeId id) {
+    return std::holds_alternative<PlaneGeometry>(Geometry(model, id)->payload);
+  };
+  if (plane(c->surfaces[0]) && plane(c->surfaces[1])) return false;
+  return (c->start.type == 'L' && c->end.type == 'L') ||
+         (c->start.type == 'H' && c->end.type == 'H');
+}
+Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
+    const Model& model, const GeometryObject& source,
+    std::span<const BoundFinGeometry* const> uses, double tolerance,
+    uint64_t& checks) {
+  using Return = Result<IntersectionCurveRecovery>;
+  if (uses.size() != 2 || !uses[0] || !uses[1] || !uses[0]->intersection ||
+      !uses[1]->intersection || uses[0]->curve != source.source ||
+      uses[1]->curve != source.source || uses[0]->use.fin_curve.value ||
+      uses[1]->use.fin_curve.value || uses[0]->use.edge != uses[1]->use.edge ||
+      !uses[0]->use.edge.value || uses[0]->use.fin == uses[1]->use.fin ||
+      uses[0]->use.sense == uses[1]->use.sense ||
+      uses[0]->start != uses[1]->end || uses[0]->end != uses[1]->start ||
+      uses[0]->use.start_vertex != uses[1]->use.end_vertex ||
+      uses[0]->use.end_vertex != uses[1]->use.start_vertex ||
+      uses[0]->intersection->solve_tolerance !=
+          uses[1]->intersection->solve_tolerance ||
+      uses[0]->intersection->chart_tolerance !=
+          uses[1]->intersection->chart_tolerance)
+    return Return::Err(
+        Unsupported("Surface intersection requires paired accurate fins"));
+  const auto options = *uses[0]->intersection;
+  if (!std::isfinite(tolerance) || tolerance <= 0 ||
+      !std::isfinite(options.solve_tolerance) || options.solve_tolerance <= 0 ||
+      options.solve_tolerance > tolerance / 16)
+    return Return::Err(Unsupported(
+        "Surface intersection solver goal exceeds the fitting budget"));
+  if (!IsImplicitIntersection(model, source))
+    return Return::Err(
+        Unsupported("Surface intersection supports or limits are unsupported"));
+  const auto& intersection =
+      std::get<IntersectionCurveGeometry>(source.payload);
+  if (!((SameSupport(model, uses[0]->surface, intersection.surfaces[0]) &&
+         SameSupport(model, uses[1]->surface, intersection.surfaces[1])) ||
+        (SameSupport(model, uses[0]->surface, intersection.surfaces[1]) &&
+         SameSupport(model, uses[1]->surface, intersection.surfaces[0]))))
+    return Return::Err(Unsupported("Surface intersection face uses disagree"));
+  std::array<Implicit, 2> supports;
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto support = ReadImplicit(
+        model, *Geometry(model, intersection.surfaces[i]), tolerance);
+    if (!support.ok()) return Return::Err(support.error());
+    supports[i] = support.value();
+  }
+  const auto chart = EvaluateIntersectionChart(
+      model, source.source, options.chart_tolerance, options.solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  const auto& parameters = chart.value().parameterization.parameters;
+  const double first = std::min(uses[0]->start, uses[0]->end),
+               last = std::max(uses[0]->start, uses[0]->end);
+  const bool ring = uses[0]->use.start_vertex == uses[0]->use.end_vertex;
+  if (!(first < last) || first < parameters.front() ||
+      last > parameters.back() ||
+      (ring && (intersection.start.type != 'H' ||
+                first != parameters.front() || last != parameters.back())))
+    return Return::Err(
+        Unsupported("Surface intersection trim leaves its chart"));
+  const auto sample = [&](double parameter) -> Result<CurveEvaluation> {
+    if (!b::Spend(checks, 128))
+      return Result<CurveEvaluation>::Err(
+          {ErrorCode::kResourceLimit, 0,
+           "Surface intersection work budget exhausted"});
+    return EvaluateIntersectionCurve(model, source.source, parameter, options);
+  };
+  struct Piece {
+    double a, b;
+    CurveEvaluation left, right;
+    unsigned depth;
+  };
+  std::vector<double> knots{first};
+  for (double t : parameters)
+    if (t > first && t < last) knots.push_back(t);
+  knots.push_back(last);
+  NurbsCurveGeometry curve;
+  curve.axis.degree = 3;
+  curve.axis.knots.push_back(first);
+  curve.axis.multiplicities.push_back(4);
+  curve.controls.dimension = 3;
+  auto& values = curve.controls.values;
+  const auto append = [&](Vector3 p) {
+    values.insert(values.end(), {p.x, p.y, p.z});
+  };
+  auto left = sample(first);
+  if (!left.ok()) return Return::Err(left.error());
+  append(left.value().position);
+  for (std::size_t i = 1; i < knots.size(); ++i) {
+    auto right = sample(knots[i]);
+    if (!right.ok()) return Return::Err(right.error());
+    if (ring && i + 1 == knots.size()) {
+      // Both chart ends are the same help point, stored with a small gap.
+      // Close the ring before the last spans are certified.
+      const Vector3 start{values[0], values[1], values[2]};
+      auto closed = right.value();
+      if (Length(Sub(closed.position, start)) > tolerance / 4)
+        return Return::Err(
+            Unsupported("Surface intersection ring does not close"));
+      closed.position = start;
+      right = Result<CurveEvaluation>::Ok(closed);
+    }
+    std::vector<Piece> pending{
+        {knots[i - 1], knots[i], left.value(), right.value(), 0}};
+    left = right;
+    while (!pending.empty()) {
+      const auto part = pending.back();
+      pending.pop_back();
+      const double h = (part.b - part.a) / 3;
+      const Cubic p{
+          part.left.position,
+          Add(part.left.position, Scale(part.left.first_derivative, h)),
+          Sub(part.right.position, Scale(part.right.first_derivative, h)),
+          part.right.position};
+      if (CertifiedPair(supports, p, tolerance / 4, checks)) {
+        if (values.size() > 300000)
+          return Return::Err({ErrorCode::kResourceLimit, 0,
+                              "Surface intersection control limit exceeded"});
+        append(p[1]);
+        append(p[2]);
+        append(p[3]);
+        curve.axis.knots.push_back(part.b);
+        curve.axis.multiplicities.push_back(3);
+        continue;
+      }
+      if (checks < 4096)
+        return Return::Err(
+            {ErrorCode::kResourceLimit, 0,
+             "Surface intersection certificate budget exhausted"});
+      const double mid = std::midpoint(part.a, part.b);
+      if (part.depth >= 20 || mid == part.a || mid == part.b)
+        return Return::Err(Unsupported(
+            "Surface intersection has no certified cubic approximation"));
+      const auto center = sample(mid);
+      if (!center.ok()) return Return::Err(center.error());
+      pending.push_back(
+          {mid, part.b, center.value(), part.right, part.depth + 1});
+      pending.push_back(
+          {part.a, mid, part.left, center.value(), part.depth + 1});
+    }
+  }
+  curve.axis.multiplicities.back() = 4;
+  curve.axis.control_count = static_cast<uint32_t>(values.size() / 3);
   IntersectionCurveRecovery result{uses[0]->use.edge, std::move(curve), {}};
   for (const auto* use : uses)
     result.uses.push_back({use->use.fin, use->start, use->end});

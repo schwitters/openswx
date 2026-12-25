@@ -297,8 +297,22 @@ Result<FinParameterInterval> ClosedChartInterval(
       model, curve.source, options.chart_tolerance, options.solve_tolerance);
   if (!chart.ok()) return Result<FinParameterInterval>::Err(chart.error());
   constexpr double kSeamTangentTolerance = 1e-8;
-  if (Distance(chart.value().tangents.front(), chart.value().tangents.back()) >
-      kSeamTangentTolerance)
+  // Both chart ends match the help point only within the seam tolerance. On a
+  // curved branch, the tangent turns between two such points. Estimate the
+  // curvature from the spans next to the seam.
+  const auto& tangents = chart.value().tangents;
+  double curvature = 0;
+  for (const std::size_t i : {std::size_t{0}, positions.size() - 2}) {
+    const double chord = Distance(positions[i], positions[i + 1]);
+    if (chord > 0)
+      curvature = std::max(curvature,
+                           Distance(tangents[i], tangents[i + 1]) / chord);
+  }
+  const double turn = 2 * curvature *
+                      Distance(positions.front(), positions.back());
+  if (!std::isfinite(turn) ||
+      Distance(tangents.front(), tangents.back()) >
+          kSeamTangentTolerance + turn)
     return Result<FinParameterInterval>::Err(
         Error("Closed intersection chart has incompatible seam tangents", 0,
               ErrorCode::kUnsupportedFormat));

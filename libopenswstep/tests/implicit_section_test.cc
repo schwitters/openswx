@@ -292,5 +292,309 @@ TEST(AnalyticPatch, BoundsRegularTorusFlux) {
   EXPECT_LE(patch.value().volume6.low, expected);
   EXPECT_GE(patch.value().volume6.high, expected);
 }
+// Two analytic supports with nodes 20 and 21 and a chart through the points.
+struct RingFixture {
+  ModelFixture f;
+  std::vector<Vector3> points;
+};
+enum class Pair { kCylinders, kSphere, kCone, kTorus, kPlane, kSingular };
+double Residual(Pair pair, Vector3 p) {
+  const double rho = std::hypot(p.x, p.y);
+  switch (pair) {
+    case Pair::kCylinders:
+      return std::hypot(rho - 2, std::hypot(p.y, p.z) - 1);
+    case Pair::kSphere:
+      return std::hypot(std::hypot(rho, p.z) - 2, std::hypot(p.y, p.z) - 1);
+    case Pair::kCone:
+      return std::hypot(rho - 2 - .2 * p.z, std::hypot(p.y, p.z) - 1);
+    case Pair::kTorus:
+      return std::hypot(std::hypot(rho - 3, p.z) - 1,
+                        std::hypot(p.y, p.z) - .5);
+    case Pair::kPlane:
+      return std::hypot(rho - 2, (2 * p.x + p.z) / std::sqrt(5.));
+    case Pair::kSingular:
+      break;
+  }
+  return std::hypot(rho - 1, std::hypot(p.y, p.z) - 1);
+}
+RingFixture Intersection(Pair pair, bool ring, bool swap) {
+  RingFixture out;
+  auto& f = out.f;
+  const auto vector = [](const char* name, Vector3 v) {
+    return Numbers(name, {v.x, v.y, v.z}, FieldType::kVector);
+  };
+  const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+  const auto cylinder = [&](uint32_t id, Vector3 axis, Vector3 x, double r) {
+    f.Add(51, id,
+          {vector("origin", {}), vector("axis", axis), Numbers("radius", {r}),
+           vector("x_axis", x), sense});
+  };
+  const Vector3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+  if (pair == Pair::kSphere)
+    f.Add(53, 20,
+          {vector("center", {}), Numbers("radius", {2}), vector("axis", z),
+           vector("x_axis", x), sense});
+  else if (pair == Pair::kCone)
+    f.Add(52, 20,
+          {vector("origin", {}), vector("axis", z), vector("x_axis", x),
+           Numbers("radius", {2}),
+           Numbers("sin_half_angle", {.2 / std::hypot(1., .2)}),
+           Numbers("cos_half_angle", {1 / std::hypot(1., .2)}), sense});
+  else if (pair == Pair::kTorus)
+    f.Add(54, 20,
+          {vector("center", {}), vector("axis", z), vector("x_axis", x),
+           Numbers("major_radius", {3}), Numbers("minor_radius", {1}), sense});
+  else
+    cylinder(20, z, x, pair == Pair::kSingular ? 1 : 2);
+  const double root = std::sqrt(5.);
+  if (pair == Pair::kPlane)
+    f.Add(50, 21,
+          {vector("origin", {}), vector("normal", {2 / root, 0, 1 / root}),
+           vector("x_axis", y), sense});
+  else
+    cylinder(21, x, y, pair == Pair::kTorus ? .5 : 1);
+  constexpr unsigned kCount = 24;
+  std::vector<ScalarValue> values;
+  for (unsigned i = 0; i <= (ring ? kCount : kCount / 3); ++i) {
+    const double t = 2 * std::numbers::pi * (i % kCount) / kCount;
+    const double r = pair == Pair::kTorus ? .5 : 1;
+    Vector3 p{0, r * std::cos(t), r * std::sin(t)};
+    if (pair == Pair::kPlane)
+      p = {2 * std::cos(t), 2 * std::sin(t), -4 * std::cos(t)};
+    else if (pair == Pair::kCylinders)
+      p.x = std::sqrt(4 - p.y * p.y);
+    else if (pair == Pair::kSphere)
+      p.x = std::sqrt(4 - p.y * p.y - p.z * p.z);
+    else if (pair == Pair::kCone)
+      p.x = std::sqrt((2 + .2 * p.z) * (2 + .2 * p.z) - p.y * p.y);
+    else if (pair == Pair::kTorus)
+      p.x = std::sqrt(std::pow(3 + std::sqrt(1 - p.z * p.z), 2) - p.y * p.y);
+    else
+      p.x = std::abs(p.z);
+    out.points.push_back(p);
+    for (double value : {p.x, p.y, p.z}) values.emplace_back(value);
+  }
+  f.Add(38, 30,
+        {{{"surface", FieldType::kPointer, 1006, 2, true},
+          {uint64_t{swap ? 20u : 21u}, uint64_t{swap ? 21u : 20u}}},
+         Pointer("chart", 31, 40),
+         Pointer("start", 32, 41),
+         Pointer("end", ring ? 32 : 33, 41),
+         sense});
+  f.Add(40, 31,
+        {Numbers("base_parameter", {0}),
+         Numbers("base_scale", {1}),
+         Integer("chart_count", static_cast<int64_t>(out.points.size())),
+         Numbers("chordal_error", {.2}),
+         Numbers("angular_error", {1}),
+         {{"parameter_error", FieldType::kDouble, 0, 2, true},
+          {std::monostate{}, std::monostate{}}},
+         Array("positions", FieldType::kIntersectionPoint, values)});
+  for (const uint32_t id : {32u, 33u}) {
+    const auto p = id == 32 ? out.points.front() : out.points.back();
+    f.Add(41, id,
+          {ByteValue("type", ring ? 'H' : 'L', FieldType::kCharacter),
+           Array("positions", FieldType::kIntersectionPoint,
+                 {p.x, p.y, p.z})});
+    if (ring) break;
+  }
+  return out;
+}
+Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
+                                                        uint64_t& checks,
+                                                        bool swap = false) {
+  using Return = Result<internal::IntersectionCurveRecovery>;
+  const auto fixture = Intersection(pair, ring, swap);
+  const auto model = ModelBuilder::Build(fixture.f.report);
+  if (!model.ok()) return Return::Err(model.error());
+  const IntersectionEvaluationOptions options{1e-8, 1e-10};
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{30},
+                                               options.chart_tolerance,
+                                               options.solve_tolerance);
+  // The order of the supports determines the direction of the chart.
+  if (!chart.ok() && !swap) return RecoverPair(pair, ring, checks, true);
+  if (!chart.ok()) return Return::Err(chart.error());
+  const double first = chart.value().parameterization.parameters.front(),
+               last = chart.value().parameterization.parameters.back();
+  const NodeId a{ring ? 0u : 60u}, b{ring ? 0u : 61u};
+  std::array<BoundFinGeometry, 2> fins{
+      BoundFinGeometry{{NodeId{50}, NodeId{40}, a, b, NodeId{30}, {},
+                        TopologySense::kForward},
+                       NodeId{70}, NodeId{20}, NodeId{30}, first, last, options},
+      BoundFinGeometry{{NodeId{51}, NodeId{40}, b, a, NodeId{30}, {},
+                        TopologySense::kReverse},
+                       NodeId{71}, NodeId{21}, NodeId{30}, last, first,
+                       options}};
+  const std::array<const BoundFinGeometry*, 2> uses{&fins[0], &fins[1]};
+  const auto& source =
+      model.value().geometry()[*model.value().FindNode(NodeId{30})->geometry];
+  return internal::RecoverImplicitIntersection(model.value(), source, uses,
+                                               1e-7, checks);
+}
+TEST(ImplicitIntersection, StaysWithinTheToleranceOfBothSupports) {
+  for (const auto pair : {Pair::kCylinders, Pair::kSphere, Pair::kCone,
+                          Pair::kTorus, Pair::kPlane})
+    for (const bool ring : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << static_cast<int>(pair) << " ring " << ring);
+      uint64_t checks = 10000000;
+      const auto result = RecoverPair(pair, ring, checks);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      const auto& curve =
+          std::get<NurbsCurveGeometry>(result.value().geometry);
+      for (unsigned i = 0; i <= 1000; ++i) {
+        const auto value = EvaluateCurve(
+            curve, std::lerp(curve.axis.knots.front(), curve.axis.knots.back(),
+                             i / 1000.));
+        ASSERT_TRUE(value.ok());
+        EXPECT_LT(Residual(pair, value.value().position), .5e-7);
+      }
+      const auto& c = curve.controls.values;
+      const bool closed =
+          std::equal(c.begin(), c.begin() + 3, c.end() - 3, c.end());
+      EXPECT_EQ(closed, ring);
+    }
+}
+TEST(ImplicitIntersection, RejectsSingularCurvesAndSmallBudgets) {
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(RecoverPair(Pair::kSingular, true, checks).ok());
+  checks = 5000;
+  const auto limited = RecoverPair(Pair::kCylinders, true, checks);
+  ASSERT_FALSE(limited.ok());
+  EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+}
+struct Tube {
+  // A cylinder of radius 2 around Z, cut by a bore of radius 1 along X.
+  std::vector<GeometryPayload> geometry;
+  std::vector<std::vector<internal::PlanarCurve>> loops;
+};
+Tube BoredTube(const NurbsCurveGeometry& bore, double low, double high,
+               bool reverse_bore, double seam) {
+  Tube out;
+  const Vector3 start{std::cos(seam), std::sin(seam), 0};
+  auto opposite = bore;
+  for (std::size_t i = 0; i < opposite.controls.values.size(); ++i)
+    if (i % 3 != 2) opposite.controls.values[i] *= -1;
+  out.geometry = {CircleGeometry{{0, 0, low}, {0, 0, 1}, start, 2},
+                  CircleGeometry{{0, 0, high}, {0, 0, 1}, start, 2}, bore,
+                  opposite};
+  const double turn = 2 * std::numbers::pi, a = bore.axis.knots.front(),
+               b = bore.axis.knots.back();
+  out.loops = {{{&out.geometry[0], 0, turn}}, {{&out.geometry[1], turn, 0}}};
+  for (std::size_t i : {2u, 3u})
+    out.loops.push_back({{&out.geometry[i], reverse_bore ? b : a,
+                          reverse_bore ? a : b}});
+  return out;
+}
+TEST(AnalyticRegion, IntegratesATubeWithACrossBore) {
+  uint64_t checks = 10000000;
+  const auto recovered = RecoverPair(Pair::kCylinders, true, checks);
+  ASSERT_TRUE(recovered.ok()) << recovered.error().message;
+  const auto& bore = std::get<NurbsCurveGeometry>(recovered.value().geometry);
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  double hole = 0;  // area of one opening
+  constexpr unsigned kSteps = 20000;
+  for (unsigned i = 0; i < kSteps; ++i) {
+    const double t =
+        std::numbers::pi * ((i + .5) / kSteps - .5);
+    hole += std::numbers::pi / kSteps * 4 * std::cos(t) * std::cos(t) /
+            std::sqrt(4 - std::sin(t) * std::sin(t));
+  }
+  const double expected = 4 * (4 * std::numbers::pi * 6 - 2 * hole);
+  unsigned accepted = 0;
+  for (const bool reverse : {false, true}) {
+    // At this seam, all loops start at the same angle.
+    for (const double seam : {0., std::atan2(1., std::sqrt(3.))}) {
+      const auto tube = BoredTube(bore, -3, 3, reverse, seam);
+      checks = 10000000;
+      const auto region = internal::ValidateAnalyticRegion(
+          tube.loops, cylinder, true, {}, 1e-7, checks);
+      if (!region.ok()) {
+        EXPECT_NE(region.error().message.find("enclosing"), std::string::npos)
+            << region.error().message;
+        continue;
+      }
+      ++accepted;
+      EXPECT_FALSE(region.value().outer_loop);
+      const auto volume = region.value().patch.volume6;
+      EXPECT_LE(volume.low, expected);
+      EXPECT_GE(volume.high, expected);
+      EXPECT_LT(volume.high - volume.low, .05 * expected);
+      // One opening and a distant origin: the normals of the band no longer
+      // cancel, they add up to the projected area pi of the opening.
+      auto single = tube.loops;
+      single.pop_back();
+      const Vector3 origin{50, -40, 30};
+      checks = 10000000;
+      const auto moved = internal::ValidateAnalyticRegion(
+          single, cylinder, true, origin, 1e-7, checks);
+      ASSERT_TRUE(moved.ok()) << moved.error().message;
+      const double exact = 4 * (4 * std::numbers::pi * 6 - hole) +
+                           2 * std::numbers::pi * origin.x;
+      EXPECT_LE(moved.value().patch.volume6.low, exact);
+      EXPECT_GE(moved.value().patch.volume6.high, exact);
+      // The openings cross the edge, or lie outside of the band.
+      for (const double low : {.5, 1.5}) {
+        const auto wrong = BoredTube(bore, low, 3, reverse, seam);
+        checks = 10000000;
+        EXPECT_FALSE(internal::ValidateAnalyticRegion(
+                         wrong.loops, cylinder, true, {}, 1e-7, checks)
+                         .ok());
+      }
+      auto twice = tube.loops;
+      twice.push_back(twice.back());
+      checks = 10000000;
+      EXPECT_FALSE(internal::ValidateAnalyticRegion(twice, cylinder, true, {},
+                                                    1e-7, checks)
+                       .ok());
+      auto open = tube.loops;
+      open.erase(open.begin());
+      checks = 10000000;
+      EXPECT_FALSE(internal::ValidateAnalyticRegion(open, cylinder, true, {},
+                                                    1e-7, checks)
+                       .ok());
+      checks = 1000;
+      const auto limited = internal::ValidateAnalyticRegion(
+          tube.loops, cylinder, true, {}, 1e-7, checks);
+      ASSERT_FALSE(limited.ok());
+      EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+    }
+  }
+  EXPECT_EQ(accepted, 2u);  // one orientation of the bore, both seams
+}
+TEST(AnalyticRegion, IntegratesASphereOctantAwayFromThePoles) {
+  const double third = 1 / std::sqrt(3.), half = 1 / std::sqrt(2.);
+  const std::array<Vector3, 4> corner{
+      {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}}};
+  std::vector<GeometryPayload> arcs;
+  for (unsigned i = 0; i < 3; ++i)
+    arcs.push_back(CircleGeometry{{1, 2, 3}, corner[(i + 2) % 3], corner[i], 2});
+  std::vector<std::vector<internal::PlanarCurve>> loops(1);
+  for (const auto& arc : arcs)
+    loops[0].push_back({&arc, 0, std::numbers::pi / 2});
+  uint64_t checks = 10000000;
+  // The pole of this frame is a corner of the face.
+  EXPECT_FALSE(internal::ValidateAnalyticRegion(
+                   loops, SphereGeometry{{1, 2, 3}, 2, {0, 0, 1}, {1, 0, 0}},
+                   true, {}, 1e-7, checks)
+                   .ok());
+  const SphereGeometry sphere{
+      {1, 2, 3}, 2, {half, -half, 0}, {third, third, third}};
+  checks = 10000000;
+  const auto region = internal::ValidateAnalyticRegion(loops, sphere, true, {},
+                                                       1e-7, checks);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  EXPECT_EQ(region.value().outer_loop, 0u);
+  // Twice the flux of the position vector: radius times area plus the center
+  // times the integral of the normal, which is pi for each axis.
+  const double expected =
+      2 * (2 * 2 * std::numbers::pi + (1 + 2 + 3) * std::numbers::pi);
+  EXPECT_LE(region.value().patch.volume6.low, expected);
+  EXPECT_GE(region.value().patch.volume6.high, expected);
+  checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, sphere, false, {}, 1e-7,
+                                                checks)
+                   .ok());
+}
 }  // namespace
 }  // namespace openswstep

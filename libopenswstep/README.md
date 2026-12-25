@@ -21,6 +21,8 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Certified simple, possibly concave planar LINE/CIRCLE/ELLIPSE and quadratic/cubic polynomial B_CURVE contours with unnested holes | Exact source edges; bounded control-hull certificates and analytic area preserve topology |
 | Rectangular SWEPT_SURF patches with matching open clamped polynomial B_CURVE profiles and straight generators | Exact degree-(p,1) B-spline surfaces, original profile knots, signed sweep parameters and analytic surface flux |
 | Open limited PLANE/CONE and PLANE/ring-TORUS intersection edges | Tolerance-bounded cubic B-splines, support-equation trace checks and unchanged source topology |
+| Transversal intersections of two PLANE/CYLINDER/CONE/SPHERE/ring-TORUS supports, open or as complete rings | Cubic B-splines within half the tolerance of the exact curve, certified by an interval Newton test |
+| CYLINDER/CONE/SPHERE/ring-TORUS faces with holes, and bands between two loops around a cylinder, cone or sphere | Analytic supports; interval checks of every loop, of the distances between loops and of their nesting, bounded surface flux |
 | Single contractible CYLINDER/CONE/ring-TORUS loops with conic or degree-one-to-three spline bounds | Analytic supports, interval UV simplicity/periodicity checks and bounded surface flux |
 | Certified single-span polynomial/rational SWEPT_SURF graph strips and direct transverse plane intersections | Exact intersection curves and tensor supports, rational UV bounds, whole-region gap checks and bounded flux |
 | Rectangular rational quadratic/cubic SWEPT_SURF patches with identical profile weights and convex planar caps | Exact rational tensor surfaces with bounded area/flux verification; general rational B_SURF trims remain unsupported |
@@ -1056,9 +1058,9 @@ Writer-local angular intervals preserve their directions while leaving the
 source model and its native chart parameters unchanged. Existing spherical cut,
 face winding, manifold and positive-volume checks remain in force. Recognition
 shares the boundary comparison budget and does not widen STEP uncertainty.
-Other surface intersections remain unsupported except for the limited
-plane/cone/torus sections and direct plane/swept subset below. Partial/ambiguous circular branches retain
-their previous limitations.
+Other intersections are covered by the sections below: general analytic
+intersections, limited plane/cone/torus sections and the direct plane/swept
+subset.
 This does not establish which SolidWorks feature payload is current or implement
 partition/delta reconstruction.
 
@@ -1082,8 +1084,8 @@ Two opposite accurate face uses must agree on the source interval and solver
 goals. Explicit intersection options are required. Derived writer-local
 B_CURVEs and section parameters leave source geometry and native chart units
 unchanged. Fin-specific pcurves, trim wrappers, multispan sections,
-parallel cuts and other support pairs remain unsupported. This does not
-implement general cylinder/cylinder or NURBS surface intersections.
+parallel cuts and other support pairs remain unsupported here. This does not
+implement NURBS surface intersections.
 
 The original MIT native `openswx-testdata/verification/slanted-sweep-001`
 regression exports the complete five-face body and matches independent recipe
@@ -1138,6 +1140,34 @@ nine edges and six vertices. Native SolidWorks and library STEP agree in
 independent OCC topology, volume, area and bidirectional solid differences;
 see `openswx-testdata/verification/rational-sweep-001`. This is a rational
 extrusion result, not complete spring or arbitrary NURBS export support.
+
+### General analytic intersections and trimmed regions
+
+INTERSECTION edges of two PLANE, CYLINDER, CONE, SPHERE or ring TORUS supports
+(including recognized SPUN_SURF spheres and tori) are written as cubic
+B-splines. The spline starts from points and tangents of the solved
+intersection. An interval Newton (Krawczyk) test then proves for every span that
+each cross-section of a square tube contains exactly one intersection point, so
+the exact curve lies within half the tolerance of the spline. Spans are halved
+until the test succeeds. Tangential and self-crossing intersections fail
+explicitly. Vertex-free rings receive a synthetic seam vertex.
+
+If none of the special face boundaries applies, a CYLINDER, CONE, SPHERE or ring
+TORUS face is checked as a general region: either one enclosing loop with any
+number of holes, or two loops around the axis with any number of holes between
+them. Every loop is enclosed in parameter boxes and proven simple and separated
+from the other loops and their periodic copies. Crossing parity then proves the
+nesting. The special cases and their exact areas are still tried first. For
+spheres, the check may use a turned frame, so that the poles lie outside the
+region; the STEP surface keeps the source frame.
+
+This accepts some boundaries that the special checks reject although they lie on
+the surface, for example two parallel oblique cuts of a cylinder. Loops through a
+cone apex or a sphere pole, self-intersecting tori, tangential loop contacts and
+gaps below the tolerance remain unsupported.
+
+The original MIT parts in `openswx-testdata/verification/trimmed-regions-001` and
+`cross-bore-001` cover these cases.
 
 ### Limited plane/cone and plane/torus sections
 

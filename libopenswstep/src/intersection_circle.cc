@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <set>
 
 #include "implicit_section.h"
 #include "openparasolid/evaluate.h"
@@ -170,6 +171,25 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
     uint64_t& remaining_checks) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
+  // A sphere cut by a plane in one complete ring stays an exact circle.
+  const auto is_general = [&](const GeometryObject& curve, bool ring) {
+    if (!IsImplicitIntersection(model, curve) ||
+        IsImplicitPlaneSection(model, curve))
+      return false;
+    if (!ring) return true;
+    bool plane = false, round = false;
+    for (const auto id :
+         std::get<IntersectionCurveGeometry>(curve.payload).surfaces) {
+      const auto support = Geometry(model, id);
+      if (!support.ok()) return false;
+      const auto& payload = support.value()->payload;
+      plane = plane || std::holds_alternative<PlaneGeometry>(payload);
+      round = round || std::holds_alternative<SphereGeometry>(payload) ||
+              std::holds_alternative<SpunSurfaceGeometry>(payload);
+    }
+    return !(plane && round);
+  };
+  std::set<uint32_t> general;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
   for (const auto& face : body.faces)
     for (const auto& loop : face.loops)
@@ -179,6 +199,12 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
         if (!std::holds_alternative<IntersectionCurveGeometry>(
                 geometry.value()->payload))
           continue;
+        if (!fin.use.fin_curve.value && fin.intersection &&
+            is_general(*geometry.value(), loop.fins.size() == 1)) {
+          general.insert(fin.use.edge.value);
+          edges[fin.use.edge.value].push_back(&fin);
+          continue;
+        }
         if ((!IsSweptPlaneIntersection(model, *geometry.value()) &&
              !IsImplicitPlaneSection(model, *geometry.value()) &&
              loop.fins.size() != 1) ||
@@ -194,6 +220,13 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
           Unsupported("Intersection circle requires two paired face uses"));
     const auto source = Geometry(model, uses[0]->curve);
     if (!source.ok()) return Return::Err(source.error());
+    if (general.contains(edge)) {
+      const auto recovered = RecoverImplicitIntersection(
+          model, *source.value(), uses, tolerance, remaining_checks);
+      if (!recovered.ok()) return Return::Err(recovered.error());
+      result.push_back(recovered.value());
+      continue;
+    }
     if (IsImplicitPlaneSection(model, *source.value())) {
       const auto recovered = RecoverImplicitPlaneSection(
           model, *source.value(), uses, tolerance, remaining_checks);

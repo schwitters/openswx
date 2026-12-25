@@ -178,6 +178,8 @@ class BodyWriter {
   Result<bool> PrepareRuledPatchFace(FaceData& face);
   Result<bool> PrepareCylinderBandFace(FaceData& face);
   Result<bool> PrepareAnalyticPatchFace(FaceData& face);
+  Result<bool> PrepareAnalyticRegionFace(FaceData& face);
+  Result<bool> PrepareRotationalFace(FaceData& face);
   Result<ConicBoundary> ReadConicLoop(NodeId face, const FaceTrimLoop& loop);
   Result<std::vector<ConicBoundary>> ConicLoops(const FaceData& face);
   Result<bool> CheckVertexLinks();
@@ -214,6 +216,8 @@ class BodyWriter {
   std::vector<FaceComponent> components_;
   uint64_t polygon_checks_remaining_;
   bool solid_ = false;
+  // Common origin of the volume integrals of analytic patches.
+  Vector3 volume_origin_;
 };
 ParseError BodyWriter::Error(NodeId id, ErrorCode code,
                              const char* message) const {
@@ -346,6 +350,9 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
     // still meet the actual source vertices' length tolerance after rounding.
     for (const auto& [vertex, parameter] :
          {std::pair{start, first}, std::pair{end, last}}) {
+      if (!vertex.value && analytic_boundary_edges_.contains(edge.value) &&
+          start == end)
+        continue;  // a complete ring without source vertices
       const auto position = points_.find(vertex.value);
       if (position == points_.end())
         return Result<Id>::Err(
@@ -387,12 +394,15 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
   }
   Id start_id = 0, end_id = 0;
   if (start.value == 0 && end.value == 0) {
-    if (!conic ||
-        std::abs(std::abs(last - first) - 2 * std::numbers::pi) > 1e-12)
+    if (!restricted &&
+        (!conic ||
+         std::abs(std::abs(last - first) - 2 * std::numbers::pi) > 1e-12))
       return Result<Id>::Err(
           Error(edge, ErrorCode::kUnsupportedFormat,
                 "Vertex-free edges require one complete conic turn"));
-    const auto sample = EvaluateCurve(basis.value()->payload, first);
+    const auto sample = restricted
+                            ? EvaluateCurve(*restricted, first)
+                            : EvaluateCurve(basis.value()->payload, first);
     if (!sample.ok()) return Result<Id>::Err(sample.error());
     const auto point = writer_.Point(sample.value().position);
     start_id = end_id =
@@ -656,7 +666,14 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   std::vector<std::vector<Vector3>> polygons;
   for (std::size_t i = 0; i < face.source->loops.size(); ++i) {
     const auto& loop = face.source->loops[i];
+    bool closed_spline = false;
     if (loop.fins.size() == 1) {
+      const auto basis = Basis(loop.fins.front().curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      closed_spline =
+          std::holds_alternative<NurbsCurveGeometry>(basis.value()->payload);
+    }
+    if (loop.fins.size() == 1 && !closed_spline) {
       const auto hole = ReadConicLoop(face.source->face, loop);
       if (!hole.ok()) return Result<bool>::Err(hole.error());
       holes.push_back(hole.value());
@@ -675,8 +692,10 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
         return Result<bool>::Err(
             Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
                   "Tolerant fin curves need an explicit STEP pcurve mapping"));
-      if (!fin.use.start_vertex.value || !fin.use.end_vertex.value ||
-          !vertices.insert(fin.use.start_vertex.value).second)
+      if (closed_spline)
+        analytic_boundary_edges_.insert(fin.use.edge.value);
+      else if (!fin.use.start_vertex.value || !fin.use.end_vertex.value ||
+               !vertices.insert(fin.use.start_vertex.value).second)
         return Result<bool>::Err(Error(face.source->face,
                                        ErrorCode::kUnsupportedFormat,
                                        "Multi-edge planar loops require "
@@ -717,9 +736,11 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     for (const auto& curve : loop)
       spline =
           spline || std::holds_alternative<NurbsCurveGeometry>(*curve.geometry);
-  const bool spline_holes =
-      spline && HasBasicOuter(polygons, holes, *face.plane, face.natural_sense);
-  if ((inward || spline_holes) && face.source->loops.size() > 1) {
+  // Reversed arcs alone do not make a hole: a concave outer loop can consist
+  // of them as well. Convex holes need a polygon or circle around them.
+  const bool basic_outer =
+      HasBasicOuter(polygons, holes, *face.plane, face.natural_sense);
+  if ((inward || spline) && basic_outer && face.source->loops.size() > 1) {
     const auto region = ValidateConvexCurvedHoles(
         curved_loops, polygons, holes, *face.plane, face.natural_sense,
         options_.tolerance, polygon_checks_remaining_);
@@ -825,7 +846,7 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
 }
 Result<bool> BodyWriter::PrepareAnalyticPatchFace(FaceData& face) {
   if (face.source->loops.size() != 1 ||
-      face.source->loops.front().isolated_vertex || points_.empty())
+      face.source->loops.front().isolated_vertex)
     return Result<bool>::Err(
         Error(face.source->face, ErrorCode::kUnsupportedFormat,
               "Analytic patch needs one vertex-bounded loop"));
@@ -845,13 +866,13 @@ Result<bool> BodyWriter::PrepareAnalyticPatchFace(FaceData& face) {
                                       ? GeometryPayload{*face.cylinder}
                                       : GeometryPayload{*face.torus};
   const auto patch = ValidateAnalyticPatch(
-      curves, support, face.natural_sense, points_.begin()->second,
+      curves, support, face.natural_sense, volume_origin_,
       options_.tolerance, polygon_checks_remaining_);
   if (!patch.ok())
     return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                    patch.error().message.c_str()));
   face.analytic_patch = patch.value();
-  face.reference_point = points_.begin()->second;
+  face.reference_point = volume_origin_;
   for (const auto& fin : face.source->loops.front().fins) {
     uses_[fin.use.edge.value].push_back(
         {faces_.size(), fin.use.sense == TopologySense::kForward});
@@ -1030,6 +1051,127 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
   face.reference_point = point.value().position;
   return Result<bool>::Ok(true);
 }
+// Special cases of cylinder, cone, torus, sphere and round planar faces.
+Result<bool> BodyWriter::PrepareRotationalFace(FaceData& face) {
+  const auto& source = *face.source;
+  const auto* cylinder = face.cylinder;
+  const auto* cone = face.cone;
+  const bool all_conic =
+      std::all_of(source.loops.begin(), source.loops.end(),
+                  [](const auto& loop) { return loop.fins.size() == 1; });
+  bool general_analytic = false;
+  if ((cylinder || cone || face.torus) && source.loops.size() == 1 &&
+      !all_conic)
+    for (const auto& fin : source.loops.front().fins) {
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      general_analytic =
+          general_analytic ||
+          std::holds_alternative<EllipseGeometry>(basis.value()->payload) ||
+          std::holds_alternative<NurbsCurveGeometry>(basis.value()->payload);
+    }
+  if (general_analytic) {
+    return PrepareAnalyticPatchFace(face);
+  }
+  bool profiled_cylinder = cylinder && source.loops.size() == 2 && !all_conic;
+  if (cylinder && source.loops.size() == 2 && all_conic)
+    for (const auto& loop : source.loops) {
+      const auto basis = Basis(loop.fins.front().curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      profiled_cylinder =
+          profiled_cylinder ||
+          !std::holds_alternative<CircleGeometry>(basis.value()->payload);
+    }
+  if (profiled_cylinder) {
+    return PrepareCylinderBandFace(face);
+  }
+  if ((cylinder || cone) && !all_conic) {
+    return PrepareRuledPatchFace(face);
+  }
+  return PrepareConicFace(face);
+}
+Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
+  std::vector<std::vector<PlanarCurve>> loops;
+  for (const auto& loop : face.source->loops) {
+    if (loop.isolated_vertex || loop.fins.empty())
+      return Result<bool>::Err(Error(face.source->face,
+                                     ErrorCode::kUnsupportedFormat,
+                                     "Analytic region needs edge loops"));
+    std::vector<PlanarCurve> curves;
+    for (const auto& fin : loop.fins) {
+      if (fin.use.fin_curve.value ||
+          (loop.fins.size() > 1 &&
+           (!fin.use.start_vertex.value || !fin.use.end_vertex.value)))
+        return Result<bool>::Err(
+            Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                  "Analytic region needs accurate edges with vertices"));
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+    }
+    loops.push_back(std::move(curves));
+  }
+  const GeometryPayload support = face.cone ? GeometryPayload{*face.cone}
+                                  : face.cylinder
+                                      ? GeometryPayload{*face.cylinder}
+                                  : face.sphere
+                                      ? GeometryPayload{*face.sphere}
+                                      : GeometryPayload{*face.torus};
+  auto region = ValidateAnalyticRegion(
+      loops, support, face.natural_sense, volume_origin_, options_.tolerance,
+      polygon_checks_remaining_);
+  if (!region.ok() && face.sphere &&
+      region.error().code != ErrorCode::kResourceLimit) {
+    // The certificate may use any frame of the sphere. Turn its poles away
+    // from the boundary; the exported surface keeps the source frame.
+    Vector3 sum;
+    for (const auto& loop : loops)
+      for (const auto& curve : loop)
+        for (const double t :
+             {curve.start, std::midpoint(curve.start, curve.end)}) {
+          const auto point = EvaluateCurve(*curve.geometry, t);
+          if (!point.ok()) return Result<bool>::Err(point.error());
+          const auto d = Difference(point.value().position, face.sphere->center);
+          sum = {sum.x + d.x, sum.y + d.y, sum.z + d.z};
+        }
+    const double length = std::hypot(sum.x, sum.y, sum.z);
+    if (std::isfinite(length) && length > options_.tolerance) {
+      const Vector3 m{sum.x / length, sum.y / length, sum.z / length};
+      const Vector3 other = std::abs(m.x) < .6   ? Vector3{1, 0, 0}
+                            : std::abs(m.y) < .6 ? Vector3{0, 1, 0}
+                                                 : Vector3{0, 0, 1};
+      const auto cross = [](Vector3 a, Vector3 b) {
+        return Vector3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+                       a.x * b.y - a.y * b.x};
+      };
+      auto axis = cross(m, other);
+      const double scale = std::hypot(axis.x, axis.y, axis.z);
+      axis = {axis.x / scale, axis.y / scale, axis.z / scale};
+      for (const auto& pole : {axis, cross(m, axis)}) {
+        auto turned = *face.sphere;
+        turned.axis = pole;
+        turned.x_axis = m;
+        region = ValidateAnalyticRegion(
+            loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
+            options_.tolerance, polygon_checks_remaining_);
+        if (region.ok()) break;
+      }
+    }
+  }
+  if (!region.ok())
+    return Result<bool>::Err(Error(face.source->face, region.error().code,
+                                   region.error().message.c_str()));
+  face.analytic_patch = region.value().patch;
+  face.outer_loop = region.value().outer_loop;
+  face.reference_point = volume_origin_;
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins) {
+      uses_[fin.use.edge.value].push_back(
+          {faces_.size(), fin.use.sense == TopologySense::kForward});
+      analytic_boundary_edges_.insert(fin.use.edge.value);
+    }
+  return Result<bool>::Ok(true);
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
     const auto surface = Geometry(source.surface);
@@ -1137,57 +1279,59 @@ Result<bool> BodyWriter::PrepareFaces() {
       faces_.push_back(std::move(face));
       continue;
     }
+    // Only planar faces whose loops all are complete conics.
     const bool all_conic =
-        std::all_of(source.loops.begin(), source.loops.end(),
-                    [](const auto& loop) { return loop.fins.size() == 1; });
-    bool general_analytic = false;
-    if ((cylinder || cone || face.torus) && source.loops.size() == 1 &&
-        !all_conic)
-      for (const auto& fin : source.loops.front().fins) {
-        const auto basis = Basis(fin.curve);
-        if (!basis.ok()) return Result<bool>::Err(basis.error());
-        general_analytic =
-            general_analytic ||
-            std::holds_alternative<EllipseGeometry>(basis.value()->payload) ||
-            std::holds_alternative<NurbsCurveGeometry>(basis.value()->payload);
+        plane && std::all_of(source.loops.begin(), source.loops.end(),
+                             [&](const auto& loop) {
+                               if (loop.fins.size() != 1) return false;
+                               const auto basis = Basis(loop.fins.front().curve);
+                               return !basis.ok() ||
+                                      !std::holds_alternative<
+                                          NurbsCurveGeometry>(
+                                          basis.value()->payload);
+                             });
+    if (!plane || all_conic) {
+      auto prepared = PrepareRotationalFace(face);
+      if (!prepared.ok() &&
+          prepared.error().code != ErrorCode::kResourceLimit && !plane) {
+        // The special cases above keep closed-form areas. Try the general
+        // trimmed region before rejecting the face.
+        for (auto& [edge, uses] : uses_)
+          std::erase_if(uses, [&](const auto& use) {
+            return use.face == faces_.size();
+          });
+        FaceData region;
+        region.source = face.source;
+        region.cylinder = face.cylinder;
+        region.cone = face.cone;
+        region.torus = face.torus;
+        region.sphere = face.sphere;
+        region.spherical_spun = face.spherical_spun;
+        region.natural_sense = face.natural_sense;
+        const auto general = PrepareAnalyticRegionFace(region);
+        if (general.ok()) {
+          prepared = general;
+          face = std::move(region);
+        } else {
+          auto error = prepared.error();
+          error.message += "; general region: " + general.error().message;
+          prepared = Result<bool>::Err(std::move(error));
+        }
       }
-    if (general_analytic) {
-      const auto patch = PrepareAnalyticPatchFace(face);
-      if (!patch.ok()) return patch;
-      faces_.push_back(std::move(face));
-      continue;
-    }
-    bool profiled_cylinder = cylinder && source.loops.size() == 2 && !all_conic;
-    if (cylinder && source.loops.size() == 2 && all_conic)
-      for (const auto& loop : source.loops) {
-        const auto basis = Basis(loop.fins.front().curve);
-        if (!basis.ok()) return Result<bool>::Err(basis.error());
-        profiled_cylinder =
-            profiled_cylinder ||
-            !std::holds_alternative<CircleGeometry>(basis.value()->payload);
-      }
-    if (profiled_cylinder) {
-      const auto band = PrepareCylinderBandFace(face);
-      if (!band.ok()) return band;
-      faces_.push_back(std::move(face));
-      continue;
-    }
-    if ((cylinder || cone) && !all_conic) {
-      const auto patch = PrepareRuledPatchFace(face);
-      if (!patch.ok()) return patch;
-      faces_.push_back(std::move(face));
-      continue;
-    }
-    if (cylinder || cone || face.torus || sphere || all_conic) {
-      const auto conic = PrepareConicFace(face);
-      if (!conic.ok()) return conic;
+      if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;
     }
     if (plane) {
       bool curved = false;
       for (const auto& loop : source.loops) {
-        if (loop.fins.size() == 1) continue;
+        if (loop.fins.size() == 1) {
+          const auto basis = Basis(loop.fins.front().curve);
+          if (!basis.ok()) return Result<bool>::Err(basis.error());
+          curved = curved || std::holds_alternative<NurbsCurveGeometry>(
+                                 basis.value()->payload);
+          continue;
+        }
         for (const auto& fin : loop.fins) {
           const auto basis = Basis(fin.curve);
           if (!basis.ok()) return Result<bool>::Err(basis.error());
@@ -1422,7 +1566,7 @@ Result<bool> BodyWriter::CheckSolid() {
   const bool analytic =
       std::any_of(faces_.begin(), faces_.end(),
                   [](const auto& f) { return f.analytic_patch.has_value(); });
-  const auto origin = analytic                 ? points_.begin()->second
+  const auto origin = analytic                 ? volume_origin_
                       : first.polygons.empty() ? first.reference_point
                                                : first.polygons.front().front();
   long double volume6 = 0, volume_error = 0;
@@ -1841,6 +1985,20 @@ Result<StepDocument> BodyWriter::Build() {
   solid_ = body_.topology.boundary.kind == BodyKind::kSolid;
   for (const auto& vertex : body_.vertices)
     points_.emplace(vertex.vertex.value, vertex.position);
+  if (!points_.empty()) {
+    volume_origin_ = points_.begin()->second;
+  } else {
+    for (const auto& face : body_.faces) {
+      if (face.loops.empty() || face.loops.front().fins.empty()) continue;
+      const auto& fin = face.loops.front().fins.front();
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) continue;
+      const auto point = EvaluateCurve(basis.value()->payload, fin.start);
+      if (!point.ok()) continue;
+      volume_origin_ = point.value().position;
+      break;
+    }
+  }
   return body_.faces.empty() ? Wires() : Faces();
 }
 }  // namespace

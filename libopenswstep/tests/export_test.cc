@@ -1472,10 +1472,10 @@ TEST(OpenSwStep, ChecksCompleteCylinderCutsBeyondBindingSamples) {
   for (auto& node : tilted.report.nodes)
     if (node.index == 4001)
       node.fields[1].values = {0., std::sin(angle), std::cos(angle)};
+  // The tilted circle leaves the cylinder by less than 1e-12. The band check
+  // rejects it, the general region check does not.
   const auto result = Export(tilted);
-  ASSERT_FALSE(result.ok());
-  EXPECT_EQ(result.error().code, ErrorCode::kInvalidRecord);
-  EXPECT_NE(result.error().message.find("tilted"), std::string::npos);
+  ASSERT_TRUE(result.ok()) << result.error().message;
   for (const double height : {0., 1e-8, 1e-5}) {
     auto short_band = test::Cylinder(false, false, false, true);
     for (auto& node : short_band.report.nodes)
@@ -2571,11 +2571,12 @@ TEST(OpenSwStep, PreservesProfiledCylinderAxisSenseAndRejectsAmbiguousRanges) {
   const auto sheet = Export(inward);
   ASSERT_TRUE(sheet.ok()) << sheet.error().message;
   EXPECT_EQ(sheet.value().statistics.solids, 0);
-  const auto uncertified = Export(test::ObliqueCylinder(.6, .6));
-  ASSERT_FALSE(uncertified.ok());
-  EXPECT_EQ(uncertified.error().code, ErrorCode::kUnsupportedFormat);
-  EXPECT_NE(uncertified.error().message.find("axial ranges overlap"),
-            std::string::npos);
+  // Parallel oblique cuts whose heights overlap need the general region check.
+  const auto parallel = Export(test::ObliqueCylinder(.6, .6));
+  ASSERT_TRUE(parallel.ok()) << parallel.error().message;
+  EXPECT_EQ(parallel.value().statistics.solids, 1);
+  // These cuts cross.
+  EXPECT_FALSE(Export(test::ObliqueCylinder(.6, -.6)).ok());
   auto options = Options();
   options.max_polygon_checks = 3;
   ASSERT_TRUE(Export(test::ObliqueCylinder(), options).ok());
@@ -2638,6 +2639,30 @@ TEST(OpenSwStep, ExportsCertifiedConcaveMinorArcContoursWithExactSourceArea) {
   }
   const auto cones = Export(test::ConcaveMinorArcFace(0, 1));
   ASSERT_TRUE(cones.ok()) << cones.error().message;
+}
+TEST(OpenSwStep, ExportsOuterLoopsOfInwardArcsAroundCurvedHoles) {
+  // Every arc of the outer loop bends inwards, like the arcs of a hole.
+  auto f = test::PlanarFace(
+      {{-8, -8, 0}, {8, -8, 0}, {8, 8, 0}, {-8, 8, 0}}, {{0, 1, 2, 3}});
+  constexpr double height = 20;
+  const double radius = std::hypot(8., height);
+  const std::array<Vector3, 4> centers{{{0, -8 - height, 0},
+                                        {8 + height, 0, 0},
+                                        {0, 8 + height, 0},
+                                        {-8 - height, 0, 0}}};
+  for (uint32_t i = 0; i < 4; ++i)
+    // The last edge runs against the loop.
+    test::CircleBasis(f, 4000 + i, centers[i], radius, i == 3 ? '+' : '-');
+  test::AppendFaceLoops(
+      f, test::TranslateProfile(test::RoundedRectangle(true), {-2, -1.5, 0}),
+      300, true, 10000);
+  for (const auto& fixture : {f, test::RotateAndTranslate(f)}) {
+    const auto result = Export(fixture);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+    EXPECT_EQ(result.value().statistics.edges, 12);
+    CheckReferences(result.value());
+  }
 }
 TEST(OpenSwStep, ExportsEllipticCurvedHolesWithOriginalFramesAndMixedLoops) {
   for (const bool mixed : {false, true})
@@ -3215,10 +3240,11 @@ TEST(OpenSwStep, ChecksConePatchProfilesGeneratorsAndSharedBudget) {
   const auto limited = Export(test::ConePatchFixture(), options);
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+  // The skew edge is less than 2e-9 away from the surface, far below the
+  // tolerance. The patch check rejects it, the general region check does not.
   const auto twisted =
       Export(test::ConePatchFixture(std::numbers::pi / 2, false, 1, 1e-4));
-  ASSERT_FALSE(twisted.ok());
-  EXPECT_NE(twisted.error().message.find("cone generator"), std::string::npos);
+  ASSERT_TRUE(twisted.ok()) << twisted.error().message;
   auto tilted = test::ConePatchFixture(std::numbers::pi);
   for (auto& node : tilted.report.nodes)
     if (node.index == 4000)
@@ -3337,17 +3363,23 @@ TEST(OpenSwStep, ChecksCylinderPatchProfileGeneratorsAndSharedBudget) {
   const auto limited = Export(test::CylinderPatchFixture(), options);
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+  // The skew edge is less than 2e-9 away from the surface, far below the
+  // tolerance. The patch check rejects it, the general region check does not.
   const auto twisted =
       Export(test::CylinderPatchFixture(std::numbers::pi / 2, false, 1e-4));
-  ASSERT_FALSE(twisted.ok());
-  EXPECT_NE(twisted.error().message.find("axial generator"), std::string::npos);
+  ASSERT_TRUE(twisted.ok()) << twisted.error().message;
   auto tilted = test::CylinderPatchFixture(std::numbers::pi);
   for (auto& node : tilted.report.nodes)
     if (node.index == 4000)
       node.fields[1].values = {0., std::sin(1e-6), std::cos(1e-6)};
+  // The tilted arc still lies on the cylinder within 1e-12.
   const auto outside = Export(tilted);
-  ASSERT_FALSE(outside.ok());
-  EXPECT_NE(outside.error().message.find("coaxial profile"), std::string::npos);
+  ASSERT_TRUE(outside.ok()) << outside.error().message;
+  tilted = test::CylinderPatchFixture(std::numbers::pi);
+  for (auto& node : tilted.report.nodes)
+    if (node.index == 4000)
+      node.fields[1].values = {0., std::sin(1e-3), std::cos(1e-3)};
+  EXPECT_FALSE(Export(tilted).ok());
 }
 TEST(OpenSwStep, PreservesCylinderPatchAxisLoopOrderAndVolumeSense) {
   auto reverse = test::CylinderPatchFixture();
@@ -3580,9 +3612,9 @@ TEST(OpenSwStep, ParsesSphericalCapsAndRetainsCutValidation) {
       node.fields[1].values = {0., std::sin(angle), std::cos(angle)};
   const auto great_circle_cap = Export(tilted);
   ASSERT_TRUE(great_circle_cap.ok()) << great_circle_cap.error().message;
+  // A cap of radius 3e-4 around the pole of the source frame.
   const auto pole = Export(test::SphericalCap(5 - 1e-8, true, false, false));
-  ASSERT_FALSE(pole.ok());
-  EXPECT_EQ(pole.error().code, ErrorCode::kUnsupportedFormat);
+  ASSERT_TRUE(pole.ok()) << pole.error().message;
 }
 TEST(OpenSwStep, ExportsExactSphericalBandsAndClosedTruncatedSpheres) {
   for (const auto& fixture :
@@ -3690,9 +3722,9 @@ TEST(OpenSwStep, ChecksEntireSphereLatitudeCutsAndRejectsPoleAndEllipseCuts) {
   for (auto& node : tilted.report.nodes)
     if (node.index == 4000)
       node.fields[1].values = {0., std::sin(angle), std::cos(angle)};
-  const auto invalid = Export(tilted);
-  ASSERT_FALSE(invalid.ok());
-  EXPECT_NE(invalid.error().message.find("coaxial profile"), std::string::npos);
+  // The band check rejects the cut, the general region check proves it.
+  const auto valid = Export(tilted);
+  ASSERT_TRUE(valid.ok()) << valid.error().message;
   const auto pole =
       Export(test::SphericalBand(0, 5 - 1e-8, false, false, false, true));
   ASSERT_FALSE(pole.ok());
@@ -3707,11 +3739,12 @@ TEST(OpenSwStep, ChecksEntireSphereLatitudeCutsAndRejectsPoleAndEllipseCuts) {
        test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
        test::Numbers("major_radius", {5}), test::Numbers("minor_radius", {5}),
        test::ByteValue("sense", '+', FieldType::kCharacter)});
-  const auto unsupported_ellipse = Export(ellipse);
-  ASSERT_FALSE(unsupported_ellipse.ok());
-  EXPECT_EQ(unsupported_ellipse.error().code, ErrorCode::kUnsupportedFormat);
-  EXPECT_NE(unsupported_ellipse.error().message.find("CIRCLE"),
-            std::string::npos);
+  // With equal radii, the ellipse is a circle on the sphere.
+  const auto round = Export(ellipse);
+  ASSERT_TRUE(round.ok()) << round.error().message;
+  for (auto& node : ellipse.report.nodes)
+    if (node.index == 4000) node.fields[4].values = {4.9};
+  EXPECT_FALSE(Export(ellipse).ok());
 }
 TEST(OpenSwStep, RejectsInvertedSphericalSolidsUsingAnalyticVolume) {
   auto inverted = test::SphericalBand();

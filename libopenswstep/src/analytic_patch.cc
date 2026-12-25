@@ -8,6 +8,8 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
+#include <utility>
 
 #include "nurbs_wire.h"
 #include "openparasolid/evaluate.h"
@@ -149,7 +151,7 @@ Sample Enclose(const Piece& p) {
   return out;
 }
 struct Surface {
-  enum class Kind { kCylinder, kCone, kTorus };
+  enum class Kind { kCylinder, kCone, kTorus, kSphere };
   Kind kind;
   Vector3 origin, x, y, z;
   double radius = 0, major = 0, slope = 0;
@@ -179,6 +181,14 @@ Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
     out.radius = cone->radius;
     out.slope = cone->sin_half_angle / cone->cos_half_angle;
     out.u_scale = std::max(cone->radius, tolerance);
+  } else if (const auto* sphere = std::get_if<SphereGeometry>(&payload)) {
+    // Longitude and height; the poles lie outside this chart.
+    out.kind = Surface::Kind::kSphere;
+    out.origin = sphere->center;
+    out.x = sphere->x_axis;
+    out.z = sphere->axis;
+    out.radius = sphere->radius;
+    out.u_scale = sphere->radius;
   } else if (const auto* torus = std::get_if<TorusGeometry>(&payload)) {
     out.kind = Surface::Kind::kTorus;
     out.origin = torus->center;
@@ -193,7 +203,8 @@ Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
           Failure("General torus trims require a regular ring support"));
   } else
     return Result<Surface>::Err(
-        Failure("General analytic trims require cylinder/cone/torus supports"));
+        Failure(
+        "General analytic trims require cylinder/cone/sphere/torus supports"));
   if (!std::isfinite(out.slope) || !std::isfinite(out.radius) ||
       !std::isfinite(out.major) ||
       !std::isfinite(std::hypot(out.x.x, out.x.y, out.x.z)) ||
@@ -411,8 +422,9 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
     denominator =
         range.low * std::hypot(1.L, static_cast<long double>(s.slope));
   } else {
-    residual =
-        Add(radial, Scale(ww, b::Mul(b::Exact(-s.radius), b::Exact(s.radius))));
+    residual = Add(
+        s.kind == Surface::Kind::kSphere ? Add(radial, Product(z, z)) : radial,
+        Scale(ww, b::Mul(b::Exact(-s.radius), b::Exact(s.radius))));
     denominator = s.radius;
   }
   if (denominator <= 0 || minw <= 0) return false;
@@ -524,6 +536,17 @@ bool CertifySeparate(
   }
   return true;
 }
+// The segment in another copy of the periodic parameter chart.
+Segment Shifted(Segment p, int turns_u, int turns_v) {
+  const auto du = turns_u * 2 * kPi, dv = turns_v * 2 * kPi;
+  if (turns_u) p.uv.box[0] = b::Add(p.uv.box[0], b::Exact(du));
+  if (turns_v) p.uv.box[1] = b::Add(p.uv.box[1], b::Exact(dv));
+  p.a[0] += du;
+  p.c[0] += du;
+  p.a[1] += dv;
+  p.c[1] += dv;
+  return p;
+}
 // V-antiderivative of (S - volume_origin) dot (S_u cross S_v).
 // Stokes gives the oriented flux as -integral(Potential du) around the loop.
 I Potential(const Surface& s, const UV& uv) {
@@ -533,6 +556,20 @@ I Potential(const Surface& s, const UV& uv) {
   if (s.kind == Surface::Kind::kCylinder)
     return b::Mul(v, b::Add(b::Mul(b::Exact(s.radius), b::Exact(s.radius)),
                             b::Mul(b::Exact(s.radius), radial)));
+  if (s.kind == Surface::Kind::kSphere) {
+    // Height chart: S_u cross S_v is the radius vector itself.
+    const auto r2 = b::Mul(b::Exact(s.radius), b::Exact(s.radius));
+    const auto rho = Sqrt(b::Sub(r2, Square(v)));
+    const auto ratio = b::Div(v, b::Exact(s.radius));
+    if (!b::Valid(ratio) || ratio.low <= -1 || ratio.high >= 1)
+      return b::Unbounded();
+    const auto angle = b::Enclose(std::asin(ratio.low), std::asin(ratio.high));
+    const auto area =
+        b::Mul(b::Exact(.5), b::Add(b::Mul(v, rho), b::Mul(r2, angle)));
+    return b::Add(b::Add(b::Mul(r2, v), b::Mul(radial, area)),
+                  b::Mul(s.displacement[2],
+                         b::Mul(b::Exact(.5), Square(v))));
+  }
   if (s.kind == Surface::Kind::kCone) {
     const auto first = b::Add(b::Mul(b::Exact(s.radius), v),
                               b::Mul(b::Exact(s.slope / 2), Square(v)));
@@ -558,6 +595,36 @@ I Potential(const Surface& s, const UV& uv) {
                             b::Mul(b::Mul(r, Square(sinv)), b::Exact(.5)))));
   return b::Mul(r, result);
 }
+// Derivative of the potential along U. Only the transverse displacement of the
+// volume origin depends on the angle.
+I PotentialAlongU(const Surface& s, const UV& uv) {
+  const auto u = uv.box[0], v = uv.box[1];
+  const auto turn = b::Sub(b::Mul(s.displacement[1], Cos(u)),
+                           b::Mul(s.displacement[0], Sin(u)));
+  if (s.kind == Surface::Kind::kCylinder)
+    return b::Mul(turn, b::Mul(b::Exact(s.radius), v));
+  if (s.kind == Surface::Kind::kCone)
+    return b::Mul(turn, b::Add(b::Mul(b::Exact(s.radius), v),
+                               b::Mul(b::Exact(s.slope / 2), Square(v))));
+  if (s.kind == Surface::Kind::kSphere) {
+    const auto r2 = b::Mul(b::Exact(s.radius), b::Exact(s.radius));
+    const auto ratio = b::Div(v, b::Exact(s.radius));
+    if (!b::Valid(ratio) || ratio.low <= -1 || ratio.high >= 1)
+      return b::Unbounded();
+    return b::Mul(
+        turn,
+        b::Mul(b::Exact(.5),
+               b::Add(b::Mul(v, Sqrt(b::Sub(r2, Square(v)))),
+                      b::Mul(r2, b::Enclose(std::asin(ratio.low),
+                                            std::asin(ratio.high))))));
+  }
+  const auto cos2integral =
+      b::Add(b::Mul(v, b::Exact(.5)),
+             b::Mul(Sin(b::Mul(v, b::Exact(2))), b::Exact(.25)));
+  return b::Mul(b::Mul(turn, b::Exact(s.radius)),
+                b::Add(b::Mul(b::Exact(s.major), Sin(v)),
+                       b::Mul(b::Exact(s.radius), cos2integral)));
+}
 I Density(const Surface& s, const UV& uv) {
   const auto u = uv.box[0], v = uv.box[1];
   const auto radial = b::Add(b::Mul(s.displacement[0], Cos(u)),
@@ -565,6 +632,11 @@ I Density(const Surface& s, const UV& uv) {
   if (s.kind == Surface::Kind::kCylinder)
     return b::Add(b::Mul(b::Exact(s.radius), b::Exact(s.radius)),
                   b::Mul(b::Exact(s.radius), radial));
+  if (s.kind == Surface::Kind::kSphere) {
+    const auto r2 = b::Mul(b::Exact(s.radius), b::Exact(s.radius));
+    return b::Add(b::Add(r2, b::Mul(radial, Sqrt(b::Sub(r2, Square(v))))),
+                  b::Mul(s.displacement[2], v));
+  }
   if (s.kind == Surface::Kind::kCone)
     return b::Mul(
         b::Add(b::Exact(s.radius), b::Mul(b::Exact(s.slope), v)),
@@ -582,7 +654,7 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
   I sum{};
   struct Task {
     Piece p;
-    std::array<long double, 2> anchor;
+    std::array<long double, 2> a, c;
     long double goal;
   };
   for (const auto& segment : segments) {
@@ -618,7 +690,8 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
       sum = b::Add(sum, integral);
       continue;
     }
-    std::vector<Task> pending{{segment.p, segment.a, goal / segments.size()}};
+    std::vector<Task> pending{
+        {segment.p, segment.a, segment.c, goal / segments.size()}};
     while (!pending.empty()) {
       if (!b::Spend(checks, 64))
         return Result<I>::Err(
@@ -626,8 +699,44 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
              "Analytic trim volume integration budget exhausted"});
       auto task = pending.back();
       pending.pop_back();
-      const auto uv = ParameterBounds(s, Enclose(task.p), task.anchor);
-      const auto integral = b::Mul(Potential(s, uv), uv.derivative[0]);
+      const auto uv = ParameterBounds(s, Enclose(task.p), task.a);
+      // Expand the potential about the center of the chord. The constant term
+      // integrates exactly, and the linear terms vanish along the chord. What
+      // remains is bounded by the variation of the gradient over the piece and
+      // by the distance between the curve and its chord.
+      UV center = uv;
+      for (unsigned k = 0; k < 2; ++k)
+        center.box[k] = b::Exact(std::midpoint(task.a[k], task.c[k]));
+      const auto rounding = 64 * std::numeric_limits<double>::epsilon() *
+                            (std::abs(task.a[0]) + std::abs(task.c[0]) + 1);
+      const auto turn = b::Enclose(task.c[0] - task.a[0] - rounding,
+                                   task.c[0] - task.a[0] + rounding);
+      const auto magnitude = [](I x) {
+        return b::Valid(x) ? std::max(std::abs(x.low), std::abs(x.high))
+                           : b::kInfinity;
+      };
+      const std::array<I, 2> gradient{PotentialAlongU(s, uv), Density(s, uv)},
+          middle{PotentialAlongU(s, center), Density(s, center)};
+      const auto speed = magnitude(uv.derivative[0]);
+      const auto bend_u = uv.derivative[0].high - uv.derivative[0].low,
+                 bend_v = uv.derivative[1].high - uv.derivative[1].low;
+      auto limit = 0.L;
+      for (unsigned k = 0; k < 2; ++k)
+        limit += magnitude(b::Sub(gradient[k], middle[k])) *
+                 magnitude(b::Sub(uv.box[k], center.box[k])) * speed;
+      // Integral of (V - V_center) dU; each coordinate differs from its chord
+      // by at most a quarter of the range of its derivative.
+      limit += magnitude(middle[1]) *
+               (std::abs(task.c[1] - task.a[1]) * bend_u / 4 +
+                bend_v / 4 * speed);
+      limit += magnitude(middle[0]) * std::abs(task.c[0] - task.a[0]) *
+               rounding;
+      const auto integral =
+          std::isfinite(limit)
+              ? b::Add(b::Mul(Potential(s, center), turn),
+                       b::Enclose(-limit * (1 + 1e-12L),
+                                  limit * (1 + 1e-12L)))
+              : b::Unbounded();
       if (b::Valid(integral) && integral.high - integral.low <= task.goal) {
         sum = b::Add(sum, integral);
         continue;
@@ -636,27 +745,90 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
         return Result<I>::Err(
             Failure("Analytic trim volume integral is unresolved"));
       const auto [left, right] = Split(task.p);
-      pending.push_back({right, task.anchor, task.goal / 2});
-      pending.push_back({left, task.anchor, task.goal / 2});
+      const auto mid = EndUV(s, left, left.degree, task.a);
+      pending.push_back({right, mid, task.c, task.goal / 2});
+      pending.push_back({left, task.a, mid, task.goal / 2});
     }
   }
   return Result<I>::Ok(sum);
+}
+// Boxes of the segments of a loop as an implicit binary tree. Node 1 is the
+// root; segment i is the leaf count + i.
+struct BoxTree {
+  std::vector<std::array<I, 2>> nodes;
+  std::size_t leaves = 1, count = 0;
+  explicit BoxTree(const std::vector<Segment>& segments)
+      : count(segments.size()) {
+    while (leaves < count) leaves *= 2;
+    nodes.resize(2 * leaves);
+    for (std::size_t i = 0; i < count; ++i)
+      nodes[leaves + i] = segments[i].uv.box;
+    for (std::size_t i = leaves; i-- > 1;) {
+      nodes[i] = nodes[2 * i];
+      if (!Exists(2 * i + 1)) continue;
+      for (unsigned k = 0; k < 2; ++k)
+        nodes[i][k] = Hull(nodes[i][k], nodes[2 * i + 1][k]);
+    }
+  }
+  bool Exists(std::size_t node) const {
+    while (node < leaves) node *= 2;
+    return node - leaves < count;
+  }
+};
+// Calls `pair` for all segments of both loops whose boxes, with the second loop
+// moved by whole turns, are not separated by the tolerance.
+template <typename Pair>
+Result<bool> VisitClosePairs(const Surface& s, const BoxTree& x,
+                             const BoxTree& y, int turns_u, int turns_v,
+                             double tolerance, uint64_t& checks,
+                             const Pair& pair) {
+  std::vector<std::pair<std::size_t, std::size_t>> pending{{1, 1}};
+  const auto du = b::Exact(turns_u * 2 * kPi), dv = b::Exact(turns_v * 2 * kPi);
+  while (!pending.empty()) {
+    if (!b::Spend(checks, 1)) return Result<bool>::Err(Limit());
+    const auto [i, j] = pending.back();
+    pending.pop_back();
+    const auto p = Scaled(s, x.nodes[i]);
+    auto moved = y.nodes[j];
+    if (turns_u) moved[0] = b::Add(moved[0], du);
+    if (turns_v) moved[1] = b::Add(moved[1], dv);
+    const auto q = Scaled(s, moved);
+    if (p[0].low - q[0].high > tolerance || q[0].low - p[0].high > tolerance ||
+        p[1].low - q[1].high > tolerance || q[1].low - p[1].high > tolerance)
+      continue;
+    const bool leaf_x = i >= x.leaves, leaf_y = j >= y.leaves;
+    if (leaf_x && leaf_y) {
+      const auto result = pair(i - x.leaves, j - y.leaves);
+      if (!result.ok()) return result;
+    } else if (!leaf_x && (leaf_y || i <= j)) {
+      pending.push_back({2 * i, j});
+      if (x.Exists(2 * i + 1)) pending.push_back({2 * i + 1, j});
+    } else {
+      pending.push_back({i, 2 * j});
+      if (y.Exists(2 * j + 1)) pending.push_back({i, 2 * j + 1});
+    }
+  }
+  return Result<bool>::Ok(true);
 }
 // A simple contractible chart boundary must also be disjoint from its
 // periodic translates. Nested translated interiors are impossible because
 // translation preserves area; disjoint boundaries therefore exclude overlap.
 Result<bool> ValidateLoop(const Surface& s,
                           const std::vector<Segment>& segments,
-                          double uv_tolerance, uint64_t& checks) {
+                          double uv_tolerance, uint64_t& checks,
+                          int winding = 0) {
   using Return = Result<bool>;
+  const BoxTree tree(segments);
   for (std::size_t i = 0; i < segments.size(); ++i) {
     if (!b::Spend(checks, 1)) return Return::Err(Limit());
     const auto next = (i + 1) % segments.size();
-    if (!Join(s, segments[i], segments[next], uv_tolerance)) {
-      const auto a = Scaled(s, segments[i].c), c = Scaled(s, segments[next].a);
+    const auto following =
+        next == 0 ? Shifted(segments[0], winding, 0) : segments[next];
+    if (!Join(s, segments[i], following, uv_tolerance)) {
+      const auto a = Scaled(s, segments[i].c), c = Scaled(s, following.a);
       if (std::hypot(a[0] - c[0], a[1] - c[1]) > uv_tolerance ||
           !CertifySeparate(
-              s, segments[i], segments[next], uv_tolerance, checks,
+              s, segments[i], following, uv_tolerance, checks,
               std::array<long double, 2>{std::midpoint(a[0], c[0]),
                                          std::midpoint(a[1], c[1])}))
         return Return::Err(
@@ -665,16 +837,21 @@ Result<bool> ValidateLoop(const Surface& s,
     }
   }
   {
-    for (std::size_t i = 0; i < segments.size(); ++i)
-      for (std::size_t j = i + 2; j < segments.size(); ++j) {
-        if (i == 0 && j + 1 == segments.size()) continue;
-        if (!CertifySeparate(s, segments[i], segments[j], uv_tolerance, checks))
+    const auto separate = VisitClosePairs(
+        s, tree, tree, 0, 0, uv_tolerance, checks,
+        [&](std::size_t i, std::size_t j) -> Result<bool> {
+          if (j < i + 2 ||
+              (winding == 0 && i == 0 && j + 1 == segments.size()) ||
+              CertifySeparate(s, segments[i], segments[j], uv_tolerance,
+                              checks))
+            return Return::Ok(true);
           return Return::Err(
               checks < 8
                   ? Limit()
                   : Failure(
                         "Analytic trim bounds intersect in parameter space"));
-      }
+        });
+    if (!separate.ok()) return separate;
     for (int shift_u = -1; shift_u <= 1; ++shift_u)
       for (int shift_v = (s.kind == Surface::Kind::kTorus ? -1 : 0);
            shift_v <= (s.kind == Surface::Kind::kTorus ? 1 : 0); ++shift_v) {
@@ -691,43 +868,50 @@ Result<bool> ValidateLoop(const Surface& s,
             (shift_v &&
              global_v.high - global_v.low + uv_tolerance / s.v_scale < 2 * kPi))
           continue;
-        for (const auto& a : segments)
-          for (auto c : segments) {
-            const auto du = shift_u * 2 * kPi, dv = shift_v * 2 * kPi;
-            c.uv.box[0] = b::Add(c.uv.box[0], b::Exact(du));
-            c.uv.box[1] = b::Add(c.uv.box[1], b::Exact(dv));
-            c.a[0] += du;
-            c.c[0] += du;
-            c.a[1] += dv;
-            c.c[1] += dv;
-            if (!CertifySeparate(s, a, c, uv_tolerance, checks))
+        const auto copies = VisitClosePairs(
+            s, tree, tree, shift_u, shift_v, uv_tolerance, checks,
+            [&](std::size_t i, std::size_t j) -> Result<bool> {
+              // Consecutive segments of a winding loop meet across the seam.
+              if (winding && ((i + 1 == segments.size() && j == 0 &&
+                               shift_u == winding) ||
+                              (j + 1 == segments.size() && i == 0 &&
+                               shift_u == -winding)))
+                return Return::Ok(true);
+              if (CertifySeparate(s, segments[i],
+                                  Shifted(segments[j], shift_u, shift_v),
+                                  uv_tolerance, checks))
+                return Return::Ok(true);
               return Return::Err(
                   checks < 8
                       ? Limit()
                       : Failure("Analytic trim intersects a periodic copy"));
-          }
+            });
+        if (!copies.ok()) return copies;
       }
   }
   return Return::Ok(true);
 }
-}  // namespace
-Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
-                                            const GeometryPayload& payload,
-                                            bool natural_sense,
-                                            Vector3 volume_origin,
-                                            double tolerance,
-                                            uint64_t& checks) {
-  using Return = Result<AnalyticPatch>;
-  if (!std::isfinite(tolerance) || tolerance <= 0 || curves.empty())
-    return Return::Err(
-        Failure("Analytic trim needs finite positive tolerance and bounds"));
-  const auto prepared = ReadSurface(payload, volume_origin, tolerance);
-  if (!prepared.ok()) return Return::Err(prepared.error());
-  const auto& s = prepared.value();
+// Splits the curves of a loop into regular segments inside their parameter
+// boxes. The angles continue along the loop.
+Result<std::vector<Segment>> Segments(std::span<const PlanarCurve> curves,
+                                      const Surface& s, double tolerance,
+                                      uint64_t& checks) {
+  using Return = Result<std::vector<Segment>>;
   const auto source = Pieces(curves, s, checks);
   if (!source.ok()) return Return::Err(source.error());
   std::vector<Segment> segments;
+  // Start the angles at the first point: a loop at the angle opposite to an
+  // arbitrary anchor could not be enclosed at any depth.
   std::array<long double, 2> anchor{};
+  if (!source.value().empty()) {
+    const auto& piece = source.value().front();
+    std::array<long double, 3> p{};
+    for (unsigned k = 0; k < 3; ++k)
+      p[k] = Middle(b::Div(piece.h[0][k], piece.w[0]));
+    anchor[0] = std::atan2(p[1], p[0]);
+    if (s.kind == Surface::Kind::kTorus)
+      anchor[1] = std::atan2(p[2], std::hypot(p[0], p[1]) - s.major);
+  }
   for (const auto& initial : source.value()) {
     std::vector<Piece> pending{initial};
     while (!pending.empty()) {
@@ -758,6 +942,276 @@ Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
   }
   if (segments.size() < 3)
     return Return::Err(Failure("Analytic trim needs a closed regular loop"));
+  return Return::Ok(std::move(segments));
+}
+struct RegionLoop {
+  std::vector<Segment> segments;
+  int winding = 0;
+  long double area2 = 0, area_error = 0;
+  std::array<I, 2> box;
+};
+// Parity of the crossings of the loop, with all its copies around the axis,
+// and the ray from the point towards increasing V. Empty if the loop cannot be
+// resolved near the point, or if the ray meets its seam: copies of the seam
+// differ by rounding.
+std::optional<bool> CrossesAbove(const Surface& s, const RegionLoop& loop,
+                                 std::array<long double, 2> p,
+                                 uint64_t& checks) {
+  const auto from_seam =
+      std::remainder(p[0] - loop.segments.front().a[0], 2 * kPi);
+  if (std::abs(from_seam) < 1e-12L) return std::nullopt;
+  bool odd = false;
+  for (std::size_t i = 0; i < loop.segments.size(); ++i) {
+    auto segment = loop.segments[i];
+    // Use common joints, so that the crossed chain has no gaps.
+    segment.c = i + 1 < loop.segments.size()
+                    ? loop.segments[i + 1].a
+                    : std::array<long double, 2>{
+                          loop.segments[0].a[0] + loop.winding * 2 * kPi,
+                          loop.segments[0].a[1]};
+    const auto first = static_cast<int>(
+                   std::floor((p[0] - segment.uv.box[0].high) / (2 * kPi))),
+               last = static_cast<int>(
+                   std::ceil((p[0] - segment.uv.box[0].low) / (2 * kPi)));
+    for (int turn = first; turn <= last; ++turn) {
+      std::vector<Segment> pending{Shifted(segment, turn, 0)};
+      while (!pending.empty()) {
+        if (!b::Spend(checks, 1)) return std::nullopt;
+        const auto part = pending.back();
+        pending.pop_back();
+        const auto& box = part.uv.box;
+        const auto low = std::min({box[0].low, part.a[0], part.c[0]}),
+                   high = std::max({box[0].high, part.a[0], part.c[0]});
+        if (p[0] < low || p[0] > high || box[1].high < p[1]) continue;
+        if (box[1].low > p[1]) {
+          if ((part.a[0] > p[0]) != (part.c[0] > p[0])) odd = !odd;
+          continue;
+        }
+        if (part.p.depth >= 40) return std::nullopt;
+        auto [left, right] = SplitSegment(s, part);
+        left.a = part.a;
+        right.c = part.c;
+        pending.push_back(left);
+        pending.push_back(right);
+      }
+    }
+  }
+  return odd;
+}
+Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
+                           const RegionLoop& y, double uv_tolerance,
+                           uint64_t& checks) {
+  const bool torus = s.kind == Surface::Kind::kTorus;
+  const auto turns = [](I a, I c) {
+    return std::pair{
+        static_cast<int>(std::floor((a.low - c.high) / (2 * kPi))),
+        static_cast<int>(std::ceil((a.high - c.low) / (2 * kPi)))};
+  };
+  const BoxTree first(x.segments), second(y.segments);
+  const auto [u0, u1] = turns(x.box[0], y.box[0]);
+  const auto [v0, v1] = torus ? turns(x.box[1], y.box[1]) : std::pair{0, 0};
+  for (int u = u0; u <= u1; ++u)
+    for (int v = v0; v <= v1; ++v) {
+      const auto separate = VisitClosePairs(
+          s, first, second, u, v, uv_tolerance, checks,
+          [&](std::size_t i, std::size_t j) -> Result<bool> {
+            if (CertifySeparate(s, x.segments[i], Shifted(y.segments[j], u, v),
+                                uv_tolerance, checks))
+              return Result<bool>::Ok(true);
+            return Result<bool>::Err(
+                checks < 8 ? Limit()
+                           : Failure("Analytic region loops intersect or are "
+                                     "too close"));
+          });
+      if (!separate.ok()) return separate;
+    }
+  return Result<bool>::Ok(true);
+}
+}  // namespace
+Result<AnalyticRegion> ValidateAnalyticRegion(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
+    double tolerance, uint64_t& checks) {
+  using Return = Result<AnalyticRegion>;
+  if (!std::isfinite(tolerance) || tolerance <= 0 || loops.empty())
+    return Return::Err(
+        Failure("Analytic region needs finite positive tolerance and loops"));
+  const auto prepared = ReadSurface(payload, volume_origin, tolerance);
+  if (!prepared.ok()) return Return::Err(prepared.error());
+  const auto& s = prepared.value();
+  const bool torus = s.kind == Surface::Kind::kTorus;
+  const double uv_tolerance = 4 * tolerance;
+  std::vector<RegionLoop> region;
+  std::vector<std::size_t> bands;
+  std::optional<std::size_t> outer;
+  for (const auto& curves : loops) {
+    auto built = Segments(curves, s, tolerance, checks);
+    if (!built.ok()) return Return::Err(built.error());
+    RegionLoop loop;
+    loop.segments = std::move(built).value();
+    const auto first = loop.segments.front().a, last = loop.segments.back().c;
+    loop.winding =
+        static_cast<int>(std::lround((last[0] - first[0]) / (2 * kPi)));
+    const auto begin = Scaled(s, std::array<long double, 2>{
+                                     first[0] + loop.winding * 2 * kPi,
+                                     first[1]}),
+               end = Scaled(s, last);
+    if (std::hypot(begin[0] - end[0], begin[1] - end[1]) > uv_tolerance ||
+        std::abs(loop.winding) > (torus ? 0 : 1))
+      return Return::Err(
+          Failure("Analytic region loop does not close in its chart"));
+    // Narrow loops need shorter segments before their winding is certain.
+    for (unsigned refinement = 0;; ++refinement) {
+      loop.area2 = loop.area_error = 0;
+      loop.box = loop.segments.front().uv.box;
+      for (const auto& p : loop.segments) {
+        for (unsigned k = 0; k < 2; ++k)
+          loop.box[k] = Hull(loop.box[k], p.uv.box[k]);
+        loop.area2 += (p.a[0] - first[0]) * (p.c[1] - first[1]) -
+                      (p.a[1] - first[1]) * (p.c[0] - first[0]);
+        loop.area_error += 2 * (p.uv.box[0].high - p.uv.box[0].low) *
+                           (p.uv.box[1].high - p.uv.box[1].low);
+      }
+      if (loop.winding || std::abs(loop.area2) > loop.area_error ||
+          refinement == 8)
+        break;
+      if (!b::Spend(checks, 32 * loop.segments.size()))
+        return Return::Err(Limit());
+      std::vector<Segment> refined;
+      refined.reserve(2 * loop.segments.size());
+      for (const auto& p : loop.segments) {
+        const auto [left, right] = SplitSegment(s, p);
+        refined.push_back(left);
+        refined.push_back(right);
+      }
+      loop.segments = std::move(refined);
+    }
+    if (loop.box[0].high - loop.box[0].low >= 4 * kPi ||
+        (torus && loop.box[1].high - loop.box[1].low >= 4 * kPi))
+      return Return::Err(
+          Failure("Analytic region exceeds the periodic comparison domain"));
+    if (s.kind == Surface::Kind::kCone &&
+        b::Add(b::Exact(s.radius), b::Mul(b::Exact(s.slope), loop.box[1]))
+                .low <= tolerance)
+      return Return::Err(Failure("Analytic region reaches the cone apex"));
+    if (s.kind == Surface::Kind::kSphere &&
+        std::max(-loop.box[1].low, loop.box[1].high) >= .995L * s.radius)
+      return Return::Err(
+          Failure("Analytic region is too close to a pole of its chart"));
+    const auto simple =
+        ValidateLoop(s, loop.segments, uv_tolerance, checks, loop.winding);
+    if (!simple.ok()) return Return::Err(simple.error());
+    if (loop.winding) {
+      bands.push_back(region.size());
+    } else {
+      if (std::abs(loop.area2) <= loop.area_error)
+        return Return::Err(
+            Failure("Analytic region loop winding is unresolved"));
+      if ((loop.area2 > 0) == natural_sense) {
+        if (outer)
+          return Return::Err(
+              Failure("Analytic region has several enclosing loops"));
+        outer = region.size();
+      }
+    }
+    region.push_back(std::move(loop));
+  }
+  if (outer ? !bands.empty() : bands.size() != 2)
+    return Return::Err(
+        Failure("Analytic region needs one enclosing loop or two loops around "
+                "its axis"));
+  for (std::size_t i = 0; i < region.size(); ++i)
+    for (std::size_t j = i + 1; j < region.size(); ++j) {
+      const auto separate =
+          SeparateLoops(s, region[i], region[j], uv_tolerance, checks);
+      if (!separate.ok()) return Return::Err(separate.error());
+    }
+  // The loops are disjoint, so one point of a loop decides for all of it.
+  const auto crosses_from = [&](std::size_t loop,
+                                std::array<long double, 2> target)
+      -> std::optional<bool> {
+    if (!torus) return CrossesAbove(s, region[loop], target, checks);
+    bool odd = false;
+    const auto& box = region[loop].box[1];
+    const auto first = static_cast<int>(
+                   std::floor((box.low - target[1]) / (2 * kPi))),
+               last = static_cast<int>(
+                   std::ceil((box.high - target[1]) / (2 * kPi)));
+    for (int turn = first; turn <= last; ++turn) {
+      const auto value = CrossesAbove(
+          s, region[loop], {target[0], target[1] + turn * 2 * kPi}, checks);
+      if (!value) return std::nullopt;
+      odd = odd || *value;
+    }
+    return odd;
+  };
+  const auto crosses = [&](std::size_t loop, std::size_t point, bool expected) {
+    const auto& segments = region[point].segments;
+    for (std::size_t i = 0; i < std::min<std::size_t>(segments.size(), 4);
+         ++i) {
+      const auto odd =
+          crosses_from(loop, SplitSegment(s, segments[i]).first.c);
+      if (odd) return *odd == expected;
+    }
+    return false;
+  };
+  std::size_t lower = 0, upper = 0;
+  if (!outer) {
+    lower = bands[0];
+    upper = bands[1];
+    if ((region[lower].winding > 0) != natural_sense) std::swap(lower, upper);
+    // The region lies to the left of its loops.
+    if (region[lower].winding == region[upper].winding ||
+        !crosses(upper, lower, true) || !crosses(lower, upper, false))
+      return Return::Err(
+          checks < 8 ? Limit()
+                     : Failure("Analytic region is not a band between its "
+                               "loops around the axis"));
+  }
+  for (std::size_t i = 0; i < region.size(); ++i) {
+    if (outer ? i == *outer : i == lower || i == upper) continue;
+    bool valid = outer ? crosses(*outer, i, true)
+                       : crosses(upper, i, true) && crosses(lower, i, false);
+    for (std::size_t j = 0; j < region.size() && valid; ++j)
+      if (j != i && (outer ? j != *outer : j != lower && j != upper))
+        valid = crosses(j, i, false);
+    if (!valid)
+      return Return::Err(
+          checks < 8 ? Limit()
+                     : Failure("Analytic region holes are nested or outside"));
+  }
+  long double height = std::max<long double>(s.radius, tolerance);
+  for (const auto& loop : region)
+    height = std::max(
+        {height, std::abs(loop.box[1].low), std::abs(loop.box[1].high)});
+  const long double scale = torus ? s.major + s.radius : height;
+  I flux{};
+  for (const auto& loop : region) {
+    const auto part = Integrate(
+        s, loop.segments, scale * scale * scale * 1e-3L / region.size(),
+        checks);
+    if (!part.ok()) return Return::Err(part.error());
+    flux = b::Add(flux, part.value());
+  }
+  return Return::Ok(
+      {{b::Mul(flux, b::Exact(natural_sense ? -2 : 2)), volume_origin}, outer});
+}
+Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
+                                            const GeometryPayload& payload,
+                                            bool natural_sense,
+                                            Vector3 volume_origin,
+                                            double tolerance,
+                                            uint64_t& checks) {
+  using Return = Result<AnalyticPatch>;
+  if (!std::isfinite(tolerance) || tolerance <= 0 || curves.empty())
+    return Return::Err(
+        Failure("Analytic trim needs finite positive tolerance and bounds"));
+  const auto prepared = ReadSurface(payload, volume_origin, tolerance);
+  if (!prepared.ok()) return Return::Err(prepared.error());
+  const auto& s = prepared.value();
+  const auto built = Segments(curves, s, tolerance, checks);
+  if (!built.ok()) return Return::Err(built.error());
+  const auto& segments = built.value();
   // Continuation chooses each angular lift once. A contractible patch must
   // close in this same chart; translated copies are checked separately.
   const auto first = segments.front().a, last = segments.back().c;
