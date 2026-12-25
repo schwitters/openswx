@@ -60,8 +60,10 @@ void Be32(std::vector<uint8_t>& data, uint32_t value) {
 }
 std::vector<uint8_t> Header(std::string_view kind) {
   std::vector<uint8_t> data{'P', 'S', 0, 0};
-  const std::string description = ": TRANSMIT FILE (" + std::string(kind) +
-                                  ") created by modeller version 1234567";
+  const std::string description =
+      ": TRANSMIT FILE " +
+      (kind.empty() ? "" : "(" + std::string(kind) + ") ") +
+      "created by modeller version 1234567";
   Be16(data, static_cast<uint16_t>(description.size()));
   data.insert(data.end(), description.begin(), description.end());
   const std::string schema = "SCH_1234567_12345_13006";
@@ -104,6 +106,42 @@ std::vector<uint8_t> Delta(uint32_t current) {
   Be32(data, current);
   End(data);
   return data;
+}
+// A stream with one BODY without geometry. Without `embedded_schema`, it has
+// the format of modeller version 13.
+std::vector<uint8_t> Body(std::string_view kind, uint8_t body_type = 1,
+                          bool embedded_schema = true) {
+  auto data = Header(kind);
+  if (!embedded_schema) {
+    data = {'P', 'S', 0, 0};
+    const std::string description =
+        ": TRANSMIT FILE created by modeller version 1300303";
+    Be16(data, static_cast<uint16_t>(description.size()));
+    data.insert(data.end(), description.begin(), description.end());
+    const std::string schema = "SCH_1300303_13006";
+    Be16(data, static_cast<uint16_t>(schema.size()));
+    data.insert(data.end(), schema.begin(), schema.end());
+    Be32(data, 0);
+  }
+  Be16(data, 12);
+  if (embedded_schema) data.push_back(255);
+  Be16(data, 2);
+  Be32(data, 1);                            // highest_node_id
+  for (int i = 0; i < 6; ++i) Be16(data, 1);  // null pointers
+  for (int i = 0; i < 16; ++i) data.push_back(0);  // two sizes
+  for (int i = 0; i < 3; ++i) Be16(data, 1);
+  data.push_back(1);  // state
+  Be16(data, 1);
+  data.push_back(body_type);
+  data.push_back(0);
+  for (int i = 0; i < 7; ++i) Be16(data, 1);
+  End(data);
+  return data;
+}
+StreamInfo Stream(std::string name, const std::vector<uint8_t>& payload) {
+  auto stream = Xml(std::move(name), "");
+  AppendBytes(stream, payload);
+  return stream;
 }
 StreamInfo Partition(std::string name = "Contents/Config-5-Partition") {
   auto stream = Xml(std::move(name), "");
@@ -322,6 +360,160 @@ TEST(SavedGeometry, NativeKeywordPrefixAndUnicodeNamesArePreserved) {
   ASSERT_TRUE(r.ok());
   EXPECT_EQ(r.value().configuration_status, Status::kResolved);
   EXPECT_EQ(Selected(r.value()), 1u);
+}
+TEST(SavedGeometry, UsesImportedBodiesOnlyIfThePartitionIsEmpty) {
+  const auto resolve = [](std::vector<StreamInfo> streams) {
+    ContainerInspection input;
+    input.streams = std::move(streams);
+    input.streams.insert(input.streams.begin(), Keyword());
+    auto result = ResolveSavedGeometry(input, "Target");
+    EXPECT_TRUE(result.ok());
+    std::vector<std::string> selected;
+    for (const auto& candidate : result.value().candidates)
+      if (candidate.selected_body_source)
+        selected.push_back(candidate.source.stream);
+    return std::pair(result.value().body_source, selected);
+  };
+  using Names = std::vector<std::string>;
+  const std::string partition = "Contents/Config-5-Partition";
+  const std::string imported = "Config-5-FeatureBodies/LocalBodies";
+  const auto empty = Stream(partition, World(1));
+  const auto sheet = Stream(imported, Body("", 3));
+  EXPECT_EQ(resolve({Stream(partition, Body("partition")), sheet}),
+            std::pair(SavedBodySource::kPartition, Names{partition}));
+  EXPECT_EQ(resolve({empty, sheet}),
+            std::pair(SavedBodySource::kImportedFeatures, Names{imported}));
+  const auto none = std::pair(SavedBodySource::kNone, Names{});
+  // Another configuration, no import, no partition, damaged data.
+  EXPECT_EQ(resolve({empty, Stream("Config-6-FeatureBodies/LocalBodies",
+                                   Body(""))}),
+            none);
+  EXPECT_EQ(resolve({empty}), none);
+  EXPECT_EQ(resolve({sheet}), none);
+  EXPECT_EQ(resolve({Partition(), sheet}), none);
+  auto damaged = sheet;
+  AppendPayload(damaged, "part");
+  EXPECT_EQ(resolve({empty, damaged}), none);
+  EXPECT_EQ(resolve({empty, empty, sheet}), none);
+}
+TEST(SavedGeometry, ReadsImplodedStreamsOfOldVersions) {
+  const auto block = [](const std::vector<uint8_t>& payload) {
+    const auto imploded = test::Implode(payload);
+    std::vector<uint8_t> out;
+    test::AppendU32Le(&out, static_cast<uint32_t>(imploded.size()));
+    out.insert(out.end(), imploded.begin(), imploded.end());
+    return out;
+  };
+  const auto old_stream = [](std::string name, std::vector<uint8_t> data) {
+    auto stream = Xml(std::move(name), "");
+    stream.decoded_data = std::move(data);
+    return stream;
+  };
+  auto partition = block(Body("partition"));
+  const auto delta = block(Delta(7));
+  const std::size_t delta_offset = partition.size();
+  partition.insert(partition.end(), delta.begin(), delta.end());
+
+  ContainerInspection input;
+  input.kind = ContainerKind::kLegacy;
+  input.streams = {Keyword(),
+                   old_stream("Contents/Config-5-Partition", partition)};
+  auto extraction = ExtractParasolidStreams(input);
+  EXPECT_TRUE(extraction.issues.empty());
+  ASSERT_EQ(extraction.payloads.size(), 2u);
+  EXPECT_EQ(extraction.payloads[0].payload.data, Body("partition"));
+  EXPECT_EQ(extraction.payloads[1].payload.data, Delta(7));
+  EXPECT_EQ(extraction.payloads[1].payload.marker_offset, delta_offset);
+  EXPECT_EQ(extraction.payloads[1].kind, ParasolidPayloadKind::kDeltas);
+  EXPECT_EQ(extraction.payloads[1].configuration_index, 5u);
+  auto result = ResolveSavedGeometry(input, "Target");
+  ASSERT_TRUE(result.ok());
+  EXPECT_EQ(result.value().partition_status, Status::kResolved);
+  EXPECT_EQ(result.value().body_source, SavedBodySource::kPartition);
+
+  // Modern files never have such streams.
+  input.kind = ContainerKind::kModern;
+  EXPECT_TRUE(ExtractParasolidStreams(input).payloads.empty());
+  input.kind = ContainerKind::kLegacy;
+  for (const std::size_t size : {partition.size() - 1, delta_offset + 3}) {
+    auto cut = partition;
+    cut.resize(size);
+    input.streams[1].decoded_data = cut;
+    extraction = ExtractParasolidStreams(input);
+    EXPECT_EQ(extraction.payloads.size(), 1u);
+    EXPECT_EQ(extraction.issues.size(), 1u);
+  }
+
+  // The fragments of an embedded document are not evaluated.
+  input.streams[1] = old_stream("VirtualComp/Part1", {0xD0, 0xCF, 0x11, 0xE0,
+                                                      0xA1, 0xB1, 0x1A, 0xE1});
+  AppendBytes(input.streams[1], Body("partition"));
+  EXPECT_TRUE(ExtractParasolidStreams(input).payloads.empty());
+
+  // Versions 1950 and 2200 have a body stream, the latter with a zero byte
+  // before it.
+  auto body = block(Body("", 1, false));
+  for (int version = 0; version < 2; ++version) {
+    input.streams[1] = old_stream("Contents/Config-5-Body", body);
+    result = ResolveSavedGeometry(input, "Target");
+    ASSERT_TRUE(result.ok());
+    EXPECT_EQ(result.value().partition_status, Status::kUnresolved);
+    EXPECT_EQ(result.value().body_source, SavedBodySource::kBodyStream);
+    ASSERT_EQ(result.value().candidates.size(), 1u);
+    EXPECT_EQ(result.value().candidates[0].role,
+              GeometrySourceRole::kBodyStream);
+    EXPECT_EQ(result.value().candidates[0].bodies.size(), 1u);
+    body.insert(body.begin(), uint8_t{0});
+  }
+}
+TEST(SavedGeometry, FindsTheIndexInTheConfigurationManager) {
+  // Two configurations in the format of version 1000, which only has the
+  // unknown first field, the name and the index.
+  const auto manager = [](std::string_view first, std::string_view second) {
+    std::vector<uint8_t> data;
+    const auto u16 = [&](unsigned value) {
+      data.push_back(static_cast<uint8_t>(value));
+      data.push_back(static_cast<uint8_t>(value >> 8));
+    };
+    const auto declare = [&](std::string_view name) {
+      u16(0xFFFF);
+      u16(1);
+      u16(static_cast<unsigned>(name.size()));
+      data.insert(data.end(), name.begin(), name.end());
+    };
+    declare("dmConfigMgrHeader_c");
+    u16(2);
+    uint32_t index = 4;
+    for (const std::string_view name : {first, second}) {
+      if (index == 4)
+        declare("dmConfigHeader_c");
+      else
+        u16(0x8002);
+      test::AppendU32Le(&data, 0);
+      data.push_back(static_cast<uint8_t>(name.size()));
+      data.insert(data.end(), name.begin(), name.end());
+      test::AppendU32Le(&data, index++);
+    }
+    auto stream = Xml("Contents/CMgrHdr", "");
+    stream.decoded_data = std::move(data);
+    return stream;
+  };
+  ContainerInspection input;
+  input.streams = {Xml("_MO_VERSION_1000/History", "x"),
+                   manager("Other", "Target"),
+                   Stream("Contents/Config-4-Partition", Body("partition")),
+                   Stream("Contents/Config-5-Partition", Body("partition"))};
+  auto result = ResolveSavedGeometry(input, "Target");
+  ASSERT_TRUE(result.ok());
+  EXPECT_EQ(result.value().partition_index, 5u);
+  EXPECT_EQ(result.value().configuration_status, Status::kResolved);
+  EXPECT_EQ(Selected(result.value()), 1u);
+
+  input.streams[1] = manager("Target", "Target");
+  result = ResolveSavedGeometry(input, "Target");
+  ASSERT_TRUE(result.ok());
+  EXPECT_FALSE(result.value().partition_index);
+  EXPECT_EQ(Selected(result.value()), 0u);
 }
 TEST(SavedGeometry, MatchingStateIdentifiersDoNotCertifyEmptyBodyMembership) {
   for (uint32_t identifier : {0u, 300u, 0xffffffffu}) {

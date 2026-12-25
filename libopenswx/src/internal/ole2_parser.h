@@ -16,6 +16,7 @@
 #include <span>
 
 #include "internal/stream_store.h"
+#include "openswx/container.h"
 
 namespace openswx::internal {
 
@@ -24,8 +25,10 @@ namespace openswx::internal {
 
 // Parses an OLE2 file and populates streams with all readable streams.
 // Returns false if the header, sector tables or directory are malformed.
-// Damaged individual streams are skipped.
+// Damaged individual streams are skipped. If given, `inspection` receives one
+// entry per stream, including damaged ones, without the decoded data.
 [[nodiscard]] bool ParseOle2Format(std::span<const uint8_t> data,
-                                    StreamMap& streams);
+                                    StreamMap& streams,
+                                    ContainerInspection* inspection = nullptr);
 
 }  // namespace openswx::internal

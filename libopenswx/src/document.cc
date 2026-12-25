@@ -110,20 +110,8 @@ DocumentType InferDocumentType(const std::filesystem::path& path) {
 // Returns the largest version number found; 0 if none.
 int ExtractVersion(const StreamMap& streams) {
   int version = 0;
-  constexpr std::string_view kPrefix = "_MO_VERSION_";
-
-  for (const auto& [name, _] : streams) {
-    if (!name.starts_with(kPrefix)) continue;
-    std::string_view suffix = std::string_view(name).substr(kPrefix.size());
-    auto slash = suffix.find('/');
-    if (slash == std::string_view::npos) continue;
-    std::string_view digits = suffix.substr(0, slash);
-
-    int v = 0;
-    auto [ptr, ec] =
-        std::from_chars(digits.data(), digits.data() + digits.size(), v);
-    if (ec == std::errc{} && v > version) version = v;
-  }
+  for (const auto& [name, _] : streams)
+    version = std::max(version, internal::VersionFromStreamName(name));
   return version;
 }
 

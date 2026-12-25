@@ -252,7 +252,8 @@ std::string HexEncode(std::string_view value) {
 
 json SerializeInspection(const openswx::ContainerInspection& inspection) {
   json result;
-  result["container_kind"] = "modern";
+  result["container_kind"] =
+      inspection.kind == openswx::ContainerKind::kLegacy ? "legacy" : "modern";
   result["coverage"] = {
       {"file_size", inspection.file_size},
       {"claimed_bytes", inspection.claimed_bytes},
@@ -819,6 +820,7 @@ json SavedGeometryJson(const openswx::SavedGeometryResolution& result) {
        openswx::ToString(result.body_membership_status)},
       {"partition_index",
        result.partition_index ? json(*result.partition_index) : json(nullptr)},
+      {"body_source", openswx::ToString(result.body_source)},
       {"resolved_features_index", result.resolved_features_index
                                       ? json(*result.resolved_features_index)
                                       : json(nullptr)},
@@ -864,6 +866,7 @@ json SavedGeometryJson(const openswx::SavedGeometryResolution& result) {
         {"stream_index", candidate.stream_index ? json(*candidate.stream_index)
                                                 : json(nullptr)},
         {"selected_partition", candidate.selected_partition},
+        {"selected_body_source", candidate.selected_body_source},
         {"decoded_complete", candidate.decoded_complete},
         {"world_current_id", candidate.world_current_id
                                  ? json(*candidate.world_current_id)
@@ -876,6 +879,17 @@ json SavedGeometryJson(const openswx::SavedGeometryResolution& result) {
     report["candidates"].push_back(std::move(row));
   }
   return report;
+}
+
+// Drawing geometry can only be read from files of SolidWorks 2015 and later.
+openswx::Result<openswx::ContainerInspection> InspectModernContainer(
+    const std::filesystem::path& path) {
+  auto inspection = openswx::InspectContainer(path);
+  if (inspection.ok() &&
+      inspection.value().kind != openswx::ContainerKind::kModern)
+    return openswx::Result<openswx::ContainerInspection>::Err(
+        "Drawing geometry of SolidWorks pre-2015 files is not supported");
+  return inspection;
 }
 
 struct Options {
@@ -1039,7 +1053,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->probe_drawing_geometry) {
-    auto inspection = openswx::InspectContainer(options->input);
+    auto inspection = InspectModernContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
       return 1;
@@ -1052,7 +1066,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->export_sheet_svg) {
-    auto inspection = openswx::InspectContainer(options->input);
+    auto inspection = InspectModernContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
       return 1;
@@ -1137,7 +1151,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->export_view_svg) {
-    auto inspection = openswx::InspectContainer(options->input);
+    auto inspection = InspectModernContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
       return 1;
@@ -1184,7 +1198,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->export_tables_svg) {
-    auto inspection = openswx::InspectContainer(options->input);
+    auto inspection = InspectModernContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
       return 1;
@@ -1239,6 +1253,12 @@ int main(int argc, char* argv[]) {
     auto inspection = openswx::InspectContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
+      return 1;
+    }
+    if (options->dump_unknown &&
+        inspection.value().kind != openswx::ContainerKind::kModern) {
+      std::cerr << "Error: --dump-unknown requires a file of SolidWorks 2015 "
+                   "or later\n";
       return 1;
     }
     if (options->dump_streams &&

@@ -13,7 +13,7 @@
 /// | Format                              | Extension(s)              | Status      |
 /// |-------------------------------------|---------------------------|-------------|
 /// | SolidWorks 2015+ (chunk format)     | .SLDPRT / .SLDASM / .SLDDRW | Supported   |
-/// | SolidWorks pre-2015 (OLE2/CFB)      | .SLDPRT / .SLDASM / .SLDDRW | Metadata    |
+/// | SolidWorks pre-2015 (OLE2/CFB)      | .SLDPRT / .SLDASM / .SLDDRW | Metadata, bodies |
 /// | 3DExperience (ZIP/OPC)              | .SLDPRT / .SLDASM / .SLDDRW | Error       |
 ///
 /// **Quick start**

@@ -349,7 +349,10 @@ SchemaCatalog DefaultCatalog(const StreamHeader& header) {
   SchemaCatalog catalog;
   catalog.schema_key = header.schema;
   catalog.source = "no-built-in-definition";
-  if (!header.schema_version || header.schema_version->base_schema != 13006)
+  // Streams of modeller version 13 use schema 13006 itself and name no base.
+  if (!header.schema_version ||
+      header.schema_version->base_schema.value_or(
+          header.schema_version->schema) != 13006)
     return catalog;
   catalog.source = "reviewed-13006-base-subset";
   catalog.base_types.push_back(DeltaDefinition(3));

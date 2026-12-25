@@ -10,6 +10,8 @@
 #include <set>
 #include <utility>
 
+#include "internal/cmgrhdr_reader.h"
+#include "internal/stream_store.h"
 #include "openparasolid/model.h"
 #include "openparasolid/schema.h"
 #include "saved_geometry_history.h"
@@ -177,6 +179,37 @@ void ReadFeatures(const std::vector<pugi::xml_node>& nodes,
     result.limitations.push_back(
         "Features manifest does not identify one last-active configuration");
 }
+// Older files have no Features or Keywords stream, or no index in it. The
+// configuration manager stores the index N of the "Config-N-*" streams.
+void ReadConfigurationManager(const ContainerInspection& inspection,
+                              SavedGeometryResolution& result,
+                              Metadata& metadata) {
+  int version = 0;
+  for (const auto& stream : inspection.streams)
+    version = std::max(version, internal::VersionFromStreamName(stream.name));
+  for (const std::string_view name : {"Contents/CMgrHdr2", "Contents/CMgrHdr"})
+    for (const auto& stream : inspection.streams) {
+      if (stream.name != name || !stream.selected_as_primary ||
+          stream.status != StreamDecodeStatus::kDecoded)
+        continue;
+      std::vector<uint32_t> indices;
+      for (const auto& [index, entry] :
+           internal::ParseCMgrHdr2(stream.decoded_data, version))
+        if (entry.name == result.configuration && index >= 0)
+          indices.push_back(static_cast<uint32_t>(index));
+      if (indices.empty()) continue;
+      metadata.named = true;
+      for (const uint32_t index : indices)
+        Evidence(result, stream, "ConfigurationManager.configId",
+                 std::to_string(index));
+      if (indices.size() == 1)
+        metadata.partitions.insert(indices.front());
+      else
+        result.limitations.push_back(
+            "Configuration manager has several entries with this name");
+      return;
+    }
+}
 std::optional<std::string> ReadMetadata(const ContainerInspection& inspection,
                                         SavedGeometryResolution& result,
                                         Metadata& metadata,
@@ -242,6 +275,8 @@ std::optional<std::string> ReadMetadata(const ContainerInspection& inspection,
     else
       ReadKeywords(nodes, stream, result, metadata);
   }
+  if (!metadata.conflict && metadata.partitions.empty())
+    ReadConfigurationManager(inspection, result, metadata);
   return {};
 }
 std::string_view ConfigSuffix(std::string_view stream,
@@ -258,13 +293,65 @@ GeometrySourceRole Role(const ParasolidPayload& payload,
                         std::optional<uint32_t>& index) {
   const auto suffix = ConfigSuffix(payload.source_stream, index);
   if (suffix == "GhostPartition") return GeometrySourceRole::kGhost;
-  if (suffix == "FeatureBodies/LocalBodies" || suffix == "ResolvedFeatures")
+  if (suffix.starts_with("FeatureBodies/") || suffix == "ResolvedFeatures")
     return GeometrySourceRole::kInternalFeature;
   if (suffix == "Partition" && payload.kind == ParasolidPayloadKind::kPartition)
     return GeometrySourceRole::kPartition;
   if (payload.kind == ParasolidPayloadKind::kDeltas)
     return GeometrySourceRole::kDelta;
+  if (suffix == "Body" && payload.kind == ParasolidPayloadKind::kTransmit)
+    return GeometrySourceRole::kBodyStream;
   return GeometrySourceRole::kOther;
+}
+// Finds the payloads with the bodies of the configuration.
+void SelectBodySource(SavedGeometryResolution& result) {
+  const SavedGeometryCandidate* partition = nullptr;
+  for (auto& candidate : result.candidates) {
+    if (!candidate.selected_partition) continue;
+    partition = &candidate;
+    if (!candidate.decoded_complete) return;
+    if (!candidate.bodies.empty()) {
+      candidate.selected_body_source = true;
+      result.body_source = SavedBodySource::kPartition;
+      return;
+    }
+  }
+  const auto index =
+      partition != nullptr ? partition->stream_index : result.partition_index;
+  if (!index) return;
+  // A file with an ambiguous or damaged partition must not fall back.
+  if (partition == nullptr &&
+      std::any_of(result.candidates.begin(), result.candidates.end(),
+                  [&](const auto& candidate) {
+                    return candidate.role == GeometrySourceRole::kPartition &&
+                           candidate.stream_index == index;
+                  }))
+    return;
+  const auto source = partition != nullptr ? SavedBodySource::kImportedFeatures
+                                           : SavedBodySource::kBodyStream;
+  std::vector<SavedGeometryCandidate*> selected;
+  for (auto& candidate : result.candidates) {
+    std::optional<uint32_t> slot;
+    const auto suffix = ConfigSuffix(candidate.source.stream, slot);
+    const bool matches =
+        source == SavedBodySource::kBodyStream
+            ? candidate.role == GeometrySourceRole::kBodyStream
+            : suffix.starts_with("FeatureBodies/") &&
+                  candidate.kind != ParasolidPayloadKind::kDeltas;
+    if (!matches || slot != index) continue;
+    if (!candidate.decoded_complete) {
+      result.limitations.push_back(
+          "Stored bodies outside the partition could not be decoded");
+      return;
+    }
+    if (!candidate.bodies.empty()) selected.push_back(&candidate);
+  }
+  if (selected.empty()) return;
+  for (auto* candidate : selected) candidate->selected_body_source = true;
+  result.body_source = source;
+  if (source == SavedBodySource::kImportedFeatures)
+    result.limitations.push_back(
+        "The partition has no bodies; the bodies of imported features are used");
 }
 std::optional<std::string> DecodeBodies(const ParasolidPayload& payload,
                                         SavedGeometryCandidate& candidate,
@@ -467,6 +554,7 @@ Result<SavedGeometryResolution> ResolveSavedGeometry(
     result.limitations.push_back(
         "Multiple partition payloads match the selector; no physical-order "
         "choice was made");
+  if (!duplicate_partition) SelectBodySource(result);
   for (const auto& candidate : result.candidates)
     if (candidate.selected_partition) {
       const bool delta =
@@ -534,8 +622,23 @@ const char* ToString(GeometrySourceRole value) noexcept {
       return "ghost_partition";
     case GeometrySourceRole::kOther:
       return "other";
+    case GeometrySourceRole::kBodyStream:
+      return "body_stream";
   }
   return "other";
+}
+const char* ToString(SavedBodySource value) noexcept {
+  switch (value) {
+    case SavedBodySource::kNone:
+      return "none";
+    case SavedBodySource::kPartition:
+      return "partition";
+    case SavedBodySource::kImportedFeatures:
+      return "imported_features";
+    case SavedBodySource::kBodyStream:
+      return "body_stream";
+  }
+  return "none";
 }
 const char* ToString(SavedBodyKind value) noexcept {
   switch (value) {

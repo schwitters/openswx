@@ -68,13 +68,16 @@ struct DirEntry {
   uint32_t child{kNoEntry};
   uint32_t start_sector{kEndOfChain};
   uint64_t size{0};
+  uint64_t file_offset{0};  // of this directory entry
 };
 
 // ── OleReader ────────────────────────────────────────────────────────────────
 
 class OleReader {
  public:
-  explicit OleReader(std::span<const uint8_t> data) noexcept : data_(data) {}
+  OleReader(std::span<const uint8_t> data,
+            ContainerInspection* inspection) noexcept
+      : data_(data), inspection_(inspection) {}
 
   [[nodiscard]] bool Init();
   void PopulateStreams(StreamMap& out);
@@ -107,6 +110,12 @@ class OleReader {
   // Store the collected "__Zip" streams that no "__ZLB" stream replaces.
   void AddZipStreams(StreamMap& out);
 
+  // Adds a stream to the inspection. `stored` and `decoded` are null if they
+  // could not be read.
+  void Report(const DirEntry& entry, const std::string& name,
+              const std::vector<uint8_t>* stored,
+              const std::vector<uint8_t>* decoded);
+
   // Returns the bytes of sector N, shortened at the end of the file. Empty if
   // the sector starts outside the file.
   [[nodiscard]] std::span<const uint8_t> Sector(uint32_t sector) const noexcept {
@@ -120,6 +129,7 @@ class OleReader {
   }
 
   std::span<const uint8_t> data_;
+  ContainerInspection* inspection_;
   OleHeader header_;
   std::vector<uint32_t> fat_;
   std::vector<uint32_t> mini_fat_;
@@ -242,9 +252,21 @@ bool OleReader::ReadDirectory() {
   std::size_t entry_count = dir_data.size() / kDirEntrySize;
   dir_.resize(entry_count);
 
+  // Sector of the current entry, and its position in the directory.
+  uint32_t sector = header_.first_dir_sector;
+  std::size_t sector_position = 0;
+
   for (std::size_t i = 0; i < entry_count; ++i) {
     const uint8_t* e = dir_data.data() + i * kDirEntrySize;
     DirEntry& de = dir_[i];
+    while (i * kDirEntrySize >= sector_position + header_.sector_size &&
+           sector < fat_.size()) {
+      sector = fat_[sector];
+      sector_position += header_.sector_size;
+    }
+    de.file_offset = first_sector_offset_ +
+                     static_cast<uint64_t>(sector) * header_.sector_size +
+                     (i * kDirEntrySize - sector_position);
 
     // Name: UTF-16LE, up to 64 bytes (32 code units).
     uint16_t name_bytes = static_cast<uint16_t>(e[64]) |
@@ -368,6 +390,31 @@ std::optional<std::vector<uint8_t>> OleReader::ReadEntryData(
 
 // ── Directory traversal ──────────────────────────────────────────────────────
 
+void OleReader::Report(const DirEntry& entry, const std::string& name,
+                       const std::vector<uint8_t>* stored,
+                       const std::vector<uint8_t>* decoded) {
+  if (inspection_ == nullptr) return;
+  StreamInfo info;
+  info.marker_offset = entry.file_offset;
+  info.record_size = entry.size;
+  info.compressed_size = static_cast<uint32_t>(entry.size);
+  info.encoded_name_size = static_cast<uint32_t>(entry.name.size());
+  info.name = name;
+  if (stored == nullptr || stored->size() < entry.size) {
+    info.status = StreamDecodeStatus::kTruncatedPayload;
+  } else if (decoded == nullptr) {
+    info.status = StreamDecodeStatus::kDecompressionFailed;
+  } else {
+    info.status = decoded->empty() ? StreamDecodeStatus::kEmpty
+                                   : StreamDecodeStatus::kDecoded;
+    info.decoded_size = decoded->size();
+    info.uncompressed_size = static_cast<uint32_t>(decoded->size());
+    info.size_matches = true;
+    info.selected_as_primary = true;
+  }
+  inspection_->streams.push_back(std::move(info));
+}
+
 void OleReader::AddStream(const DirEntry& entry, const std::string& path,
                           StreamMap& out) {
   static constexpr std::string_view kZipSuffix = "__Zip";  // PKWARE implode
@@ -386,14 +433,19 @@ void OleReader::AddStream(const DirEntry& entry, const std::string& path,
   if (is_zlb) zlb_names_.insert(base_name);
 
   auto raw = ReadEntryData(entry);
-  if (!raw) return;
+  if (!raw) {
+    Report(entry, is_zlb ? base_name : path, nullptr, nullptr);
+    return;
+  }
   remaining_stream_bytes_ -= raw->size();
   if (!is_zlb) {
+    Report(entry, path, &*raw, &*raw);
     out.emplace(path, std::move(*raw));
     return;
   }
   if (out.contains(base_name)) return;
   auto decompressed = InflateZlb(*raw);
+  Report(entry, base_name, &*raw, decompressed ? &*decompressed : nullptr);
   if (decompressed) out.emplace(std::move(base_name), std::move(*decompressed));
 }
 
@@ -401,9 +453,14 @@ void OleReader::AddZipStreams(StreamMap& out) {
   for (const auto& [entry, name] : zip_streams_) {
     if (zlb_names_.contains(name) || out.contains(name)) continue;
     const auto raw = ReadEntryData(*entry);
-    if (!raw) continue;
+    if (!raw) {
+      Report(*entry, name, nullptr, nullptr);
+      continue;
+    }
     remaining_stream_bytes_ -= raw->size();
-    if (auto data = Explode(*raw)) out.emplace(name, std::move(*data));
+    auto data = Explode(*raw);
+    Report(*entry, name, &*raw, data ? &*data : nullptr);
+    if (data) out.emplace(name, std::move(*data));
   }
 }
 
@@ -479,8 +536,9 @@ bool IsOle2(std::span<const uint8_t> data) noexcept {
   return true;
 }
 
-bool ParseOle2Format(std::span<const uint8_t> data, StreamMap& streams) {
-  OleReader reader(data);
+bool ParseOle2Format(std::span<const uint8_t> data, StreamMap& streams,
+                     ContainerInspection* inspection) {
+  OleReader reader(data, inspection);
   if (!reader.Init()) return false;
   reader.PopulateStreams(streams);
   return true;

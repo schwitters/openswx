@@ -65,22 +65,26 @@ Result<ContainerInspection> InspectContainer(std::span<const uint8_t> bytes) {
   if (bytes.empty()) {
     return Result<ContainerInspection>::Err("Container data is empty");
   }
-  if (internal::IsOle2(bytes)) {
-    return Result<ContainerInspection>::Err(
-        "SolidWorks pre-2015 format (OLE2/CFB) is not supported");
-  }
   if (internal::IsZipOpc(bytes)) {
     return Result<ContainerInspection>::Err(
         "ZIP/OPC (3DExperience) format is not supported");
   }
-  if (!internal::IsModernSwx(bytes)) {
+  const bool legacy = internal::IsOle2(bytes);
+  if (!legacy && !internal::IsModernSwx(bytes)) {
     return Result<ContainerInspection>::Err(
         "Unrecognised SolidWorks container format");
   }
 
   ContainerInspection inspection;
   internal::StreamMap streams;
-  if (!internal::ParseModernFormat(bytes, streams, &inspection)) {
+  if (legacy) {
+    inspection.kind = ContainerKind::kLegacy;
+    inspection.file_size = bytes.size();
+    if (!internal::ParseOle2Format(bytes, streams, &inspection)) {
+      return Result<ContainerInspection>::Err(
+          "Failed to parse SolidWorks pre-2015 container (OLE2/CFB)");
+    }
+  } else if (!internal::ParseModernFormat(bytes, streams, &inspection)) {
     return Result<ContainerInspection>::Err(
         "Failed to parse modern SolidWorks container");
   }
@@ -93,6 +97,11 @@ Result<ContainerInspection> InspectContainer(std::span<const uint8_t> bytes) {
 }
 
 namespace {
+
+bool HasParasolidSignature(std::span<const uint8_t> data) {
+  return data.size() >= 4u && data[0] == 'P' && data[1] == 'S' &&
+         data[2] == 0u && data[3] == 0u;
+}
 
 std::vector<EmbeddedParasolidStream>
 ScanParasolidBlocks(std::span<const uint8_t> decoded_stream,
@@ -213,9 +222,7 @@ ScanParasolidBlocks(std::span<const uint8_t> decoded_stream,
       issue("empty_chain_section");
     if (valid && !stream.frames.empty()) {
       stream.stored_size = frame_at - stream.section_offset.value_or(offset);
-      if (stream.data.size() >= 4u && stream.data[0] == 'P' &&
-          stream.data[1] == 'S' && stream.data[2] == 0u &&
-          stream.data[3] == 0u) {
+      if (HasParasolidSignature(stream.data)) {
         result.push_back(std::move(stream));
       } else if (non_parasolid_block_count) {
         // The wrapper also carries unrelated serialized SolidWorks objects.
@@ -229,6 +236,52 @@ ScanParasolidBlocks(std::span<const uint8_t> decoded_stream,
     cursor = marker + 1;
   }
   return result;
+}
+
+// Reads the geometry streams of SolidWorks 2005 and earlier: blocks of a
+// uint32 LE size and PKWARE compressed data that fill the whole stream. In
+// version 2200 a zero byte precedes them.
+std::vector<EmbeddedParasolidStream> ReadImplodedBlocks(
+    std::span<const uint8_t> data, std::string_view source_stream,
+    std::vector<ParasolidExtractionIssue>& issues) {
+  std::vector<EmbeddedParasolidStream> result;
+  const auto fits = [&](std::size_t at) {
+    if (data.size() - at < 4u) return false;
+    const uint32_t size = ReadU32Le(data, at);
+    return size != 0u && size <= data.size() - at - 4u;
+  };
+  std::size_t at = data[0] == 0u && !fits(0) ? 1 : 0;
+  while (at < data.size()) {
+    if (!fits(at)) {
+      issues.push_back(
+          {std::string(source_stream), at, "invalid_imploded_block_size"});
+      break;
+    }
+    const uint32_t size = ReadU32Le(data, at);
+    auto exploded = internal::Explode(data.subspan(at + 4u, size));
+    if (!exploded || !HasParasolidSignature(*exploded)) {
+      issues.push_back(
+          {std::string(source_stream), at, "invalid_imploded_block"});
+      break;
+    }
+    EmbeddedParasolidStream block;
+    block.marker_offset = at;
+    block.uncompressed_size = exploded->size();
+    block.compressed_size = size;
+    block.frames.push_back(
+        {at, static_cast<uint32_t>(exploded->size()), size});
+    block.stored_size = 4u + uint64_t{size};
+    block.data = std::move(*exploded);
+    result.push_back(std::move(block));
+    at += 4u + std::size_t{size};
+  }
+  return result;
+}
+
+// Returns whether a stream holds the bodies of a configuration.
+bool IsBodyStream(std::string_view name) {
+  return name.starts_with("Contents/Config-") &&
+         (name.ends_with("-Partition") || name.ends_with("-Body"));
 }
 
 bool ReadParasolidHeader(ParasolidPayload &result) {
@@ -293,10 +346,24 @@ ExtractParasolidStreams(const ContainerInspection &inspection) {
     }
     if (!stream.selected_as_primary)
       continue;
+    // Virtual components of legacy files are complete compound files whose
+    // streams are split into sectors.
+    if (inspection.kind == ContainerKind::kLegacy &&
+        internal::IsOle2(stream.decoded_data))
+      continue;
     ++result.inspected_stream_count;
-    for (auto &block : ScanParasolidBlocks(stream.decoded_data, &result.issues,
-                                           stream.name, &result.wrapper_count,
-                                           &result.non_parasolid_block_count)) {
+    const uint64_t previous_wrappers = result.wrapper_count;
+    auto blocks = ScanParasolidBlocks(stream.decoded_data, &result.issues,
+                                      stream.name, &result.wrapper_count,
+                                      &result.non_parasolid_block_count);
+    if (inspection.kind == ContainerKind::kLegacy &&
+        result.wrapper_count == previous_wrappers &&
+        !stream.decoded_data.empty() && IsBodyStream(stream.name)) {
+      blocks = ReadImplodedBlocks(stream.decoded_data, stream.name,
+                                  result.issues);
+      result.wrapper_count += blocks.size();
+    }
+    for (auto &block : blocks) {
       ParasolidPayload payload;
       payload.source_stream = stream.name;
       payload.container_marker_offset = stream.marker_offset;

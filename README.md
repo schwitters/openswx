@@ -37,7 +37,7 @@ unsupported-geometry diagnostics. See the
 
 ### libopenswx
 
-A C++20 static library that reads modern SolidWorks files and the metadata of legacy files:
+A C++20 static library that reads the metadata and the Parasolid bodies of SolidWorks files:
 
 | Format | Versions | Detection |
 |--------|----------|-----------|
@@ -155,9 +155,9 @@ swx_dump --dump-unknown /tmp/swx-unknown /files/example.SLDDRW
 
 The inspection output includes marker offsets, type IDs, compressed and decoded
 sizes, CRC validation, duplicate names, cache cells, tail-directory entries,
-unknown marker candidates, and exact unclaimed byte ranges. Container inspection
-and drawing SVG export support the modern block format; legacy OLE2 files remain
-unsupported by these commands.
+unknown marker candidates, and exact unclaimed byte ranges. For legacy OLE2
+files, only the streams are listed. Drawing SVG export and `--dump-unknown`
+support the modern block format only.
 
 The modern parser checks each inline stream's decoded size and CRC before
 accepting it. Invalid candidates are skipped and reported by container inspection.
@@ -174,13 +174,14 @@ The report separates configuration and partition identity from saved-state and
 final-body membership. It records selector evidence, source offsets, cache flags
 and per-payload BODY candidates, including sheet bodies. `state_evidence`
 compares WORLD/current-PMARK identifiers and validates a bounded structural
-history path. Matching identifiers do not by themselves require delta replay and do not
+history path. `body_source` tells where the bodies are stored: in the partition,
+in imported features or in the body stream of old files. Matching identifiers do not by themselves require delta replay and do not
 certify final body membership. Automatic delta
 reconstruction and final/helper-body classification remain unsupported or
 unresolved. Exit zero means the report was produced, not that the model is
 current or complete. See the [API and selection contract](libopenswx/SAVED_GEOMETRY.md).
 
-Extract embedded binary Parasolid from a modern part, assembly or drawing:
+Extract embedded binary Parasolid from a part, assembly or drawing:
 
 ```bash
 swx_dump --extract-parasolid /tmp/part-parasolid /files/example.SLDPRT

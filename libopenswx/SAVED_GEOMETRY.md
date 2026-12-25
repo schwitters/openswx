@@ -58,6 +58,12 @@ rule. Stored assertions retain their stream names, container offsets, fields
 and values. Missing evidence remains absent rather than being filled by an
 ordinal or the payload number.
 
+If neither stream names an index, the configuration manager (`CMgrHdr2` or
+`CMgrHdr`) supplies the `configId` of the configuration. Files of SolidWorks
+2010 and earlier usually need it. In the 99 configurations of sample files with
+both sources, the two numbers are equal. Several entries with the requested name
+leave the index open.
+
 Source names with and without `Contents/` are recognized. Numeric stream slots
 remain family-scoped. `FeatureBodies/LocalBodies` and `ResolvedFeatures` are
 reported as `internal_feature_geometry`: this describes provenance, not proof
@@ -68,6 +74,37 @@ known from metadata and has no conflicting or missing explicit target.
 Duplicate partition chunks block selection even if the container's existing
 primary-chunk policy kept only one payload. Physical order, maximum IDs,
 export success and geometric measures do not select the current model.
+
+## Location of the bodies
+
+`body_source` tells where the bodies of the configuration are stored, and
+`selected_body_source` marks the payloads:
+
+| Value | Meaning |
+| --- | --- |
+| `partition` | The selected partition contains bodies. |
+| `imported_features` | The selected partition was decoded and has no body. The transmits in `Config-N-FeatureBodies/` of the same index are used. |
+| `body_stream` | There is no partition for the index, but a `Config-N-Body` stream (SolidWorks 2003 and earlier). |
+| `none` | No bodies, or a damaged, duplicate or ambiguous source. |
+
+Parts that only consist of imported bodies store them in `FeatureBodies`: this
+holds for all 14 sample parts with bodies there and an empty partition. The value
+describes the location only. It does not change `state_status` or
+`body_membership_status`: deltas are not applied, and the list of bodies is not
+certified.
+
+## Legacy files
+
+Files of SolidWorks 2014 and earlier are OLE2 compound files. They often store
+only the bodies of the configuration that was active when the file was saved.
+
+- Since about version 3100 (SolidWorks 2006) the partition streams have the same
+  wrappers as modern files.
+- Versions 2500 and 2800 (SolidWorks 2004 and 2005) store two blocks, the
+  partition and its deltas. A block is a uint32 LE size and PKWARE compressed
+  data.
+- Versions 1950 and 2200 store one such block in `Config-N-Body`. In version 2200
+  a zero byte precedes it.
 
 ## Bodies and history
 
@@ -182,8 +219,9 @@ configurations and last-active changes after save and reopen. A separate native 
 a sheet BODY in internal feature geometry, while SolidWorks reports one sheet.
 This demonstrates why an explicit partition identity cannot certify body
 completeness. The native oracle confirms these fixtures; the API still does not promote their unapplied deltas
-to a generic resolved saved state. Source-less FeatureBodies cases remain
-unresolved until a verified state/body-membership association is implemented.
+to a generic resolved saved state. Source-less FeatureBodies cases are
+reported in `body_source`; their membership status remains unresolved until a
+verified state/body-membership association is implemented.
 
 ## Reconstruction gaps and native delta audit
 

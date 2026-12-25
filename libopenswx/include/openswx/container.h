@@ -16,7 +16,8 @@
 namespace openswx {
 
 enum class ContainerKind {
-  kModern,
+  kModern,  ///< Record container of SolidWorks 2015 and later.
+  kLegacy,  ///< OLE2 compound file of SolidWorks 2014 and earlier.
 };
 
 enum class StreamDecodeStatus {
@@ -33,6 +34,9 @@ enum class StreamDecodeStatus {
   kCrcMismatch,
 };
 
+/// One stream of a container. In a legacy file `marker_offset` is the position
+/// of the directory entry, `record_size` and `compressed_size` are the stored
+/// size, and there is no checksum or type. Its name has no compression suffix.
 struct StreamInfo {
   uint64_t marker_offset = 0;
   uint64_t record_size = 0;
@@ -82,6 +86,8 @@ struct UnknownRegion {
   uint64_t size = 0;
 };
 
+/// Legacy files only have `streams`: outdated "__Zip" copies are left out, and
+/// the byte coverage is not determined.
 struct ContainerInspection {
   ContainerKind kind = ContainerKind::kModern;
   uint64_t file_size = 0;
@@ -104,6 +110,8 @@ struct ParasolidFrame {
 
 /// Wrappers carry a marker and one frame, or a length-prefixed section with
 /// multiple frames. Data concatenates all frames of one complete stream.
+/// SolidWorks 2005 and earlier store a length and PKWARE compressed data
+/// instead; the marker offset is then the position of the length.
 struct EmbeddedParasolidStream {
   uint64_t marker_offset = 0;
   /// Sums over all frames, excluding framing and padding.
@@ -147,8 +155,8 @@ struct ParasolidExtraction {
   std::vector<ParasolidExtractionIssue> issues;
 };
 
-/// Inspects the modern SolidWorks container without interpreting its streams.
-/// Legacy OLE2/CFB and ZIP/OPC files are intentionally rejected.
+/// Inspects a modern or legacy SolidWorks container without interpreting its
+/// streams. ZIP/OPC files are intentionally rejected.
 [[nodiscard]] Result<ContainerInspection> InspectContainer(
     const std::filesystem::path& path);
 
@@ -167,6 +175,8 @@ ExtractEmbeddedParasolidStreams(std::span<const uint8_t> decoded_stream);
 /// stream. Historical duplicate chunks are excluded. Records configuration
 /// indices encoded in stream names and reports damaged wrappers. This does
 /// not resolve delta dependencies or establish standalone kernel readability.
+/// Documents embedded in legacy files, such as virtual components, are skipped;
+/// their decoded data can be passed to InspectContainer().
 [[nodiscard]] ParasolidExtraction
 ExtractParasolidStreams(const ContainerInspection &inspection);
 

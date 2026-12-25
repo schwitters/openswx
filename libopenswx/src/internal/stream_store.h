@@ -15,9 +15,11 @@
 //   "swXmlContents/COMPINSTANCETREE"
 //   "PreviewPNG"
 
+#include <charconv>
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +34,19 @@ using StreamMap = std::unordered_map<std::string, std::vector<uint8_t>>;
   auto it = store.find(name);
   if (it == store.end()) return {};
   return std::span<const uint8_t>(it->second);
+}
+
+// Returns N of a stream "_MO_VERSION_N/...", or 0 for other streams.
+[[nodiscard]] inline int VersionFromStreamName(std::string_view name) noexcept {
+  constexpr std::string_view kPrefix = "_MO_VERSION_";
+  if (!name.starts_with(kPrefix)) return 0;
+  name.remove_prefix(kPrefix.size());
+  const auto slash = name.find('/');
+  if (slash == std::string_view::npos) return 0;
+  int version = 0;
+  const auto parsed =
+      std::from_chars(name.data(), name.data() + slash, version);
+  return parsed.ec == std::errc{} && version > 0 ? version : 0;
 }
 
 // Returns true iff the StreamMap contains any key starting with prefix.

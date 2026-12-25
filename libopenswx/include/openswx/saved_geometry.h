@@ -29,7 +29,15 @@ enum class GeometrySourceRole {
   kDelta,
   kInternalFeature,
   kGhost,
-  kOther
+  kOther,
+  kBodyStream  ///< `Config-N-Body` of SolidWorks 2003 and earlier.
+};
+/// Where the bodies of the requested configuration are stored.
+enum class SavedBodySource {
+  kNone,              ///< No bodies found, or their location is ambiguous.
+  kPartition,         ///< The selected partition.
+  kImportedFeatures,  ///< Imported features; the partition has no bodies.
+  kBodyStream         ///< The body stream of SolidWorks 2003 and earlier.
 };
 /// Source dimensional classification; neither validity nor final membership.
 enum class SavedBodyKind { kSolid, kSheet, kWire, kGeneral, kUnknown };
@@ -97,6 +105,9 @@ struct SavedGeometryCandidate {
   /// Numeric slot in the stream name, interpreted only within role's family.
   std::optional<uint32_t> stream_index;
   bool selected_partition = false;
+  /// Holds bodies of the requested configuration, see
+  /// SavedGeometryResolution::body_source.
+  bool selected_body_source = false;
   /// Framing completeness only; not a geometric or state validity certificate.
   bool decoded_complete = false;
   /// Unique WORLD current_id, when completely decoded as a 32-bit word.
@@ -140,6 +151,10 @@ struct SavedGeometryResolution {
   GeometryResolutionStatus body_membership_status =
       GeometryResolutionStatus::kUnresolved;
   std::optional<uint32_t> partition_index;
+  /// Location of the bodies. Like the partition selection, this does not
+  /// certify the saved state or the complete set of final bodies. The payloads
+  /// are marked with SavedGeometryCandidate::selected_body_source.
+  SavedBodySource body_source = SavedBodySource::kNone;
   /// Keywords id for ResolvedFeatures; distinct from partition
   /// SourceIndex/swID.
   std::optional<uint32_t> resolved_features_index;
@@ -163,7 +178,7 @@ struct SavedGeometryResolution {
 [[nodiscard]] Result<SavedGeometryResolution> ResolveSavedGeometry(
     const ContainerInspection& inspection, std::string_view configuration,
     const SavedGeometryOptions& options = {});
-/// Inspects a supported modern file and calls the same resolver. Container
+/// Inspects a supported file and calls the same resolver. Container
 /// inspection has its existing I/O/decoding behavior and precedes resolver
 /// caps.
 [[nodiscard]] Result<SavedGeometryResolution> ResolveSavedGeometry(
@@ -172,6 +187,7 @@ struct SavedGeometryResolution {
 [[nodiscard]] const char* ToString(GeometryResolutionStatus status) noexcept;
 [[nodiscard]] const char* ToString(GeometrySourceRole role) noexcept;
 [[nodiscard]] const char* ToString(SavedBodyKind kind) noexcept;
+[[nodiscard]] const char* ToString(SavedBodySource source) noexcept;
 [[nodiscard]] const char* ToString(SavedStateRelation relation) noexcept;
 }  // namespace openswx
 #endif  // OPENSWX_SAVED_GEOMETRY_H_

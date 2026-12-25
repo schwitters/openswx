@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "openswx/container.h"
+#include "cfb_builder.h"
 #include "test_helpers.h"
 
 namespace openswx {
@@ -43,6 +44,50 @@ TEST(ContainerTest, InspectsBytesInMemory) {
   EXPECT_FALSE(InspectContainer(std::span<const uint8_t>()).ok());
   const std::vector<uint8_t> zip = {0x50, 0x4B, 0x03, 0x04};
   EXPECT_FALSE(InspectContainer(std::span<const uint8_t>(zip)).ok());
+}
+
+TEST(ContainerTest, InspectsLegacyFile) {
+  const auto plain = test::Bytes("plain");
+  const auto zlb = test::MakeZlbBlock(test::Bytes("current"));
+  const auto zip = test::Implode(test::Bytes("outdated"));
+  test::CfbBuilder cfb;
+  cfb.SetHeader(56, 0);  // store small streams in regular sectors
+  cfb.AddEntry("Root Entry", test::kRoot);
+  cfb.AddEntry("Plain", test::kStream, cfb.AddChain(plain), plain.size());
+  cfb.AddEntry("Data__ZLB", test::kStream, cfb.AddChain(zlb), zlb.size());
+  cfb.AddEntry("Data__Zip", test::kStream, cfb.AddChain(zip), zip.size());
+  cfb.AddEntry("Damaged__Zip", test::kStream, cfb.AddChain(plain),
+               plain.size());
+  cfb.AddEntry("Short", test::kStream, cfb.AddChain(plain), 1000);
+  cfb.SetLinks(0, test::kFree, test::kFree, 1);
+  for (uint32_t i = 1; i < 5; ++i)
+    cfb.SetLinks(i, test::kFree, i + 1, test::kFree);
+  const uint32_t directory = cfb.WriteDirectory();
+  const auto result = InspectContainer(std::span<const uint8_t>(cfb.file()));
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().kind, ContainerKind::kLegacy);
+  EXPECT_EQ(result.value().file_size, cfb.file().size());
+  const auto& streams = result.value().streams;
+  ASSERT_EQ(streams.size(), 4u);  // without the outdated copy
+  EXPECT_EQ(streams[0].name, "Plain");
+  EXPECT_EQ(streams[0].decoded_data, plain);
+  EXPECT_EQ(streams[1].name, "Data");
+  EXPECT_EQ(streams[1].decoded_data, test::Bytes("current"));
+  EXPECT_EQ(streams[1].record_size, zlb.size());
+  EXPECT_TRUE(streams[1].selected_as_primary);
+  EXPECT_EQ(streams[2].status, StreamDecodeStatus::kTruncatedPayload);
+  EXPECT_EQ(streams[3].name, "Damaged");
+  EXPECT_EQ(streams[3].status, StreamDecodeStatus::kDecompressionFailed);
+  EXPECT_FALSE(streams[3].selected_as_primary);
+  // The offset points to the directory entry, here beyond the first sector.
+  const std::size_t base = (directory + 1) * std::size_t{512};
+  EXPECT_EQ(streams[0].marker_offset, base + 128);
+  EXPECT_EQ(streams[2].marker_offset, base + 5 * 128);
+  EXPECT_EQ(cfb.file()[streams[2].marker_offset], 'S');
+
+  const std::vector<uint8_t> damaged = {0xD0, 0xCF, 0x11, 0xE0,
+                                        0xA1, 0xB1, 0x1A, 0xE1};
+  EXPECT_FALSE(InspectContainer(std::span<const uint8_t>(damaged)).ok());
 }
 
 TEST(ContainerTest, InspectsModernFile) {
