@@ -45,6 +45,27 @@ target_compile_options(openbom PRIVATE
     /W4 /permissive- /utf-8>
 )
 
+# ── Tests ─────────────────────────────────────────────────────────────────────
+if(BUILD_TESTING)
+  if(NOT TARGET GTest::gtest_main)
+    find_package(GTest REQUIRED)
+  endif()
+  find_package(ZLIB REQUIRED)
+  add_executable(libopenbom_tests tests/transformer_test.cc)
+  target_include_directories(libopenbom_tests PRIVATE
+    # Builders for SolidWorks files
+    ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx/tests
+  )
+  target_link_libraries(libopenbom_tests PRIVATE
+    openbom
+    nlohmann_json::nlohmann_json
+    GTest::gtest_main
+    ZLIB::ZLIB
+  )
+  include(GoogleTest)
+  gtest_discover_tests(libopenbom_tests)
+endif()
+
 # ── Optional: install ─────────────────────────────────────────────────────────
 install(TARGETS openbom EXPORT openbomTargets ARCHIVE DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
