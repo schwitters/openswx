@@ -152,7 +152,8 @@ struct BomTransformerConfig {
 /// configuration, and recursively expands assembly components.  Identical
 /// component instances (same resolved path + configuration) are aggregated
 /// into a single @ref BomItem with @ref BomItem::quantity set to the instance
-/// count.
+/// count.  Suppressed instances and instances excluded from the BOM get their
+/// own items.
 ///
 /// **Thread safety:** Multiple threads may call @ref Build() on *different*
 /// BomTransformer instances concurrently.  A single instance must not be used

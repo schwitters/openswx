@@ -208,6 +208,33 @@ TEST_F(BomTransformerTest, FiltersComponents) {
   EXPECT_EQ(ChildNames(Build("top.SLDASM").root), (Names{"shown", "excluded"}));
 }
 
+TEST_F(BomTransformerTest, ListsSuppressedAndExcludedInstancesSeparately) {
+  WritePart("part.SLDPRT");
+  const std::string suppressed =
+      "swSuppressed=\"YES\" swHidden=\"NO\" swExcludeFromBOM=\"NO\"";
+  const std::string excluded =
+      "swSuppressed=\"NO\" swHidden=\"NO\" swExcludeFromBOM=\"YES\"";
+  std::vector<TestComponent> components;
+  for (const char* name : {"part", "gone"}) {
+    const std::string file = std::string(name) + ".SLDPRT";
+    components.push_back({name, "1", file});
+    components.push_back({name, "2", file, "Default", suppressed});
+    components.push_back({name, "3", file, "Default", excluded});
+    components.push_back({name, "4", file, "Default", suppressed});
+  }
+  WriteAssembly("top.SLDASM", components);
+  config_.include_suppressed = true;
+  config_.include_exclude_from_bom = true;
+  const Bom bom = Build("top.SLDASM");
+  Names items;
+  for (const BomItem& item : bom.root.children)
+    items.push_back(item.name + " " + std::to_string(item.quantity) +
+                    (item.is_suppressed ? " suppressed" : "") +
+                    (item.exclude_from_bom ? " excluded" : ""));
+  EXPECT_EQ(items, (Names{"part 1", "part 2 suppressed", "part 1 excluded",
+                          "gone 1", "gone 2 suppressed", "gone 1 excluded"}));
+}
+
 TEST_F(BomTransformerTest, KeepsMissingAndUnreadableFiles) {
   WriteFile("broken.SLDPRT", ToBytes("no SolidWorks file"));
   WriteAssembly("top.SLDASM", {{"gone", "1", "gone.SLDPRT", "Long"},
@@ -338,6 +365,8 @@ TEST_F(BomTransformerTest, ListsModelsOfDrawingsOnce) {
                     "<View Name=\"v3\" Description=\"Default\"" + part +
                     "<View Name=\"v4\" Description=\"Long\"" + part +
                     "</Sheet></Keywords>")}}));
+  int calls = 0;
+  config_.item_callback = [&](BomItem&) { ++calls; };
   const Bom bom = Build("drawing.SLDDRW");
   EXPECT_TRUE(bom.warnings.empty());
   EXPECT_EQ(bom.root.type, BomItemType::kDrawing);
@@ -345,6 +374,7 @@ TEST_F(BomTransformerTest, ListsModelsOfDrawingsOnce) {
   ASSERT_EQ(ChildNames(bom.root), (Names{"part", "part"}));
   EXPECT_EQ(bom.root.children[0].configuration, "Long");
   EXPECT_EQ(bom.root.children[1].configuration, "Default");
+  EXPECT_EQ(calls, 3);
 }
 
 TEST_F(BomTransformerTest, CallbackCanChangeItems) {

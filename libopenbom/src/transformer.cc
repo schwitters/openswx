@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 
 #include "openswx/document.h"
 #include "path_resolver.h"
@@ -50,14 +51,17 @@ std::map<std::string, std::string> MergeProperties(
 
 // Key used to group identical assembly component instances together.
 // Primary key: resolved host path (when available) or Windows path, plus
-// the active configuration name.
+// the active configuration name. Suppressed and excluded instances are listed
+// separately.
 struct AggKey {
   std::string path_key;   // resolved path or windows_path
   std::string config;
+  bool is_suppressed;
+  bool exclude_from_bom;
 
   bool operator<(const AggKey& o) const {
-    if (path_key != o.path_key) return path_key < o.path_key;
-    return config < o.config;
+    return std::tie(path_key, config, is_suppressed, exclude_from_bom) <
+           std::tie(o.path_key, o.config, o.is_suppressed, o.exclude_from_bom);
   }
 };
 
@@ -172,6 +176,7 @@ BomItem BomTransformer::BuildDrawing(BuildContext& ctx,
 
     BomItem child = BuildFromPath(ctx, *resolved, vr.windows_path,
                                   StemName(*resolved), vr.configuration, 1);
+    if (config_.item_callback) config_.item_callback(child);
     item.children.push_back(std::move(child));
   }
 
@@ -247,7 +252,8 @@ BomItem BomTransformer::BuildAssembly(BuildContext& ctx,
     // fall back to the stripped instance name.
     if (path_key.empty()) path_key = StripInstanceSuffix(comp.name);
 
-    AggKey key{path_key, comp.configuration_name};
+    AggKey key{path_key, comp.configuration_name, comp.is_suppressed,
+               comp.exclude_from_bom};
 
     auto it = groups.find(key);
     if (it == groups.end()) {
@@ -281,11 +287,11 @@ BomItem BomTransformer::BuildAssembly(BuildContext& ctx,
       child.name             = StripInstanceSuffix(comp.name);
       child.windows_path     = comp.path;
       child.configuration    = comp.configuration_name;
-      child.is_suppressed    = comp.is_suppressed;
-      child.exclude_from_bom = comp.exclude_from_bom;
     }
 
-    child.quantity = qty;
+    child.quantity         = qty;
+    child.is_suppressed    = comp.is_suppressed;
+    child.exclude_from_bom = comp.exclude_from_bom;
 
     if (config_.item_callback) config_.item_callback(child);
     item.children.push_back(std::move(child));

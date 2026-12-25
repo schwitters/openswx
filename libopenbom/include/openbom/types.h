@@ -38,8 +38,9 @@ enum class BomItemType {
 ///
 /// **Quantity semantics**
 /// - For assembly components the transformer aggregates identical instances
-///   (same resolved path + configuration) into a single BomItem and sets
-///   @ref quantity to the instance count.
+///   (same resolved path, configuration, @ref is_suppressed and
+///   @ref exclude_from_bom) into a single BomItem and sets @ref quantity to
+///   the instance count.
 /// - For cut-list items @ref quantity comes directly from the cut-list entry.
 /// - For the root item of a directly opened file @ref quantity is always 1.
 ///
