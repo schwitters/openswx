@@ -136,18 +136,18 @@ class BomTransformerTest : public ::testing::Test {
 };
 
 TEST_F(BomTransformerTest, KeepsNumbersThatBelongToTheName) {
-  WritePart("2452.24-4.SLDPRT");
-  WritePart("00000889-_-001.SLDPRT");
+  WritePart("1234.56-7.SLDPRT");
+  WritePart("00001234-_-001.SLDPRT");
   WritePart("Bolt.SLDPRT");
-  WriteAssembly("top.SLDASM", {{"2452.24-4", "1", "2452.24-4.SLDPRT"},
-                               {"00000889-_-001", "12", "00000889-_-001.SLDPRT"},
+  WriteAssembly("top.SLDASM", {{"1234.56-7", "1", "1234.56-7.SLDPRT"},
+                               {"00001234-_-001", "12", "00001234-_-001.SLDPRT"},
                                {"Bolt", "3", "Bolt.SLDPRT"},
-                               {"6530-5-6", "2", "missing.SLDPRT"}});
+                               {"1000-2-3", "2", "missing.SLDPRT"}});
   const Bom bom = Build("top.SLDASM");
   EXPECT_EQ(bom.root.name, "top");
   EXPECT_EQ(bom.root.type, BomItemType::kAssembly);
   EXPECT_EQ(ChildNames(bom.root),
-            (Names{"2452.24-4", "00000889-_-001", "Bolt", "6530-5-6"}));
+            (Names{"1234.56-7", "00001234-_-001", "Bolt", "1000-2-3"}));
 }
 
 TEST_F(BomTransformerTest, CountsInstancesPerFileAndConfiguration) {
