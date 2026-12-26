@@ -393,6 +393,16 @@ TEST(DrawingViewGeometryTest, ReadsDefinitionMatrixPlacementAndClipBounds) {
   EXPECT_DOUBLE_EQ(parsed.translation.y, 0.2);
   EXPECT_DOUBLE_EQ(parsed.translation.z, 0.3);
   EXPECT_EQ(parsed.model_to_view, matrix);
+  EXPECT_FALSE(parsed.display_mode);
+
+  // The mode stands behind optional fields and before constant bytes.
+  data.resize(data.size() + 70u, 0u);
+  data.insert(data.end(), {2, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0xFF, 0xFF,
+                           0xFF, 0xFF});
+  result = DrawingGeometryReader::ReadViewPlacements(data, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().front().display_mode,
+            DrawingDisplayMode::kHiddenLinesRemoved);
 }
 
 TEST(DrawingViewGeometryTest, ReadsDisplayListLinesOwnedBySelectedView) {
@@ -532,6 +542,63 @@ TEST(DrawingViewGeometryTest, ReadsExtendedTextOpcodeOwnedBySheetEnd) {
   EXPECT_EQ(result.value().front().anchor, TextAnchor::kStart);
   EXPECT_EQ(result.value().front().source_table,
             "Contents/DisplayLists/text/356/sheet=List1");
+}
+
+TEST(DrawingViewGeometryTest, ReadsTextStyleOfAnyFontName) {
+  std::vector<uint8_t> display_lists;
+  AppendDisplayTextStyle(display_lists, 0.004);
+  AppendU32(display_lists, 98u + 2u * 7u);
+  AppendU32(display_lists, 10u);
+  AppendF64(display_lists, 0.0005);
+  display_lists.resize(display_lists.size() + 24u, 0u);
+  AppendUtf16(display_lists, "Century");
+  AppendDisplayText(display_lists, 186u, "tiny", {0.30, 0.02, 0.0}, 0.0);
+  AppendUtf16(display_lists, "List1");
+  const std::vector<std::string> sheets = {"List1"};
+
+  auto result = DrawingGeometryReader::ReadDisplayListText(
+      display_lists, {}, {}, 0.420, 0.297, {}, sheets, "List1");
+
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  EXPECT_DOUBLE_EQ(result.value().front().height, 0.0005);
+  EXPECT_EQ(result.value().front().font_family, "Century");
+}
+
+TEST(DrawingViewGeometryTest, ReadsOleImagesOfOneSheet) {
+  std::vector<uint8_t> items;
+  AppendU32(items, 3u);
+  for (const std::string_view sheet : {"List2", "List1", "List1"}) {
+    AppendUtf16(items, sheet);
+    AppendUtf16(items, "DrSheet");
+    for (const double value : {0.40, 0.02, 0.0, 0.41, 0.005, 0.0})
+      AppendF64(items, value);
+    items.insert(items.end(), {1u, 0u, 0u});
+  }
+  const std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',
+                                    0,    0,   0,   13,  'I',  'H',  'D',  'R',
+                                    0,    0,   1,   2,   0,    0,    0,    3};
+  // The last item has no preview.
+  const std::vector<std::span<const uint8_t>> images = {png, png, {}};
+
+  auto result = DrawingGeometryReader::ReadOleImages(items, images, "List1");
+
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  const RasterImage2D &image = result.value().front();
+  EXPECT_DOUBLE_EQ(image.bottom_left.x, 0.40);
+  EXPECT_DOUBLE_EQ(image.bottom_left.y, 0.005);
+  EXPECT_NEAR(image.width, 0.01, 1e-12);
+  EXPECT_NEAR(image.height, 0.015, 1e-12);
+  EXPECT_EQ(image.pixel_width, 258u);
+  EXPECT_EQ(image.pixel_height, 3u);
+  EXPECT_EQ(image.png, png);
+  EXPECT_EQ(image.source_table, "OleItemInformation/OLE_Item_Image_1");
+
+  items.pop_back();
+  EXPECT_FALSE(
+      DrawingGeometryReader::ReadOleImages(items, images, "List1").ok());
+  EXPECT_TRUE(DrawingGeometryReader::ReadOleImages({}, {}, "List1").ok());
 }
 
 TEST(DrawingViewGeometryTest, ReadsRawRgbaSketchBitmapPlacement) {
@@ -1130,6 +1197,53 @@ TEST(DrawingViewGeometryTest, ComposesSectionAssemblyBucketOnOwningSheet) {
   ASSERT_NE(hidden, nullptr);
   EXPECT_EQ(hidden->style.pattern, LinePattern::kHidden);
   EXPECT_TRUE(result.value().views_without_edges.empty());
+
+  // A hatch pattern in the view object fills the cached cut face.
+  std::vector<uint8_t> hatch;
+  AppendUtf16(hatch, "ISO (Steel)");
+  AppendF64(hatch, 0.0);
+  AppendF64(hatch, 1.0);
+  AppendU32(hatch, 0u);
+  AppendU32(hatch, 0u);
+  AppendU32(hatch, 55u);
+  AppendU32(hatch, 0xFFFFFFFFu);
+  std::copy(hatch.begin(), hatch.end(), definition.begin() + 200);
+  AppendUtf16(vb_lists, "C:\\models\\part.SLDPRT");
+  const std::string_view face_class = "uoTempFaceTessData_c";
+  vb_lists.insert(
+      vb_lists.end(),
+      {0xFF, 0xFF, 0x01, 0x00, static_cast<uint8_t>(face_class.size()), 0x00});
+  vb_lists.insert(vb_lists.end(), face_class.begin(), face_class.end());
+  AppendU32(vb_lists, 1u);
+  AppendU32(vb_lists, 1u);
+  AppendTessellationDescriptor(vb_lists, 4u, 8u, 1u);
+  AppendU32(vb_lists, 3u);
+  AppendTessellationDescriptor(vb_lists, 12u, 100u, 3u);
+  for (const float value :
+       {0.0F, 0.0F, 0.0F, 0.4F, 0.0F, 0.0F, 0.0F, 0.4F, 0.0F})
+    AppendF32(vb_lists, value);
+  AppendTessellationDescriptor(vb_lists, 12u, 100u, 3u);
+  for (std::size_t index = 0; index < 3u; ++index) {
+    AppendF32(vb_lists, 0.0F);
+    AppendF32(vb_lists, 0.0F);
+    AppendF32(vb_lists, 1.0F);
+  }
+  AppendTessellationDescriptor(vb_lists, 4u, 8u, 0u);
+  AppendTessellationDescriptor(vb_lists, 4u, 8u, 1u);
+  AppendU32(vb_lists, 4u);
+  AppendTessellationDescriptor(vb_lists, 1u, 8u, 0u);
+  auto hatched = DrawingGeometryReader::ReadCachedSheet(
+      bytes(keywords), definition, vb_lists, {}, "List3");
+  ASSERT_TRUE(hatched.ok()) << hatched.error();
+  std::size_t hatch_lines = 0u;
+  for (const DrawingEntity &entity : hatched.value().entities) {
+    const auto *edge = std::get_if<Line2D>(&entity);
+    if (edge != nullptr && edge->source_table.find("moHatchOverrideEntry_c") !=
+                               std::string::npos)
+      ++hatch_lines;
+  }
+  // A right triangle with 40 mm legs is 56.6 mm wide across the lines.
+  EXPECT_EQ(hatch_lines, 17u);
 
   auto wrong_sheet = DrawingGeometryReader::ReadCachedSheet(
       bytes(keywords), definition, vb_lists, {}, "List4");
@@ -1732,7 +1846,9 @@ TEST(DrawingViewGeometryTest,
       bytes(keywords), definition, vb_lists, {}, "List1");
 
   ASSERT_TRUE(result.ok()) << result.error();
-  ASSERT_EQ(result.value().entities.size(), 2u);
+  // The cached hidden and the suppressed record are missing. Both active ones
+  // remain, although a face covers one of them: the cache is already sorted.
+  ASSERT_EQ(result.value().entities.size(), 3u);
   EXPECT_TRUE(std::holds_alternative<RasterImage2D>(
       result.value().entities.front()));
   const auto *line = std::get_if<Line2D>(&result.value().entities.back());
@@ -1740,6 +1856,42 @@ TEST(DrawingViewGeometryTest,
   EXPECT_EQ(line->style.pattern, LinePattern::kSolid);
   EXPECT_EQ(line->style.source_line_weight, 3);
   EXPECT_EQ(line->source_table.find("/record=49/"), std::string::npos);
+
+  // The stored display mode decides: no shading with hidden lines removed, and
+  // record 0x31 is a silhouette there.
+  const auto with_mode = [&](uint8_t mode) {
+    std::vector<uint8_t> data = definition;
+    const std::array<uint8_t, 18> record = {
+        mode, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
+    std::copy(record.begin(), record.end(),
+              data.begin() + placement_offset + 90);
+    return DrawingGeometryReader::ReadCachedSheet(bytes(keywords), data,
+                                                  vb_lists, {}, "List1");
+  };
+  const auto count = [](const DrawingSheetGeometry &sheet) {
+    std::array<std::size_t, 3> counts{}; // images, solid, hidden
+    for (const DrawingEntity &entity : sheet.entities) {
+      if (const auto *edge = std::get_if<Line2D>(&entity))
+        ++counts[edge->style.pattern == LinePattern::kHidden ? 2u : 1u];
+      else
+        ++counts[0];
+    }
+    return counts;
+  };
+  using Counts = std::array<std::size_t, 3>;
+  auto removed = with_mode(2u);
+  ASSERT_TRUE(removed.ok()) << removed.error();
+  EXPECT_EQ(count(removed.value()), (Counts{0u, 3u, 0u}));
+  auto shaded = with_mode(3u);
+  ASSERT_TRUE(shaded.ok()) << shaded.error();
+  EXPECT_EQ(count(shaded.value()), (Counts{1u, 3u, 0u}));
+  auto visible = with_mode(1u);
+  ASSERT_TRUE(visible.ok()) << visible.error();
+  EXPECT_EQ(count(visible.value())[0], 0u);
+  EXPECT_GE(count(visible.value())[2], 1u);
+  auto wireframe = with_mode(0u);
+  ASSERT_TRUE(wireframe.ok()) << wireframe.error();
+  EXPECT_EQ(count(wireframe.value()), (Counts{0u, 3u, 0u}));
 
   // In a hidden-lines-visible bucket, a rear full-edge record may project
   // within one print stroke of the visible front contour. The visible outline

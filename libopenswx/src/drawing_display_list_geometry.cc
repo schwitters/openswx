@@ -26,7 +26,8 @@ constexpr uint32_t kArcPayload = 2u;
 constexpr std::size_t kArcPayloadBytes = 104u;
 constexpr uint32_t kTextPayload = 18u;
 constexpr std::size_t kTextPrefixBytes = 52u;
-constexpr uint32_t kTextStyleOpcode = 108u;
+// A text style starts with its own size: 98 bytes plus the UTF-16 font name.
+constexpr uint32_t kTextStyleFixedBytes = 98u;
 constexpr uint32_t kTextStylePayload = 10u;
 constexpr std::size_t kTextStylePrefixBytes = 54u;
 constexpr std::size_t kMaximumOwnerDistance = 100000u;
@@ -291,9 +292,9 @@ std::vector<TextStyleReference> FindTextStyles(std::span<const uint8_t> data) {
   std::vector<TextStyleReference> styles;
   for (std::size_t offset = 0; offset + kTextStylePrefixBytes <= data.size();
        ++offset) {
-    const uint32_t opcode = ReadU32Le(data, offset);
-    if ((opcode != kTextStyleOpcode && opcode != 126u) ||
-        ReadU32Le(data, offset + 4u) != kTextStylePayload) {
+    if (ReadU32Le(data, offset + 4u) != kTextStylePayload ||
+        ReadU32Le(data, offset) !=
+            kTextStyleFixedBytes + 2u * data[offset + 43u]) {
       continue;
     }
     double height = ReadF64Le(data, offset + 8u);

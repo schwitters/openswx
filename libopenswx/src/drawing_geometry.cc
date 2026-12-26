@@ -69,7 +69,7 @@ DrawingSheetGeometry& FindSheet(DrawingGeometry& drawing,
   for (auto& sheet : drawing.sheets) {
     if (sheet.name == name) return sheet;
   }
-  drawing.sheets.push_back({std::string(name), {}});
+  drawing.sheets.emplace_back().name = name;
   return drawing.sheets.back();
 }
 

@@ -44,6 +44,7 @@ add_library(openswx STATIC
   src/drawing_sheet_geometry.cc
   src/drawing_view_geometry.cc
   src/drawing_weldment_table_geometry.cc
+  src/drawing_section_hatch.cc
   src/drawing_probe.cc
   src/svg_writer.cc
   src/internal/decompressor.cc
@@ -100,6 +101,7 @@ if(BUILD_TESTING)
     tests/document_test.cc
     tests/drawing_geometry_test.cc
     tests/drawing_probe_test.cc
+    tests/drawing_section_hatch_test.cc
     tests/drawing_view_geometry_test.cc
     tests/modern_parser_test.cc
     tests/ole2_parser_test.cc

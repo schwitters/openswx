@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -179,6 +180,8 @@ struct RasterImage2D {
   uint32_t pixel_height = 0;
   std::vector<uint8_t> rgba;
   std::string source_table;
+  /// The complete PNG file as stored in the drawing. `rgba` is empty then.
+  std::vector<uint8_t> png;
 };
 
 enum class DimensionOrientation {
@@ -252,6 +255,14 @@ struct CachedDrawingView {
   DrawingSheetGeometry geometry;
 };
 
+/// How a drawing view shows its model, with the values of swDisplayMode_e.
+enum class DrawingDisplayMode {
+  kWireframe = 0,
+  kHiddenLinesVisible = 1,
+  kHiddenLinesRemoved = 2,
+  kShaded = 3,
+};
+
 struct DrawingViewPlacement {
   uint64_t source_offset = 0;
   std::string name;
@@ -263,6 +274,8 @@ struct DrawingViewPlacement {
   /// Serialized sheet-space view reference point. Its exact role is not yet
   /// resolved and it is not necessarily the visual midpoint of outer_bounds.
   Vec2 center;
+  /// Empty when the record after the placement was not recognized.
+  std::optional<DrawingDisplayMode> display_mode;
 };
 
 /// Reads the XML stored in the modern swXmlContents/Tables stream.
@@ -431,6 +444,14 @@ class DrawingGeometryReader {
   [[nodiscard]] static Result<std::vector<RasterImage2D>> ReadSketchBitmap(
       std::span<const uint8_t> definition,
       std::span<const uint8_t> sketch_bitmap);
+
+  /// Reads the embedded OLE objects of one sheet: `item_data` is the stream
+  /// OleItemInformation/OLE_Item_Data with their rectangles, images[i] the
+  /// PNG preview OleItemInformation/OLE_Item_Image_i (empty when missing).
+  [[nodiscard]] static Result<std::vector<RasterImage2D>> ReadOleImages(
+      std::span<const uint8_t> item_data,
+      std::span<const std::span<const uint8_t>> images,
+      std::string_view sheet_name);
 
   /// Reads the Thin, Normal and Thick..Thick6 print widths stored in
   /// Contents/Printing. Values are returned in swLineWeights_e order 0..7.

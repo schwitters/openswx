@@ -489,7 +489,9 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
             svg << " data-source-table=\"" << EscapeXml(item.source_table)
                 << "\"/>\n";
           } else if constexpr (std::is_same_v<T, RasterImage2D>) {
-            const auto png = EncodePng(item);
+            const auto png = item.png.empty()
+                                 ? EncodePng(item)
+                                 : std::optional<std::vector<uint8_t>>(item.png);
             if (png) {
               svg << "    <image x=\""
                   << item.bottom_left.x * kMetresToMillimetres << "\" y=\""

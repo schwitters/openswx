@@ -310,7 +310,8 @@ TEST(SvgWriterTest, EmbedsRgbaSketchBitmapAsPng) {
                                             1u,
                                             1u,
                                             {0, 0, 0, 255},
-                                            "Contents/SketchBitmap0"});
+                                            "Contents/SketchBitmap0",
+                                            {}});
 
   auto result = SvgWriter::WriteSheet(sheet);
 
@@ -320,6 +321,15 @@ TEST(SvgWriterTest, EmbedsRgbaSketchBitmapAsPng) {
   EXPECT_NE(result.value().find("href=\"data:image/png;base64,iVBORw0KGgo"),
             std::string::npos);
   EXPECT_NE(result.value().find("Contents/SketchBitmap0"), std::string::npos);
+
+  // A stored PNG file is embedded unchanged.
+  RasterImage2D stored;
+  stored.png = {1, 2, 3};
+  sheet.entities = {stored};
+  result = SvgWriter::WriteSheet(sheet);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_NE(result.value().find("href=\"data:image/png;base64,AQID\""),
+            std::string::npos);
 }
 
 TEST(SvgWriterTest, WritesLinearDimensionWithRotatedText) {

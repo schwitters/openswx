@@ -506,4 +506,68 @@ Result<std::vector<RasterImage2D>> DrawingGeometryReader::ReadSketchBitmap(
   return Result<std::vector<RasterImage2D>>::Ok({std::move(image)});
 }
 
+Result<std::vector<RasterImage2D>> DrawingGeometryReader::ReadOleImages(
+    std::span<const uint8_t> item_data,
+    std::span<const std::span<const uint8_t>> images,
+    std::string_view sheet_name) {
+  using Images = Result<std::vector<RasterImage2D>>;
+  std::vector<RasterImage2D> result;
+  if (item_data.empty())
+    return Images::Ok({});
+  if (item_data.size() < 4u)
+    return Images::Err("OLE item data is truncated");
+  constexpr std::size_t kRectangleBytes = 48u;
+  constexpr std::size_t kTrailingBytes = 3u;
+  const uint32_t count = ReadU32Le(item_data, 0u);
+  std::size_t offset = 4u;
+  for (uint32_t index = 0; index < count; ++index) {
+    // sheet name, owner class, two opposite corners in sheet metres, flags
+    std::array<std::string, 2> names;
+    for (std::string &name : names) {
+      auto field = ReadUtf16Field(item_data, offset);
+      if (!field)
+        return Images::Err("OLE item data has an unknown layout");
+      name = std::move(field->value);
+      offset = field->end;
+    }
+    if (item_data.size() - offset < kRectangleBytes + kTrailingBytes)
+      return Images::Err("OLE item data is truncated");
+    const Vec2 first = {ReadF64Le(item_data, offset),
+                        ReadF64Le(item_data, offset + 8u)};
+    const Vec2 second = {ReadF64Le(item_data, offset + 24u),
+                         ReadF64Le(item_data, offset + 32u)};
+    offset += kRectangleBytes + kTrailingBytes;
+    if (names[0] != sheet_name || names[1] != "DrSheet" ||
+        index >= images.size() || !IsPlausibleSheetPoint(first) ||
+        !IsPlausibleSheetPoint(second) || first.x == second.x ||
+        first.y == second.y)
+      continue;
+    // signature, then the IHDR chunk with the big-endian pixel size
+    constexpr std::array<uint8_t, 16> kPngStart = {
+        0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',
+        0,    0,   0,   13,  'I',  'H',  'D',  'R'};
+    const std::span<const uint8_t> png = images[index];
+    if (png.size() < 24u ||
+        !std::equal(kPngStart.begin(), kPngStart.end(), png.begin()))
+      continue;
+    const auto read_u32_be = [&](std::size_t at) {
+      return static_cast<uint32_t>(png[at]) << 24u |
+             static_cast<uint32_t>(png[at + 1u]) << 16u |
+             static_cast<uint32_t>(png[at + 2u]) << 8u | png[at + 3u];
+    };
+    RasterImage2D image;
+    image.bottom_left = {std::min(first.x, second.x),
+                         std::min(first.y, second.y)};
+    image.width = std::abs(first.x - second.x);
+    image.height = std::abs(first.y - second.y);
+    image.pixel_width = read_u32_be(16u);
+    image.pixel_height = read_u32_be(20u);
+    image.png.assign(png.begin(), png.end());
+    image.source_table =
+        "OleItemInformation/OLE_Item_Image_" + std::to_string(index);
+    result.push_back(std::move(image));
+  }
+  return Images::Ok(std::move(result));
+}
+
 }  // namespace openswx

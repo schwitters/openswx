@@ -1107,10 +1107,33 @@ int main(int argc, char* argv[]) {
       std::cerr << "Error: " << sheet.error() << "\n";
       return 1;
     }
-    for (const std::string& view : sheet.value().views_without_edges) {
+    openswx::DrawingSheetGeometry geometry = std::move(sheet).value();
+    if (const openswx::StreamInfo* items = FindDecodedStream(
+            inspection.value(), "OleItemInformation/OLE_Item_Data")) {
+      std::vector<std::span<const uint8_t>> previews;
+      constexpr std::size_t kMaximumOleItems = 1000;
+      for (std::size_t i = 0; i < inspection.value().streams.size(); ++i) {
+        const openswx::StreamInfo* preview = FindDecodedStream(
+            inspection.value(),
+            "OleItemInformation/OLE_Item_Image_" + std::to_string(i));
+        previews.push_back(preview != nullptr
+                               ? std::span<const uint8_t>(preview->decoded_data)
+                               : std::span<const uint8_t>{});
+      }
+      auto images = openswx::DrawingGeometryReader::ReadOleImages(
+          items->decoded_data, previews, geometry.name);
+      if (images.ok()) {
+        // Below all lines and texts, like the other images of the sheet.
+        geometry.entities.insert(geometry.entities.begin(),
+                                 images.value().begin(), images.value().end());
+      } else {
+        std::cerr << "Warning: " << images.error() << "\n";
+      }
+    }
+    for (const std::string& view : geometry.views_without_edges) {
       std::cerr << "Warning: No cached edges found for view " << view << "\n";
     }
-    auto svg = openswx::SvgWriter::WriteSheet(sheet.value());
+    auto svg = openswx::SvgWriter::WriteSheet(geometry);
     if (!svg.ok()) {
       std::cerr << "Error: " << svg.error() << "\n";
       return 1;
@@ -1123,7 +1146,7 @@ int main(int argc, char* argv[]) {
     std::size_t balloons = 0;
     std::size_t filled_triangles = 0;
     std::size_t raster_images = 0;
-    for (const auto& entity : sheet.value().entities) {
+    for (const auto& entity : geometry.entities) {
       if (std::holds_alternative<openswx::Line2D>(entity)) ++lines;
       if (std::holds_alternative<openswx::Arc2D>(entity)) ++arcs;
       if (std::holds_alternative<openswx::FilledTriangle2D>(entity)) {
@@ -1137,9 +1160,9 @@ int main(int argc, char* argv[]) {
       if (std::holds_alternative<openswx::BomBalloon>(entity)) ++balloons;
     }
     std::cout << json{{"output", options->export_sheet_svg->string()},
-                      {"sheet", sheet.value().name},
-                      {"width_m", sheet.value().width_m},
-                      {"height_m", sheet.value().height_m},
+                      {"sheet", geometry.name},
+                      {"width_m", geometry.width_m},
+                      {"height_m", geometry.height_m},
                        {"line_count", lines},
                        {"arc_count", arcs},
                       {"filled_triangle_count", filled_triangles},

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include "drawing_section_hatch.h"
 #include "openswx/drawing_geometry.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -521,6 +523,29 @@ double ColumnDot(const std::array<double, 9> &matrix, std::size_t column,
                  Vec3 point) {
   return matrix[column] * point.x + matrix[column + 3u] * point.y +
          matrix[column + 6u] * point.z;
+}
+
+/// The display mode follows the placement after a few optional fields. It is
+/// found by the constant bytes behind it: a mode and three more 16-bit fields,
+/// then 02 00 00 00 00 00 FF FF FF FF.
+std::optional<DrawingDisplayMode>
+ReadDisplayMode(std::span<const uint8_t> data, std::size_t offset) {
+  constexpr std::array<uint8_t, 10> kAfterMode = {2, 0, 0, 0, 0, 0, 0xFF, 0xFF,
+                                                  0xFF, 0xFF};
+  constexpr std::size_t kModeBytes = 8u;
+  constexpr std::size_t kSearchBytes = 1024u;
+  const std::size_t end = std::min(data.size(), offset + kSearchBytes);
+  for (; offset + kModeBytes + kAfterMode.size() <= end; ++offset) {
+    const uint16_t mode = ReadU16Le(data, offset);
+    if (mode > 3u || ReadU16Le(data, offset + 2u) > 1u ||
+        ReadU16Le(data, offset + 6u) > 1u ||
+        !std::equal(kAfterMode.begin(), kAfterMode.end(),
+                    data.begin() +
+                        static_cast<std::ptrdiff_t>(offset + kModeBytes)))
+      continue;
+    return static_cast<DrawingDisplayMode>(mode);
+  }
+  return std::nullopt;
 }
 
 bool ValidMatrix(const std::array<double, 9> &matrix) {
@@ -1222,6 +1247,7 @@ DrawingGeometryReader::ReadViewPlacements(
     placement.outer_bounds = {{values[0], values[1]}, {values[2], values[3]}};
     placement.clip_bounds = {{values[4], values[5]}, {values[6], values[7]}};
     placement.center = {values[8], values[9]};
+    placement.display_mode = ReadDisplayMode(definition, offset + 88u);
     seen.insert(placement.name);
     placements.push_back(std::move(placement));
     offset += 87u;
@@ -1349,6 +1375,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       FindConfiguredLineWeight(definition, "Hidden").value_or(0);
   const int tangent_line_weight =
       FindConfiguredLineWeight(definition, "TanVisible").value_or(0);
+  const int hatch_line_weight =
+      FindConfiguredLineWeight(definition, "Crosshatch").value_or(0);
+  std::vector<Line2D> section_hatch_lines;
   if (!sketch_bitmap.empty()) {
     auto parsed_bitmap = ReadSketchBitmap(definition, sketch_bitmap);
     if (parsed_bitmap.ok()) {
@@ -1392,11 +1421,28 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     const std::vector<FaceTessellation> view_faces =
         FacesForView(face_tessellations, *bucket, buckets);
-    // A bucket containing both the suppressed edge cache and owned face
-    // tessellation is a shaded drawing view. Its active edges use HLR: hidden
-    // spans are removed instead of being drawn with the hidden-line font.
-    const bool shaded_hlr_edges =
-        bucket->has_suppressed_edge_cache && !view_faces.empty();
+    // Without a readable display mode, a bucket containing both the suppressed
+    // edge cache and owned face tessellation is taken for a shaded view.
+    const DrawingDisplayMode display_mode = placement.display_mode.value_or(
+        bucket->has_suppressed_edge_cache && !view_faces.empty()
+            ? DrawingDisplayMode::kShaded
+            : DrawingDisplayMode::kHiddenLinesVisible);
+    const bool remove_hidden_edges =
+        display_mode == DrawingDisplayMode::kHiddenLinesRemoved ||
+        display_mode == DrawingDisplayMode::kShaded;
+    // With a suppressed edge cache, SolidWorks has already sorted the hidden
+    // edges out. The active ones are visible, and more precisely so than a
+    // depth test against the coarse face tessellation can tell.
+    const bool edges_are_visible =
+        display_mode == DrawingDisplayMode::kWireframe ||
+        (remove_hidden_edges && bucket->has_suppressed_edge_cache);
+    // Record 0x31 is a hidden edge where hidden edges are shown. Where they are
+    // removed, SolidWorks still draws these records: they are silhouettes.
+    const auto is_cached_hidden = [&](const Line3D &edge) {
+      return edge.source_record_type == 0x33u ||
+             (edge.source_record_type == 0x31u &&
+              !(remove_hidden_edges && placement.display_mode.has_value()));
+    };
     const std::size_t view_entity_begin = sheet.entities.size();
 
     // Definition stores the sheet-space translation of the projected model
@@ -1410,7 +1456,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           placement.scale * ColumnDot(placement.model_to_view, 1u, point) +
               placement.translation.y};
     };
-    if (bucket->has_suppressed_edge_cache && !view_faces.empty()) {
+    if (display_mode == DrawingDisplayMode::kShaded && !view_faces.empty()) {
       Rect2 shaded_bounds = placement.clip_bounds;
       struct ShadedTriangle {
         std::array<Vec2, 3> points;
@@ -1679,7 +1725,66 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               RasterImage2D{shaded_bounds.min, raster_width_m, raster_height_m,
                             pixel_width, pixel_height, std::move(rgba),
                             "Contents/VBLists/uoTempFaceTessData_c/z-buffer/" +
-                                placement.name});
+                                placement.name,
+                            {}});
+        }
+      }
+    }
+    // The cut faces of a section view are the ones nearest to the observer,
+    // in the plane that also limits its edges.
+    if (std::find(section_assembly_names.begin(), section_assembly_names.end(),
+                  placement.name) != section_assembly_names.end()) {
+      std::size_t object_begin = 0u;
+      for (const DrawingViewPlacement &other : placements) {
+        if (other.source_offset < placement.source_offset)
+          object_begin = std::max(
+              object_begin, static_cast<std::size_t>(other.source_offset));
+      }
+      const auto hatch = internal::ReadSectionHatch(
+          definition, object_begin,
+          static_cast<std::size_t>(placement.source_offset));
+      constexpr double kPlaneToleranceM = 1e-6;
+      const auto depth = [&](Vec3 point) {
+        return ColumnDot(placement.model_to_view, 2u, point);
+      };
+      double cut_depth = -std::numeric_limits<double>::infinity();
+      double edge_depth = cut_depth;
+      for (const FaceTessellation &face : view_faces) {
+        for (const Vec3 vertex : face.vertices)
+          cut_depth = std::max(cut_depth, depth(vertex));
+      }
+      for (const Line3D &edge : bucket->source_lines)
+        edge_depth =
+            std::max({edge_depth, depth(edge.start), depth(edge.end)});
+      std::vector<std::array<Vec2, 3>> cut_triangles;
+      if (hatch && std::abs(cut_depth - edge_depth) <= kPlaneToleranceM) {
+        for (const FaceTessellation &face : view_faces) {
+          for (const std::array<uint32_t, 3> &indices : face.triangles) {
+            if (std::all_of(indices.begin(), indices.end(),
+                            [&](uint32_t vertex) {
+                              return vertex < face.vertices.size() &&
+                                     cut_depth - depth(face.vertices[vertex]) <=
+                                         kPlaneToleranceM;
+                            })) {
+              cut_triangles.push_back({project(face.vertices[indices[0]]),
+                                       project(face.vertices[indices[1]]),
+                                       project(face.vertices[indices[2]])});
+            }
+          }
+        }
+      }
+      if (!cut_triangles.empty()) {
+        LineStyle style;
+        style.source_line_weight = hatch_line_weight;
+        for (auto [start, end] : internal::HatchTriangles(
+                 *hatch, {placement.translation.x, placement.translation.y},
+                 cut_triangles)) {
+          if (ClipLine(placement.clip_bounds, start, end)) {
+            section_hatch_lines.push_back(
+                Line2D{start, end, style,
+                       "Contents/Definition/moHatchOverrideEntry_c/" +
+                           placement.name});
+          }
         }
       }
     }
@@ -1864,10 +1969,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     for (std::size_t source_index = 0u;
          source_index < bucket->source_lines.size(); ++source_index) {
       const Line3D &source = bucket->source_lines[source_index];
-      const bool cached_hidden = source.source_record_type == 0x31u ||
-                                 source.source_record_type == 0x33u;
+      const bool cached_hidden = is_cached_hidden(source);
       visibility_spans[source_index] = {{0.0, 1.0, cached_hidden}};
-      if (!view_faces.empty()) {
+      if (!view_faces.empty() && !edges_are_visible) {
         visibility_spans[source_index] = SplitLineByTessellation(
             source, view_faces, placement.model_to_view);
       }
@@ -1966,8 +2070,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       if (duplicate_tangent_edges.contains(source_index))
         continue;
       const Line3D &source = bucket->source_lines[source_index];
-      const bool cached_hidden = source.source_record_type == 0x31u ||
-                                 source.source_record_type == 0x33u;
+      const bool cached_hidden = is_cached_hidden(source);
       const std::vector<LineVisibilitySpan> &spans =
           visibility_spans[source_index];
       const bool shadowed_by_hidden_companion =
@@ -1986,10 +2089,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                        projected_source_end.y - projected_source_start.y) >=
                 kMinimumLocalSilhouetteLengthM;
         const bool hidden =
-            cached_hidden || shadowed_by_hidden_companion ||
-            (span.hidden &&
-             !(complete_computed_occlusion && substantial_local_silhouette));
-        if (shaded_hlr_edges && hidden)
+            (cached_hidden &&
+             display_mode != DrawingDisplayMode::kWireframe) ||
+            (!edges_are_visible &&
+             (shadowed_by_hidden_companion ||
+              (span.hidden &&
+               (remove_hidden_edges || !(complete_computed_occlusion &&
+                                         substantial_local_silhouette)))));
+        if (remove_hidden_edges && cached_hidden)
           continue;
         const auto interpolate = [&](double fraction) {
           return Vec3{
@@ -2167,13 +2274,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         std::remove_if(erase_begin, sheet.entities.end(),
                        [&](const DrawingEntity &entity) {
                          const Line2D *line = std::get_if<Line2D>(&entity);
-                         if (line == nullptr || !computed_hidden(*line)) {
+                         if (line == nullptr)
                            return false;
-                         }
-                         return projected_outline_duplicate(*line);
+                         if (remove_hidden_edges)
+                           return line->style.pattern == LinePattern::kHidden;
+                         return computed_hidden(*line) &&
+                                projected_outline_duplicate(*line);
                        }),
         sheet.entities.end());
   }
+  std::move(section_hatch_lines.begin(), section_hatch_lines.end(),
+            std::back_inserter(sheet.entities));
 
   if (!display_lists.empty()) {
     auto display_lines = ReadDisplayListLines(
