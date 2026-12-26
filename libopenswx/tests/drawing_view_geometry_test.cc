@@ -2195,5 +2195,68 @@ TEST(DrawingViewGeometryTest, ReadsBalloonAfterLongFirstClassHeader) {
   EXPECT_DOUBLE_EQ(result.value().front().text_height_m, 0.003);
 }
 
+TEST(DrawingViewGeometryTest, ReadsLegacyFloat64ViewBucketEdges) {
+  std::vector<uint8_t> vb = {0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+                             0x01, 0x00, 0x0E, 0x00};
+  constexpr std::string_view cls = "uiViewBucket_c";
+  vb.insert(vb.end(), cls.begin(), cls.end());
+  // Direction (0, 0, 1), 8 bytes padding, scale 2.0, 2 bytes tail -> 42 bytes
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 1.0);
+  AppendU64(vb, 0u);
+  AppendF64(vb, 2.0);
+  vb.insert(vb.end(), {0x19, 0x00});
+  // Legacy float64 edge record: lead=1, flags=0, count=2, 2x3 float64, 13-byte trailer
+  AppendU32(vb, 1u);
+  AppendU32(vb, 0u);
+  AppendU32(vb, 2u);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.1);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  vb.insert(vb.end(), {0, 0, 0, 0, 0, 0, 0, 0, 0, 0x69, 0, 0, 0});
+  AppendUtf16(vb, "part@Zeichenansicht1");
+
+  auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().size(), 1u);
+  EXPECT_EQ(views.value()[0].name, "Zeichenansicht1");
+  ASSERT_EQ(views.value()[0].geometry.entities.size(), 1u);
+}
+
+TEST(DrawingViewGeometryTest, ReadsLegacyFloat32ViewBucketEdges) {
+  std::vector<uint8_t> vb = {0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+                             0x01, 0x00, 0x0E, 0x00};
+  constexpr std::string_view cls = "uiViewBucket_c";
+  vb.insert(vb.end(), cls.begin(), cls.end());
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 1.0);
+  AppendU64(vb, 0u);
+  AppendF64(vb, 1.0);
+  vb.insert(vb.end(), {0x19, 0x00});
+  // Legacy float32 edge record: lead=1, flags=0, count=2, 2x3 float32, 13-byte trailer
+  AppendU32(vb, 1u);
+  AppendU32(vb, 0u);
+  AppendU32(vb, 2u);
+  AppendF32(vb, 0.0f);
+  AppendF32(vb, 0.0f);
+  AppendF32(vb, 0.0f);
+  AppendF32(vb, 0.05f);
+  AppendF32(vb, 0.02f);
+  AppendF32(vb, 0.0f);
+  vb.insert(vb.end(), {0, 0, 0, 0, 0, 0, 0, 0, 0, 0x6E, 0, 0, 0});
+  AppendUtf16(vb, "legacy@Zeichenansicht1");
+
+  auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().size(), 1u);
+  EXPECT_EQ(views.value()[0].name, "Zeichenansicht1");
+  ASSERT_EQ(views.value()[0].geometry.entities.size(), 1u);
+}
+
 } // namespace
 } // namespace openswx

@@ -49,6 +49,65 @@ double ReadF64Le(std::span<const uint8_t> data, std::size_t offset) {
   return value;
 }
 
+float ReadF32Le(std::span<const uint8_t> data, std::size_t offset) {
+  std::array<uint8_t, sizeof(float)> bytes{};
+  std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(offset), bytes.size(),
+              bytes.begin());
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  std::reverse(bytes.begin(), bytes.end());
+#endif
+  float value = 0.0f;
+  std::memcpy(&value, bytes.data(), sizeof(value));
+  return value;
+}
+
+bool HasLegacyPolylineTrailer(std::span<const uint8_t> data, std::size_t after,
+                              std::size_t limit) {
+  if (limit > data.size() || after > limit || limit - after < 13u)
+    return false;
+  for (std::size_t index = 0; index < 9u; ++index) {
+    if (data[after + index] != 0u)
+      return false;
+  }
+  return data[after + 9u] != 0u && data[after + 10u] == 0u &&
+         data[after + 11u] == 0u && data[after + 12u] == 0u;
+}
+
+// SolidWorks 2017-2023 (versions 10000-16000) store cached edge polylines in
+// uiViewBucket_c with a 12-byte header (u32 lead in 1..4, u32 flags == 0,
+// u32 point_count) followed by 3D float64 (SW 2020-2023) or float32 (SW 2017)
+// coordinates and a 13-byte zero-padded trailer.
+std::optional<uint32_t>
+ReadLegacyPolylinePointCount(std::span<const uint8_t> data, std::size_t offset,
+                             std::size_t limit, bool float32) {
+  if (limit > data.size() || offset > limit || limit - offset < 12u)
+    return std::nullopt;
+  const uint32_t lead = ReadU32Le(data, offset);
+  const uint32_t flags = ReadU32Le(data, offset + 4u);
+  if (lead < 1u || lead > 4u || flags != 0u)
+    return std::nullopt;
+  const uint32_t count = ReadU32Le(data, offset + 8u);
+  const std::size_t coord_bytes = float32 ? sizeof(float) : sizeof(double);
+  if (count < 2u || count > kMaximumCachedPolylinePoints ||
+      count > (limit - offset - 12u) / (3u * coord_bytes)) {
+    return std::nullopt;
+  }
+  const std::size_t after =
+      offset + 12u + static_cast<std::size_t>(count) * 3u * coord_bytes;
+  if (!HasLegacyPolylineTrailer(data, after, limit))
+    return std::nullopt;
+  for (uint32_t index = 0; index < count * 3u; ++index) {
+    const double value =
+        float32
+            ? static_cast<double>(
+                  ReadF32Le(data, offset + 12u + index * sizeof(float)))
+            : ReadF64Le(data, offset + 12u + index * sizeof(double));
+    if (!std::isfinite(value) || std::abs(value) > 1.0e6)
+      return std::nullopt;
+  }
+  return count;
+}
+
 std::optional<uint32_t>
 ReadCachedPolylinePointCount(std::span<const uint8_t> data,
                              std::size_t offset, std::size_t limit) {
@@ -254,10 +313,35 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     // two copies can differ by sub-nanometre floating-point noise.
     constexpr double kDuplicateCoordinateToleranceM = 1e-8;
     std::set<std::array<int64_t, 6>> emitted_segments;
+    const auto quantize = [](double value) {
+      return static_cast<int64_t>(
+          std::llround(value / kDuplicateCoordinateToleranceM));
+    };
+    const auto emit_segment = [&](Vec3 first, Vec3 second, LineStyle style,
+                                  std::size_t record_offset,
+                                  uint8_t record_type) {
+      std::array<int64_t, 3> first_key = {quantize(first.x), quantize(first.y),
+                                          quantize(first.z)};
+      std::array<int64_t, 3> second_key = {
+          quantize(second.x), quantize(second.y), quantize(second.z)};
+      if (second_key < first_key)
+        std::swap(first_key, second_key);
+      const std::array<int64_t, 6> segment_key = {
+          first_key[0], first_key[1], first_key[2],
+          second_key[0], second_key[1], second_key[2]};
+      if (emitted_segments.insert(segment_key).second) {
+        view.geometry.entities.emplace_back(Line2D{
+            Project(first, horizontal, vertical, view.scale_denominator),
+            Project(second, horizontal, vertical, view.scale_denominator),
+            style, "Contents/VBLists/uiViewBucket_c"});
+        view.source_lines.push_back(
+            {first, second, static_cast<uint64_t>(record_offset), record_type});
+      }
+    };
 
+    std::size_t modern_active_records = 0u;
     for (std::size_t offset = start + 42u; offset + 8u <= end; ++offset) {
-      const auto point_count =
-          ReadCachedPolylinePointCount(data, offset, end);
+      const auto point_count = ReadCachedPolylinePointCount(data, offset, end);
       if (!point_count)
         continue;
       const uint8_t record_type = data[offset];
@@ -270,17 +354,14 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       }
       if (!IsActiveCachedPolyline(record_type))
         continue;
-      const auto quantize = [](double value) {
-        return static_cast<int64_t>(
-            std::llround(value / kDuplicateCoordinateToleranceM));
-      };
+      ++modern_active_records;
       LineStyle style;
       if (IsHiddenCachedSegment(record_type))
         style.pattern = LinePattern::kHidden;
       const auto point_at = [&](uint32_t point_index) {
         const std::size_t coordinates =
-            offset + 8u + static_cast<std::size_t>(point_index) * 3u *
-                              sizeof(double);
+            offset + 8u +
+            static_cast<std::size_t>(point_index) * 3u * sizeof(double);
         return Vec3{ReadF64Le(data, coordinates),
                     ReadF64Le(data, coordinates + 8u),
                     ReadF64Le(data, coordinates + 16u)};
@@ -289,27 +370,71 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       for (uint32_t point_index = 1u; point_index < *point_count;
            ++point_index) {
         const Vec3 second = point_at(point_index);
-        std::array<int64_t, 3> first_key = {
-            quantize(first.x), quantize(first.y), quantize(first.z)};
-        std::array<int64_t, 3> second_key = {
-            quantize(second.x), quantize(second.y), quantize(second.z)};
-        if (second_key < first_key)
-          std::swap(first_key, second_key);
-        const std::array<int64_t, 6> segment_key = {
-            first_key[0], first_key[1], first_key[2],
-            second_key[0], second_key[1], second_key[2]};
-        if (emitted_segments.insert(segment_key).second) {
-          view.geometry.entities.emplace_back(Line2D{
-              Project(first, horizontal, vertical, view.scale_denominator),
-              Project(second, horizontal, vertical, view.scale_denominator),
-              style, "Contents/VBLists/uiViewBucket_c"});
-          view.source_lines.push_back({first, second,
-                                       static_cast<uint64_t>(offset),
-                                       record_type});
-        }
+        emit_segment(first, second, style, offset, record_type);
         first = second;
       }
       offset += record_bytes - 1u;
+    }
+
+    // Fall back to legacy SolidWorks 2017-2023 cached edge records when the
+    // bucket does not use the SW 2025 0x03 marker format.
+    if (modern_active_records <= 2u && !view.has_suppressed_edge_cache) {
+      auto count_legacy = [&](bool float32) {
+        std::size_t count = 0u;
+        const std::size_t coord_bytes =
+            float32 ? sizeof(float) : sizeof(double);
+        for (std::size_t offset = start + 42u; offset + 12u <= end; ++offset) {
+          const auto pts =
+              ReadLegacyPolylinePointCount(data, offset, end, float32);
+          if (!pts)
+            continue;
+          ++count;
+          offset +=
+              12u + static_cast<std::size_t>(*pts) * 3u * coord_bytes + 12u;
+        }
+        return count;
+      };
+      const std::size_t legacy_f64 = count_legacy(false);
+      const std::size_t legacy_f32 = count_legacy(true);
+      const std::size_t best_legacy = std::max(legacy_f64, legacy_f32);
+      if (best_legacy > modern_active_records) {
+        const bool use_float32 = legacy_f32 > legacy_f64;
+        const std::size_t coord_bytes =
+            use_float32 ? sizeof(float) : sizeof(double);
+        view.geometry.entities.clear();
+        view.source_lines.clear();
+        emitted_segments.clear();
+        for (std::size_t offset = start + 42u; offset + 12u <= end; ++offset) {
+          const auto point_count =
+              ReadLegacyPolylinePointCount(data, offset, end, use_float32);
+          if (!point_count)
+            continue;
+          const auto point_at = [&](uint32_t point_index) {
+            const std::size_t coordinates =
+                offset + 12u +
+                static_cast<std::size_t>(point_index) * 3u * coord_bytes;
+            if (use_float32) {
+              return Vec3{
+                  static_cast<double>(ReadF32Le(data, coordinates)),
+                  static_cast<double>(ReadF32Le(data, coordinates + 4u)),
+                  static_cast<double>(ReadF32Le(data, coordinates + 8u))};
+            }
+            return Vec3{ReadF64Le(data, coordinates),
+                        ReadF64Le(data, coordinates + 8u),
+                        ReadF64Le(data, coordinates + 16u)};
+          };
+          Vec3 first = point_at(0u);
+          for (uint32_t point_index = 1u; point_index < *point_count;
+               ++point_index) {
+            const Vec3 second = point_at(point_index);
+            emit_segment(first, second, LineStyle{}, offset, 0u);
+            first = second;
+          }
+          offset += 12u +
+                    static_cast<std::size_t>(*point_count) * 3u * coord_bytes +
+                    12u;
+        }
+      }
     }
     if (!view.geometry.entities.empty())
       views.push_back(std::move(view));
