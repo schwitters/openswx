@@ -350,6 +350,9 @@ struct DrawingViewPlacement {
   double scale = 1.0;
   Rect2 outer_bounds;
   Rect2 clip_bounds;
+  /// The view ends at the ellipse in clip_bounds. ReadViewPlacements() does not
+  /// tell this.
+  bool round_clip = false;
   /// Serialized sheet-space view reference point. Its exact role is not yet
   /// resolved and it is not necessarily the visual midpoint of outer_bounds.
   Vec2 center;

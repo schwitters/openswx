@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 
 #include "drawing_area_fill.h"
+#include "drawing_detail_outline.h"
 #include "drawing_face_edges.h"
 #include "drawing_hidden_line_geometry.h"
 #include "drawing_section_edges.h"
@@ -603,6 +604,51 @@ bool ClipLine(Rect2 rectangle, Vec2 &start, Vec2 &end) {
   start = at(first);
   end = at(last);
   return true;
+}
+
+bool IsInEllipse(Rect2 bounds, Vec2 point) {
+  const double x = (2.0 * point.x - bounds.min.x - bounds.max.x) /
+                   (bounds.max.x - bounds.min.x);
+  const double y = (2.0 * point.y - bounds.min.y - bounds.max.y) /
+                   (bounds.max.y - bounds.min.y);
+  return x * x + y * y <= 1.0;
+}
+
+// Clips a line to the ellipse in the bounds.
+bool ClipLineToEllipse(Rect2 bounds, Vec2 &start, Vec2 &end) {
+  const Vec2 center{(bounds.min.x + bounds.max.x) / 2.0,
+                    (bounds.min.y + bounds.max.y) / 2.0};
+  const Vec2 radius{(bounds.max.x - bounds.min.x) / 2.0,
+                    (bounds.max.y - bounds.min.y) / 2.0};
+  const Vec2 from{(start.x - center.x) / radius.x,
+                  (start.y - center.y) / radius.y};
+  const Vec2 step{(end.x - start.x) / radius.x, (end.y - start.y) / radius.y};
+  const double a = step.x * step.x + step.y * step.y;
+  const double b = from.x * step.x + from.y * step.y;
+  const double c = from.x * from.x + from.y * from.y - 1.0;
+  if (a == 0.0)
+    return c <= 0.0;
+  const double discriminant = b * b - a * c;
+  if (discriminant <= 0.0)
+    return false;
+  const double root = std::sqrt(discriminant);
+  const double first = std::max(0.0, (-b - root) / a);
+  const double last = std::min(1.0, (-b + root) / a);
+  if (first >= last)
+    return false;
+  const Vec2 origin = start;
+  const Vec2 delta{end.x - start.x, end.y - start.y};
+  if (first > 0.0)
+    start = {origin.x + first * delta.x, origin.y + first * delta.y};
+  if (last < 1.0)
+    end = {origin.x + last * delta.x, origin.y + last * delta.y};
+  return true;
+}
+
+bool ClipToView(const DrawingViewPlacement &placement, Vec2 &start, Vec2 &end) {
+  return placement.round_clip
+             ? ClipLineToEllipse(placement.clip_bounds, start, end)
+             : ClipLine(placement.clip_bounds, start, end);
 }
 
 struct Bounds3 {
@@ -2317,6 +2363,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     placements = std::move(parsed_placements).value();
     views_by_order = ResolveViewBuckets(buckets, placements, *keyword_views);
+    const auto outlines = internal::ReadDetailOutlines(definition);
+    for (DrawingViewPlacement &placement : placements)
+      internal::ClipToOutline(outlines, placement);
     auto parsed_faces = ReadFaceTessellations(vb_lists);
     if (parsed_faces.ok()) {
       face_tessellations = std::move(parsed_faces).value();
@@ -2779,6 +2828,13 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               if (weight0 < -1e-9 || weight1 < -1e-9 || weight2 < -1e-9) {
                 continue;
               }
+              if (placement.round_clip &&
+                  !IsInEllipse(placement.clip_bounds,
+                               {shaded_bounds.min.x +
+                                    sample_x / pixel_width * raster_width_m,
+                                shaded_bounds.max.y -
+                                    sample_y / pixel_height * raster_height_m}))
+                continue;
               const double depth = weight0 * triangle.depths[0] +
                                    weight1 * triangle.depths[1] +
                                    weight2 * triangle.depths[2];
@@ -2861,7 +2917,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         for (auto [start, end] : internal::HatchTriangles(
                  *hatch, {placement.translation.x, placement.translation.y},
                  cut_triangles)) {
-          if (ClipLine(placement.clip_bounds, start, end)) {
+          if (ClipToView(placement, start, end)) {
             section_hatch_lines.push_back(
                 Line2D{start, end, style,
                        "Contents/Definition/moHatchOverrideEntry_c/" +
@@ -3191,7 +3247,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         };
         Vec2 start = project(interpolate(span.start_fraction));
         Vec2 end = project(interpolate(span.end_fraction));
-        if (!ClipLine(placement.clip_bounds, start, end))
+        if (!ClipToView(placement, start, end))
           continue;
         if (std::hypot(end.x - start.x, end.y - start.y) <
             kMinimumVisibilitySpanM) {
