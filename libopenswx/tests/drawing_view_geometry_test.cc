@@ -2402,12 +2402,23 @@ TEST(DrawingViewGeometryTest, ReadsLegacySchemaVersionDisplayObjectIds) {
   def.insert(def.end(), {0, 0, 0, 0, 0, 0, 0x80, 0x3E});
   AppendU32(def, 1815u);
   def.insert(def.end(), {0, 0, 0, 0, 0, 0, 0xC8, 0x32});
+  // Objects from older releases keep their version in the same drawing.
+  for (const uint16_t version : {3100, 3400, 3800, 4545, 4700}) {
+    AppendU32(def, 2000u + version);
+    def.insert(def.end(), {0, 0, 0, 0, 0, 0, static_cast<uint8_t>(version),
+                           static_cast<uint8_t>(version >> 8)});
+  }
+  // Not a version.
+  AppendU32(def, 1816u);
+  def.insert(def.end(), {0, 0, 0, 0, 0, 0, 0x49, 0x0D});
   const std::vector<std::string> sheets = {"Blatt1"};
   auto ids = DrawingGeometryReader::ReadDisplayObjectIds(def, sheets, "Blatt1");
   ASSERT_TRUE(ids.ok()) << ids.error();
-  ASSERT_EQ(ids.value().size(), 2u);
+  ASSERT_EQ(ids.value().size(), 7u);
   EXPECT_EQ(ids.value()[0], 1798u);
   EXPECT_EQ(ids.value()[1], 1815u);
+  EXPECT_EQ(ids.value()[2], 5100u);
+  EXPECT_EQ(ids.value()[6], 6700u);
 }
 
 } // namespace

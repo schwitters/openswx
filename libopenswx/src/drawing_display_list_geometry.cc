@@ -495,6 +495,17 @@ SelectOwnerLabel(std::size_t offset,
   return view->name;
 }
 
+// Each object keeps the schema version of the release that created it. A
+// drawing therefore mixes versions, and a missing one drops its annotations as
+// soon as any other object of the sheet is recognized.
+bool IsObjectSchemaVersion(uint16_t version) {
+  constexpr std::array<uint16_t, 6> kIrregular = {3100u, 3400u, 3800u,
+                                                  4545u, 4700u, 12800u};
+  return (version >= 5000u && version <= 25000u && version % 1000u == 0u) ||
+         std::find(kIrregular.begin(), kIrregular.end(), version) !=
+             kIrregular.end();
+}
+
 } // namespace
 
 Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
@@ -820,11 +831,7 @@ Result<std::vector<uint32_t>> DrawingGeometryReader::ReadDisplayObjectIds(
             definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u))) {
       continue;
     }
-    const uint16_t schema_version = ReadU16Le(definition, offset + 10u);
-    const bool known_schema_version =
-        schema_version >= 5000u && schema_version <= 25000u &&
-        (schema_version % 1000u == 0u || schema_version == 12800u);
-    if (!known_schema_version)
+    if (!IsObjectSchemaVersion(ReadU16Le(definition, offset + 10u)))
       continue;
     const uint32_t id = ReadU32Le(definition, offset);
     if (id == 0u || id > 10000000u)

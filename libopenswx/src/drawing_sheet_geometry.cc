@@ -1018,68 +1018,6 @@ FindStandardSheetSize(std::span<const uint8_t> definition,
   return selected;
 }
 
-} // namespace
-
-std::vector<std::array<Vec2, 3>>
-DrawingGeometryReader::ClipTriangleToRect(const std::array<Vec2, 3> &triangle,
-                                          const Rect2 &bounds) {
-  if (bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y)
-    return {};
-  std::vector<Vec2> polygon(triangle.begin(), triangle.end());
-  const auto clip_edge = [&](bool x_axis, double boundary, bool keep_less) {
-    if (polygon.empty())
-      return;
-    std::vector<Vec2> output;
-    output.reserve(polygon.size() + 1u);
-    const auto coordinate = [&](const Vec2 &point) {
-      return x_axis ? point.x : point.y;
-    };
-    const auto inside = [&](const Vec2 &point) {
-      return keep_less ? coordinate(point) <= boundary
-                       : coordinate(point) >= boundary;
-    };
-    Vec2 previous = polygon.back();
-    bool previous_inside = inside(previous);
-    for (const Vec2 current : polygon) {
-      const bool current_inside = inside(current);
-      if (current_inside != previous_inside) {
-        const double previous_coordinate = coordinate(previous);
-        const double difference = coordinate(current) - previous_coordinate;
-        if (std::abs(difference) > 1e-15) {
-          const double fraction = (boundary - previous_coordinate) / difference;
-          output.push_back(
-              Vec2{previous.x + (current.x - previous.x) * fraction,
-                   previous.y + (current.y - previous.y) * fraction});
-        }
-      }
-      if (current_inside)
-        output.push_back(current);
-      previous = current;
-      previous_inside = current_inside;
-    }
-    polygon = std::move(output);
-  };
-  clip_edge(true, bounds.min.x, false);
-  clip_edge(true, bounds.max.x, true);
-  clip_edge(false, bounds.min.y, false);
-  clip_edge(false, bounds.max.y, true);
-
-  std::vector<std::array<Vec2, 3>> result;
-  if (polygon.size() < 3u)
-    return result;
-  result.reserve(polygon.size() - 2u);
-  for (std::size_t index = 1u; index + 1u < polygon.size(); ++index) {
-    const std::array<Vec2, 3> clipped = {polygon.front(), polygon[index],
-                                         polygon[index + 1u]};
-    const double area =
-        (clipped[1].x - clipped[0].x) * (clipped[2].y - clipped[0].y) -
-        (clipped[1].y - clipped[0].y) * (clipped[2].x - clipped[0].x);
-    if (std::abs(area) >= 1e-14)
-      result.push_back(clipped);
-  }
-  return result;
-}
-
 bool ReadPlacementTransform(std::span<const uint8_t> definition,
                             std::size_t placement_offset,
                             std::array<double, 9> &model_to_view,
@@ -1181,6 +1119,68 @@ bool ReadPlacementTransform(std::span<const uint8_t> definition,
     }
   }
   return false;
+}
+
+} // namespace
+
+std::vector<std::array<Vec2, 3>>
+DrawingGeometryReader::ClipTriangleToRect(const std::array<Vec2, 3> &triangle,
+                                          const Rect2 &bounds) {
+  if (bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y)
+    return {};
+  std::vector<Vec2> polygon(triangle.begin(), triangle.end());
+  const auto clip_edge = [&](bool x_axis, double boundary, bool keep_less) {
+    if (polygon.empty())
+      return;
+    std::vector<Vec2> output;
+    output.reserve(polygon.size() + 1u);
+    const auto coordinate = [&](const Vec2 &point) {
+      return x_axis ? point.x : point.y;
+    };
+    const auto inside = [&](const Vec2 &point) {
+      return keep_less ? coordinate(point) <= boundary
+                       : coordinate(point) >= boundary;
+    };
+    Vec2 previous = polygon.back();
+    bool previous_inside = inside(previous);
+    for (const Vec2 current : polygon) {
+      const bool current_inside = inside(current);
+      if (current_inside != previous_inside) {
+        const double previous_coordinate = coordinate(previous);
+        const double difference = coordinate(current) - previous_coordinate;
+        if (std::abs(difference) > 1e-15) {
+          const double fraction = (boundary - previous_coordinate) / difference;
+          output.push_back(
+              Vec2{previous.x + (current.x - previous.x) * fraction,
+                   previous.y + (current.y - previous.y) * fraction});
+        }
+      }
+      if (current_inside)
+        output.push_back(current);
+      previous = current;
+      previous_inside = current_inside;
+    }
+    polygon = std::move(output);
+  };
+  clip_edge(true, bounds.min.x, false);
+  clip_edge(true, bounds.max.x, true);
+  clip_edge(false, bounds.min.y, false);
+  clip_edge(false, bounds.max.y, true);
+
+  std::vector<std::array<Vec2, 3>> result;
+  if (polygon.size() < 3u)
+    return result;
+  result.reserve(polygon.size() - 2u);
+  for (std::size_t index = 1u; index + 1u < polygon.size(); ++index) {
+    const std::array<Vec2, 3> clipped = {polygon.front(), polygon[index],
+                                         polygon[index + 1u]};
+    const double area =
+        (clipped[1].x - clipped[0].x) * (clipped[2].y - clipped[0].y) -
+        (clipped[1].y - clipped[0].y) * (clipped[2].x - clipped[0].x);
+    if (std::abs(area) >= 1e-14)
+      result.push_back(clipped);
+  }
+  return result;
 }
 
 Result<std::vector<DrawingViewPlacement>>
