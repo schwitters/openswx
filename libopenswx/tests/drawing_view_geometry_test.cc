@@ -1085,6 +1085,49 @@ TEST(DrawingViewGeometryTest, ReadsCircleOfDiameterSign) {
   EXPECT_EQ(result.value().size(), 1u);
 }
 
+void AppendDisplaySymbol(std::vector<uint8_t> &data, std::string_view library,
+                         std::string_view name, Vec3 origin, double rotation,
+                         double size) {
+  AppendU32(data, 146u);
+  AppendU32(data, 19u);
+  AppendF64(data, origin.x);
+  AppendF64(data, origin.y);
+  AppendF64(data, origin.z);
+  AppendU32(data, 0u);
+  AppendF64(data, rotation);
+  AppendF64(data, size);
+  AppendUtf16(data, library);
+  AppendUtf16(data, name);
+}
+
+TEST(DrawingViewGeometryTest, DrawsNamedSymbols) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  const double quarter = 1.5707963267948966;
+  AppendDisplaySymbol(display, "MOD", "DIAM", {0.1, 0.2, 0.0}, quarter, 0.01);
+  AppendDisplaySymbol(display, "MOD", "PM", {0.2, 0.2, 0.0}, 0.0, 0.01);
+  AppendDisplaySymbol(display, "WELD", "FILL", {0.3, 0.2, 0.0}, 0.0, 0.01);
+  AppendDisplaySymbol(display, "WELD", "FILL", {0.3, 0.1, 0.0}, 0.0, 0.01);
+  // Stores its own geometry, which the reader of the lines returns.
+  AppendDisplaySymbol(display, "MOD", "PM", {0.2, 0.1, 0.0}, 0.0, 0.01);
+  AppendU32(display, 1u);
+  AppendDisplayLine(display, {0.2, 0.1, 0.0}, {0.21, 0.1, 0.0});
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListSymbols(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  const DisplaySymbols &symbols = result.value();
+  ASSERT_EQ(symbols.arcs.size(), 1u);
+  EXPECT_NEAR(symbols.arcs[0].center.x, 0.095, 1e-12);
+  EXPECT_NEAR(symbols.arcs[0].center.y, 0.205, 1e-12);
+  EXPECT_NEAR(symbols.arcs[0].start.y, 0.2078, 1e-12);
+  ASSERT_EQ(symbols.lines.size(), 4u);
+  EXPECT_NEAR(symbols.lines[0].start.x, 0.099, 1e-12);
+  EXPECT_NEAR(symbols.lines[0].start.y, 0.2034, 1e-12);
+  EXPECT_NEAR(symbols.lines[1].start.x, 0.2018, 1e-12);
+  EXPECT_EQ(symbols.unknown, std::vector<std::string>{"WELD-FILL"});
+}
+
 TEST(DrawingViewGeometryTest, AppliesLineStyleUntilNextOne) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);

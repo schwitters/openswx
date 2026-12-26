@@ -2536,6 +2536,18 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         sheet.entities.emplace_back(std::move(arc));
       }
     }
+    auto display_symbols = ReadDisplayListSymbols(
+        display_lists, all_names, keyword_views->selected, sheet.width_m,
+        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        keyword_views->sheet_name);
+    if (display_symbols.ok()) {
+      DisplaySymbols symbols = std::move(display_symbols).value();
+      for (Line2D &line : symbols.lines)
+        sheet.entities.emplace_back(std::move(line));
+      for (Arc2D &arc : symbols.arcs)
+        sheet.entities.emplace_back(std::move(arc));
+      sheet.unknown_symbols = std::move(symbols.unknown);
+    }
     auto parsed_text = ReadDisplayListText(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,

@@ -1201,6 +1201,9 @@ int main(int argc, char* argv[]) {
     for (const std::string& view : geometry.views_without_edges) {
       std::cerr << "Warning: No cached edges found for view " << view << "\n";
     }
+    for (const std::string& symbol : geometry.unknown_symbols) {
+      std::cerr << "Warning: Unknown shape of symbol " << symbol << "\n";
+    }
     auto svg = openswx::SvgWriter::WriteSheet(geometry);
     if (!svg.ok()) {
       std::cerr << "Error: " << svg.error() << "\n";

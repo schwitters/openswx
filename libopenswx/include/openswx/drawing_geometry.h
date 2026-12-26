@@ -227,6 +227,15 @@ using DrawingEntity = std::variant<Line2D, Arc2D, FilledTriangle2D,
                                     RasterImage2D, TextAnnotation, Dimension,
                                     BomBalloon>;
 
+/// The symbols of texts, such as the diameter sign, that a drawing refers to
+/// by name.
+struct DisplaySymbols {
+  std::vector<Line2D> lines;
+  std::vector<Arc2D> arcs;
+  /// Names of the symbols whose shape is not known, such as "WELD-FILL".
+  std::vector<std::string> unknown;
+};
+
 struct DrawingSheetGeometry {
   std::string name;
   std::vector<DrawingEntity> entities;
@@ -237,6 +246,9 @@ struct DrawingSheetGeometry {
   /// Placed views whose model edges are missing from `entities`, because no
   /// cached edges could be assigned to them.
   std::vector<std::string> views_without_edges;
+  /// Names of the symbols in texts that are missing from `entities`, because
+  /// their shape is not known.
+  std::vector<std::string> unknown_symbols;
 };
 
 struct DrawingGeometry {
@@ -380,6 +392,20 @@ class DrawingGeometryReader {
                            std::span<const uint32_t> selected_object_ids = {},
                            std::span<const std::string> all_sheet_names = {},
                            std::string_view selected_sheet_name = {});
+
+  /// Draws the symbols that Contents/DisplayLists only names, as releases
+  /// before 2022 do. Files of SolidWorks 2023 and later (16000) also store the
+  /// lines and circles of a symbol, which
+  /// ReadDisplayListLines and ReadDisplayListArcs return.
+  [[nodiscard]] static Result<DisplaySymbols> ReadDisplayListSymbols(
+      std::span<const uint8_t> display_lists,
+      std::span<const std::string> all_view_names,
+      std::span<const std::string> selected_view_names,
+      double sheet_width_m,
+      double sheet_height_m,
+      std::span<const uint32_t> selected_object_ids = {},
+      std::span<const std::string> all_sheet_names = {},
+      std::string_view selected_sheet_name = {});
 
   /// Reads confirmed sheet-space text commands from Contents/DisplayLists.
   /// SolidWorks 19000 uses opcode variants ending in decimal 6 with payload

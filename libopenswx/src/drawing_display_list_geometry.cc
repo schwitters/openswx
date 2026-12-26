@@ -31,6 +31,8 @@ constexpr std::array<uint32_t, 3> kTriangleOpcodes = {92u, 104u, 120u};
 constexpr uint32_t kTrianglePayload = 6u;
 constexpr std::size_t kTrianglePayloadBytes = 88u;
 constexpr uint32_t kTextPayload = 18u;
+// A symbol in a text. The prefix is that of a text.
+constexpr uint32_t kSymbolPayload = 19u;
 constexpr std::size_t kTextPrefixBytes = 52u;
 // A text style starts with its own size: 98 bytes plus the UTF-16 font name.
 constexpr uint32_t kTextStyleFixedBytes = 98u;
@@ -47,6 +49,56 @@ constexpr std::size_t kMaximumOwnerDistance = 100000u;
 constexpr std::size_t kMaximumTextStyleDistance = 2000u;
 constexpr double kDefaultDimensionTextHeightM = 0.0025;
 constexpr double kTwoPi = 6.28318530717958647692;
+
+struct SymbolStroke {
+  Vec2 start;
+  Vec2 end;
+};
+
+struct SymbolShape {
+  std::string_view library;
+  std::string_view name;
+  std::span<const SymbolStroke> strokes;
+  Vec2 center;
+  double radius = 0.0;
+};
+
+// The shapes that recent releases store in drawings, relative to the origin
+// and the size of the symbol.
+constexpr SymbolStroke kDiameter[] = {{{0.34, 0.1}, {0.66, 0.9}}};
+constexpr SymbolStroke kPlusMinus[] = {{{0.18, 0.18}, {0.5, 0.18}},
+                                       {{0.34, 0.34}, {0.34, 0.66}},
+                                       {{0.18, 0.5}, {0.5, 0.5}}};
+constexpr SymbolStroke kDepth[] = {{{0.1, 0.8}, {0.74, 0.8}},
+                                   {{0.42, 0.8}, {0.42, 0.16}},
+                                   {{0.18, 0.544}, {0.42, 0.16}},
+                                   {{0.66, 0.544}, {0.42, 0.16}}};
+constexpr SymbolStroke kCounterbore[] = {{{0.1, 0.8}, {0.1, 0.16}},
+                                         {{0.1, 0.16}, {1.38, 0.16}},
+                                         {{1.38, 0.16}, {1.38, 0.8}}};
+constexpr SymbolStroke kParallelism[] = {{{0.18, -0.06}, {0.58, 1.06}},
+                                         {{0.66, -0.06}, {1.06, 1.06}}};
+constexpr SymbolStroke kPerpendicularity[] = {{{0.1, -0.06}, {1.22, -0.06}},
+                                              {{0.66, -0.06}, {0.66, 1.06}}};
+constexpr SymbolStroke kPosition[] = {{{0.1, 0.5}, {1.22, 0.5}},
+                                      {{0.66, -0.06}, {0.66, 1.06}}};
+constexpr SymbolStroke kSymmetry[] = {{{0.34, 0.78}, {1.14, 0.78}},
+                                      {{0.1, 0.5}, {1.38, 0.5}},
+                                      {{0.34, 0.22}, {1.14, 0.22}}};
+constexpr SymbolStroke kPlugWeld[] = {{{0.1, 0.1}, {0.1, 0.42}},
+                                      {{0.9, 0.1}, {0.9, 0.42}},
+                                      {{0.1, 0.42}, {0.9, 0.42}}};
+constexpr SymbolShape kSymbolShapes[] = {
+    {"MOD", "DIAM", kDiameter, {0.5, 0.5}, 0.28},
+    {"MOD", "PM", kPlusMinus, {}, 0.0},
+    {"HOLE", "DEPTH", kDepth, {}, 0.0},
+    {"HOLE", "SPOT", kCounterbore, {}, 0.0},
+    {"IGTOL", "PARA", kParallelism, {}, 0.0},
+    {"IGTOL", "PERP", kPerpendicularity, {}, 0.0},
+    {"IGTOL", "POSI", kPosition, {0.66, 0.5}, 0.32},
+    {"GGTOL", "SYMMETRY", kSymmetry, {}, 0.0},
+    {"WELD", "PLUG", kPlugWeld, {}, 0.0},
+};
 
 bool IsTextOpcode(uint32_t opcode) {
   // The final decimal digit identifies the text-command family; the higher
@@ -735,6 +787,104 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
     offset += kArcPayloadBytes - 1u;
   }
   return Result<std::vector<Arc2D>>::Ok(std::move(arcs));
+}
+
+Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
+    std::span<const uint8_t> display_lists,
+    std::span<const std::string> all_view_names,
+    std::span<const std::string> selected_view_names, double sheet_width_m,
+    double sheet_height_m, std::span<const uint32_t> selected_object_ids,
+    std::span<const std::string> all_sheet_names,
+    std::string_view selected_sheet_name) {
+  if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
+      sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
+    return Result<DisplaySymbols>::Err(
+        "DisplayLists symbol reader requires a physical sheet size");
+  }
+  const auto owners =
+      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
+                          selected_object_ids, all_sheet_names,
+                          selected_sheet_name);
+  if (!owners)
+    return Result<DisplaySymbols>::Ok({});
+
+  const auto line_styles = FindLineStyles(display_lists);
+  DisplaySymbols symbols;
+  std::set<std::tuple<double, double, std::string>> seen;
+  std::set<std::string> unknown;
+  for (std::size_t offset = 0;
+       offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
+    if (ReadU32Le(display_lists, offset + 4u) != kSymbolPayload)
+      continue;
+    const auto library =
+        ReadUtf16Field(display_lists, offset + kTextPrefixBytes);
+    if (!library)
+      continue;
+    // A marker and a count precede the UTF-16 characters.
+    const std::size_t name_offset =
+        offset + kTextPrefixBytes + 4u +
+        2u * display_lists[offset + kTextPrefixBytes + 3u];
+    const auto name = ReadUtf16Field(display_lists, name_offset);
+    if (!name)
+      continue;
+    const std::size_t end =
+        name_offset + 4u + 2u * display_lists[name_offset + 3u];
+    if (end + 12u <= display_lists.size()) {
+      // The number of lines and circles, followed by the first one.
+      const uint32_t opcode = ReadU32Le(display_lists, end + 4u);
+      const uint32_t payload = ReadU32Le(display_lists, end + 8u);
+      if ((opcode == kLineOpcode && payload == kTwoPointPayload) ||
+          (opcode == kArcOpcode &&
+           (payload == kArcPayload || payload == kSymbolArcPayload)))
+        continue;
+    }
+    const auto owner_label = owners->Label(offset);
+    if (!owner_label)
+      continue;
+
+    const Vec2 origin = {ReadF64Le(display_lists, offset + 8u),
+                         ReadF64Le(display_lists, offset + 16u)};
+    const double rotation = ReadF64Le(display_lists, offset + 36u);
+    const double size = ReadF64Le(display_lists, offset + 44u);
+    if (!IsSheetCoordinate(origin.x, sheet_width_m) ||
+        !IsSheetCoordinate(origin.y, sheet_height_m) ||
+        !std::isfinite(rotation) || !std::isfinite(size) || size <= 1e-5 ||
+        size > sheet_height_m)
+      continue;
+    const std::string full_name = *library + "-" + *name;
+    if (!seen.emplace(origin.x, origin.y, full_name).second)
+      continue;
+    const auto shape = std::find_if(
+        std::begin(kSymbolShapes), std::end(kSymbolShapes),
+        [&](const SymbolShape &candidate) {
+          return candidate.library == *library && candidate.name == *name;
+        });
+    if (shape == std::end(kSymbolShapes)) {
+      if (unknown.insert(full_name).second)
+        symbols.unknown.push_back(full_name);
+      continue;
+    }
+
+    const LineStyle style = FindLineStyle(line_styles, offset);
+    const std::string source =
+        "Contents/DisplayLists/symbol/" + full_name + "/" + *owner_label;
+    const double cosine = std::cos(rotation) * size;
+    const double sine = std::sin(rotation) * size;
+    const auto place = [&](Vec2 point) {
+      return Vec2{origin.x + cosine * point.x - sine * point.y,
+                  origin.y + sine * point.x + cosine * point.y};
+    };
+    for (const SymbolStroke &stroke : shape->strokes)
+      symbols.lines.push_back(
+          Line2D{place(stroke.start), place(stroke.end), style, source});
+    if (shape->radius > 0.0) {
+      const Vec2 start =
+          place({shape->center.x + shape->radius, shape->center.y});
+      symbols.arcs.push_back(
+          Arc2D{start, start, place(shape->center), 1.0, style, source});
+    }
+  }
+  return Result<DisplaySymbols>::Ok(std::move(symbols));
 }
 
 Result<std::vector<FilledTriangle2D>>
