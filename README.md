@@ -452,9 +452,9 @@ All mass/geometry values are in SI units (kg, m, m², m³).
 
 Distances are in metres and angles in radians. Details that are not stored at a
 known place are left out, and the type is `unknown` if the file does not show it
-unambiguously (about 4 % of the mates in 676 sample lists). The limits of limit
-mates, the mated faces and the options of width, slot and path mates are not
-read. Component names are stored from model version 12000 on. Files of version
+unambiguously (about 4 % of the mates in 676 sample lists). Limit mates also have
+a `minimum` and a `maximum`. The mated faces and the options of width, slot and
+path mates are not read. Component names are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.
 
 ---

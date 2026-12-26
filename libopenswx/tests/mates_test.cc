@@ -59,7 +59,16 @@ struct MateData {
   std::optional<double> value;
   Class name_class{"", 5};
   uint32_t operands = 2;
+  Class tolerance_class;
+  uint32_t tolerance_kind = 0;
+  double upper = 0, lower = 0;  // deviations
 };
+
+void AppendF64(Bytes& out, double value) {
+  const auto bits = std::bit_cast<uint64_t>(value);
+  AppendU32(out, static_cast<uint32_t>(bits));
+  AppendU32(out, static_cast<uint32_t>(bits >> 32));
+}
 
 void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
   AppendClass(out, mate.type);
@@ -106,9 +115,15 @@ void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
       AppendAll(out, {0xff, 0xfe, 0xff, 0});
       AppendZeros(out, 2);
     }
-    const auto bits = std::bit_cast<uint64_t>(*mate.value);
-    AppendU32(out, static_cast<uint32_t>(bits));
-    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+    AppendF64(out, *mate.value);
+    out.push_back(0);
+    if (mate.tolerance_kind != 0) {
+      AppendClass(out, mate.tolerance_class);
+      AppendU32(out, mate.tolerance_kind);
+      AppendU32(out, 0);
+      AppendF64(out, mate.upper);
+      AppendF64(out, mate.lower);
+    }
   }
   AppendZeros(out, 30);
 }
@@ -169,14 +184,47 @@ TEST(MatesTest, ReadsComponentPaths) {
   EXPECT_EQ(mates[0].components, (Names{{"block-1"}, {"sub-2", "pin-1-3"}}));
 }
 
-TEST(MatesTest, MarksLimits) {
-  const auto mates = Parse(MakeList(
-      {{{"moMateLimitPlanarAngleDim_c"}, "Angle1", 7, false, 1, {}, 0.5}},
-      Layout::k2020));
+TEST(MatesTest, ReadsLimits) {
+  MateData distance{{"moMateLimitDistanceDim_c"}, "Distance1", 7, false, 1,
+                    {}, 0.5};
+  distance.tolerance_class = {"moDimTolerance_c"};
+  distance.tolerance_kind = 3;
+  distance.upper = 0.25;
+  distance.lower = -0.125;
+  MateData angle = distance;
+  angle.type = {"moMateLimitPlanarAngleDim_c"};
+  angle.id = 8;
+  angle.tolerance_class = {"", 12};
+  MateData other = angle;  // another kind of tolerance
+  other.type = {"", 3000};
+  other.id = 9;
+  other.tolerance_kind = 2;
+  for (const auto layout : {Layout::k2005, Layout::k2010, Layout::k2020}) {
+    SCOPED_TRACE(static_cast<int>(layout));
+    const auto mates = Parse(MakeList({distance, angle, other}, layout));
+    ASSERT_EQ(mates.size(), 3u);
+    EXPECT_EQ(mates[0].type, MateType::kDistance);
+    EXPECT_EQ(mates[1].type, MateType::kAngle);
+    for (const std::size_t i : {0u, 1u}) {
+      EXPECT_TRUE(mates[i].has_limits);
+      EXPECT_EQ(mates[i].value, 0.5);
+      EXPECT_EQ(mates[i].minimum, 0.375);
+      EXPECT_EQ(mates[i].maximum, 0.75);
+    }
+    EXPECT_FALSE(mates[2].minimum);
+    EXPECT_FALSE(mates[2].maximum);
+  }
+}
+
+TEST(MatesTest, OmitsToleranceOfPlainMate) {
+  MateData mate{{"moMateDistanceDim_c"}, "Distance1", 7, false, 1, {}, 0.5};
+  mate.tolerance_class = {"moDimTolerance_c"};
+  mate.tolerance_kind = 3;
+  mate.upper = 0.25;
+  const auto mates = Parse(MakeList({mate}, Layout::k2020));
   ASSERT_EQ(mates.size(), 1u);
-  EXPECT_EQ(mates[0].type, MateType::kAngle);
-  EXPECT_TRUE(mates[0].has_limits);
-  EXPECT_EQ(mates[0].value, 0.5);
+  EXPECT_FALSE(mates[0].has_limits);
+  EXPECT_FALSE(mates[0].minimum);
 }
 
 TEST(MatesTest, LeavesAmbiguousClassUnknown) {

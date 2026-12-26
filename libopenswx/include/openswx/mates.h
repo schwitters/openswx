@@ -53,14 +53,16 @@ struct Mate {
   /// Class name used by SolidWorks. Empty, with an unknown type, if the file
   /// does not show it unambiguously.
   std::string class_name;
-  /// A distance or an angle that can vary between limits. The limits
-  /// themselves are not read.
+  /// A distance or an angle that can vary between minimum and maximum.
   bool has_limits = false;
   /// Absent, like the following values, if it is not at its known place.
   std::optional<bool> suppressed;
   std::optional<MateAlignment> alignment;
   /// Distance in metres or angle in radians.
   std::optional<double> value;
+  /// Limits in the unit of the value. Both or none are present.
+  std::optional<double> minimum;
+  std::optional<double> maximum;
   /// Components of the mate without repetitions, each as the names on the way
   /// from the assembly, see Component::name. Stored since model version 12000;
   /// a side without a component belongs to the assembly itself. The names

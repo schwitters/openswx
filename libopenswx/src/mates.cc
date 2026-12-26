@@ -323,8 +323,11 @@ class Reader {
     if (flag && data_.U32(end + *flag) <= 1)
       mate.suppressed = data_.U32(end + *flag) == 1;
     mate.alignment = Alignment(record);
-    if (record.parameter && flag)
-      mate.value = Value(*record.parameter, *flag);
+    if (record.parameter && flag) {
+      const auto place = ValuePlace(*record.parameter, *flag);
+      if (place) mate.value = Number(*place);
+      if (mate.value && mate.has_limits) ReadLimits(*place + 8, mate);
+    }
     for (const auto& string : strings_)
       if (string.start >= end && string.end <= record.end)
         AddComponent(string.text, mate.components);
@@ -387,15 +390,38 @@ class Reader {
     return result;
   }
   // The layout of the dimension is that of its mate.
-  [[nodiscard]] std::optional<double> Value(const String& parameter,
-                                            std::size_t suppression) const {
+  [[nodiscard]] std::optional<std::size_t> ValuePlace(
+      const String& parameter, std::size_t suppression) const {
     if (HasEmptyString(parameter.end + 16) != (suppression == 32))
       return std::nullopt;
-    const auto at = parameter.end + suppression - 10;
+    return parameter.end + suppression - 10;
+  }
+  [[nodiscard]] std::optional<double> Number(std::size_t at) const {
     if (at + 8 > data_.size()) return std::nullopt;
     const auto value = data_.F64(at);
     if (value != 0 && !std::isnormal(value)) return std::nullopt;
     return value;
+  }
+  // The limits are the tolerance of the dimension: a zero byte, the class, the
+  // kind of tolerance, a zero word and the upper and lower deviation.
+  void ReadLimits(std::size_t at, Mate& mate) const {
+    if (data_.U8(at) != 0) return;
+    ++at;
+    if (IsNumber(at)) {
+      at += 2;
+    } else {
+      constexpr std::string_view kClass = "moDimTolerance_c";
+      if (data_.U32(at) != 0x0001ffff || data_.U16(at + 4) != kClass.size() ||
+          data_.Text(at + 6, kClass.size()) != kClass)
+        return;
+      at += 6 + kClass.size();
+    }
+    constexpr uint32_t kLimits = 3;
+    if (data_.U32(at) != kLimits || data_.U32(at + 4) != 0) return;
+    const auto upper = Number(at + 8), lower = Number(at + 16);
+    if (!upper || !lower || *lower > *upper) return;
+    mate.minimum = *mate.value + *lower;
+    mate.maximum = *mate.value + *upper;
   }
   // "part-1@assembly", "plane@part-1@assembly" or, for a part in a subassembly,
   // "sub-1@assembly/part-1@sub".

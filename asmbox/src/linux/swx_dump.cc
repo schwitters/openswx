@@ -915,6 +915,8 @@ json SerializeMate(const openswx::Mate& mate) {
     }
   }
   if (mate.value) out["value"] = *mate.value;
+  if (mate.minimum) out["minimum"] = *mate.minimum;
+  if (mate.maximum) out["maximum"] = *mate.maximum;
   return out;
 }
 
