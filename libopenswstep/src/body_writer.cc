@@ -14,6 +14,7 @@
 
 #include "analytic_patch.h"
 #include "annular_boundary.h"
+#include "blend_edge.h"
 #include "cone_patch.h"
 #include "conic_boundary.h"
 #include "convex_boundary.h"
@@ -2152,6 +2153,11 @@ Result<BodyShape> BuildBody(const Model& model,
   std::set<uint32_t> knot_edges;
   for (const auto& edge : knot_lines.value())
     knot_edges.insert(edge.edge.value);
+  const auto blend_edges = RecoverBlendEdges(model, body, options.tolerance,
+                                             remaining, knot_edges);
+  if (!blend_edges.ok()) return Result<BodyShape>::Err(blend_edges.error());
+  for (const auto& edge : blend_edges.value())
+    knot_edges.insert(edge.edge.value);
   auto intersections = RecoverIntersectionCurves(
       model, body, options.tolerance, remaining, knot_edges);
   if (!intersections.ok())
@@ -2160,6 +2166,8 @@ Result<BodyShape> BuildBody(const Model& model,
   curves.insert(curves.end(), splines.value().begin(), splines.value().end());
   curves.insert(curves.end(), knot_lines.value().begin(),
                 knot_lines.value().end());
+  curves.insert(curves.end(), blend_edges.value().begin(),
+                blend_edges.value().end());
   if (recovered.value().empty() && curves.empty())
     return BodyWriter(model, body, options, {}, remaining).Build();
   auto normalized = body;

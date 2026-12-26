@@ -720,6 +720,28 @@ Result<I> Flux(const NurbsSurfaceGeometry& s, Vector3 origin,
 }
 }  // namespace
 
+Result<NurbsSurfaceGeometry> RestrictNurbsSurface(
+    const NurbsSurfaceGeometry& surface, const std::array<double, 4>& r,
+    uint64_t& checks) {
+  // Cutting the longer axis first leaves less work for the other one.
+  const bool u_first = surface.u.control_count >= surface.v.control_count;
+  const auto cut = [&](const NurbsSurfaceGeometry& s, bool along_u) {
+    return RestrictAxis(s, along_u, r[along_u ? 0 : 2], r[along_u ? 1 : 3],
+                        checks);
+  };
+  const auto strip = cut(surface, u_first);
+  return strip.ok() ? cut(strip.value(), !u_first) : strip;
+}
+Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
+                                          const std::array<double, 4>& r,
+                                          Vector3 origin, uint64_t& checks) {
+  using Return = Result<SurfaceBounds>;
+  const auto part = RestrictNurbsSurface(surface, r, checks);
+  if (!part.ok()) return Return::Err(part.error());
+  const auto jet = Enclose(part.value(), origin, checks);
+  if (!jet.ok()) return Return::Err(jet.error());
+  return Return::Ok({jet.value().p, jet.value().u, jet.value().v});
+}
 Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
                                       const NurbsSurfaceGeometry& source,
                                       bool natural_sense, Vector3 volume_origin,
