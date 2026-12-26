@@ -201,6 +201,8 @@ struct TextStyleReference {
 struct LineStyleReference {
   std::size_t offset = 0;
   LineStyle style;
+  /// The number of the layer, or -1 without one.
+  uint32_t layer = 0xFFFFFFFFu;
 };
 
 struct SectionCalloutOwnership {
@@ -316,20 +318,27 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
     // This is swLineWeights_e.
     const uint32_t weight = ReadU32Le(data, offset + 12u);
     style.source_line_weight = weight <= 10u ? static_cast<int>(weight) : 0;
-    styles.push_back({offset, style});
+    styles.push_back({offset, style, ReadU32Le(data, offset + 18u)});
     offset += kLineStylePrefixBytes - 1u;
   }
   return styles;
 }
 
-LineStyle FindLineStyle(const std::vector<LineStyleReference> &styles,
-                        std::size_t offset) {
+const LineStyleReference *
+FindLineStyleReference(const std::vector<LineStyleReference> &styles,
+                       std::size_t offset) {
   const auto next = std::upper_bound(
       styles.begin(), styles.end(), offset,
       [](std::size_t value, const LineStyleReference &reference) {
         return value < reference.offset;
       });
-  return next == styles.begin() ? LineStyle{} : std::prev(next)->style;
+  return next == styles.begin() ? nullptr : &*std::prev(next);
+}
+
+LineStyle FindLineStyle(const std::vector<LineStyleReference> &styles,
+                        std::size_t offset) {
+  const LineStyleReference *reference = FindLineStyleReference(styles, offset);
+  return reference == nullptr ? LineStyle{} : reference->style;
 }
 
 std::vector<ObjectReference>
@@ -574,7 +583,8 @@ public:
          std::span<const std::string> selected_view_names,
          std::span<const uint32_t> selected_object_ids,
          std::span<const std::string> all_sheet_names,
-         std::string_view selected_sheet_name) {
+         std::string_view selected_sheet_name,
+         std::span<const uint32_t> hidden_layers) {
     const std::set<std::string> known(all_view_names.begin(),
                                       all_view_names.end());
     OwnerFinder finder;
@@ -599,10 +609,18 @@ public:
         finder.sheet_ends_.empty()) {
       return std::nullopt;
     }
+    finder.hidden_layers_.insert(hidden_layers.begin(), hidden_layers.end());
+    if (!finder.hidden_layers_.empty())
+      finder.line_styles_ = FindLineStyles(display_lists);
     return finder;
   }
 
+  /// Nothing for commands of other sheets or on hidden layers.
   std::optional<std::string> Label(std::size_t offset) const {
+    const LineStyleReference *line_style =
+        FindLineStyleReference(line_styles_, offset);
+    if (line_style != nullptr && hidden_layers_.contains(line_style->layer))
+      return std::nullopt;
     auto label = SelectOwnerLabel(offset, objects_, selected_objects_, views_,
                                   selected_views_, section_callouts_);
     if (!label && !selected_sheet_.empty()) {
@@ -627,6 +645,8 @@ private:
   std::vector<ObjectReference> objects_;
   std::vector<SectionCalloutOwnership> section_callouts_;
   std::vector<ViewReference> sheet_ends_;
+  std::set<uint32_t> hidden_layers_;
+  std::vector<LineStyleReference> line_styles_;
 };
 
 // Each object keeps the schema version of the release that created it. A
@@ -642,22 +662,54 @@ bool IsObjectSchemaVersion(uint16_t version) {
 
 } // namespace
 
+std::vector<uint32_t>
+DrawingGeometryReader::ReadHiddenLayers(std::span<const uint8_t> definition) {
+  // The class is followed by the number of layers, zero, the state of each
+  // layer and -1. The state is 3 for layers that are shown and 0 for hidden
+  // ones. The meaning of 2 is not known.
+  constexpr std::string_view kClass = "moLayerMask_c";
+  constexpr uint32_t kMaximumLayers = 4096u;
+  constexpr uint32_t kMaximumState = 3u;
+  const auto found = std::search(definition.begin(), definition.end(),
+                                 kClass.begin(), kClass.end());
+  if (found == definition.end())
+    return {};
+  const std::span<const uint8_t> data = definition.subspan(
+      static_cast<std::size_t>(found - definition.begin()) + kClass.size());
+  if (data.size() < 8u)
+    return {};
+  const uint32_t count = ReadU32Le(data, 0u);
+  if (count > kMaximumLayers || data.size() / 4u < count + 3u ||
+      ReadU32Le(data, 4u) != 0u ||
+      ReadU32Le(data, 8u + 4u * count) != 0xFFFFFFFFu)
+    return {};
+  std::vector<uint32_t> hidden;
+  for (uint32_t layer = 0; layer < count; ++layer) {
+    const uint32_t state = ReadU32Le(data, 8u + 4u * layer);
+    if (state > kMaximumState)
+      return {};
+    if (state == 0u)
+      hidden.push_back(layer);
+  }
+  return hidden;
+}
+
 Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
     std::span<const uint8_t> display_lists,
     std::span<const std::string> all_view_names,
     std::span<const std::string> selected_view_names, double sheet_width_m,
     double sheet_height_m, std::span<const uint32_t> selected_object_ids,
     std::span<const std::string> all_sheet_names,
-    std::string_view selected_sheet_name) {
+    std::string_view selected_sheet_name,
+    std::span<const uint32_t> hidden_layers) {
   if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
       sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
     return Result<std::vector<Line2D>>::Err(
         "DisplayLists line reader requires a physical sheet size");
   }
-  const auto owners =
-      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
-                          selected_object_ids, all_sheet_names,
-                          selected_sheet_name);
+  const auto owners = OwnerFinder::Create(
+      display_lists, all_view_names, selected_view_names, selected_object_ids,
+      all_sheet_names, selected_sheet_name, hidden_layers);
   if (!owners)
     return Result<std::vector<Line2D>>::Ok({});
 
@@ -714,16 +766,16 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
     std::span<const std::string> selected_view_names, double sheet_width_m,
     double sheet_height_m, std::span<const uint32_t> selected_object_ids,
     std::span<const std::string> all_sheet_names,
-    std::string_view selected_sheet_name) {
+    std::string_view selected_sheet_name,
+    std::span<const uint32_t> hidden_layers) {
   if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
       sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
     return Result<std::vector<Arc2D>>::Err(
         "DisplayLists arc reader requires a physical sheet size");
   }
-  const auto owners =
-      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
-                          selected_object_ids, all_sheet_names,
-                          selected_sheet_name);
+  const auto owners = OwnerFinder::Create(
+      display_lists, all_view_names, selected_view_names, selected_object_ids,
+      all_sheet_names, selected_sheet_name, hidden_layers);
   if (!owners)
     return Result<std::vector<Arc2D>>::Ok({});
 
@@ -795,16 +847,16 @@ Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
     std::span<const std::string> selected_view_names, double sheet_width_m,
     double sheet_height_m, std::span<const uint32_t> selected_object_ids,
     std::span<const std::string> all_sheet_names,
-    std::string_view selected_sheet_name) {
+    std::string_view selected_sheet_name,
+    std::span<const uint32_t> hidden_layers) {
   if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
       sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
     return Result<DisplaySymbols>::Err(
         "DisplayLists symbol reader requires a physical sheet size");
   }
-  const auto owners =
-      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
-                          selected_object_ids, all_sheet_names,
-                          selected_sheet_name);
+  const auto owners = OwnerFinder::Create(
+      display_lists, all_view_names, selected_view_names, selected_object_ids,
+      all_sheet_names, selected_sheet_name, hidden_layers);
   if (!owners)
     return Result<DisplaySymbols>::Ok({});
 
@@ -894,16 +946,16 @@ DrawingGeometryReader::ReadDisplayListTriangles(
     std::span<const std::string> selected_view_names, double sheet_width_m,
     double sheet_height_m, std::span<const uint32_t> selected_object_ids,
     std::span<const std::string> all_sheet_names,
-    std::string_view selected_sheet_name) {
+    std::string_view selected_sheet_name,
+    std::span<const uint32_t> hidden_layers) {
   if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
       sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
     return Result<std::vector<FilledTriangle2D>>::Err(
         "DisplayLists triangle reader requires a physical sheet size");
   }
-  const auto owners =
-      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
-                          selected_object_ids, all_sheet_names,
-                          selected_sheet_name);
+  const auto owners = OwnerFinder::Create(
+      display_lists, all_view_names, selected_view_names, selected_object_ids,
+      all_sheet_names, selected_sheet_name, hidden_layers);
   if (!owners)
     return Result<std::vector<FilledTriangle2D>>::Ok({});
 
@@ -953,16 +1005,16 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
     std::span<const std::string> selected_view_names, double sheet_width_m,
     double sheet_height_m, std::span<const uint32_t> selected_object_ids,
     std::span<const std::string> all_sheet_names,
-    std::string_view selected_sheet_name) {
+    std::string_view selected_sheet_name,
+    std::span<const uint32_t> hidden_layers) {
   if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
       sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
     return Result<std::vector<TextAnnotation>>::Err(
         "DisplayLists text reader requires a physical sheet size");
   }
-  const auto owners =
-      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
-                          selected_object_ids, all_sheet_names,
-                          selected_sheet_name);
+  const auto owners = OwnerFinder::Create(
+      display_lists, all_view_names, selected_view_names, selected_object_ids,
+      all_sheet_names, selected_sheet_name, hidden_layers);
   if (!owners)
     return Result<std::vector<TextAnnotation>>::Ok({});
   const std::vector<TextStyleReference> text_styles =

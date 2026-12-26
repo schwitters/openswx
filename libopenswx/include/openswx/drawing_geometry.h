@@ -407,6 +407,11 @@ class DrawingGeometryReader {
   ReadViewPlacements(std::span<const uint8_t> definition,
                      std::span<const std::string> view_names);
 
+  /// Reads the numbers of the layers that the drawing does not show. The
+  /// readers of Contents/DisplayLists leave out everything on them.
+  [[nodiscard]] static std::vector<uint32_t>
+  ReadHiddenLayers(std::span<const uint8_t> definition);
+
   /// Reads confirmed two-point line commands from Contents/DisplayLists.
   /// The commands already carry sheet-space coordinates and include cached
   /// dimension, extension, leader, arrow and symbol strokes. Ownership is
@@ -419,7 +424,8 @@ class DrawingGeometryReader {
       double sheet_height_m,
       std::span<const uint32_t> selected_object_ids = {},
       std::span<const std::string> all_sheet_names = {},
-      std::string_view selected_sheet_name = {});
+      std::string_view selected_sheet_name = {},
+      std::span<const uint32_t> hidden_layers = {});
 
   /// Reads opcode-128 circular arcs with payload type 2, or 101 for the circle
   /// of a symbol such as the diameter sign. The payload stores sheet-space
@@ -432,7 +438,8 @@ class DrawingGeometryReader {
       double sheet_height_m,
       std::span<const uint32_t> selected_object_ids = {},
       std::span<const std::string> all_sheet_names = {},
-      std::string_view selected_sheet_name = {});
+      std::string_view selected_sheet_name = {},
+      std::span<const uint32_t> hidden_layers = {});
 
   /// Reads the filled triangles of Contents/DisplayLists, which are the
   /// arrowheads of dimensions, leaders and section lines. The first point is
@@ -445,7 +452,8 @@ class DrawingGeometryReader {
                            double sheet_height_m,
                            std::span<const uint32_t> selected_object_ids = {},
                            std::span<const std::string> all_sheet_names = {},
-                           std::string_view selected_sheet_name = {});
+                           std::string_view selected_sheet_name = {},
+                           std::span<const uint32_t> hidden_layers = {});
 
   /// Draws the symbols that Contents/DisplayLists only names, as releases
   /// before 2022 do. Files of SolidWorks 2023 and later (16000) also store the
@@ -459,7 +467,8 @@ class DrawingGeometryReader {
       double sheet_height_m,
       std::span<const uint32_t> selected_object_ids = {},
       std::span<const std::string> all_sheet_names = {},
-      std::string_view selected_sheet_name = {});
+      std::string_view selected_sheet_name = {},
+      std::span<const uint32_t> hidden_layers = {});
 
   /// Reads confirmed sheet-space text commands from Contents/DisplayLists.
   /// SolidWorks 19000 uses opcode variants ending in decimal 6 with payload
@@ -473,7 +482,8 @@ class DrawingGeometryReader {
       double sheet_height_m,
       std::span<const uint32_t> selected_object_ids = {},
       std::span<const std::string> all_sheet_names = {},
-      std::string_view selected_sheet_name = {});
+      std::string_view selected_sheet_name = {},
+      std::span<const uint32_t> hidden_layers = {});
 
   /// Maps serialized display-object IDs to one Definition sheet range. These
   /// IDs are the authoritative owner for DisplayLists annotation commands;

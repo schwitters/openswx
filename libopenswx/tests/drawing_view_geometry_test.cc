@@ -94,13 +94,15 @@ void AppendDisplayLine(std::vector<uint8_t> &data, Vec3 start, Vec3 end) {
 }
 
 void AppendDisplayStrokeStyle(std::vector<uint8_t> &data,
-                              std::string_view pattern, uint32_t weight) {
+                              std::string_view pattern, uint32_t weight,
+                              uint32_t layer = 0xFFFFFFFFu) {
   AppendU32(data, static_cast<uint32_t>(58u + 2u * pattern.size()));
   AppendU32(data, 12u);
   AppendU32(data, 0x00C0C0C0u);
   AppendU32(data, weight);
-  data.insert(data.end(), {0x80u, 0xBFu, 0xFFu, 0xFFu, 0xFFu,
-                           0xFFu, 0x00u, 0x00u, 0x00u, 0x00u});
+  data.insert(data.end(), {0x80u, 0xBFu});
+  AppendU32(data, layer);
+  AppendU32(data, 0u);
   AppendUtf16(data, pattern);
 }
 
@@ -1144,6 +1146,64 @@ TEST(DrawingViewGeometryTest, AppliesLineStyleUntilNextOne) {
     EXPECT_EQ(line.style.source_line_weight, 1);
     EXPECT_EQ(line.style.rgb, 0xC0C0C0u);
   }
+}
+
+void AppendLayerStates(std::vector<uint8_t> &data,
+                       std::span<const uint32_t> states) {
+  constexpr std::string_view kClass = "moLayerMask_c";
+  data.insert(data.end(), kClass.begin(), kClass.end());
+  AppendU32(data, static_cast<uint32_t>(states.size()));
+  AppendU32(data, 0u);
+  for (const uint32_t state : states)
+    AppendU32(data, state);
+  AppendU32(data, 0xFFFFFFFFu);
+}
+
+TEST(DrawingViewGeometryTest, ReadsHiddenLayers) {
+  const std::array<uint32_t, 5> states{3u, 0u, 2u, 3u, 0u};
+  std::vector<uint8_t> definition;
+  AppendLayerStates(definition, states);
+  EXPECT_EQ(DrawingGeometryReader::ReadHiddenLayers(definition),
+            (std::vector<uint32_t>{1u, 4u}));
+
+  // Without the end or with an unknown state nothing is hidden.
+  std::vector<uint8_t> damaged = definition;
+  damaged.pop_back();
+  EXPECT_TRUE(DrawingGeometryReader::ReadHiddenLayers(damaged).empty());
+  damaged = definition;
+  damaged[damaged.size() - 8u] = 7u;
+  EXPECT_TRUE(DrawingGeometryReader::ReadHiddenLayers(damaged).empty());
+  EXPECT_TRUE(DrawingGeometryReader::ReadHiddenLayers({}).empty());
+}
+
+TEST(DrawingViewGeometryTest, LeavesOutCommandsOnHiddenLayers) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  for (const uint32_t layer : {1u, 2u, 0xFFFFFFFFu}) {
+    // The hidden commands are the first ones and equal the visible ones.
+    AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, layer);
+    AppendDisplayLine(display, {0.1, 0.1, 0.0}, {0.2, 0.1, 0.0});
+    AppendDisplayArc(display, {.2, .1, 0}, {.2, .1, 0}, {.1, .1, 0});
+    AppendDisplayText(display, 156u, layer == 1u ? "OLD" : "NEW", {.1, .2, 0},
+                      0);
+  }
+  const std::array<uint32_t, 1> ids{42u};
+  const auto count = [&](std::span<const uint32_t> hidden) {
+    const auto lines = DrawingGeometryReader::ReadDisplayListLines(
+        display, {}, {}, .42, .297, ids, {}, {}, hidden);
+    const auto arcs = DrawingGeometryReader::ReadDisplayListArcs(
+        display, {}, {}, .42, .297, ids, {}, {}, hidden);
+    const auto text = DrawingGeometryReader::ReadDisplayListText(
+        display, {}, {}, .42, .297, ids, {}, {}, hidden);
+    EXPECT_TRUE(lines.ok() && arcs.ok() && text.ok());
+    return std::array{lines.value().size(), arcs.value().size(),
+                      text.value().size()};
+  };
+  using Counts = std::array<std::size_t, 3>;
+  EXPECT_EQ(count({}), (Counts{1u, 1u, 2u}));
+  EXPECT_EQ(count(std::array{1u}), (Counts{1u, 1u, 1u}));
+  EXPECT_EQ(count(std::array{1u, 2u}), (Counts{1u, 1u, 1u}));
+  EXPECT_EQ(count(std::array{1u, 2u, 0xFFFFFFFFu}), (Counts{0u, 0u, 0u}));
 }
 
 TEST(DrawingViewGeometryTest, WritesTextStyleAndOuterBlanks) {
@@ -2259,6 +2319,69 @@ TEST(DrawingViewGeometryTest, PreservesNativeBalloonFrameAndTextBaseline) {
   }
   EXPECT_EQ(texts, 1u);
   EXPECT_EQ(frames, 1u);
+}
+
+TEST(DrawingViewGeometryTest, LeavesOutFormatTextOnHiddenLayer) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
+  for (const uint32_t state : {0u, 3u}) {
+    std::vector<uint8_t> definition(32u, 0u);
+    SetF64(definition, 0u, 0.297);
+    SetF64(definition, 8u, 0.210);
+    AppendUtf16(definition, "A");
+    AppendSheetFormatNote(definition, "TITLE", 0.02, 0.02, "Arial", 0.002);
+    AppendLayerStates(definition, std::array{state});
+    std::vector<uint8_t> display;
+    AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, 0u);
+    AppendDisplayTextStyle(display, 0.002);
+    AppendDisplayText(display, 356u, "TITLE", {0.02, 0.02, 0}, 0);
+    AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
+    AppendDisplayText(display, 356u, "OTHER", {0.1, 0.05, 0}, 0);
+    AppendUtf16(display, "A");
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), definition, {}, {}, "A", display);
+    ASSERT_TRUE(result.ok()) << result.error();
+    EXPECT_EQ(result.value().entities.size(), state == 0u ? 1u : 2u);
+  }
+}
+
+TEST(DrawingViewGeometryTest, LeavesOutBalloonOnHiddenLayer) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
+  std::vector<uint8_t> definition(32u);
+  SetF64(definition, 0u, .42);
+  SetF64(definition, 8u, .297);
+  AppendUtf16(definition, "A");
+  AppendDefinitionObjectId(definition, 42u);
+  for (const double value : {.28, .19, .04})
+    AppendF64(definition, value);
+  definition.resize(definition.size() + 32u);
+  AppendUtf16(definition, "2");
+  for (const double value : {.30, .20, .04})
+    AppendF64(definition, value);
+  definition.resize(definition.size() + 58u);
+  for (const double value : {.003, .004, .28, .19, .04})
+    AppendF64(definition, value);
+  AppendLayerStates(definition, std::array{0u});
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayTextStyle(display, .003);
+  AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, 0u);
+  AppendDisplayText(display, 156u, "2", {.299, .196, 0}, 0);
+  AppendDisplayArc(display, {.302, .198, 0}, {.302, .198, 0}, {.30, .198, 0});
+  // The leader has no layer. The last line does not belong to the balloon.
+  AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
+  AppendDisplayLine(display, {.298, .198, 0}, {.28, .19, 0});
+  AppendDisplayLine(display, {.1, .1, 0}, {.2, .1, 0});
+
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, {}, {}, "A", display);
+
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities.front());
+  ASSERT_NE(line, nullptr);
+  EXPECT_DOUBLE_EQ(line->start.x, .1);
 }
 
 TEST(DrawingViewGeometryTest, ReadsBoldCachedNoteStyle) {

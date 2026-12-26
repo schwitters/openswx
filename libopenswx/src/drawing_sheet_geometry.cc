@@ -2846,11 +2846,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::move(section_hatch_lines.begin(), section_hatch_lines.end(),
             std::back_inserter(sheet.entities));
 
+  // The cached text on hidden layers.
+  std::vector<TextAnnotation> hidden_text;
   if (!display_lists.empty()) {
+    const std::vector<uint32_t> hidden_layers = ReadHiddenLayers(definition);
     auto display_lines = ReadDisplayListLines(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
-        keyword_views->sheet_name);
+        keyword_views->sheet_name, hidden_layers);
     if (display_lines.ok()) {
       std::vector<Line2D> parsed_lines = std::move(display_lines).value();
       for (FilledTriangle2D &triangle :
@@ -2869,7 +2872,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     auto display_triangles = ReadDisplayListTriangles(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
-        keyword_views->sheet_name);
+        keyword_views->sheet_name, hidden_layers);
     if (display_triangles.ok()) {
       for (FilledTriangle2D &triangle : std::move(display_triangles).value())
         sheet.entities.emplace_back(std::move(triangle));
@@ -2877,7 +2880,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     auto display_arcs = ReadDisplayListArcs(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
-        keyword_views->sheet_name);
+        keyword_views->sheet_name, hidden_layers);
     if (display_arcs.ok()) {
       for (Arc2D &arc : std::move(display_arcs).value()) {
         sheet.entities.emplace_back(std::move(arc));
@@ -2886,7 +2889,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     auto display_symbols = ReadDisplayListSymbols(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
-        keyword_views->sheet_name);
+        keyword_views->sheet_name, hidden_layers);
     if (display_symbols.ok()) {
       DisplaySymbols symbols = std::move(display_symbols).value();
       for (Line2D &line : symbols.lines)
@@ -2898,9 +2901,25 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     auto parsed_text = ReadDisplayListText(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
-        keyword_views->sheet_name);
+        keyword_views->sheet_name, hidden_layers);
     if (parsed_text.ok())
       display_text = std::move(parsed_text).value();
+    if (!hidden_layers.empty()) {
+      auto all_text = ReadDisplayListText(
+          display_lists, all_names, keyword_views->selected, sheet.width_m,
+          sheet.height_m, display_object_ids, keyword_views->sheet_names,
+          keyword_views->sheet_name);
+      if (all_text.ok())
+        hidden_text = std::move(all_text).value();
+      std::erase_if(hidden_text, [&](const TextAnnotation &annotation) {
+        return std::any_of(display_text.begin(), display_text.end(),
+                           [&](const TextAnnotation &visible) {
+                             return visible.text == annotation.text &&
+                                    visible.origin.x == annotation.origin.x &&
+                                    visible.origin.y == annotation.origin.y;
+                           });
+      });
+    }
   }
   auto format_lines = ReadSheetFormatLines(
       definition, keyword_views->sheet_names, keyword_views->sheet_name,
@@ -2937,17 +2956,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   if (format_text.ok()) {
     std::vector<TextAnnotation> parsed_text = std::move(format_text).value();
     for (TextAnnotation &annotation : parsed_text) {
-      const bool cached = std::any_of(
-          display_text.begin(), display_text.end(),
-          [&](const TextAnnotation &candidate) {
-            return candidate.text == annotation.text &&
-                   std::hypot(candidate.origin.x - annotation.origin.x,
-                              candidate.origin.y - annotation.origin.y) <
-                       1e-7 &&
-                   std::abs(std::remainder(candidate.rotation_radians -
-                                               annotation.rotation_radians,
-                                           2.0 * std::acos(-1.0))) < 1e-8;
-          });
+      const auto is_same = [&](const TextAnnotation &candidate) {
+        return candidate.text == annotation.text &&
+               std::hypot(candidate.origin.x - annotation.origin.x,
+                          candidate.origin.y - annotation.origin.y) < 1e-7 &&
+               std::abs(std::remainder(candidate.rotation_radians -
+                                           annotation.rotation_radians,
+                                       2.0 * std::acos(-1.0))) < 1e-8;
+      };
+      const bool cached =
+          std::any_of(display_text.begin(), display_text.end(), is_same) ||
+          std::any_of(hidden_text.begin(), hidden_text.end(), is_same);
       if (cached)
         continue;
       sheet.entities.emplace_back(std::move(annotation));
@@ -3056,6 +3075,43 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<BomBalloon> parsed_balloons;
   if (balloons.ok()) {
     parsed_balloons = std::move(balloons).value();
+  }
+  // The Definition does not tell that a balloon is on a hidden layer. Its
+  // leader does not have a layer in the cache, but ends at the known anchor.
+  std::vector<Vec2> hidden_anchors;
+  std::erase_if(parsed_balloons, [&](const BomBalloon &balloon) {
+    const auto is_label = [&](const TextAnnotation &text) {
+      return text.text == balloon.text &&
+             std::hypot(text.origin.x - balloon.text_origin.x,
+                        text.origin.y - balloon.text_origin.y) <
+                 kDisplayListBalloonLabelToleranceM;
+    };
+    const bool hidden =
+        std::any_of(hidden_text.begin(), hidden_text.end(), is_label) &&
+        std::none_of(display_text.begin(), display_text.end(), is_label);
+    if (hidden)
+      hidden_anchors.push_back(balloon.leader_anchor);
+    return hidden;
+  });
+  if (!hidden_anchors.empty()) {
+    const auto is_anchor = [&](Vec2 point) {
+      return std::any_of(
+          hidden_anchors.begin(), hidden_anchors.end(), [&](Vec2 anchor) {
+            return std::hypot(point.x - anchor.x, point.y - anchor.y) < 1e-7;
+          });
+    };
+    std::erase_if(sheet.entities, [&](const DrawingEntity &entity) {
+      const auto cached = [](std::string_view source) {
+        return source.starts_with("Contents/DisplayLists/");
+      };
+      if (const auto *line = std::get_if<Line2D>(&entity))
+        return cached(line->source_table) &&
+               (is_anchor(line->start) || is_anchor(line->end));
+      const auto *triangle = std::get_if<FilledTriangle2D>(&entity);
+      return triangle != nullptr && cached(triangle->source_table) &&
+             std::any_of(triangle->points.begin(), triangle->points.end(),
+                         is_anchor);
+    });
   }
   // The richer Definition record gives us the balloon label and arrow anchor,
   // while DisplayLists often already carries the exact bent leader.  Mark a
