@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -87,7 +88,9 @@ struct AxisEvaluation {
 };
 
 // Call only after axis and control data have passed all size/shape checks.
-Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter) {
+// With `extend`, the end polynomials continue beyond the domain.
+Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter,
+                                   bool extend = false) {
   std::vector<double> knots;
   knots.reserve(std::size_t{axis.control_count} + axis.degree + 1);
   for (std::size_t i = 0; i < axis.knots.size(); ++i) {
@@ -99,16 +102,16 @@ Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter) {
     return Result<AxisEvaluation>::Err(
         Invalid("NURBS parameter domain is empty"));
   }
-  if (parameter < start || parameter > end) {
+  if (!extend && (parameter < start || parameter > end)) {
     return Result<AxisEvaluation>::Err(
         {ErrorCode::kInvalidOptions, 0,
          "NURBS parameter is outside its knot domain"});
   }
   // Right-hand polynomial at interior knots, left-hand polynomial at the end.
   const auto boundary =
-      parameter == end
-          ? std::lower_bound(knots.begin(), knots.end(), end)
-          : std::upper_bound(knots.begin(), knots.end(), parameter);
+      parameter >= end ? std::lower_bound(knots.begin(), knots.end(), end)
+                       : std::upper_bound(knots.begin(), knots.end(),
+                                          std::max(parameter, start));
   const auto span = static_cast<std::size_t>(boundary - knots.begin() - 1);
   return Result<AxisEvaluation>::Ok(
       {std::move(knots), axis.degree, span, parameter});
@@ -121,10 +124,16 @@ struct Jet {
   std::array<long double, 4> du{};
   std::array<long double, 4> dv{};
 };
+struct SecondJet : Jet {
+  std::array<long double, 4> duu{};
+  std::array<long double, 4> duv{};
+  std::array<long double, 4> dvv{};
+};
 enum class ParameterAxis { kU, kV };
 
-Jet Control(const SplineControlNet& controls, std::size_t index) {
-  Jet result;
+template <typename J>
+J Control(const SplineControlNet& controls, std::size_t index) {
+  J result;
   const std::size_t dimension = controls.dimension;
   const std::size_t spatial = dimension - (controls.rational ? 1u : 0u);
   for (std::size_t i = 0; i < spatial; ++i) {
@@ -135,8 +144,9 @@ Jet Control(const SplineControlNet& controls, std::size_t index) {
   return result;
 }
 
-Result<Jet> Interpolate(const AxisEvaluation& axis, std::span<Jet> work,
-                        ParameterAxis direction) {
+template <typename J>
+Result<J> Interpolate(const AxisEvaluation& axis, std::span<J> work,
+                      ParameterAxis direction) {
   // Descending updates preserve the previous de Boor recursion level.
   for (std::size_t level = 1; level <= axis.degree; ++level) {
     for (std::size_t j = axis.degree; j >= level; --j) {
@@ -146,13 +156,13 @@ Result<Jet> Interpolate(const AxisEvaluation& axis, std::span<Jet> work,
           static_cast<long double>(axis.knots[i + axis.degree + 1 - level]) -
           low;
       if (!std::isfinite(width) || width <= 0) {
-        return Result<Jet>::Err(
+        return Result<J>::Err(
             Invalid("NURBS knot interval is degenerate or not representable"));
       }
       const long double alpha =
           (static_cast<long double>(axis.parameter) - low) / width;
-      const Jet left = work[j - 1];
-      const Jet right = work[j];
+      const J left = work[j - 1];
+      const J right = work[j];
       for (std::size_t c = 0; c < 4; ++c) {
         work[j].value[c] = std::lerp(left.value[c], right.value[c], alpha);
         work[j].du[c] = std::lerp(left.du[c], right.du[c], alpha);
@@ -160,10 +170,24 @@ Result<Jet> Interpolate(const AxisEvaluation& axis, std::span<Jet> work,
         auto& derivative =
             direction == ParameterAxis::kU ? work[j].du : work[j].dv;
         derivative[c] += (right.value[c] - left.value[c]) / width;
+        if constexpr (std::is_same_v<J, SecondJet>) {
+          work[j].duu[c] = std::lerp(left.duu[c], right.duu[c], alpha);
+          work[j].duv[c] = std::lerp(left.duv[c], right.duv[c], alpha);
+          work[j].dvv[c] = std::lerp(left.dvv[c], right.dvv[c], alpha);
+          const long double du = (right.du[c] - left.du[c]) / width,
+                            dv = (right.dv[c] - left.dv[c]) / width;
+          if (direction == ParameterAxis::kU) {
+            work[j].duu[c] += 2 * du;
+            work[j].duv[c] += dv;
+          } else {
+            work[j].dvv[c] += 2 * dv;
+            work[j].duv[c] += du;
+          }
+        }
       }
     }
   }
-  return Result<Jet>::Ok(work[axis.degree]);
+  return Result<J>::Ok(work[axis.degree]);
 }
 
 Result<SurfaceEvaluation> Project(const Jet& jet) {
@@ -209,9 +233,10 @@ Result<CurveEvaluation> EvaluateNurbsCurve(const NurbsCurveGeometry& curve,
   work.reserve(axis.value().degree + 1);
   for (std::size_t j = 0; j <= axis.value().degree; ++j) {
     work.push_back(
-        Control(curve.controls, axis.value().span - axis.value().degree + j));
+        Control<Jet>(curve.controls, axis.value().span - axis.value().degree + j));
   }
-  auto jet = Interpolate(axis.value(), work, ParameterAxis::kU);
+  auto jet =
+      Interpolate<Jet>(axis.value(), work, ParameterAxis::kU);
   if (!jet.ok()) return Result<CurveEvaluation>::Err(jet.error());
   auto projected = Project(jet.value());
   if (!projected.ok()) return Result<CurveEvaluation>::Err(projected.error());
@@ -273,23 +298,25 @@ Result<std::array<double, 4>> NurbsSurfaceDomain(
   return Result<std::array<double, 4>>::Ok(result);
 }
 
-Result<SurfaceEvaluation> EvaluateNurbsSurface(
-    const NurbsSurfaceGeometry& surface, double u, double v) {
+namespace {
+template <typename J>
+Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v,
+                     bool extend = false) {
   for (const auto* axis : {&surface.u, &surface.v}) {
     if (auto error = ValidateAxis(*axis)) {
-      return Result<SurfaceEvaluation>::Err(std::move(*error));
+      return Result<J>::Err(std::move(*error));
     }
   }
   const uint64_t count =
       uint64_t{surface.u.control_count} * surface.v.control_count;
   if (auto error = ValidateControls(surface.controls, count, true)) {
-    return Result<SurfaceEvaluation>::Err(std::move(*error));
+    return Result<J>::Err(std::move(*error));
   }
-  const auto u_axis = PrepareAxis(surface.u, u);
-  if (!u_axis.ok()) return Result<SurfaceEvaluation>::Err(u_axis.error());
-  const auto v_axis = PrepareAxis(surface.v, v);
-  if (!v_axis.ok()) return Result<SurfaceEvaluation>::Err(v_axis.error());
-  std::vector<Jet> u_work, v_work;
+  const auto u_axis = PrepareAxis(surface.u, u, extend);
+  if (!u_axis.ok()) return Result<J>::Err(u_axis.error());
+  const auto v_axis = PrepareAxis(surface.v, v, extend);
+  if (!v_axis.ok()) return Result<J>::Err(v_axis.error());
+  std::vector<J> u_work, v_work;
   u_work.reserve(u_axis.value().degree + 1);
   v_work.reserve(v_axis.value().degree + 1);
   for (std::size_t i = 0; i <= u_axis.value().degree; ++i) {
@@ -299,15 +326,53 @@ Result<SurfaceEvaluation> EvaluateNurbsSurface(
       const std::size_t v_index =
           v_axis.value().span - v_axis.value().degree + j;
       // XT stores contiguous v rows: control(u,v) is at u*n_v + v.
-      v_work.push_back(Control(surface.controls,
+      v_work.push_back(Control<J>(surface.controls,
                                u_index * surface.v.control_count + v_index));
     }
-    auto row = Interpolate(v_axis.value(), v_work, ParameterAxis::kV);
-    if (!row.ok()) return Result<SurfaceEvaluation>::Err(row.error());
+    auto row = Interpolate<J>(v_axis.value(), v_work, ParameterAxis::kV);
+    if (!row.ok()) return Result<J>::Err(row.error());
     u_work.push_back(std::move(row).value());
   }
-  auto jet = Interpolate(u_axis.value(), u_work, ParameterAxis::kU);
+  return Interpolate<J>(u_axis.value(), u_work, ParameterAxis::kU);
+}
+}  // namespace
+
+Result<SurfaceEvaluation> EvaluateNurbsSurface(
+    const NurbsSurfaceGeometry& surface, double u, double v) {
+  const auto jet = SurfaceJet<Jet>(surface, u, v);
   if (!jet.ok()) return Result<SurfaceEvaluation>::Err(jet.error());
   return Project(jet.value());
+}
+
+Result<SurfaceCurvature> EvaluateNurbsCurvature(
+    const NurbsSurfaceGeometry& surface, double u, double v) {
+  const auto evaluated = SurfaceJet<SecondJet>(surface, u, v, true);
+  if (!evaluated.ok())
+    return Result<SurfaceCurvature>::Err(evaluated.error());
+  const auto& jet = evaluated.value();
+  const auto projected = Project(jet);
+  if (!projected.ok()) return Result<SurfaceCurvature>::Err(projected.error());
+  const long double w = jet.value[3];
+  std::array<std::array<double, 3>, 3> second{};
+  for (std::size_t i = 0; i < 3; ++i) {
+    const long double p = jet.value[i] / w, du = (jet.du[i] - p * jet.du[3]) / w,
+                      dv = (jet.dv[i] - p * jet.dv[3]) / w;
+    const std::array<long double, 3> value{
+        (jet.duu[i] - 2 * jet.du[3] * du - jet.duu[3] * p) / w,
+        (jet.duv[i] - jet.du[3] * dv - jet.dv[3] * du - jet.duv[3] * p) / w,
+        (jet.dvv[i] - 2 * jet.dv[3] * dv - jet.dvv[3] * p) / w};
+    for (std::size_t k = 0; k < 3; ++k) {
+      if (!std::isfinite(value[k]) ||
+          std::abs(value[k]) > std::numeric_limits<double>::max())
+        return Result<SurfaceCurvature>::Err(
+            Invalid("NURBS second derivative is not representable"));
+      second[k][i] = static_cast<double>(value[k]);
+    }
+  }
+  const auto vector = [](const std::array<double, 3>& a) {
+    return Vector3{a[0], a[1], a[2]};
+  };
+  return Result<SurfaceCurvature>::Ok({projected.value(), vector(second[0]),
+                                       vector(second[1]), vector(second[2])});
 }
 }  // namespace openparasolid::internal

@@ -51,6 +51,15 @@ inline json GeometryJson(const GeometryObject& geometry) {
         else if constexpr (std::is_same_v<T, OffsetSurfaceGeometry>) {
           out["surface"] = p.surface.value;
           out["distance"] = p.distance;
+        } else if constexpr (std::is_same_v<T, BlendedEdgeGeometry>) {
+          out["blend_type"] = p.type;
+          out["surfaces"] = {p.surfaces[0].value, p.surfaces[1].value};
+          out["spine"] = p.spine.value;
+          out["ranges"] = p.ranges;
+          out["limits"] = {p.limits[0].value, p.limits[1].value};
+        } else if constexpr (std::is_same_v<T, BlendBoundGeometry>) {
+          out["boundary"] = p.boundary;
+          out["blend"] = p.blend.value;
         } else if constexpr (std::is_same_v<T, IntersectionCurveGeometry>) {
           out["surfaces"] = {p.surfaces[0].value, p.surfaces[1].value};
           out["chart"] = {

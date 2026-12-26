@@ -257,6 +257,33 @@ struct OffsetSurfaceGeometry {
   /// Signed source offset distance; basis sense affects evaluation.
   double distance = 0;
 };
+/// @brief Typed BLENDED_EDGE: the canal surface of a ball that rolls along a
+/// spine and touches two supporting surfaces.
+///
+/// @see @ref xt_blend "XT 5.2.2.6: Blended_edge (p. 59)"
+struct BlendedEdgeGeometry {
+  /// Source blend type: 'R' (rolling ball) or 'E' (cliff edge).
+  uint8_t type = 0;
+  /// Supporting surfaces adjacent to the original edge.
+  std::array<NodeId, 2> surfaces;
+  /// Curve of the ball center; U is its parameter.
+  NodeId spine;
+  /// Signed offsets of the supporting surfaces along their sense normals.
+  std::array<double, 2> ranges{};
+  /// Limits of the spine in degenerate cases, otherwise null.
+  std::array<NodeId, 2> limits;
+};
+/// @brief Typed BLEND_BOUND: a construction surface through one boundary curve
+/// of a blend, orthogonal to the supporting surface.
+///
+/// @see @ref xt_blend_bound "XT 5.2.2.7: Blend_bound (p. 61)"
+struct BlendBoundGeometry {
+  /// Source index 0 or 1. The boundary curve lies on the supporting surface
+  /// with the other index.
+  uint8_t boundary = 0;
+  /// Referenced BLENDED_EDGE identity.
+  NodeId blend;
+};
 /// @brief Typed SPUN_SURF with generator curve and axis.
 ///
 /// @see @ref xt_spun "XT 5.2.2.11: Spun_surf (p. 68)"
@@ -351,7 +378,8 @@ using GeometryPayload =
                  TorusGeometry, NurbsCurveGeometry, NurbsSurfaceGeometry,
                  SurfaceCurveGeometry, TrimmedCurveGeometry,
                  SpunSurfaceGeometry, SweptSurfaceGeometry,
-                 IntersectionCurveGeometry, OffsetSurfaceGeometry>;
+                 IntersectionCurveGeometry, OffsetSurfaceGeometry,
+                 BlendedEdgeGeometry, BlendBoundGeometry>;
 /// @brief Typed payload associated with a source node and its unmodified sense.
 ///
 /// @see @ref xt_attachment "XT 5.3.4.1: Attaching geometry to topology (p.

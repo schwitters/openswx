@@ -17,9 +17,32 @@ void Shift(Vector3& point, Vector3 axis, double distance) {
            point.z + axis.z * distance};
 }
 }  // namespace
+std::optional<ParseError> ShiftAnalyticSurface(GeometryPayload& payload,
+                                               double d) {
+  if (auto* plane = std::get_if<PlaneGeometry>(&payload)) {
+    Shift(plane->origin, plane->normal, d);
+  } else if (auto* cylinder = std::get_if<CylinderGeometry>(&payload)) {
+    cylinder->radius += d;
+  } else if (auto* sphere = std::get_if<SphereGeometry>(&payload)) {
+    sphere->radius += d;
+  } else if (auto* cone = std::get_if<ConeGeometry>(&payload)) {
+    Shift(cone->origin, cone->axis, -d * cone->sin_half_angle);
+    cone->radius += d * cone->cos_half_angle;
+  } else if (auto* torus = std::get_if<TorusGeometry>(&payload)) {
+    torus->minor_radius += d;
+    if (torus->major_radius <= torus->minor_radius || torus->minor_radius <= 0)
+      return Error("Offset crosses ring-torus singularity",
+                   ErrorCode::kUnsupportedFormat);
+  } else {
+    return Error("Offset evaluation requires a supported analytic basis",
+                 ErrorCode::kUnsupportedFormat);
+  }
+  return std::nullopt;
+}
 Result<GeometryPayload> ResolveOffsetSurface(
     const Model& model, NodeId id,
-    std::optional<SurfaceParameterSeed> parameters) {
+    std::optional<SurfaceParameterSeed> parameters, double* remaining) {
+  if (remaining) *remaining = 0;
   struct Layer {
     double distance;
     bool reverse;
@@ -83,6 +106,14 @@ Result<GeometryPayload> ResolveOffsetSurface(
     layers[count++] = {offset->distance, *sense == '-'};
     id = offset->surface;
   }
+  if (remaining &&
+      std::holds_alternative<NurbsSurfaceGeometry>(geometry->payload)) {
+    for (std::size_t i = 0; i < count; ++i)
+      *remaining += layers[i].reverse ? -layers[i].distance : layers[i].distance;
+    if (!std::isfinite(*remaining))
+      return Result<GeometryPayload>::Err(Error("Nonfinite offset distance"));
+    return Result<GeometryPayload>::Ok(geometry->payload);
+  }
   if (!std::holds_alternative<PlaneGeometry>(geometry->payload) &&
       !std::holds_alternative<CylinderGeometry>(geometry->payload) &&
       !std::holds_alternative<SphereGeometry>(geometry->payload) &&
@@ -104,26 +135,8 @@ Result<GeometryPayload> ResolveOffsetSurface(
   while (count) {
     const auto layer = layers[--count];
     const double d = layer.reverse ? -layer.distance : layer.distance;
-    if (auto* plane = std::get_if<PlaneGeometry>(&payload))
-      Shift(plane->origin, plane->normal, d);
-    else if (auto* cylinder = std::get_if<CylinderGeometry>(&payload))
-      cylinder->radius += d;
-    else if (auto* sphere = std::get_if<SphereGeometry>(&payload))
-      sphere->radius += d;
-    else if (auto* cone = std::get_if<ConeGeometry>(&payload)) {
-      Shift(cone->origin, cone->axis, -d * cone->sin_half_angle);
-      cone->radius += d * cone->cos_half_angle;
-    } else if (auto* torus = std::get_if<TorusGeometry>(&payload)) {
-      torus->minor_radius += d;
-      if (torus->major_radius <= torus->minor_radius ||
-          torus->minor_radius <= 0)
-        return Result<GeometryPayload>::Err(
-            Error("Offset crosses ring-torus singularity",
-                  ErrorCode::kUnsupportedFormat));
-    } else
-      return Result<GeometryPayload>::Err(
-          Error("Offset evaluation requires a supported analytic basis",
-                ErrorCode::kUnsupportedFormat));
+    if (auto error = ShiftAnalyticSurface(payload, d))
+      return Result<GeometryPayload>::Err(std::move(*error));
     valid = EvaluateSurface(payload, u, v);
     if (!valid.ok()) return Result<GeometryPayload>::Err(valid.error());
   }
@@ -131,16 +144,23 @@ Result<GeometryPayload> ResolveOffsetSurface(
 }
 Result<SurfaceEvaluation> EvaluateOffsetSurface(const Model& model, NodeId id,
                                                 double u, double v) {
-  auto payload = ResolveOffsetSurface(model, id, SurfaceParameterSeed{u, v});
+  double distance = 0;
+  auto payload =
+      ResolveOffsetSurface(model, id, SurfaceParameterSeed{u, v}, &distance);
   if (!payload.ok()) return Result<SurfaceEvaluation>::Err(payload.error());
+  if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
+    return EvaluateNurbsOffset(*nurbs, distance, u, v);
   return EvaluateSurface(payload.value(), u, v);
 }
 
 Result<SurfaceParameters> InvertOffsetSurface(
     const Model& model, NodeId id, Vector3 point, double tolerance,
     std::optional<SurfaceParameterSeed> seed) {
-  auto payload = ResolveOffsetSurface(model, id);
+  double distance = 0;
+  auto payload = ResolveOffsetSurface(model, id, std::nullopt, &distance);
   if (!payload.ok()) return Result<SurfaceParameters>::Err(payload.error());
+  if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
+    return InvertNurbsOffset(*nurbs, distance, point, tolerance, seed);
   auto uv = seed ? InvertSurface(payload.value(), point, tolerance, *seed)
                  : InvertSurface(payload.value(), point, tolerance);
   if (!uv.ok()) return uv;

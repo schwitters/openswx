@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "evaluate_internal.h"
+
+namespace openparasolid::internal {
+namespace {
+using Vector = std::array<long double, 3>;
+constexpr unsigned kMaxTrimDepth = 64;
+ParseError Invalid(const char* message) {
+  return {ErrorCode::kInvalidRecord, 0, message};
+}
+ParseError Unsupported(const char* message) {
+  return {ErrorCode::kUnsupportedFormat, 0, message};
+}
+Vector Read(Vector3 p) { return {p.x, p.y, p.z}; }
+Vector3 Write(const Vector& p) {
+  return {static_cast<double>(p[0]), static_cast<double>(p[1]),
+          static_cast<double>(p[2])};
+}
+long double Dot(const Vector& a, const Vector& b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+Vector Cross(const Vector& a, const Vector& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+          a[0] * b[1] - a[1] * b[0]};
+}
+long double Length(const Vector& a) { return std::hypot(a[0], a[1], a[2]); }
+Vector Sum(long double f, const Vector& a, long double g, const Vector& b) {
+  return {f * a[0] + g * b[0], f * a[1] + g * b[1], f * a[2] + g * b[2]};
+}
+const GeometryObject* Object(const Model& model, NodeId id) {
+  const auto* node = model.FindNode(id);
+  return node && node->geometry ? &model.geometry()[*node->geometry] : nullptr;
+}
+bool KnownSense(const GeometryObject* object) {
+  return object && object->sense &&
+         (*object->sense == '+' || *object->sense == '-');
+}
+// A supporting surface and its parallel surface that carries the ball center.
+struct Support {
+  GeometryPayload base, parallel;  // equal for a B-surface
+  double distance = 0;             // along the natural normal
+  double base_distance = 0;        // of a B-surface that is offset itself
+  double sign = 1;                 // of the sense normal
+  bool nurbs = false;
+};
+Result<Support> ReadSupport(const Model& model, NodeId id, double range) {
+  using Return = Result<Support>;
+  const auto* object = Object(model, id);
+  if (!object) return Return::Err(Unsupported("Untyped blend support"));
+  if (!KnownSense(object))
+    return Return::Err(Unsupported("Blend support sense is unknown"));
+  Support out;
+  auto base =
+      std::holds_alternative<OffsetSurfaceGeometry>(object->payload)
+          ? ResolveOffsetSurface(model, id, std::nullopt, &out.base_distance)
+          : Result<GeometryPayload>::Ok(object->payload);
+  if (!base.ok()) return Return::Err(base.error());
+  out.base = std::move(base).value();
+  out.parallel = out.base;
+  out.sign = *object->sense == '-' ? -1 : 1;
+  out.distance = out.sign * range;
+  out.nurbs = std::holds_alternative<NurbsSurfaceGeometry>(out.base);
+  if (!out.nurbs)
+    if (auto error = ShiftAnalyticSurface(out.parallel, out.distance))
+      return Return::Err({error->code, 0, "Blend support is not supported"});
+  return Return::Ok(std::move(out));
+}
+Result<SurfaceEvaluation> OnSupport(const Support& s, bool parallel,
+                                    SurfaceParameterSeed uv) {
+  if (!s.nurbs)
+    return EvaluateSurface(parallel ? s.parallel : s.base, uv.u, uv.v);
+  return EvaluateNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
+                             s.base_distance + (parallel ? s.distance : 0),
+                             uv.u, uv.v);
+}
+Result<SurfaceParameters> FootOf(const Support& s, Vector3 center,
+                                 double tolerance) {
+  if (!s.nurbs) return InvertSurface(s.parallel, center, tolerance);
+  return InvertNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
+                           s.base_distance + s.distance, center, tolerance,
+                           std::nullopt);
+}
+// The ball at one spine parameter. `change` is the derivative by it.
+struct Contact {
+  Vector point, change;
+  Vector normal;  // unit, in the direction of the surface sense
+  SurfaceEvaluation base, parallel;
+};
+struct Ball {
+  Vector center, change;
+  std::array<Contact, 2> contact;
+};
+struct Blend {
+  std::array<Support, 2> support;
+  std::array<double, 2> range;
+  double radius = 0;
+  NodeId spine;
+  bool swapped = false;  // V runs from the second surface to the first one
+  IntersectionEvaluationOptions options;
+  double tolerance = 0;
+};
+Result<Blend> ReadBlend(const Model& model, NodeId id) {
+  using Return = Result<Blend>;
+  const auto* object = Object(model, id);
+  const auto* source =
+      object ? std::get_if<BlendedEdgeGeometry>(&object->payload) : nullptr;
+  if (!source) return Return::Err(Invalid("Blend target is not a blend"));
+  if (source->type != 'R')
+    return Return::Err(Unsupported("Only rolling ball blends are supported"));
+  if (source->limits[0].value || source->limits[1].value)
+    return Return::Err(Unsupported("Blends with limits are not supported"));
+  Blend out;
+  out.range = source->ranges;
+  out.radius = std::abs(out.range[0]);
+  if (!(out.radius > 0) ||
+      std::abs(std::abs(out.range[1]) - out.radius) > 1e-12 * out.radius)
+    return Return::Err(
+        Unsupported("Blends require one nonzero constant radius"));
+  out.spine = source->spine;
+  auto spine = Object(model, out.spine);
+  if (!KnownSense(spine))
+    return Return::Err(Unsupported("Blend spine is unsupported"));
+  out.swapped = *spine->sense == '-';
+  for (unsigned i = 0; i < 2; ++i) {
+    // Blends on blends would need higher derivatives.
+    auto support = ReadSupport(model, source->surfaces[i], out.range[i]);
+    if (!support.ok()) return Return::Err(support.error());
+    out.support[i] = std::move(support).value();
+  }
+  // The payload functions take no options. Stored charts are far more accurate
+  // than this fraction of the radius; the solution is limited by rounding.
+  out.options.chart_tolerance = 1e-4 * out.radius;
+  out.options.solve_tolerance = 1e-10 * out.radius;
+  out.options.chart_parameter_tolerance = 1e-6 * out.radius;
+  out.tolerance = 1e-7 * out.radius;
+  return Return::Ok(std::move(out));
+}
+Result<Ball> At(const Model& model, const Blend& blend, double u) {
+  using Return = Result<Ball>;
+  const auto spine = EvaluateCurve(model, blend.spine, u, blend.options);
+  if (!spine.ok()) return Return::Err(spine.error());
+  Ball out;
+  out.center = Read(spine.value().position);
+  out.change = Read(spine.value().first_derivative);
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& support = blend.support[i];
+    auto& contact = out.contact[i];
+    const auto uv = FootOf(support, spine.value().position, blend.tolerance);
+    if (!uv.ok()) return Return::Err(uv.error());
+    const SurfaceParameterSeed at{uv.value().u, uv.value().v};
+    const auto base = OnSupport(support, false, at),
+               parallel = OnSupport(support, true, at);
+    if (!base.ok()) return Return::Err(base.error());
+    if (!parallel.ok()) return Return::Err(parallel.error());
+    contact.base = base.value();
+    contact.parallel = parallel.value();
+    const auto normal = UnitSurfaceNormal(base.value(), support.sign < 0);
+    if (!normal.ok()) return Return::Err(normal.error());
+    contact.normal = Read(normal.value());
+    contact.point = Sum(1, out.center, -blend.range[i], contact.normal);
+    // The center moves on the parallel surface, the contact on the base.
+    const auto a = Read(parallel.value().u_derivative),
+               c = Read(parallel.value().v_derivative);
+    const auto aa = Dot(a, a), ac = Dot(a, c), cc = Dot(c, c),
+               ad = Dot(a, out.change), cd = Dot(c, out.change),
+               determinant = aa * cc - ac * ac;
+    if (!std::isfinite(determinant) || determinant <= 0)
+      return Return::Err(Invalid("Blend center lies on a singular offset"));
+    contact.change =
+        Sum((ad * cc - cd * ac) / determinant, Read(base.value().u_derivative),
+            (cd * aa - ad * ac) / determinant, Read(base.value().v_derivative));
+  }
+  return Return::Ok(out);
+}
+// The arc between both contacts, with derivatives by U.
+struct Arc {
+  Vector x, y, x_change, y_change;
+  long double angle = 0, angle_change = 0;
+};
+Result<Arc> ArcOf(const Blend& blend, const Ball& ball) {
+  const auto& first = ball.contact[blend.swapped ? 1 : 0];
+  const auto& last = ball.contact[blend.swapped ? 0 : 1];
+  const long double r = blend.radius;
+  const auto relative = [&](const Vector& p, const Vector& c) {
+    return Sum(1 / r, p, -1 / r, c);
+  };
+  Arc out;
+  out.x = relative(first.point, ball.center);
+  out.x_change = relative(first.change, ball.change);
+  const auto z = relative(last.point, ball.center),
+             z_change = relative(last.change, ball.change);
+  const auto cosine = Dot(out.x, z), sine = Length(Cross(out.x, z));
+  if (!(sine > 1e-9))
+    return Result<Arc>::Err(Invalid("Blend cross section is degenerate"));
+  out.angle = std::atan2(sine, cosine);
+  out.angle_change = -(Dot(out.x_change, z) + Dot(out.x, z_change)) / sine;
+  out.y = Sum(1 / sine, z, -cosine / sine, out.x);
+  out.y_change = Sum(1 / sine, z_change, -cosine / sine, out.x_change);
+  out.y_change = Sum(1, out.y_change, out.angle_change, out.x);
+  out.y_change = Sum(1, out.y_change, -out.angle_change * cosine / sine, out.y);
+  return Result<Arc>::Ok(out);
+}
+bool Finite(const SurfaceEvaluation& s) {
+  for (const auto& v : {s.position, s.u_derivative, s.v_derivative})
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+      return false;
+  return true;
+}
+// Starting parameters on the spine and its range, if it is bounded.
+struct SpineRange {
+  std::vector<double> starts;
+  std::optional<std::array<double, 2>> range;
+};
+Result<SpineRange> ReadSpine(const Model& model, const Blend& blend,
+                             Vector3 point) {
+  using Return = Result<SpineRange>;
+  SpineRange out;
+  auto id = blend.spine;
+  for (unsigned depth = 0; depth < kMaxTrimDepth; ++depth) {
+    const auto* object = Object(model, id);
+    if (!object) break;
+    if (const auto* trim =
+            std::get_if<TrimmedCurveGeometry>(&object->payload)) {
+      if (!out.range)
+        out.range = {std::min(trim->parameter_1, trim->parameter_2),
+                     std::max(trim->parameter_1, trim->parameter_2)};
+      id = trim->basis_curve;
+      continue;
+    }
+    std::array<double, 2> range{-std::numbers::pi, std::numbers::pi};
+    if (const auto* line = std::get_if<LineGeometry>(&object->payload)) {
+      const auto d = Read(line->direction);
+      out.starts.push_back(static_cast<double>(
+          Dot(Sum(1, Read(point), -1, Read(line->origin)), d) / Dot(d, d)));
+      return Return::Ok(std::move(out));
+    }
+    if (std::holds_alternative<IntersectionCurveGeometry>(object->payload)) {
+      const auto chart =
+          EvaluateIntersectionChart(model, id, blend.options.chart_tolerance,
+                                    blend.options.solve_tolerance);
+      if (!chart.ok()) return Return::Err(chart.error());
+      const auto& parameters = chart.value().parameterization.parameters;
+      if (!out.range) out.range = {parameters.front(), parameters.back()};
+      constexpr std::size_t kMaxStarts = 4096;
+      if (parameters.size() > kMaxStarts)
+        return Return::Err({ErrorCode::kResourceLimit, 0,
+                            "Blend spine has too many chart points"});
+      out.starts = parameters;
+      return Return::Ok(std::move(out));
+    }
+    if (const auto* nurbs = std::get_if<NurbsCurveGeometry>(&object->payload)) {
+      const auto domain = NurbsCurveDomain(*nurbs);
+      if (!domain.ok()) return Return::Err(domain.error());
+      range = domain.value();
+      if (!out.range) out.range = range;
+    } else if (!std::holds_alternative<CircleGeometry>(object->payload) &&
+               !std::holds_alternative<EllipseGeometry>(object->payload)) {
+      break;
+    }
+    if (out.range) range = *out.range;
+    constexpr unsigned kStarts = 32;
+    for (unsigned i = 0; i <= kStarts; ++i)
+      out.starts.push_back(
+          std::lerp(range[0], range[1], static_cast<double>(i) / kStarts));
+    return Return::Ok(std::move(out));
+  }
+  return Return::Err(Unsupported("Blend spine is unsupported"));
+}
+// The spine parameter whose normal plane contains the point.
+Result<double> SpineParameter(const Model& model, const Blend& blend,
+                              Vector3 point, std::optional<double> seed) {
+  using Return = Result<double>;
+  const auto p = Read(point);
+  const auto spine = ReadSpine(model, blend, point);
+  if (!spine.ok()) return Return::Err(spine.error());
+  const auto clamp = [&](double u) {
+    const auto& range = spine.value().range;
+    return range ? std::clamp(u, (*range)[0], (*range)[1]) : u;
+  };
+  const auto sample = [&](double u) {
+    return EvaluateCurve(model, blend.spine, u, blend.options);
+  };
+  double u = 0;
+  if (seed) {
+    u = clamp(*seed);
+  } else {
+    long double closest = -1;
+    for (const double start : spine.value().starts) {
+      if (clamp(start) != start) continue;
+      const auto at = sample(start);
+      if (!at.ok()) return Return::Err(at.error());
+      const auto distance = Length(Sum(1, p, -1, Read(at.value().position)));
+      if (closest >= 0 && distance >= closest) continue;
+      closest = distance;
+      u = start;
+    }
+    if (closest < 0) return Return::Err(Invalid("Blend spine has no points"));
+  }
+  // Secant steps; the first one ignores the curvature of the spine.
+  std::optional<std::array<long double, 2>> before;
+  constexpr unsigned kSteps = 60;
+  for (unsigned step = 0; step < kSteps; ++step) {
+    const auto at = sample(u);
+    if (!at.ok()) return Return::Err(at.error());
+    const auto tangent = Read(at.value().first_derivative);
+    const auto speed = Length(tangent);
+    if (!(speed > 0)) return Return::Err(Invalid("Blend spine is singular"));
+    const auto ahead =
+        Dot(Sum(1, p, -1, Read(at.value().position)), tangent) / speed;
+    long double slope = -speed;
+    if (before && (*before)[0] != u) {
+      const auto secant = (ahead - (*before)[1]) / (u - (*before)[0]);
+      if (secant < -.05L * speed && secant > -20 * speed) slope = secant;
+    }
+    before = {u, ahead};
+    const double next = clamp(static_cast<double>(u - ahead / slope));
+    if (std::abs(ahead) <= blend.options.solve_tolerance || next == u)
+      return Return::Ok(u);
+    u = next;
+  }
+  return Return::Err(Invalid("Blend inversion did not converge"));
+}
+// A line across the boundary curve of a blend, along the normal of the
+// supporting surface.
+struct BoundLine {
+  Vector point, change, direction, direction_change;
+};
+Result<BoundLine> LineOf(const Blend& blend, const Ball& ball,
+                         unsigned boundary) {
+  const auto& on = ball.contact[1 - boundary];
+  const auto& other = ball.contact[boundary];
+  const auto across = Cross(on.change, on.normal);
+  const auto length = Length(on.change);
+  if (!(length > 0))
+    return Result<BoundLine>::Err(Invalid("Blend boundary is singular"));
+  // The source defines the surface by f = f0(X + r1 grad f1(X)) - r0. Inside
+  // the tangent plane, the derivative of the bracket maps the partials of the
+  // supporting surface to those of its parallel surface.
+  const auto a = Read(on.base.u_derivative), c = Read(on.base.v_derivative);
+  const auto aa = Dot(a, a), ac = Dot(a, c), cc = Dot(c, c),
+             ad = Dot(a, across), cd = Dot(c, across),
+             determinant = aa * cc - ac * ac;
+  const auto moved =
+      Sum((ad * cc - cd * ac) / determinant, Read(on.parallel.u_derivative),
+          (cd * aa - ad * ac) / determinant, Read(on.parallel.v_derivative));
+  const auto increase = Dot(moved, other.normal);
+  if (!std::isfinite(increase) || increase == 0)
+    return Result<BoundLine>::Err(
+        Invalid("Blend boundary direction is unresolved"));
+  // The contact is the center moved back by the range along the normal.
+  const long double sign = increase < 0 ? -1 : 1,
+                    range = blend.range[1 - boundary];
+  const Vector zero{};
+  BoundLine out{on.point, on.change, Sum(sign, on.normal, 0, zero),
+                Sum(sign / range, ball.change, -sign / range, on.change)};
+  return Result<BoundLine>::Ok(out);
+}
+struct Target {
+  NodeId blend;
+  std::optional<unsigned> boundary;
+};
+Result<Target> Resolve(const Model& model, NodeId id) {
+  const auto* object = Object(model, id);
+  if (object)
+    if (const auto* bound = std::get_if<BlendBoundGeometry>(&object->payload))
+      return Result<Target>::Ok({bound->blend, bound->boundary});
+  return Result<Target>::Ok({id, std::nullopt});
+}
+}  // namespace
+
+Result<SurfaceEvaluation> EvaluateBlend(const Model& model, NodeId surface,
+                                        double u, double v) {
+  using Return = Result<SurfaceEvaluation>;
+  const auto target = Resolve(model, surface);
+  if (!target.ok()) return Return::Err(target.error());
+  const auto blend = ReadBlend(model, target.value().blend);
+  if (!blend.ok()) return Return::Err(blend.error());
+  const auto ball = At(model, blend.value(), u);
+  if (!ball.ok()) return Return::Err(ball.error());
+  SurfaceEvaluation out{};
+  if (target.value().boundary) {
+    const auto line =
+        LineOf(blend.value(), ball.value(), *target.value().boundary);
+    if (!line.ok()) return Return::Err(line.error());
+    const auto& l = line.value();
+    out = {Write(Sum(1, l.point, v, l.direction)),
+           Write(Sum(1, l.change, v, l.direction_change)), Write(l.direction)};
+  } else {
+    const auto arc = ArcOf(blend.value(), ball.value());
+    if (!arc.ok()) return Return::Err(arc.error());
+    const auto& a = arc.value();
+    const long double r = blend.value().radius, c = std::cos(v * a.angle),
+                      s = std::sin(v * a.angle), turn = v * a.angle_change;
+    out.position = Write(Sum(1, ball.value().center, r, Sum(c, a.x, s, a.y)));
+    out.v_derivative = Write(Sum(-r * a.angle * s, a.x, r * a.angle * c, a.y));
+    const auto change =
+        Sum(1, Sum(c, a.x_change, s, a.y_change), turn, Sum(-s, a.x, c, a.y));
+    out.u_derivative = Write(Sum(1, ball.value().change, r, change));
+  }
+  if (!Finite(out)) return Return::Err(Invalid("Blend point is not finite"));
+  return Return::Ok(out);
+}
+Result<SurfaceParameters> InvertBlend(
+    const Model& model, NodeId surface, Vector3 point, double tolerance,
+    std::optional<SurfaceParameterSeed> seed) {
+  using Return = Result<SurfaceParameters>;
+  if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+      !std::isfinite(point.z) || !std::isfinite(tolerance) || tolerance < 0 ||
+      (seed && (!std::isfinite(seed->u) || !std::isfinite(seed->v))))
+    return Return::Err({ErrorCode::kInvalidOptions, 0,
+                        "Blend inversion requires a finite point, seed and "
+                        "nonnegative tolerance"});
+  const auto target = Resolve(model, surface);
+  if (!target.ok()) return Return::Err(target.error());
+  const auto blend = ReadBlend(model, target.value().blend);
+  if (!blend.ok()) return Return::Err(blend.error());
+  auto u = SpineParameter(model, blend.value(), point,
+                          seed ? std::optional(seed->u) : std::nullopt);
+  if (!u.ok() && seed)
+    u = SpineParameter(model, blend.value(), point, std::nullopt);
+  if (!u.ok()) return Return::Err(u.error());
+  const auto ball = At(model, blend.value(), u.value());
+  if (!ball.ok()) return Return::Err(ball.error());
+  Vector found{};
+  long double v = 0;
+  if (target.value().boundary) {
+    const auto line =
+        LineOf(blend.value(), ball.value(), *target.value().boundary);
+    if (!line.ok()) return Return::Err(line.error());
+    const auto& l = line.value();
+    v = Dot(Sum(1, Read(point), -1, l.point), l.direction);
+    found = Sum(1, l.point, v, l.direction);
+  } else {
+    const auto arc = ArcOf(blend.value(), ball.value());
+    if (!arc.ok()) return Return::Err(arc.error());
+    const auto& a = arc.value();
+    const auto d = Sum(1, Read(point), -1, ball.value().center);
+    const auto angle = std::atan2(Dot(d, a.y), Dot(d, a.x));
+    v = angle / a.angle;
+    found = Sum(1, ball.value().center, blend.value().radius,
+                Sum(std::cos(angle), a.x, std::sin(angle), a.y));
+  }
+  const auto residual =
+      static_cast<double>(Length(Sum(1, Read(point), -1, found)));
+  if (!(residual <= tolerance))
+    return Return::Err(Invalid("Point is not on the blend"));
+  return Return::Ok({u.value(), static_cast<double>(v), residual});
+}
+}  // namespace openparasolid::internal

@@ -30,6 +30,53 @@ Result<BuiltGeometry> Built(T object, uint64_t count) {
 }  // namespace
 Result<BuiltGeometry> BuildAnalytic(const DecodedNode& node, ModelFields& f) {
   switch (node.node_type) {
+    case 56: {
+      BlendedEdgeGeometry p;
+      const auto* surfaces = f.Find("surface", FieldType::kPointer);
+      const auto* ranges = f.Find("range", FieldType::kDouble);
+      if (!surfaces || surfaces->values.size() != 2 || !ranges ||
+          ranges->values.size() != 2)
+        return Result<BuiltGeometry>::Err(
+            {ErrorCode::kInvalidRecord, node.offset,
+             "Blend requires two supporting surfaces and ranges"});
+      for (std::size_t i = 0; i < 2; ++i) {
+        const auto* id = std::get_if<uint64_t>(&surfaces->values[i]);
+        const auto* range = std::get_if<double>(&ranges->values[i]);
+        if (!id || *id == 0 || *id > UINT32_MAX || !range ||
+            !std::isfinite(*range))
+          return Result<BuiltGeometry>::Err(
+              {ErrorCode::kInvalidRecord, node.offset,
+               "Blend has an invalid supporting surface or range"});
+        p.surfaces[i] = NodeId{static_cast<uint32_t>(*id)};
+        p.ranges[i] = *range;
+      }
+      if (!f.Byte("blend_type", p.type, FieldType::kCharacter) ||
+          !f.Reference("spine", p.spine) ||
+          !f.Reference("start", p.limits[0]) ||
+          !f.Reference("end", p.limits[1]))
+        return Result<BuiltGeometry>::Err(f.Error());
+      if (!p.spine.value)
+        return Result<BuiltGeometry>::Err({ErrorCode::kInvalidRecord,
+                                           node.offset,
+                                           "Blend requires a spine"});
+      return Built(p, 8);
+    }
+    case 59: {
+      BlendBoundGeometry p;
+      const auto* boundary = f.Find("boundary", FieldType::kShort);
+      const auto* index =
+          boundary && boundary->values.size() == 1
+              ? std::get_if<int64_t>(&boundary->values.front())
+              : nullptr;
+      if (!f.Reference("blend", p.blend))
+        return Result<BuiltGeometry>::Err(f.Error());
+      if (!index || (*index != 0 && *index != 1) || !p.blend.value)
+        return Result<BuiltGeometry>::Err(
+            {ErrorCode::kInvalidRecord, node.offset,
+             "Blend boundary requires an index 0 or 1 and a blend"});
+      p.boundary = static_cast<uint8_t>(*index);
+      return Built(p, 2);
+    }
     case 60: {
       OffsetSurfaceGeometry p;
       if (!f.Reference("surface", p.surface) || !f.Number("offset", p.distance))

@@ -234,6 +234,9 @@ Result<SurfaceEvaluation> EvaluateSurface(const Model& model, NodeId surface,
   if (!geometry.ok()) return Result<SurfaceEvaluation>::Err(geometry.error());
   if (std::holds_alternative<OffsetSurfaceGeometry>(geometry.value()->payload))
     return internal::EvaluateOffsetSurface(model, surface, u, v);
+  if (std::holds_alternative<BlendedEdgeGeometry>(geometry.value()->payload) ||
+      std::holds_alternative<BlendBoundGeometry>(geometry.value()->payload))
+    return internal::EvaluateBlend(model, surface, u, v);
   if (const auto* swept =
           std::get_if<SweptSurfaceGeometry>(&geometry.value()->payload)) {
     const auto sampled = SampleSection(model, swept->section, u);
@@ -277,7 +280,12 @@ Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
         {ErrorCode::kInvalidRecord, 0,
          "Surface normal is undefined at a singular parameter boundary"});
   }
-  return internal::UnitSurfaceNormal(sample.value(), *sense == '-');
+  // V of a blend runs from the first to the second supporting surface as XT
+  // describes it. All known intersection charts on blends nevertheless need the
+  // opposite of the cross product as the natural normal.
+  const bool blend =
+      std::holds_alternative<BlendedEdgeGeometry>(geometry.value()->payload);
+  return internal::UnitSurfaceNormal(sample.value(), (*sense == '-') != blend);
 }
 Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
                                         Vector3 point, double tolerance) {
@@ -291,6 +299,9 @@ Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
     return internal::InvertSpunSurface(model, surface, point, tolerance);
   if (std::holds_alternative<SweptSurfaceGeometry>(geometry.value()->payload))
     return internal::InvertSweptSurface(model, surface, point, tolerance);
+  if (std::holds_alternative<BlendedEdgeGeometry>(geometry.value()->payload) ||
+      std::holds_alternative<BlendBoundGeometry>(geometry.value()->payload))
+    return internal::InvertBlend(model, surface, point, tolerance);
   return InvertSurface(geometry.value()->payload, point, tolerance);
 }
 Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
@@ -307,6 +318,9 @@ Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
     return internal::InvertSpunSurface(model, surface, point, tolerance, seed);
   if (std::holds_alternative<SweptSurfaceGeometry>(geometry.value()->payload))
     return internal::InvertSweptSurface(model, surface, point, tolerance, seed);
+  if (std::holds_alternative<BlendedEdgeGeometry>(geometry.value()->payload) ||
+      std::holds_alternative<BlendBoundGeometry>(geometry.value()->payload))
+    return internal::InvertBlend(model, surface, point, tolerance, seed);
   return InvertSurface(geometry.value()->payload, point, tolerance, seed);
 }
 }  // namespace openparasolid

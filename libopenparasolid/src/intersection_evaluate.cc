@@ -317,8 +317,9 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
     const auto& b = prepared.value().surface_parameters[index + 1][side];
     std::optional<GeometryPayload> resolved_offset;
     if (std::holds_alternative<OffsetSurfaceGeometry>(stored_surface)) {
+      double distance = 0;
       auto resolved = internal::ResolveOffsetSurface(
-          model, node->id, SurfaceParameterSeed{a.u, a.v});
+          model, node->id, SurfaceParameterSeed{a.u, a.v}, &distance);
       if (!resolved.ok())
         return Result<IntersectionCurveEvaluation>::Err(resolved.error());
       resolved_offset = std::move(resolved).value();
