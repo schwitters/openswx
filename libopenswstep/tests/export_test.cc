@@ -3015,6 +3015,26 @@ TEST(OpenSwStep, ExportsSplineSurfacesAlongParameterLines) {
       EXPECT_TRUE(binary.ok()) << binary.error().message;
     }
 }
+TEST(OpenSwStep, ExportsRationalSplinesWithEqualWeights) {
+  auto f = test::RationalSplineFace();
+  test::RemoveNode(f, 8001);
+  f.Add(45, 8001,
+        {test::Array("vertices", FieldType::kDouble,
+                     {1., 0., 0., 1., 0., 2., 0., 1., -1., 0., 0., 1.})});
+  const auto result = Export(f);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 1);
+  CheckReferences(result.value());
+}
+TEST(OpenSwStep, ExportsSplinesTrimmedJustBesideAKnot) {
+  // The trim starts at 2.5, the knot differs by a rounding error.
+  for (const double beside : {-1e-13, 0., 1e-13}) {
+    const auto result = Export(test::MultiSpanQuadraticSplineFace(
+        true, true, false, false, .1 + beside));
+    ASSERT_TRUE(result.ok()) << beside << ": " << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+  }
+}
 TEST(OpenSwStep, ExportsLoftsWithTolerantEdges) {
   for (const bool edge_curves : {false, true})
     for (const double aside : {0., 4e-8}) {

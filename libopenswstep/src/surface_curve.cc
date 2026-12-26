@@ -49,6 +49,49 @@ struct Sample {
   double u, v, du, dv;
   bool collapsed;  // at a side of the surface that is a point
 };
+// Moves the parameters of a point beside the surface to its foot point, which
+// can lie on a side of the surface.
+SurfaceParameters Settle(const NurbsSurfaceGeometry &surface, Vector3 point,
+                         SurfaceParameters found) {
+  const GeometryPayload payload{surface};
+  const std::array<double, 4> domain{
+      surface.u.knots.front(), surface.u.knots.back(), surface.v.knots.front(),
+      surface.v.knots.back()};
+  constexpr unsigned kSteps = 20;
+  for (unsigned step = 0; step < kSteps; ++step) {
+    const auto s = EvaluateSurface(payload, found.u, found.v);
+    if (!s.ok())
+      break;
+    const auto &p = s.value().position, &a = s.value().u_derivative,
+               &c = s.value().v_derivative;
+    const Vector3 d{point.x - p.x, point.y - p.y, point.z - p.z};
+    const double aa = Dot(a, a), ac = Dot(a, c), cc = Dot(c, c), ad = Dot(a, d),
+                 cd = Dot(c, d), determinant = aa * cc - ac * ac;
+    if (!(determinant > 1e-12 * aa * cc))
+      break;
+    double u = found.u + (ad * cc - cd * ac) / determinant,
+           v = found.v + (cd * aa - ad * ac) / determinant;
+    // On a side, only the parameter along it remains.
+    if (u < domain[0] || u > domain[1]) {
+      u = std::clamp(u, domain[0], domain[1]);
+      v = found.v + (cd - (u - found.u) * ac) / cc;
+    } else if (v < domain[2] || v > domain[3]) {
+      v = std::clamp(v, domain[2], domain[3]);
+      u = found.u + (ad - (v - found.v) * ac) / aa;
+    }
+    u = std::clamp(u, domain[0], domain[1]);
+    v = std::clamp(v, domain[2], domain[3]);
+    const auto next = EvaluateSurface(payload, u, v);
+    if (!next.ok())
+      break;
+    const auto &q = next.value().position;
+    const double rest = std::hypot(point.x - q.x, point.y - q.y, point.z - q.z);
+    if (!(rest < found.residual))
+      break;
+    found = {u, v, rest};
+  }
+  return found;
+}
 // Point and direction in the parameter space for a point of the curve.
 Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
                       const CurveEvaluation& at, double tolerance,
@@ -63,7 +106,12 @@ Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
   // A coarse limit may stop far from the foot point. Points beside the surface
   // need it, however. The certificate decides in both cases.
   auto uv = invert(tolerance / 1024);
-  if (!uv.ok()) uv = invert(tolerance);
+  if (!uv.ok()) {
+    uv = invert(tolerance);
+    if (uv.ok())
+      uv = Result<SurfaceParameters>::Ok(
+          Settle(surface, at.position, uv.value()));
+  }
   if (!uv.ok()) return Return::Err(uv.error());
   const auto s = EvaluateSurface(payload, uv.value().u, uv.value().v);
   if (!s.ok()) return Return::Err(s.error());

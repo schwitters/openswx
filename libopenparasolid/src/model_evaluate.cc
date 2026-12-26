@@ -153,8 +153,8 @@ Result<CurveEvaluation> Compose(const Model& model,
   }
   const auto uv = EvaluateCurve(parameter_curve, t);
   if (!uv.ok()) return Result<CurveEvaluation>::Err(uv.error());
-  const auto sampled = EvaluateSurface(model, surface, uv.value().position.x,
-                                       uv.value().position.y);
+  const auto sampled = internal::EvaluateSurfaceBeyond(
+      model, surface, uv.value().position.x, uv.value().position.y);
   if (!sampled.ok()) return Result<CurveEvaluation>::Err(sampled.error());
   const auto& du = sampled.value().u_derivative;
   const auto& dv = sampled.value().v_derivative;
@@ -280,19 +280,7 @@ Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
         {ErrorCode::kInvalidRecord, 0,
          "Surface normal is undefined at a singular parameter boundary"});
   }
-  // V of a blend runs from the first to the second supporting surface as XT
-  // describes it. All known intersection charts on blends nevertheless need the
-  // opposite of the cross product as the natural normal.
-  auto basis = geometry;
-  while (const auto* offset =
-             std::get_if<OffsetSurfaceGeometry>(&basis.value()->payload)) {
-    // The evaluation above has already followed and validated the offsets.
-    basis = Geometry(model, offset->surface);
-    if (!basis.ok()) return Result<Vector3>::Err(basis.error());
-  }
-  const bool blend =
-      std::holds_alternative<BlendedEdgeGeometry>(basis.value()->payload);
-  return internal::UnitSurfaceNormal(sample.value(), (*sense == '-') != blend);
+  return internal::UnitSurfaceNormal(sample.value(), *sense == '-');
 }
 Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
                                         Vector3 point, double tolerance) {

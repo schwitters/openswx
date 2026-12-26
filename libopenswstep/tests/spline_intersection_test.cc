@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 #include <vector>
 
 #include "../src/tolerant_spline.h"
@@ -200,6 +201,63 @@ TEST(TolerantSplines, LeaveEdgesWithoutAnExactCurveOut) {
       model.value(), fixture.body, kTolerance, checks);
   ASSERT_TRUE(result.ok()) << result.error().message;
   EXPECT_TRUE(result.value().empty());
+}
+TEST(TolerantSplines, TraceEdgesWithoutAnExactCurveOnRequest) {
+  auto fixture = Strip(Kind::kTolerant);
+  auto &fin = fixture.body.faces[1].loops[0].fins[0];
+  fin.surface = NodeId{10};
+  fin.curve = fin.use.fin_curve = NodeId{100};
+  std::swap(fin.start, fin.end);
+  const auto model = ModelBuilder::Build(fixture.f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  uint64_t checks = 100000000;
+  const std::set<uint32_t> edges{20}, others{21};
+  const auto none = internal::RecoverTolerantSplines(
+      model.value(), fixture.body, kTolerance, checks, &others);
+  ASSERT_TRUE(none.ok()) << none.error().message;
+  EXPECT_TRUE(none.value().empty());
+  const auto result = internal::RecoverTolerantSplines(
+      model.value(), fixture.body, kTolerance, checks, &edges);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  ASSERT_EQ(result.value().size(), 1u);
+  for (const double t : {0., .13, .5, .77, 1.}) {
+    const auto at = EvaluateCurve(result.value()[0].geometry, t);
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    EXPECT_LT(Distance(at.value().position, Helix(t)), kTolerance / 32);
+  }
+}
+TEST(TolerantSplines, FollowACurvedLineOnTheCylinder) {
+  // The same helix with a parabola as its parameter, and one that leaves it.
+  for (const double aside : {0., .002}) {
+    auto fixture = Strip(Kind::kTolerant);
+    auto &f = fixture.f;
+    const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+    f.Add(137, 200,
+          {Pointer("surface", 10, 1006), Pointer("b_curve", 201, 134), sense});
+    f.Add(134, 201, {Pointer("nurbs", 202, 136), sense});
+    f.Add(136, 202,
+          {Integer("degree", 2, FieldType::kShort), Integer("n_vertices", 3),
+           Integer("vertex_dim", 2, FieldType::kShort), Integer("n_knots", 2),
+           ByteValue("knot_type", 0), Logical("periodic", false),
+           Logical("closed", false), Logical("rational", false),
+           ByteValue("curve_form", 0), Pointer("bspline_vertices", 203, 45),
+           Pointer("knots", 14, 128), Pointer("knot_mult", 205, 127)});
+    f.Add(45, 203,
+          {Array("vertices", FieldType::kDouble,
+                 {0., 0., .2 * kTurn + aside, .2 * kRise, kTurn, kRise})});
+    f.Add(
+        127, 205,
+        {Array("multiplicities", FieldType::kShort, {int64_t{3}, int64_t{3}})});
+    auto &fin = fixture.body.faces[0].loops[0].fins[0];
+    fin.curve = fin.use.fin_curve = NodeId{200};
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    uint64_t checks = 100000000;
+    const auto result = internal::RecoverTolerantSplines(
+        model.value(), fixture.body, kTolerance, checks);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().size(), aside == 0 ? 1u : 0u);
+  }
 }
 class KnotLineEdges : public ::testing::TestWithParam<Kind> {};
 TEST_P(KnotLineEdges, FollowTheHelixInBothDirections) {

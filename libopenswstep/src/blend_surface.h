@@ -13,7 +13,7 @@ namespace openswstep::internal {
 // the contact points, V from 0 to 1; between the knots, a cubic interpolates
 // the arcs and their derivatives. Knots are added until samples inside every
 // span are within an eighth of `allowance` of the blend. dS/du x dS/dv has the
-// same direction as for the blend, opposite to its natural normal.
+// same direction as for the blend.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 FitBlendSurface(const openparasolid::Model& model, openparasolid::NodeId blend,
                 std::array<double, 2> range, double allowance,

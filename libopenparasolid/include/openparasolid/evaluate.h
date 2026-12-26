@@ -131,19 +131,18 @@ struct SurfaceEvaluation {
 /// B-surface and blend offsets are supported too; singular offset transitions
 /// remain unsupported.
 /// Rolling ball BLENDED_EDGE surfaces need one constant radius, no limits, and
-/// analytic, B-surface, blend or offset supports. u is the spine parameter; v runs
-/// from 0 on the first support to 1 on the second one, or back if the spine has
-/// sense '-'. The natural normal of a blend is opposite to dP/du x dP/dv. A
-/// BLEND_BOUND has the same u; v is the distance from the boundary curve.
-/// u is the original curve parameter. For a
-/// spun surface v is an unbounded angle in radians about the stored unit axis;
-/// for a swept surface v is signed displacement along its stored unit sweep.
-/// Spun start/end parameters bound u; the profile's own domain and resource
-/// checks also apply. Natural partials are returned without sense reversal or
-/// normalization. Auxiliary start/end points, x_axis and internal scale are
-/// retained, not applied or certified. Missing/wrong profiles are invalid
-/// records; unsupported dependencies remain explicit errors. No recursive
-/// profile graphs are evaluated.
+/// analytic, B-surface, blend or offset supports. u is the spine parameter; v
+/// runs from 0 on the second support to 1 on the first one, or back if the
+/// spine has sense '-'. A BLEND_BOUND has the same u; v is the distance from
+/// the boundary curve. u is the original curve parameter. For a spun surface v
+/// is an unbounded angle in radians about the stored unit axis; for a swept
+/// surface v is signed displacement along its stored unit sweep. Spun start/end
+/// parameters bound u; the profile's own domain and resource checks also apply.
+/// Natural partials are returned without sense reversal or normalization.
+/// Auxiliary start/end points, x_axis and internal scale are retained, not
+/// applied or certified. Missing/wrong profiles are invalid records;
+/// unsupported dependencies remain explicit errors. No recursive profile graphs
+/// are evaluated.
 ///
 /// @see @ref xt_surfaces "XT 5.2.2: Surfaces (p. 53)", @ref xt_senses
 /// "XT 5.2.8: Curve, surface and lattice senses (p. 82)", @ref xt_spun

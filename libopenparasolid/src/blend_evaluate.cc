@@ -66,7 +66,9 @@ struct Blend {
   std::array<double, 2> range;
   double radius = 0;
   NodeId spine;
-  bool swapped = false;  // V runs from the second surface to the first one
+  // V runs from the second surface to the first one. XT describes the opposite,
+  // but the curves on blends and the normals of transmitted models agree.
+  bool swapped = true;
   IntersectionEvaluationOptions options;
   double tolerance = 0;
   // Of a spine that is an intersection; one evaluation needs it many times.
@@ -264,7 +266,7 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
   auto spine = Object(model, out.spine);
   if (!KnownSense(spine))
     return Return::Err(Unsupported("Blend spine is unsupported"));
-  out.swapped = *spine->sense == '-';
+  out.swapped = *spine->sense == '+';
   for (unsigned i = 0; i < 2; ++i) {
     auto support = ReadSupport(model, source->surfaces[i], out.range[i]);
     if (!support.ok()) return Return::Err(support.error());
@@ -359,9 +361,7 @@ Result<Ball> At(const Model& model, const Blend& blend, double u) {
     if (!parallel.ok()) return Return::Err(parallel.error());
     contact.base = base.value();
     contact.parallel = parallel.value();
-    // The natural normal of a blend is opposite to the cross product.
-    const auto normal = UnitSurfaceNormal(
-        base.value(), (support.sign < 0) != (support.blend != nullptr));
+    const auto normal = UnitSurfaceNormal(base.value(), support.sign < 0);
     if (!normal.ok()) return Return::Err(normal.error());
     contact.normal = Read(normal.value());
     contact.point = Sum(1, out.center, -blend.range[i], contact.normal);
@@ -574,13 +574,13 @@ Result<BoundLine> LineOf(const Blend& blend, const Ball& ball,
   return Result<BoundLine>::Ok(out);
 }
 // The radius of the parallel surface at a distance along the natural normal,
-// which points away from the spine if the arc turns around its direction.
+// which points to the spine if the arc turns around its direction.
 Result<long double> RadiusAt(const Blend& blend, const Ball& ball,
                              const Arc& arc, double distance) {
   if (distance != 0 && arc.angle == 0)
     return Result<long double>::Err(
         Unsupported("Offset of a blend where it ends in a point"));
-  const long double sign = Dot(ball.change, Cross(arc.x, arc.y)) < 0 ? -1 : 1,
+  const long double sign = Dot(ball.change, Cross(arc.x, arc.y)) > 0 ? -1 : 1,
                     radius = blend.radius + sign * distance;
   if (!(radius > 1e-9 * blend.radius))
     return Result<long double>::Err(

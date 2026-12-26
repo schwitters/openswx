@@ -83,13 +83,14 @@ Result<SurfaceParameters> InvertNurbsOffset(
   if (!domain.ok()) return Return::Err(domain.error());
   const auto& r = domain.value();
   auto reach = r;
+  constexpr double kReach = 4;
   if (!surface.u.closed) {
-    reach[0] -= r[1] - r[0];
-    reach[1] += r[1] - r[0];
+    reach[0] -= kReach * (r[1] - r[0]);
+    reach[1] += kReach * (r[1] - r[0]);
   }
   if (!surface.v.closed) {
-    reach[2] -= r[3] - r[2];
-    reach[3] += r[3] - r[2];
+    reach[2] -= kReach * (r[3] - r[2]);
+    reach[3] += kReach * (r[3] - r[2]);
   }
   std::optional<ParseError> failure;
   const auto solve = [&](double u,

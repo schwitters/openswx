@@ -521,8 +521,8 @@ blends (type `R`) with one constant radius between analytic surfaces,
 B-surfaces, other such blends and offsets of all of them. The offset of a blend
 is another blend surface around the same spine. A model prepares every blend
 once and keeps it, also for its copies; this is safe for concurrent use. A spine
-may extend past the edge of a B-surface; the surface is then continued with its
-end polynomials. A blend may end in a point where its supports touch.
+may extend past the edge of a B-surface; the surface is then continued in
+straight lines along its derivative at the end. A blend may end in a point where its supports touch.
 
 Cliff edge blends (type `E`) roll along an edge instead of one support. That
 support is a blend with the radius zero whose spine is the edge; the edge must be

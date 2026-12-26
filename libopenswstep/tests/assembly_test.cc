@@ -38,6 +38,8 @@ Bytes Partition(const test::ModelFixture& fixture) {
   openparasolid::SchemaCatalog catalog;
   openparasolid::internal::AddValueAndTopologyDefinitions(catalog);
   openparasolid::internal::AddGeometryDefinitions(catalog);
+  openparasolid::internal::AddSplineAndListDefinitions(catalog);
+  openparasolid::internal::AddProceduralDefinitions(catalog);
   Bytes out{'P', 'S', 0, 0};
   const std::string_view description =
       ": TRANSMIT FILE (partition) created by modeller version 1234567";
@@ -77,17 +79,19 @@ Bytes Partition(const test::ModelFixture& fixture) {
         const auto* value =
             found && i < found->values.size() ? &found->values[i] : nullptr;
         const auto* number = value ? std::get_if<uint64_t>(value) : nullptr;
+        const auto *integer = value ? std::get_if<int64_t>(value) : nullptr;
+        const auto *logical = value ? std::get_if<bool>(value) : nullptr;
         if (field.type == FieldType::kPointer) {
           test::CompactIndex(out, number ? static_cast<uint32_t>(*number) : 0);
         } else if (field.type == FieldType::kByte ||
                    field.type == FieldType::kCharacter) {
           out.push_back(number ? static_cast<uint8_t>(*number) : 0);
         } else if (field.type == FieldType::kLogical) {
-          out.push_back(0);
+          out.push_back(logical && *logical ? 1 : 0);
         } else if (field.type == FieldType::kShort) {
-          test::U16(out, 0);
+          test::U16(out, integer ? static_cast<uint16_t>(*integer) : 0);
         } else if (field.type == FieldType::kInteger) {
-          test::U32(out, 0);
+          test::U32(out, integer ? static_cast<uint32_t>(*integer) : 0);
         } else {
           test::F64(out, value ? std::get<double>(*value)
                                : std::bit_cast<double>(0xc2bc928f996e0000ULL));
@@ -494,6 +498,47 @@ TEST_F(AssemblyTest, RepeatsThinBodiesWithTheFallbackTolerance) {
     options.fallback_tolerance = invalid;
     EXPECT_FALSE(ExportModel(path, options).ok());
   }
+}
+TEST_F(AssemblyTest, RepeatsBodiesWithTheToleranceOfTheirEdges) {
+  // The curves of the edges are 2 um beside each other.
+  const auto loft = [](double tolerance) {
+    auto f = test::TwistedPrism(2e-6);
+    std::vector<uint32_t> edges;
+    for (const auto &node : f.report.nodes)
+      if (node.node_type == 16)
+        edges.push_back(node.index);
+    for (const auto id : edges) {
+      const auto at = [&](const char *name) {
+        return test::PointerValue(f, id, name);
+      };
+      std::vector<test::ModelField> fields{
+          test::Pointer("owner", at("owner"), 1029),
+          test::Pointer("previous", at("previous"), 16),
+          test::Pointer("next", at("next"), 16),
+          test::Pointer("halfedge", at("halfedge"), 17),
+          test::Pointer("curve", at("curve"), 1008),
+          test::Numbers("tolerance", {tolerance})};
+      test::RemoveNode(f, id);
+      f.Add(16, id, std::move(fields));
+    }
+    return PartStreams(f);
+  };
+  for (const auto &[tolerance, complete] :
+       {std::pair{5e-7, false}, std::pair{3e-6, true},
+        std::pair{1.1e-5, false}}) {
+    Write("loft.sldprt", loft(tolerance));
+    const auto document = ExportModel(root / "loft.sldprt");
+    ASSERT_TRUE(document.ok()) << document.error().message;
+    EXPECT_EQ(document.value().complete(), complete) << tolerance;
+    if (!complete)
+      EXPECT_EQ(Kinds(document.value()), Issues{Kind::kUnsupportedBody});
+  }
+  Write("loft.sldprt", loft(3e-6));
+  ModelExportOptions options;
+  options.body.use_source_edge_tolerances = false;
+  const auto exact = ExportModel(root / "loft.sldprt", options);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  EXPECT_FALSE(exact.value().complete());
 }
 TEST_F(AssemblyTest, KeepsStructureNamesAndPlacements) {
   Write("box.sldprt", PartStreams(Box()));

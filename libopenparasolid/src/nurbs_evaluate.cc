@@ -88,9 +88,7 @@ struct AxisEvaluation {
 };
 
 // Call only after axis and control data have passed all size/shape checks.
-// With `extend`, the end polynomials continue beyond the domain.
-Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter,
-                                   bool extend = false) {
+Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter) {
   std::vector<double> knots;
   knots.reserve(std::size_t{axis.control_count} + axis.degree + 1);
   for (std::size_t i = 0; i < axis.knots.size(); ++i) {
@@ -102,16 +100,16 @@ Result<AxisEvaluation> PrepareAxis(const SplineAxis& axis, double parameter,
     return Result<AxisEvaluation>::Err(
         Invalid("NURBS parameter domain is empty"));
   }
-  if (!extend && (parameter < start || parameter > end)) {
+  if (parameter < start || parameter > end) {
     return Result<AxisEvaluation>::Err(
         {ErrorCode::kInvalidOptions, 0,
          "NURBS parameter is outside its knot domain"});
   }
   // Right-hand polynomial at interior knots, left-hand polynomial at the end.
   const auto boundary =
-      parameter >= end ? std::lower_bound(knots.begin(), knots.end(), end)
-                       : std::upper_bound(knots.begin(), knots.end(),
-                                          std::max(parameter, start));
+      parameter >= end
+          ? std::lower_bound(knots.begin(), knots.end(), end)
+          : std::upper_bound(knots.begin(), knots.end(), parameter);
   const auto span = static_cast<std::size_t>(boundary - knots.begin() - 1);
   return Result<AxisEvaluation>::Ok(
       {std::move(knots), axis.degree, span, parameter});
@@ -128,6 +126,10 @@ struct SecondJet : Jet {
   std::array<long double, 4> duu{};
   std::array<long double, 4> duv{};
   std::array<long double, 4> dvv{};
+};
+struct MixedJet : SecondJet {
+  std::array<long double, 4> duuv{};
+  std::array<long double, 4> duvv{};
 };
 enum class ParameterAxis { kU, kV };
 
@@ -170,7 +172,19 @@ Result<J> Interpolate(const AxisEvaluation& axis, std::span<J> work,
         auto& derivative =
             direction == ParameterAxis::kU ? work[j].du : work[j].dv;
         derivative[c] += (right.value[c] - left.value[c]) / width;
-        if constexpr (std::is_same_v<J, SecondJet>) {
+        if constexpr (std::is_same_v<J, MixedJet>) {
+          work[j].duuv[c] = std::lerp(left.duuv[c], right.duuv[c], alpha);
+          work[j].duvv[c] = std::lerp(left.duvv[c], right.duvv[c], alpha);
+          const long double duv = (right.duv[c] - left.duv[c]) / width;
+          if (direction == ParameterAxis::kU) {
+            work[j].duuv[c] += 2 * duv;
+            work[j].duvv[c] += (right.dvv[c] - left.dvv[c]) / width;
+          } else {
+            work[j].duvv[c] += 2 * duv;
+            work[j].duuv[c] += (right.duu[c] - left.duu[c]) / width;
+          }
+        }
+        if constexpr (std::is_base_of_v<SecondJet, J>) {
           work[j].duu[c] = std::lerp(left.duu[c], right.duu[c], alpha);
           work[j].duv[c] = std::lerp(left.duv[c], right.duv[c], alpha);
           work[j].dvv[c] = std::lerp(left.dvv[c], right.dvv[c], alpha);
@@ -300,8 +314,7 @@ Result<std::array<double, 4>> NurbsSurfaceDomain(
 
 namespace {
 template <typename J>
-Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v,
-                     bool extend = false) {
+Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v) {
   for (const auto* axis : {&surface.u, &surface.v}) {
     if (auto error = ValidateAxis(*axis)) {
       return Result<J>::Err(std::move(*error));
@@ -312,9 +325,9 @@ Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v,
   if (auto error = ValidateControls(surface.controls, count, true)) {
     return Result<J>::Err(std::move(*error));
   }
-  const auto u_axis = PrepareAxis(surface.u, u, extend);
+  const auto u_axis = PrepareAxis(surface.u, u);
   if (!u_axis.ok()) return Result<J>::Err(u_axis.error());
-  const auto v_axis = PrepareAxis(surface.v, v, extend);
+  const auto v_axis = PrepareAxis(surface.v, v);
   if (!v_axis.ok()) return Result<J>::Err(v_axis.error());
   std::vector<J> u_work, v_work;
   u_work.reserve(u_axis.value().degree + 1);
@@ -344,12 +357,8 @@ Result<SurfaceEvaluation> EvaluateNurbsSurface(
   return Project(jet.value());
 }
 
-Result<SurfaceCurvature> EvaluateNurbsCurvature(
-    const NurbsSurfaceGeometry& surface, double u, double v) {
-  const auto evaluated = SurfaceJet<SecondJet>(surface, u, v, true);
-  if (!evaluated.ok())
-    return Result<SurfaceCurvature>::Err(evaluated.error());
-  const auto& jet = evaluated.value();
+namespace {
+Result<SurfaceCurvature> Curvature(const SecondJet& jet) {
   const auto projected = Project(jet);
   if (!projected.ok()) return Result<SurfaceCurvature>::Err(projected.error());
   const long double w = jet.value[3];
@@ -374,5 +383,88 @@ Result<SurfaceCurvature> EvaluateNurbsCurvature(
   };
   return Result<SurfaceCurvature>::Ok({projected.value(), vector(second[0]),
                                        vector(second[1]), vector(second[2])});
+}
+}  // namespace
+
+Result<SurfaceCurvature> EvaluateNurbsCurvature(
+    const NurbsSurfaceGeometry& surface, double u, double v) {
+  using Return = Result<SurfaceCurvature>;
+  const auto domain = NurbsSurfaceDomain(surface);
+  if (!domain.ok()) return Return::Err(domain.error());
+  const auto& r = domain.value();
+  const double u_end = std::clamp(u, r[0], r[1]),
+               v_end = std::clamp(v, r[2], r[3]);
+  if (u == u_end && v == v_end) {
+    const auto jet = SurfaceJet<SecondJet>(surface, u, v);
+    if (!jet.ok()) return Return::Err(jet.error());
+    return Curvature(jet.value());
+  }
+  // Beyond an end the surface is ruled along the derivative at that end.
+  const auto evaluated = SurfaceJet<MixedJet>(surface, u_end, v_end);
+  if (!evaluated.ok()) return Return::Err(evaluated.error());
+  const auto& jet = evaluated.value();
+  const auto edge = Curvature(jet);
+  if (!edge.ok()) return edge;
+  const auto read = [](Vector3 a) {
+    return std::array<long double, 3>{a.x, a.y, a.z};
+  };
+  const auto& e = edge.value();
+  const auto p = read(e.first.position), pu = read(e.first.u_derivative),
+             pv = read(e.first.v_derivative), puu = read(e.uu),
+             puv = read(e.uv), pvv = read(e.vv);
+  const long double s = static_cast<long double>(u) - u_end,
+                    t = static_cast<long double>(v) - v_end, w = jet.value[3];
+  std::array<std::array<double, 3>, 6> out{};
+  for (std::size_t i = 0; i < 3; ++i) {
+    const long double puuv =
+        (jet.duuv[i] - puu[i] * jet.dv[3] - 2 * puv[i] * jet.du[3] -
+         2 * pu[i] * jet.duv[3] - pv[i] * jet.duu[3] - p[i] * jet.duuv[3]) /
+        w;
+    const long double puvv =
+        (jet.duvv[i] - pvv[i] * jet.du[3] - 2 * puv[i] * jet.dv[3] -
+         2 * pv[i] * jet.duv[3] - pu[i] * jet.dvv[3] - p[i] * jet.duvv[3]) /
+        w;
+    const std::array<long double, 6> value{
+        p[i] + s * pu[i] + t * pv[i] + s * t * puv[i],
+        pu[i] + t * puv[i],
+        pv[i] + s * puv[i],
+        s == 0 ? puu[i] + t * puuv : 0,
+        puv[i],
+        t == 0 ? pvv[i] + s * puvv : 0};
+    for (std::size_t k = 0; k < value.size(); ++k) {
+      if (!std::isfinite(value[k]) ||
+          std::abs(value[k]) > std::numeric_limits<double>::max())
+        return Return::Err(
+            Invalid("Continued NURBS surface is not representable"));
+      out[k][i] = static_cast<double>(value[k]);
+    }
+  }
+  const auto vector = [](const std::array<double, 3>& a) {
+    return Vector3{a[0], a[1], a[2]};
+  };
+  return Return::Ok({{vector(out[0]), vector(out[1]), vector(out[2])},
+                     vector(out[3]),
+                     vector(out[4]),
+                     vector(out[5])});
+}
+Result<SurfaceEvaluation> EvaluateSurfaceBeyond(const Model& model,
+                                                NodeId surface, double u,
+                                                double v) {
+  using Return = Result<SurfaceEvaluation>;
+  const auto* node = model.FindNode(surface);
+  const auto* nurbs = node && node->geometry
+                          ? std::get_if<NurbsSurfaceGeometry>(
+                                &model.geometry()[*node->geometry].payload)
+                          : nullptr;
+  if (!nurbs || !std::isfinite(u) || !std::isfinite(v))
+    return EvaluateSurface(model, surface, u, v);
+  const auto domain = NurbsSurfaceDomain(*nurbs);
+  if (!domain.ok()) return Return::Err(domain.error());
+  const auto& r = domain.value();
+  if (u >= r[0] && u <= r[1] && v >= r[2] && v <= r[3])
+    return EvaluateSurface(model, surface, u, v);
+  const auto beyond = EvaluateNurbsCurvature(*nurbs, u, v);
+  if (!beyond.ok()) return Return::Err(beyond.error());
+  return Return::Ok(beyond.value().first);
 }
 }  // namespace openparasolid::internal

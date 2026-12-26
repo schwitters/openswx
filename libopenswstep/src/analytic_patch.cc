@@ -886,6 +886,21 @@ Result<bool> ValidateLoop(const Surface& s,
                        : Failure("Analytic trim endpoint join is unresolved"));
     }
   }
+  // Whether the loop stays within a few tolerances from one segment to another.
+  const auto near_corner = [&](std::size_t from, std::size_t to) {
+    constexpr double kExtent = 4;
+    constexpr std::size_t kMaxSegments = 64;
+    if (to - from > kMaxSegments)
+      return false;
+    auto box = Scaled(s, segments[from].uv.box);
+    for (std::size_t i = from + 1; i <= to; ++i) {
+      const auto next = Scaled(s, segments[i % segments.size()].uv.box);
+      for (unsigned k = 0; k < 2; ++k)
+        box[k] = Hull(box[k], next[k]);
+    }
+    return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low) <=
+           kExtent * uv_tolerance;
+  };
   {
     const auto separate = VisitClosePairs(
         s, tree, tree, 0, 0, uv_tolerance, checks,
@@ -893,9 +908,12 @@ Result<bool> ValidateLoop(const Surface& s,
           if (j < i + 2 || (!winds && i == 0 && j + 1 == segments.size()))
             return Return::Ok(true);
           // Next to a sharp corner, the second neighbor is always closer than
-          // the tolerance. It must not intersect.
-          const bool corner =
-              j == i + 2 || (!winds && i + segments.size() == j + 2);
+          // the tolerance, and so are others if the segments are short. They
+          // must not intersect.
+          const bool corner = j == i + 2 ||
+                              (!winds && i + segments.size() == j + 2) ||
+                              near_corner(i, j) ||
+                              (!winds && near_corner(j, i + segments.size()));
           if (CertifySeparate(s, segments[i], segments[j],
                               corner ? 0 : uv_tolerance, checks))
             return Return::Ok(true);

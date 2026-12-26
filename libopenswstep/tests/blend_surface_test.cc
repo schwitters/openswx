@@ -55,7 +55,8 @@ Result<Model> Fillet() {
   return ModelBuilder::Build(f.report);
 }
 Vector3 OnTorus(double u, double v) {
-  const double a = kPi / 2 * v, r = kCylinder + kRadius * (1 - std::sin(a));
+  const double a = kPi / 2 * (1 - v),
+               r = kCylinder + kRadius * (1 - std::sin(a));
   return {r * std::cos(u), r * std::sin(u), kRadius * (1 - std::cos(a))};
 }
 double FromTorus(Vector3 p) {

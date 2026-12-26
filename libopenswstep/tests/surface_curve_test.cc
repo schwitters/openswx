@@ -125,6 +125,26 @@ TEST(SurfaceCurve, MeasuresTheDistanceFromTheSurface) {
     EXPECT_EQ(q.ok(), outside < kAllowance) << outside;
   }
 }
+TEST(SurfaceCurve, FindsTheFootPointsOfACurveBesideASide) {
+  // Along the side U = 0, but outside of the domain.
+  const auto surface = HalfCylinder();
+  constexpr double kBeside = .6 * kAllowance;
+  const auto beside = [](double t) {
+    return Vector3{kRadius, -kBeside, kHeight * (.1 + .8 * t * t)};
+  };
+  uint64_t checks = 100000000;
+  const auto q =
+      internal::FitSurfaceCurve(surface, Spline(beside, 3), kAllowance, checks);
+  ASSERT_TRUE(q.ok()) << q.error().message;
+  // Without exact foot points, the curve jumps and needs many more pieces.
+  EXPECT_EQ(q.value().axis.knots.size(), 4u);
+  const auto &values = q.value().controls.values;
+  for (std::size_t i = 0; i < values.size(); i += 2) {
+    EXPECT_NEAR(values[i], 0, 1e-9);
+    if (i)
+      EXPECT_GT(values[i + 1], values[i - 1] - 1e-9);
+  }
+}
 TEST(SurfaceCurve, RejectsADeviationBetweenSamples) {
   // A bump that is much shorter than one span of the curve.
   const auto surface = HalfCylinder();

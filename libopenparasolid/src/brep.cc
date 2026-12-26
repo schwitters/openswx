@@ -854,9 +854,9 @@ Result<FinGeometryEvaluation> EvaluateBoundFin(const Model& model,
         SampleCurve(model, sp.parameter_curve, t, fin.intersection);
     if (!parameter.ok())
       return Result<FinGeometryEvaluation>::Err(parameter.error());
-    auto surface =
-        EvaluateSurface(model, fin.surface, parameter.value().position.x,
-                        parameter.value().position.y);
+    auto surface = internal::EvaluateSurfaceBeyond(
+        model, fin.surface, parameter.value().position.x,
+        parameter.value().position.y);
     if (!surface.ok())
       return Result<FinGeometryEvaluation>::Err(surface.error());
     uv = Result<SurfaceParameters>::Ok(

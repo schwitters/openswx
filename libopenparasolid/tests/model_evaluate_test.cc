@@ -156,7 +156,7 @@ TEST(ParasolidModelEvaluate, CylinderCompositionUsesBothNaturalPartials) {
       {(b.x - a.x) / (2 * h), (b.y - a.y) / (2 * h), (b.z - a.z) / (2 * h)},
       1e-8);
 }
-TEST(ParasolidModelEvaluate, ComposesNurbsSurfaceAndPropagatesBothDomains) {
+TEST(ParasolidModelEvaluate, ComposesNurbsSurfaceAlsoBeyondItsDomain) {
   ModelFixture f;
   SurfaceCurve(f);
   ParameterCurve(f);
@@ -167,11 +167,13 @@ TEST(ParasolidModelEvaluate, ComposesNurbsSurfaceAndPropagatesBothDomains) {
   ASSERT_TRUE(result.ok());
   ExpectVector(result.value().position, {1, 2, 3});
   ExpectVector(result.value().first_derivative, {4, 4, 4});
-  for (double t : {.75, 1.5}) {
-    const auto outside = EvaluateCurve(model.value(), NodeId{10}, t);
-    ASSERT_FALSE(outside.ok());
-    EXPECT_EQ(outside.error().code, ErrorCode::kInvalidOptions);
-  }
+  // The surface ends at .5 and continues in the same direction.
+  const auto beyond = EvaluateCurve(model.value(), NodeId{10}, .75);
+  ASSERT_TRUE(beyond.ok()) << beyond.error().message;
+  ExpectVector(beyond.value().position, {3, 4, 5});
+  const auto outside = EvaluateCurve(model.value(), NodeId{10}, 1.5);
+  ASSERT_FALSE(outside.ok());
+  EXPECT_EQ(outside.error().code, ErrorCode::kInvalidOptions);
 }
 TEST(ParasolidModelEvaluate,
      PreservesReferenceIssuesAndRejectsWrongOrCyclicTargets) {

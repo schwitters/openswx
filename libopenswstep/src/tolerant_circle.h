@@ -30,17 +30,19 @@ struct CircularEdgeRecovery {
 // Recovers only paired, vertex-bounded arcs or complete tolerant rings between
 // a planar SP_CURVE
 // and a constant-profile SP_CURVE on an unbounded circular SPUN_SURF. Retains
-// both parameter curves. Also supports certified CYLINDER/rational B_SURF
-// minor arcs, with affine pcurves and an optional certified existing master.
-// The rotational use supplies the exact 3D circle;
-// bounded Bernstein checks certify the planar spline's whole-curve agreement,
-// angular branch and monotonicity. No fitting or sampled equivalence test.
+// both parameter curves. With `unsupported`, unsupported edges are added to it
+// instead of ending the search. Also supports certified CYLINDER/rational
+// B_SURF minor arcs, with affine pcurves and an optional certified existing
+// master. The rotational use supplies the exact 3D circle; bounded Bernstein
+// checks certify the planar spline's whole-curve agreement, angular branch and
+// monotonicity. No fitting or sampled equivalence test.
 [[nodiscard]] openparasolid::Result<std::vector<CircularEdgeRecovery>>
-RecoverTolerantCircles(const openparasolid::Model& model,
-                       const openparasolid::BodyGeometryBinding& body,
-                       double tolerance, bool use_source_tolerances,
-                       uint64_t& remaining_checks,
-                       const std::set<uint32_t>& skipped_edges = {});
+RecoverTolerantCircles(
+    const openparasolid::Model &model,
+    const openparasolid::BodyGeometryBinding &body, double tolerance,
+    bool use_source_tolerances, uint64_t &remaining_checks,
+    const std::set<uint32_t> &skipped_edges = {},
+    std::map<uint32_t, openparasolid::ParseError> *unsupported = nullptr);
 // Export-only recovery for single-fin ring loops with explicit stored trims.
 // Supplies intervals only after the entire paired circular geometry has passed
 // the same certificate used by the writer. Generic reader inference is

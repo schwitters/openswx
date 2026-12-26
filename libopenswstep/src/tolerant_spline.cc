@@ -3,11 +3,14 @@
 #include "tolerant_spline.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "nurbs_patch.h"
 #include "nurbs_wire.h"
@@ -54,6 +57,108 @@ double Length(Vector3 a, Vector3 b) {
   return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 using Lifted = Result<std::optional<NurbsCurveGeometry>>;
+// The greatest lengths of the first three derivatives of one coordinate of a
+// polynomial curve between two of its knots, from its Bezier controls.
+std::array<double, 3> DerivativeBounds(std::vector<double> controls,
+                                       double span) {
+  std::array<double, 3> out{};
+  for (auto &bound : out) {
+    if (controls.size() < 2)
+      break;
+    const double scale = static_cast<double>(controls.size() - 1) / span;
+    for (std::size_t i = 0; i + 1 < controls.size(); ++i) {
+      controls[i] = scale * (controls[i + 1] - controls[i]);
+      bound = std::max(bound, std::abs(controls[i]));
+    }
+    controls.pop_back();
+  }
+  return out;
+}
+// A polynomial curve up to the third degree in the parameter space of a
+// cylinder. Cubic pieces with its ends and tangents have the exact height. They
+// differ across the axis by at most h^4 / 384 times the fourth derivative of
+// r exp(i a), which is bounded by the derivatives of the angle a.
+Result<std::optional<NurbsCurveGeometry>>
+CurveOnCylinder(const CylinderGeometry &cylinder,
+                const NurbsCurveGeometry &curve, double allowance,
+                uint64_t &checks) {
+  using Return = Result<std::optional<NurbsCurveGeometry>>;
+  constexpr double kMaxPieces = 4096;
+  if (curve.axis.degree < 2 || curve.axis.degree > 3)
+    return Return::Ok(std::nullopt);
+  const auto n = cylinder.axis, x = cylinder.x_axis, o = cylinder.origin;
+  const Vector3 y{n.y * x.z - n.z * x.y, n.z * x.x - n.x * x.z,
+                  n.x * x.y - n.y * x.x};
+  NurbsCurveGeometry out;
+  out.axis.degree = 3;
+  out.controls.dimension = 3;
+  const auto add = [&](double c, double s, double h) {
+    out.controls.values.insert(out.controls.values.end(),
+                               {o.x + c * x.x + s * y.x + h * n.x,
+                                o.y + c * x.y + s * y.y + h * n.y,
+                                o.z + c * x.z + s * y.z + h * n.z});
+  };
+  auto flat = curve; // with a third coordinate of zero
+  flat.controls.dimension = 3;
+  flat.controls.values.clear();
+  for (std::size_t i = 0; i < curve.controls.values.size(); i += 2)
+    flat.controls.values.insert(
+        flat.controls.values.end(),
+        {curve.controls.values[i], curve.controls.values[i + 1], 0});
+  double used = 0;
+  for (std::size_t k = 0; k + 1 < curve.axis.knots.size(); ++k) {
+    const double low = curve.axis.knots[k], high = curve.axis.knots[k + 1];
+    const auto bezier = RestrictNurbsWire(flat, low, high, checks);
+    if (!bezier.ok())
+      return Return::Err(bezier.error());
+    const auto &p = bezier.value().controls.values;
+    if (p.size() != 3 * (std::size_t{curve.axis.degree} + 1))
+      return Return::Ok(std::nullopt);
+    std::vector<double> angles;
+    for (std::size_t i = 0; i < p.size(); i += 3)
+      angles.push_back(p[i]);
+    const auto [a, b, c] = DerivativeBounds(angles, high - low);
+    const double fourth = cylinder.radius * (a * a * a * a + 6 * a * a * b +
+                                             3 * b * b + 4 * a * c);
+    const double count =
+        std::max(1., std::ceil((high - low) *
+                               std::pow(fourth / (384 * allowance), .25)));
+    used += count;
+    if (!(used <= kMaxPieces))
+      return Return::Ok(std::nullopt);
+    const auto pieces = static_cast<unsigned>(count);
+    for (unsigned i = 0; i <= pieces; ++i) {
+      const double t =
+          i == pieces ? high
+                      : std::lerp(low, high, static_cast<double>(i) / count);
+      const auto at = EvaluateCurve(GeometryPayload{bezier.value()}, t);
+      if (!at.ok())
+        return Return::Err(at.error());
+      const double step = (high - low) / count / 3,
+                   turn = step * at.value().first_derivative.x,
+                   climb = step * at.value().first_derivative.y,
+                   angle = at.value().position.x,
+                   height = at.value().position.y,
+                   cosine = cylinder.radius * std::cos(angle),
+                   sine = cylinder.radius * std::sin(angle);
+      // The control points before, at and after this end.
+      if (i)
+        add(cosine + turn * sine, sine - turn * cosine, height - climb);
+      if (i || !k) {
+        add(cosine, sine, height);
+        out.axis.knots.push_back(t);
+        out.axis.multiplicities.push_back(3);
+      }
+      if (i < pieces)
+        add(cosine - turn * sine, sine + turn * cosine, height + climb);
+    }
+  }
+  out.axis.multiplicities.front() = 4;
+  out.axis.multiplicities.back() = 4;
+  out.axis.control_count =
+      static_cast<uint32_t>(out.controls.values.size() / 3);
+  return Return::Ok(std::move(out));
+}
 // A straight curve in the parameter space of a cylinder that is no parameter
 // line is a helix. Cubic pieces with its ends and tangents differ from it by at
 // most r h^4 / 384 for a turn of h, because its fourth derivative has length r.
@@ -134,6 +239,26 @@ std::optional<ParameterSegment> Segment(const NurbsCurveGeometry& curve,
   if (first > last) std::swap(out.first, out.last);
   return out;
 }
+// Tolerant curves can run slightly beyond the ends of a B-surface. The face
+// ends there, so that its edge has to follow the end itself.
+std::optional<ParameterSegment> Inside(const NurbsSurfaceGeometry &surface,
+                                       ParameterSegment segment) {
+  constexpr double kMaxExcess = 1e-3; // of the domain
+  const auto move = [](const SplineAxis &axis, double &value) {
+    if (axis.knots.size() < 2)
+      return false;
+    const double low = axis.knots.front(), high = axis.knots.back(),
+                 before = value;
+    value = std::clamp(value, low, high);
+    return std::abs(value - before) <= kMaxExcess * (high - low);
+  };
+  const auto &along = segment.along_u ? surface.u : surface.v,
+             &across = segment.along_u ? surface.v : surface.u;
+  if (!move(across, segment.at) || !move(along, segment.first) ||
+      !move(along, segment.last) || segment.first == segment.last)
+    return std::nullopt;
+  return segment;
+}
 // A straight or circular line of a cylinder. The arc is an exact rational
 // spline whose knots are angles.
 struct CylinderLine {
@@ -194,6 +319,103 @@ std::optional<CylinderLine> OnCylinder(const CylinderGeometry& cylinder,
   return out;
 }
 
+// The curve of a fin in space as cubic pieces through its points, with its
+// tangents. The distance is only sampled between the points; the checks of the
+// faces must prove that the edge stays on their surfaces.
+Result<std::optional<NurbsCurveGeometry>>
+Trace(const Model &model, const BoundFinGeometry &fin,
+      const NurbsCurveGeometry &source, double allowance, uint64_t &checks) {
+  using Return = Result<std::optional<NurbsCurveGeometry>>;
+  constexpr unsigned kMaxDepth = 16;
+  constexpr uint64_t kCost = 128;
+  const double low = std::min(fin.start, fin.end),
+               high = std::max(fin.start, fin.end);
+  const auto evaluate = [&](double t) -> Result<CurveEvaluation> {
+    if (checks < kCost)
+      return Result<CurveEvaluation>::Err(
+          {ErrorCode::kResourceLimit, 0,
+           "Tolerant edge work budget exhausted"});
+    checks -= kCost;
+    return EvaluateCurve(model, fin.curve, t);
+  };
+  const auto along = [](const CurveEvaluation &at, double h) {
+    const auto &p = at.position, &d = at.first_derivative;
+    return Vector3{p.x + h * d.x, p.y + h * d.y, p.z + h * d.z};
+  };
+  std::vector<double> knots{low};
+  for (const double knot : source.axis.knots)
+    if (knot > low && knot < high)
+      knots.push_back(knot);
+  knots.push_back(high);
+  NurbsCurveGeometry out;
+  out.axis.degree = 3;
+  out.axis.knots = {low};
+  out.axis.multiplicities = {4};
+  out.controls.dimension = 3;
+  auto &values = out.controls.values;
+  const auto append = [&](Vector3 p) {
+    values.insert(values.end(), {p.x, p.y, p.z});
+  };
+  auto left = evaluate(low);
+  if (!left.ok())
+    return Return::Err(left.error());
+  append(left.value().position);
+  struct Piece {
+    double low, high;
+    CurveEvaluation left, right;
+    unsigned depth;
+  };
+  for (std::size_t i = 1; i < knots.size(); ++i) {
+    const auto right = evaluate(knots[i]);
+    if (!right.ok())
+      return Return::Err(right.error());
+    std::vector<Piece> pending{
+        {knots[i - 1], knots[i], left.value(), right.value(), 0}};
+    left = right;
+    while (!pending.empty()) {
+      const auto part = pending.back();
+      pending.pop_back();
+      const double width = part.high - part.low,
+                   middle = std::midpoint(part.low, part.high);
+      const auto &a = part.left.position, &d = part.right.position;
+      const auto b = along(part.left, width / 3),
+                 c = along(part.right, -width / 3);
+      const auto center = evaluate(middle);
+      if (!center.ok())
+        return Return::Err(center.error());
+      bool close = true;
+      for (const double s : {.25, .5, .75}) {
+        const auto at = s == .5 ? center : evaluate(part.low + s * width);
+        if (!at.ok())
+          return Return::Err(at.error());
+        const double r = 1 - s, x = r * r * r, y = 3 * r * r * s,
+                     z = 3 * r * s * s, w = s * s * s;
+        close = close && Length({x * a.x + y * b.x + z * c.x + w * d.x,
+                                 x * a.y + y * b.y + z * c.y + w * d.y,
+                                 x * a.z + y * b.z + z * c.z + w * d.z},
+                                at.value().position) <= allowance;
+      }
+      if (close) {
+        append(b);
+        append(c);
+        append(d);
+        out.axis.knots.push_back(part.high);
+        out.axis.multiplicities.push_back(3);
+        continue;
+      }
+      if (part.depth >= kMaxDepth || middle == part.low || middle == part.high)
+        return Return::Ok(std::nullopt);
+      pending.push_back(
+          {middle, part.high, center.value(), part.right, part.depth + 1});
+      pending.push_back(
+          {part.low, middle, part.left, center.value(), part.depth + 1});
+    }
+  }
+  out.axis.multiplicities.back() = 4;
+  out.axis.control_count = static_cast<uint32_t>(values.size() / 3);
+  return Return::Ok(std::move(out));
+}
+
 struct Use {
   const BoundFinGeometry* fin;
   NurbsCurveGeometry curve;              // in space
@@ -208,16 +430,23 @@ Result<std::optional<Use>> Lift(const Model& model, const BoundFinGeometry& fin,
   const auto* curve = ParameterCurve(model, fin);
   const auto* surface = Object(model, fin.surface);
   if (!curve || !surface) return Return::Ok(std::nullopt);
+  auto segment = Segment(*curve, fin.start, fin.end);
+  if (const auto *spline = std::get_if<NurbsSurfaceGeometry>(&surface->payload);
+      spline && segment)
+    segment = Inside(*spline, *segment);
   Use use{&fin, {}, std::nullopt, false, false, fin.start, fin.end};
   auto lifted = Lifted::Ok(std::nullopt);
   if (const auto* plane = std::get_if<PlaneGeometry>(&surface->payload)) {
     lifted = OnPlane(*plane, *curve);
-  } else if (const auto segment = Segment(*curve, fin.start, fin.end);
-             !segment) {
+  } else if (!segment) {
     const auto* cylinder = std::get_if<CylinderGeometry>(&surface->payload);
     if (!cylinder) return Return::Ok(std::nullopt);
     use.approximate = true;
-    lifted = Lifted::Ok(Helix(*cylinder, *curve, allowance));
+    if (curve->axis.degree == 1) {
+      lifted = Lifted::Ok(Helix(*cylinder, *curve, allowance));
+    } else {
+      lifted = CurveOnCylinder(*cylinder, *curve, allowance, checks);
+    }
   } else {
     // The own parameter of a parameter line is used from here.
     if (const auto* spline =
@@ -269,34 +498,47 @@ Result<std::optional<Master>> AsMaster(const Use& use) {
           {(q.x - p.x) / length, (q.y - p.y) / length, (q.z - p.z) / length}},
       0, length, forward});
 }
-Result<std::optional<IntersectionCurveRecovery>> Recover(
-    const Model& model, NodeId edge,
-    const std::vector<const BoundFinGeometry*>& fins,
-    const std::map<uint32_t, Vector3>& vertices, double tolerance,
-    uint64_t& checks) {
+Result<std::optional<IntersectionCurveRecovery>>
+Recover(const Model &model, NodeId edge,
+        const std::vector<const BoundFinGeometry *> &fins,
+        const std::map<uint32_t, Vector3> &vertices, double tolerance,
+        bool trace, uint64_t &checks) {
   using Return = Result<std::optional<IntersectionCurveRecovery>>;
   // Part of the tolerance for curves that are not exact.
-  const double allowance = tolerance / 1024;
+  const double allowance = tolerance / (trace ? 64 : 1024);
   std::vector<Use> uses;
   for (const auto* fin : fins) {
     auto use = Lift(model, *fin, allowance, checks);
     if (!use.ok()) return Return::Err(use.error());
+    if (!use.value() && trace) {
+      const auto *source = ParameterCurve(model, *fin);
+      if (!source)
+        return Return::Ok(std::nullopt);
+      auto traced = Trace(model, *fin, *source, allowance, checks);
+      if (!traced.ok())
+        return Return::Err(traced.error());
+      if (traced.value())
+        use = Result<std::optional<Use>>::Ok(
+            Use{fin, std::move(*traced.value()), std::nullopt, false, true,
+                fin->start, fin->end});
+    }
     if (!use.value()) return Return::Ok(std::nullopt);
     uses.push_back(std::move(*use.value()));
   }
   // Lines first, then circles and the parameter lines of the B-surfaces.
-  std::stable_sort(uses.begin(), uses.end(), [](const Use& a, const Use& b) {
-    const auto rank = [](const Use& use) {
-      return use.curve.axis.control_count == 2 ? 0
-             : use.circle                      ? 1
-             : use.on_spline                   ? 2
-                                               : 3;
+  std::stable_sort(uses.begin(), uses.end(), [](const Use &a, const Use &b) {
+    const auto rank = [](const Use &use) {
+      return use.curve.axis.control_count == 2   ? 0
+             : use.circle                        ? 1
+             : use.on_spline && !use.approximate ? 2
+                                                 : 3;
     };
     return rank(a) < rank(b);
   });
   std::optional<ParseError> first_error;
   for (const auto& candidate : uses) {
-    if (candidate.approximate) continue;
+    if (candidate.approximate && !trace)
+      continue;
     const auto master = AsMaster(candidate);
     if (!master.ok()) return Return::Err(master.error());
     if (!master.value()) continue;
@@ -355,9 +597,10 @@ Result<std::optional<LiftedCurve>> LiftParameterCurve(
   return Return::Ok(LiftedCurve{std::move(use.value()->curve),
                                 use.value()->first > use.value()->last});
 }
-Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
-    const Model& model, const BodyGeometryBinding& body, double tolerance,
-    uint64_t& remaining_checks) {
+Result<std::vector<IntersectionCurveRecovery>>
+RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,
+                       double tolerance, uint64_t &remaining_checks,
+                       const std::set<uint32_t> *traced_edges) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
   for (const auto& face : body.faces)
@@ -369,18 +612,27 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
     vertices.emplace(vertex.vertex.value, vertex.position);
   std::vector<IntersectionCurveRecovery> out;
   for (const auto& [id, fins] : edges) {
+    if (traced_edges && !traced_edges->contains(id))
+      continue;
     if (!std::all_of(fins.begin(), fins.end(), [](const auto* fin) {
           return fin->use.fin_curve.value != 0 &&
                  fin->use.start_vertex != fin->use.end_vertex;
         }))
       continue;
-    auto recovered =
-        Recover(model, NodeId{id}, fins, vertices, tolerance, remaining_checks);
+    auto recovered = Recover(model, NodeId{id}, fins, vertices, tolerance,
+                             traced_edges != nullptr, remaining_checks);
     if (!recovered.ok())
       return Return::Err({recovered.error().code, recovered.error().offset,
                           "STEP tolerant edge " + std::to_string(id) + ": " +
                               recovered.error().message});
-    if (recovered.value()) out.push_back(std::move(*recovered.value()));
+    if (recovered.value()) {
+      out.push_back(std::move(*recovered.value()));
+    } else if (traced_edges) {
+      // The body needs all of them, so that the others are of no use.
+      return Return::Err({ErrorCode::kUnsupportedFormat, 0,
+                          "STEP tolerant edge " + std::to_string(id) +
+                              ": Tolerant edge cannot be traced"});
+    }
   }
   return Return::Ok(std::move(out));
 }

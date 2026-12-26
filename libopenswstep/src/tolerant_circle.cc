@@ -666,10 +666,12 @@ Result<CircularEdgeRecovery> RecoverPair(
   return Return::Ok(std::move(result));
 }
 }  // namespace
-Result<std::vector<CircularEdgeRecovery>> RecoverTolerantCircles(
-    const Model& model, const BodyGeometryBinding& body, double tolerance,
-    bool use_source_tolerances, uint64_t& remaining_checks,
-    const std::set<uint32_t>& skipped_edges) {
+Result<std::vector<CircularEdgeRecovery>>
+RecoverTolerantCircles(const Model &model, const BodyGeometryBinding &body,
+                       double tolerance, bool use_source_tolerances,
+                       uint64_t &remaining_checks,
+                       const std::set<uint32_t> &skipped_edges,
+                       std::map<uint32_t, ParseError> *unsupported) {
   using Return = Result<std::vector<CircularEdgeRecovery>>;
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err({ErrorCode::kInvalidOptions, 0,
@@ -690,10 +692,15 @@ Result<std::vector<CircularEdgeRecovery>> RecoverTolerantCircles(
       continue;
     const auto recovered = RecoverPair(model, fins, vertices, tolerance,
                                        use_source_tolerances, remaining_checks);
-    if (!recovered.ok())
-      return Return::Err({recovered.error().code, recovered.error().offset,
-                          "STEP tolerant edge " + std::to_string(id) + ": " +
-                              recovered.error().message});
+    if (!recovered.ok()) {
+      const ParseError error{recovered.error().code, recovered.error().offset,
+                             "STEP tolerant edge " + std::to_string(id) + ": " +
+                                 recovered.error().message};
+      if (!unsupported || error.code != ErrorCode::kUnsupportedFormat)
+        return Return::Err(error);
+      unsupported->emplace(id, error);
+      continue;
+    }
     result.push_back(recovered.value());
   }
   return Return::Ok(std::move(result));

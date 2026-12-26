@@ -4,8 +4,11 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <tuple>
 #include <utility>
 
+#include "../src/evaluate_internal.h"
 #include "model_test_helpers.h"
 #include "openparasolid/evaluate.h"
 
@@ -307,6 +310,97 @@ TEST(ParasolidNurbsSurfaceEvaluate, SingularPatchesCanReturnZeroPartials) {
   ExpectVector(result.value().position, {0, 0, 0});
   ExpectVector(result.value().u_derivative, {0, 0, 0});
   ExpectVector(result.value().v_derivative, {0, 0, 0});
+}
+// A rational quarter cylinder with a wavy cubic side, U around and V along it.
+NurbsSurfaceGeometry Bent() {
+  NurbsSurfaceGeometry s;
+  s.u.degree = 2;
+  s.u.control_count = 3;
+  s.u.knots = {0, 1};
+  s.u.multiplicities = {3, 3};
+  s.v.degree = 3;
+  s.v.control_count = 4;
+  s.v.knots = {0, 2};
+  s.v.multiplicities = {4, 4};
+  s.controls.dimension = 4;
+  s.controls.rational = true;
+  const double corners[3][2] = {{1, 0}, {1, 1}, {0, 1}};
+  for (unsigned i = 0; i < 3; ++i)
+    for (unsigned j = 0; j < 4; ++j) {
+      const double w = (i == 1 ? .7 : 1) + .05 * j, r = 1 + .2 * (j % 2);
+      s.controls.values.insert(
+          s.controls.values.end(),
+          {w * r * corners[i][0], w * r * corners[i][1], w * (j + .1 * i), w});
+    }
+  return s;
+}
+double Gap(Vector3 a, Vector3 b) {
+  return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+TEST(ParasolidNurbsContinuation, IsStraightBeyondBothAxes) {
+  const auto surface = Bent();
+  const auto at = [&](double u, double v) {
+    const auto value = internal::EvaluateNurbsCurvature(surface, u, v);
+    EXPECT_TRUE(value.ok());
+    return value.ok() ? value.value() : internal::SurfaceCurvature{};
+  };
+  for (const auto& [u, v, across_u] :
+       {std::tuple{1.7, .6, true}, std::tuple{-.4, 1.3, true},
+        std::tuple{.3, 2.9, false}, std::tuple{.8, -.5, false}}) {
+    const double end = across_u ? (u > 1 ? 1. : 0.) : (v > 2 ? 2. : 0.);
+    const auto edge = across_u ? at(end, v) : at(u, end);
+    const auto d = across_u ? edge.first.u_derivative : edge.first.v_derivative;
+    const auto p = edge.first.position;
+    const double s = (across_u ? u : v) - end;
+    EXPECT_LT(Gap(at(u, v).first.position,
+                  {p.x + s * d.x, p.y + s * d.y, p.z + s * d.z}),
+              1e-14);
+  }
+}
+TEST(ParasolidNurbsContinuation, HasConsistentDerivatives) {
+  const auto surface = Bent();
+  constexpr double h = 1e-5;
+  const auto at = [&](double u, double v) {
+    const auto value = internal::EvaluateNurbsCurvature(surface, u, v);
+    EXPECT_TRUE(value.ok());
+    return value.ok() ? value.value() : internal::SurfaceCurvature{};
+  };
+  const auto slope = [](Vector3 a, Vector3 b) {
+    return Vector3{(b.x - a.x) / (2 * h), (b.y - a.y) / (2 * h),
+                   (b.z - a.z) / (2 * h)};
+  };
+  for (const double u : {-.4, .3, 1.7})
+    for (const double v : {-.5, .6, 2.9}) {
+      SCOPED_TRACE(::testing::Message() << u << ", " << v);
+      const auto s = at(u, v);
+      const auto a = at(u - h, v).first, b = at(u + h, v).first,
+                 c = at(u, v - h).first, d = at(u, v + h).first;
+      EXPECT_LT(Gap(s.first.u_derivative, slope(a.position, b.position)), 1e-8);
+      EXPECT_LT(Gap(s.first.v_derivative, slope(c.position, d.position)), 1e-8);
+      EXPECT_LT(Gap(s.uu, slope(a.u_derivative, b.u_derivative)), 1e-8);
+      EXPECT_LT(Gap(s.uv, slope(a.v_derivative, b.v_derivative)), 1e-8);
+      EXPECT_LT(Gap(s.vv, slope(c.v_derivative, d.v_derivative)), 1e-8);
+    }
+}
+TEST(ParasolidNurbsContinuation, IsMovedAlongItsOwnNormal) {
+  // Curves on offsets of transmitted B-surfaces run more than one length of the
+  // domain beyond their ends.
+  const auto surface = Bent();
+  constexpr double kDistance = -.2;
+  for (const auto& [u, v] : {std::pair{2.6, .7}, std::pair{1.2, 1.6}}) {
+    const auto s = internal::EvaluateNurbsCurvature(surface, u, v);
+    ASSERT_TRUE(s.ok()) << s.error().message;
+    const auto normal = internal::UnitSurfaceNormal(s.value().first, false);
+    ASSERT_TRUE(normal.ok()) << normal.error().message;
+    const auto p = s.value().first.position, n = normal.value();
+    const Vector3 point{p.x + kDistance * n.x, p.y + kDistance * n.y,
+                        p.z + kDistance * n.z};
+    const auto uv = internal::InvertNurbsOffset(surface, kDistance, point,
+                                                1e-10, std::nullopt);
+    ASSERT_TRUE(uv.ok()) << uv.error().message;
+    EXPECT_NEAR(uv.value().u, u, 1e-7);
+    EXPECT_NEAR(uv.value().v, v, 1e-7);
+  }
 }
 }  // namespace
 }  // namespace openparasolid

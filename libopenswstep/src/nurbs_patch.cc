@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -223,14 +224,15 @@ Result<bool> FollowsSide(const PlanarCurve& edge,
     unsigned depth;
   };
   const double low = side.axis.knots.front(), high = side.axis.knots.back();
-  std::vector<Piece> pending{
+  // Coarse pieces first, so that curves that are apart are found early.
+  std::deque<Piece> pending{
       {edge.start, edge.end, reverse ? high : low, reverse ? low : high, 0}};
   const bool conic = std::holds_alternative<CircleGeometry>(*edge.geometry) ||
                      std::holds_alternative<EllipseGeometry>(*edge.geometry);
   while (!pending.empty()) {
     if (!b::Spend(checks, 64)) return Return::Err(Limit());
-    const auto piece = pending.back();
-    pending.pop_back();
+    const auto piece = pending.front();
+    pending.pop_front();
     const auto first = EvaluateCurve(*edge.geometry, piece.a),
                last = EvaluateCurve(*edge.geometry, piece.b),
                start = EvaluateCurve(side, piece.c),
@@ -268,18 +270,23 @@ Result<bool> FollowsSide(const PlanarCurve& edge,
     if (!target.ok()) return Return::Err(target.error());
     const auto direction = target.value().first_derivative;
     const double sign = piece.b > piece.a ? 1 : -1;
-    double near = piece.c, far = piece.d;
+    double near = piece.c, far = piece.d, at = std::midpoint(near, far);
+    // Newton steps, or bisection where they leave the bracket or are slow.
     for (unsigned step = 0; step < 80; ++step) {
-      const double at = std::midpoint(near, far);
       if (at == near || at == far) break;
       const auto value = EvaluateCurve(side, at);
       if (!value.ok()) return Return::Err(value.error());
-      if (sign * Dot(Sub(value.value().position, target.value().position),
-                     direction) <
-          0)
-        near = at;
-      else
-        far = at;
+      const double beyond =
+          Dot(Sub(value.value().position, target.value().position), direction);
+      (sign * beyond < 0 ? near : far) = at;
+      const double next =
+          at - beyond / Dot(value.value().first_derivative, direction);
+      if (std::abs(next - at) <= 1e-15 * (high - low)) {
+        near = far = at;
+        break;
+      }
+      const bool inside = (next - near) * (far - next) > 0;
+      at = inside && step % 8 != 7 ? next : std::midpoint(near, far);
     }
     const double snapped = Snap(side.axis, near);
     if ((snapped - piece.c) * (piece.d - snapped) > 0) near = far = snapped;

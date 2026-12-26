@@ -36,6 +36,11 @@ struct ModelExportOptions {
   ExportOptions body = SolidWorksExportOptions();
   /// Tolerance in metres of a second attempt for bodies that cannot be exported
   /// with `body.tolerance`. Zero, or a value that is not smaller, disables it.
+  ///
+  /// If that fails too, a third attempt uses the greatest tolerance that the
+  /// part stores with an edge of the body, up to ten times `body.tolerance`.
+  /// ExportStatistics::length_uncertainty reports it. It is skipped without
+  /// `body.use_source_edge_tolerances`.
   double fallback_tolerance = 1e-7;
   /// Configuration of the exported document. Empty: the configuration that was
   /// active when the file was saved, otherwise the first one.

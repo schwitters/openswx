@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -646,7 +647,29 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
               "Conic face area is nonpositive or unrepresentable"));
   return Result<bool>::Ok(true);
 }
+// Files also store polynomial curves as rational ones with equal weights.
+std::optional<NurbsCurveGeometry>
+WithoutEqualWeights(const NurbsCurveGeometry &curve) {
+  const auto &from = curve.controls.values;
+  if (!curve.controls.rational || curve.controls.dimension != 4 ||
+      from.size() < 4 || from.size() % 4)
+    return std::nullopt;
+  for (std::size_t i = 3; i < from.size(); i += 4)
+    if (from[i] != 1)
+      return std::nullopt;
+  auto out = curve;
+  out.controls.rational = false;
+  out.controls.dimension = 3;
+  out.controls.values.clear();
+  for (std::size_t i = 0; i < from.size(); i += 4)
+    out.controls.values.insert(out.controls.values.end(),
+                               from.begin() + static_cast<std::ptrdiff_t>(i),
+                               from.begin() + static_cast<std::ptrdiff_t>(i) +
+                                   3);
+  return out;
+}
 Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
+  std::deque<GeometryPayload> polynomials; // keeps its elements in place
   std::vector<std::vector<PlanarCurve>> loops;
   for (const auto& source : face.source->loops) {
     if (source.isolated_vertex || source.fins.empty())
@@ -661,8 +684,13 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
             "Simple planar tolerant fins need an explicit pcurve mapping"));
       const auto basis = Basis(fin.curve);
       if (!basis.ok()) return Result<bool>::Err(basis.error());
-      const auto* spline =
-          std::get_if<NurbsCurveGeometry>(&basis.value()->payload);
+      const auto *payload = &basis.value()->payload;
+      const auto *spline = std::get_if<NurbsCurveGeometry>(payload);
+      if (spline)
+        if (auto plain = WithoutEqualWeights(*spline)) {
+          payload = &polynomials.emplace_back(std::move(*plain));
+          spline = std::get_if<NurbsCurveGeometry>(payload);
+        }
       if (spline && (spline->controls.rational ||
                      (spline->axis.degree != 2 && spline->axis.degree != 3))) {
         const auto message =
@@ -675,7 +703,7 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
         return Result<bool>::Err(Error(
             face.source->face, ErrorCode::kUnsupportedFormat, message.c_str()));
       }
-      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+      curves.push_back({payload, fin.start, fin.end});
     }
     loops.push_back(std::move(curves));
   }
@@ -1282,8 +1310,6 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
   if (!blend.ok())
     return Result<bool>::Err(Error(face.source->face, blend.error().code,
                                    blend.error().message.c_str()));
-  // The natural normal of a blend is opposite to dP/du x dP/dv.
-  face.natural_sense = !face.natural_sense;
   return PrepareNurbsPatchFace(face, blend.value());
 }
 Result<bool> BodyWriter::PrepareFaces() {
@@ -2272,9 +2298,51 @@ Result<BodyShape> BodyWriter::Build() {
   return Result<BodyShape>::Ok(std::move(value));
 }
 }  // namespace
-Result<BodyShape> BuildBody(const Model& model,
-                            const BodyGeometryBinding& body,
-                            const ExportOptions& options) {
+namespace {
+// Trims of splines are stored with fewer digits than their knots. A limit just
+// beside a knot would leave a span of almost no length.
+void SnapToKnots(const Model &model, BodyGeometryBinding &body) {
+  constexpr unsigned kMaxTrimDepth = 64;
+  const auto spline = [&](NodeId id) -> const NurbsCurveGeometry * {
+    for (unsigned depth = 0; depth < kMaxTrimDepth; ++depth) {
+      const auto *node = model.FindNode(id);
+      if (!node || !node->geometry)
+        return nullptr;
+      const auto &payload = model.geometry()[*node->geometry].payload;
+      const auto *trim = std::get_if<TrimmedCurveGeometry>(&payload);
+      if (!trim)
+        return std::get_if<NurbsCurveGeometry>(&payload);
+      id = trim->basis_curve;
+    }
+    return nullptr;
+  };
+  for (auto &face : body.faces)
+    for (auto &loop : face.loops)
+      for (auto &fin : loop.fins) {
+        const auto *curve = spline(fin.curve);
+        if (!curve || curve->axis.knots.empty())
+          continue;
+        const auto &knots = curve->axis.knots;
+        const double limit = 1e-12 * (knots.back() - knots.front());
+        const auto snap = [&](double at) {
+          for (const double knot : knots)
+            if (std::abs(at - knot) <= limit)
+              return knot;
+          return at;
+        };
+        const double start = snap(fin.start), end = snap(fin.end);
+        if (start == end)
+          continue;
+        fin.start = start;
+        fin.end = end;
+      }
+}
+} // namespace
+Result<BodyShape> BuildBody(const Model &model,
+                            const BodyGeometryBinding &source,
+                            const ExportOptions &options) {
+  auto body = source;
+  SnapToKnots(model, body);
   // Known before the expensive certificates of all edges and faces.
   if (body.topology.boundary.kind == BodyKind::kSolid) {
     const auto material = MaterialRegion(body);
@@ -2286,10 +2354,29 @@ Result<BodyShape> BuildBody(const Model& model,
   if (!splines.ok()) return Result<BodyShape>::Err(splines.error());
   std::set<uint32_t> spline_edges;
   for (const auto& edge : splines.value()) spline_edges.insert(edge.edge.value);
+  std::map<uint32_t, ParseError> unsupported;
   const auto recovered = RecoverTolerantCircles(
       model, body, options.tolerance, options.use_source_edge_tolerances,
-      remaining, spline_edges);
+      remaining, spline_edges, &unsupported);
   if (!recovered.ok()) return Result<BodyShape>::Err(recovered.error());
+  std::vector<IntersectionCurveRecovery> traces;
+  if (!unsupported.empty()) {
+    std::set<uint32_t> edges;
+    for (const auto &[edge, error] : unsupported)
+      edges.insert(edge);
+    auto traced = RecoverTolerantSplines(model, body, options.tolerance,
+                                         remaining, &edges);
+    if (!traced.ok())
+      return Result<BodyShape>::Err(traced.error().code ==
+                                            ErrorCode::kUnsupportedFormat
+                                        ? unsupported.begin()->second
+                                        : traced.error());
+    traces = std::move(traced).value();
+    for (const auto &edge : traces)
+      unsupported.erase(edge.edge.value);
+    if (!unsupported.empty())
+      return Result<BodyShape>::Err(unsupported.begin()->second);
+  }
   const auto knot_lines =
       RecoverSplineIntersections(model, body, options.tolerance, remaining);
   if (!knot_lines.ok()) return Result<BodyShape>::Err(knot_lines.error());
@@ -2307,6 +2394,7 @@ Result<BodyShape> BuildBody(const Model& model,
     return Result<BodyShape>::Err(intersections.error());
   auto curves = std::move(intersections).value();
   curves.insert(curves.end(), splines.value().begin(), splines.value().end());
+  curves.insert(curves.end(), traces.begin(), traces.end());
   curves.insert(curves.end(), knot_lines.value().begin(),
                 knot_lines.value().end());
   curves.insert(curves.end(), blend_edges.value().begin(),

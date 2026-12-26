@@ -57,16 +57,22 @@ struct SurfaceCurvature {
   SurfaceEvaluation first;
   Vector3 uu, uv, vv;  // second derivatives
 };
-// The polynomial pieces at the ends continue beyond the domain.
+// Beyond the domain the surface continues as a straight line along the
+// derivative at the end; intersection charts of transmitted models agree with
+// this to the last digit, unlike with the polynomial of the end piece.
 [[nodiscard]] Result<SurfaceCurvature> EvaluateNurbsCurvature(
     const NurbsSurfaceGeometry& surface, double u, double v);
+// Like EvaluateSurface, but a B-surface continues beyond its domain. Curves in
+// the parameter space of a surface can leave it within the edge tolerance.
+[[nodiscard]] Result<SurfaceEvaluation> EvaluateSurfaceBeyond(
+    const Model& model, NodeId surface, double u, double v);
 // The point of a B-surface moved along its natural normal, with exact partials.
 // XT allows out-of-range evaluations: spines of blends run beyond the surface.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateNurbsOffset(
     const NurbsSurfaceGeometry& surface, double distance, double u, double v);
 // Finds a foot point by a grid of starting points on every knot span and damped
-// Gauss-Newton steps, or from the seed alone if possible. It may lie up to one
-// length of the domain beyond the ends of an axis that is not closed.
+// Gauss-Newton steps, or from the seed alone if possible. It may lie up to four
+// lengths of the domain beyond the ends of an axis that is not closed.
 [[nodiscard]] Result<SurfaceParameters> InvertNurbsOffset(
     const NurbsSurfaceGeometry& surface, double distance, Vector3 point,
     double tolerance, std::optional<SurfaceParameterSeed> seed);

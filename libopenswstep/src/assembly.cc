@@ -475,6 +475,25 @@ class ModelExporter {
     std::optional<internal::BodyShape> shape;
     std::string error;
   };
+  // In multiples of the tolerance of the body.
+  static constexpr double kMaxEdgeTolerance = 10;
+  // The greatest tolerance that is stored with an edge of the body, or zero.
+  static double EdgeTolerance(const openparasolid::Model &model,
+                              openparasolid::NodeId body) {
+    const auto topology = openparasolid::ValidateBodyTopology(model, body);
+    double out = 0;
+    if (!topology.ok())
+      return out;
+    for (const auto &region : topology.value().boundary.regions)
+      for (const auto &shell : region.shells)
+        for (const auto &face : shell.faces)
+          for (const auto &loop : face.loops)
+            for (const auto &fin : loop.fins)
+              if (const auto *edge = model.FindNode(fin.edge);
+                  edge && edge->edge_tolerance)
+                out = std::max(out, *edge->edge_tolerance);
+    return out;
+  }
   void Convert(const openswx::ParasolidPayload& data,
                std::span<const openparasolid::NodeId> selected,
                std::vector<Body>& bodies) const {
@@ -498,6 +517,17 @@ class ModelExporter {
         fine.tolerance = options_.fallback_tolerance;
         auto second = internal::ExportShape(model.value(), body, fine);
         if (second.ok()) shape = std::move(second);
+      }
+      if (!shape.ok() && options_.body.use_source_edge_tolerances) {
+        // Edges can be less accurate than the setting in the part itself.
+        auto coarse = options_.body;
+        coarse.tolerance = EdgeTolerance(model.value(), body);
+        if (coarse.tolerance > options_.body.tolerance &&
+            coarse.tolerance <= kMaxEdgeTolerance * options_.body.tolerance) {
+          auto third = internal::ExportShape(model.value(), body, coarse);
+          if (third.ok())
+            shape = std::move(third);
+        }
       }
       if (shape.ok())
         bodies.push_back({std::move(shape).value(), {}});

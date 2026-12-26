@@ -136,13 +136,12 @@ TEST(ParasolidBlendSurface, BetweenPlanesIsACylinder) {
       for (const double u : {-3., 0., 7.5})
         for (const double v : {0., .3, 1.}) {
           const double angle =
-              std::numbers::pi / 2 * (reversed_spine ? 1 - v : v);
+              std::numbers::pi / 2 * (reversed_spine ? v : 1 - v);
           const auto at = EvaluateSurface(model.value(), kBlend, u, v);
           ASSERT_TRUE(at.ok()) << at.error().message;
           const Vector3 radial{-std::sin(angle), 0, -std::cos(angle)};
           Near(at.value().position,
                {kRadius * (1 + radial.x), u, kRadius * (1 + radial.z)});
-          // The natural normal is opposite to dP/du x dP/dv.
           const auto normal =
               EvaluateSurfaceNormal(model.value(), kBlend, u, v);
           ASSERT_TRUE(normal.ok()) << normal.error().message;
@@ -172,7 +171,7 @@ TEST(ParasolidBlendSurface, BetweenCylinderAndPlaneIsATorus) {
   ASSERT_TRUE(model.ok()) << model.error().message;
   for (const double u : {-2., .1, 2.5})
     for (const double v : {0., .5, 1.}) {
-      const double angle = std::numbers::pi / 2 * v,
+      const double angle = std::numbers::pi / 2 * (1 - v),
                    r = kCylinder + kRadius - kRadius * std::sin(angle);
       const auto at = EvaluateSurface(model.value(), kBlend, u, v);
       ASSERT_TRUE(at.ok()) << at.error().message;
@@ -190,7 +189,7 @@ TEST(ParasolidBlendSurface, ContinuesABSurfaceSupportBeyondItsDomain) {
   const auto model = ModelBuilder::Build(f.report);
   ASSERT_TRUE(model.ok()) << model.error().message;
   for (const double u : {-12., 1., 12.}) {
-    const auto at = EvaluateSurface(model.value(), kBlend, u, 0);
+    const auto at = EvaluateSurface(model.value(), kBlend, u, 1);
     ASSERT_TRUE(at.ok()) << at.error().message;
     Near(at.value().position, {kRadius, u, 0});
     CheckAt(model.value(), kBlend, u, .4);
@@ -392,7 +391,7 @@ TEST(ParasolidBlendSurface, FollowsASpineOnTheOffsetOfABlend) {
       const double outward = reversed ? -1 : 1,
                    radius = kRadius + outward * range;
       for (const double v : {0., .3, 1.}) {
-        const double a = std::numbers::pi / 2 * (reversed ? 1 - v : v);
+        const double a = std::numbers::pi / 2 * (reversed ? v : 1 - v);
         const Vector3 radial{-std::sin(a), 0, -std::cos(a)};
         const auto at = EvaluateSurface(model.value(), kOffset, 3, v);
         ASSERT_TRUE(at.ok()) << at.error().message;
@@ -486,8 +485,8 @@ TEST(ParasolidBlendSurface, EndsInAPointWhereItsSupportsTouch) {
       const auto at = EvaluateSurface(model.value(), kBlend, u, v);
       ASSERT_TRUE(at.ok()) << at.error().message;
       Near(at.value().position,
-           {(v == 0 ? kSpine : kCylinder) * c,
-            (v == 0 ? kCylinder : kSpine) * c, kCylinder * s});
+           {(v == 1 ? kSpine : kCylinder) * c,
+            (v == 1 ? kCylinder : kSpine) * c, kCylinder * s});
     }
     CheckAt(model.value(), kBlend, u, .4);
   }
@@ -498,7 +497,7 @@ TEST(ParasolidBlendSurface, EndsInAPointWhereItsSupportsTouch) {
     Near(at.value().v_derivative, {});
     if (v == .4) continue;
     Near(at.value().u_derivative,
-         {v == 0 ? -kSpine : -kCylinder, v == 0 ? -kCylinder : -kSpine, 0});
+         {v == 1 ? -kSpine : -kCylinder, v == 1 ? -kCylinder : -kSpine, 0});
   }
 }
 // A cliff edge is a blend with the radius zero around the edge curve 21.
@@ -549,7 +548,7 @@ TEST(ParasolidBlendSurface, RollsAlongACliffEdge) {
         for (const double v : {0., .4, 1.}) {
           CheckAt(model.value(), kBlend, u, v);
           if (v == .4) continue;
-          const bool on_edge = first == (v == 0);
+          const bool on_edge = first == (v == 1);
           const double r = on_edge ? kEdge : kEdge + across,
                        z = on_edge ? kHeight : 0;
           const auto at = EvaluateSurface(model.value(), kBlend, u, v);
@@ -592,7 +591,7 @@ TEST(ParasolidBlendSurface, TouchesATubeInsideTheBallOnItsFarSide) {
     ASSERT_TRUE(model.ok()) << model.error().message;
     for (const double u : {-1., .7}) {
       for (const double v : {0., .4, 1.}) CheckAt(model.value(), kBlend, u, v);
-      const auto at = EvaluateSurface(model.value(), kBlend, u, 1);
+      const auto at = EvaluateSurface(model.value(), kBlend, u, 0);
       ASSERT_TRUE(at.ok()) << at.error().message;
       const double r = kMajor - .4;
       Near(at.value().position,
