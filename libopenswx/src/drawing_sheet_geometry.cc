@@ -488,8 +488,9 @@ bool IsPlacementRecord(std::span<const uint8_t> data, std::size_t offset,
       values[4] >= values[6] || values[5] >= values[7]) {
     return false;
   }
-  // Annotations of a view can widen its outer bounds by several centimetres.
-  constexpr double kMaximumInsetM = 0.1;
+  // An annotation of a view can be anywhere on the sheet and widens the outer
+  // bounds. The largest sheet is 1189 mm wide.
+  constexpr double kMaximumInsetM = 1.2;
   const std::array<double, 4> insets = {
       values[4] - values[0], values[5] - values[1], values[2] - values[6],
       values[3] - values[7]};
@@ -553,12 +554,17 @@ bool ValidMatrix(const std::array<double, 9> &matrix) {
 }
 
 bool ClipLine(Rect2 rectangle, Vec2 &start, Vec2 &end) {
+  // The outline of a view often lies on its clip rectangle. Rounding must not
+  // move it outside.
+  constexpr double kTolerance = 1e-9;
   const double dx = end.x - start.x;
   const double dy = end.y - start.y;
   const std::array<double, 4> p = {-dx, dx, -dy, dy};
   const std::array<double, 4> q = {
-      start.x - rectangle.min.x, rectangle.max.x - start.x,
-      start.y - rectangle.min.y, rectangle.max.y - start.y};
+      start.x - rectangle.min.x + kTolerance,
+      rectangle.max.x - start.x + kTolerance,
+      start.y - rectangle.min.y + kTolerance,
+      rectangle.max.y - start.y + kTolerance};
   double first = 0.0;
   double last = 1.0;
   for (std::size_t index = 0; index < p.size(); ++index) {
@@ -577,8 +583,14 @@ bool ClipLine(Rect2 rectangle, Vec2 &start, Vec2 &end) {
       return false;
   }
   const Vec2 original = start;
-  start = {original.x + first * dx, original.y + first * dy};
-  end = {original.x + last * dx, original.y + last * dy};
+  const auto at = [&](double ratio) {
+    return Vec2{std::clamp(original.x + ratio * dx, rectangle.min.x,
+                           rectangle.max.x),
+                std::clamp(original.y + ratio * dy, rectangle.min.y,
+                           rectangle.max.y)};
+  };
+  start = at(first);
+  end = at(last);
   return true;
 }
 
@@ -1379,25 +1391,16 @@ bool ReadPlacementTransform(std::span<const uint8_t> definition,
   }
 
   // SolidWorks serializes three consecutive transforms before the placement
-  // bounds, preceded by a 10-byte header that starts with 4 or 5. Each transform starts with a flag
-  // byte: 0x00 omits the 72-byte 3x3 rotation matrix (identity), 0x01 stores
-  // all 9 doubles, followed by 3 translation doubles, 1 scale double, and a
-  // trailing 0x00 byte.
-  constexpr std::array<uint8_t, 9> kTransformPrefix = {
-      0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  // bounds. The bytes before them depend on the release. Each transform starts
+  // with a flag byte: 0x00 omits the 72-byte 3x3 rotation matrix (identity),
+  // 0x01 stores all 9 doubles, followed by 3 translation doubles, 1 scale
+  // double, and a trailing 0x00 byte.
+  constexpr double kMinimumScale = 1e-4;
+  constexpr double kMaximumScale = 1e4;
   for (std::size_t rotated_count = 0u; rotated_count <= 3u; ++rotated_count) {
     const std::size_t block_bytes = 102u + rotated_count * 72u;
-    if (placement_offset <= block_bytes + kTransformPrefix.size())
+    if (placement_offset < block_bytes)
       continue;
-    const std::size_t prefix_offset =
-        placement_offset - block_bytes - kTransformPrefix.size();
-    if (!std::equal(kTransformPrefix.begin(), kTransformPrefix.end(),
-                    definition.begin() +
-                        static_cast<std::ptrdiff_t>(prefix_offset)) ||
-        (definition[prefix_offset - 1u] != 0x04u &&
-         definition[prefix_offset - 1u] != 0x05u)) {
-      continue;
-    }
     std::size_t pos = placement_offset - block_bytes;
     std::array<double, 9> first_matrix = {1.0, 0.0, 0.0, 0.0, 1.0,
                                           0.0, 0.0, 0.0, 1.0};
@@ -1439,8 +1442,8 @@ bool ReadPlacementTransform(std::span<const uint8_t> definition,
                     ReadF64Le(definition, pos + 16u)};
       const double sc = ReadF64Le(definition, pos + 24u);
       if (!std::isfinite(tr.x) || !std::isfinite(tr.y) ||
-          !std::isfinite(tr.z) || !std::isfinite(sc) || sc <= 0.0 ||
-          sc > 1000.0 || definition[pos + 32u] != 0u) {
+          !std::isfinite(tr.z) || !std::isfinite(sc) || sc < kMinimumScale ||
+          sc > kMaximumScale || definition[pos + 32u] != 0u) {
         ok = false;
         break;
       }

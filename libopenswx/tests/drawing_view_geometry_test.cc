@@ -2722,6 +2722,32 @@ TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
   EXPECT_NEAR(right->end.y, 0.19, 1e-12);
 }
 
+TEST(DrawingViewGeometryTest, KeepsOutlineOnClipRectangle) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  // The clip rectangle ends at y = 0.19.
+  const auto draw = [&](double y) {
+    auto definition = PlacementFixture("V");
+    SetF64(definition, 163u, y);
+    // A second edge inside, so that the sheet is never empty.
+    auto cache = UnnamedBucketFixture();
+    cache.insert(cache.end(), {0, 0, 0x21, 3, 0, 0, 2, 0, 0, 0});
+    for (const double value : {0.2, 0.0, -0.3, 0.2, -0.5, -0.3})
+      AppendF64(cache, value);
+    return DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
+                                                  cache, {}, "A");
+  };
+  const auto on_edge = draw(0.19 + 4e-17);
+  ASSERT_TRUE(on_edge.ok()) << on_edge.error();
+  ASSERT_EQ(on_edge.value().entities.size(), 2u);
+  const auto *line = std::get_if<Line2D>(&on_edge.value().entities[0]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_EQ(line->start.y, 0.19);
+  const auto outside = draw(0.19 + 1e-6);
+  ASSERT_TRUE(outside.ok()) << outside.error();
+  EXPECT_EQ(outside.value().entities.size(), 1u);
+}
+
 TEST(DrawingViewGeometryTest, KeepsFlatModelInScaleOfModel) {
   const auto result = DrawFlatBuckets({{{{0.0, 0.0}, {0.2, 0.2}}}});
   ASSERT_TRUE(result.ok()) << result.error();
@@ -2733,24 +2759,27 @@ TEST(DrawingViewGeometryTest, KeepsFlatModelInScaleOfModel) {
 
 TEST(DrawingViewGeometryTest, AcceptsBoundsWidenedByAnnotations) {
   auto definition = PlacementFixture("V");
-  SetF64(definition, 400u + 16u, 0.10 + 0.13);  // 40 mm beyond the clip bounds
+  SetF64(definition, 400u + 16u, 0.10 + 0.29);  // 200 mm beyond the clip bounds
   const std::vector<std::string> names = {"V"};
   const auto result =
       DrawingGeometryReader::ReadViewPlacements(definition, names);
   ASSERT_TRUE(result.ok()) << result.error();
-  EXPECT_DOUBLE_EQ(result.value().front().outer_bounds.max.x, 0.23);
+  EXPECT_DOUBLE_EQ(result.value().front().outer_bounds.max.x, 0.39);
 }
 
-// The header before the transforms starts with 4 or 5.
-class IdentityPlacementTest : public testing::TestWithParam<uint8_t> {};
+// The bytes before the transforms depend on the release.
+class IdentityPlacementTest
+    : public testing::TestWithParam<std::pair<uint8_t, uint8_t>> {};
 INSTANTIATE_TEST_SUITE_P(DrawingViewGeometryTest, IdentityPlacementTest,
-                         testing::Values(uint8_t{4}, uint8_t{5}));
+                         testing::Values(std::pair{uint8_t{2}, uint8_t{0xD7}},
+                                         std::pair{uint8_t{4}, uint8_t{1}},
+                                         std::pair{uint8_t{5}, uint8_t{1}}));
 
 TEST_P(IdentityPlacementTest, ReadsIdentityViewPlacementTransform) {
   std::vector<uint8_t> def;
   AppendUtf16(def, "Zeichenansicht1");
   def.resize(def.size() + 32u, 0u);
-  def.insert(def.end(), {GetParam(), 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  def.insert(def.end(), {GetParam().first, 0x00, GetParam().second, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
   for (int t = 0; t < 3; ++t) {
     def.push_back(0x00);
     AppendF64(def, t == 0 ? 0.0343 : 0.0);
