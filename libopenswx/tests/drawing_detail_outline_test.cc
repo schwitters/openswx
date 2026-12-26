@@ -52,12 +52,12 @@ void AppendOutline(Bytes& data, bool first, int entities, Vec2 center,
   AppendNumbers(data, {center.x, center.y, 0, border.x, border.y, 0});
 }
 
-DrawingViewPlacement Placement(double half_width, double half_height,
-                               double scale) {
+/// A view in the scale 1:10 whose center is at (0.5, 0.25) on the sheet.
+DrawingViewPlacement Placement(Rect2 clip_bounds) {
   DrawingViewPlacement placement;
-  placement.scale = scale;
-  placement.clip_bounds = {{0.5 - half_width, 0.25 - half_height},
-                           {0.5 + half_width, 0.25 + half_height}};
+  placement.scale = 0.1;
+  placement.center = {0.5, 0.25};
+  placement.clip_bounds = clip_bounds;
   return placement;
 }
 
@@ -74,6 +74,8 @@ TEST(DrawingDetailOutlineTest, ReadsCircleAndRectangles) {
   ASSERT_EQ(outlines.size(), 3u);
   EXPECT_TRUE(outlines[0].round);
   EXPECT_EQ(outlines[0].half_width, 0.5);
+  EXPECT_EQ(outlines[0].center.x, 1.0);
+  EXPECT_EQ(outlines[0].center.y, 2.0);
   EXPECT_FALSE(outlines[1].round);
   EXPECT_EQ(outlines[1].half_width, 0.25);
   EXPECT_EQ(outlines[1].half_height, 0.125);
@@ -108,35 +110,50 @@ TEST(DrawingDetailOutlineTest, AcceptsCutOffData) {
   }
 }
 
-TEST(DrawingDetailOutlineTest, ClipsOnlyViewsOfTheSameSize) {
-  const std::vector<DetailOutline> outlines = {{true, 0.5, 0.5},
-                                               {false, 0.25, 0.125}};
-  auto view = Placement(0.06, 0.06, 0.1);
+TEST(DrawingDetailOutlineTest, ClipsViewToItsOutline) {
+  const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5},
+                                               {false, {-1, 0}, 0.25, 0.125}};
+  auto view = Placement({{0.54, 0.19}, {0.66, 0.31}});
   ClipToOutline(outlines, view);
   EXPECT_TRUE(view.round_clip);
-  EXPECT_NEAR(view.clip_bounds.min.x, 0.45, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.min.x, 0.55, 1e-12);
   EXPECT_NEAR(view.clip_bounds.max.y, 0.30, 1e-12);
 
-  view = Placement(0.03, 0.015, 0.1);
+  view = Placement({{0.37, 0.235}, {0.43, 0.265}});
   ClipToOutline(outlines, view);
   EXPECT_FALSE(view.round_clip);
-  EXPECT_NEAR(view.clip_bounds.max.x, 0.525, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.x, 0.425, 1e-12);
   EXPECT_NEAR(view.clip_bounds.max.y, 0.2625, 1e-12);
 
-  // The model ends within the outline, whose center is then unknown.
-  view = Placement(0.06, 0.05, 0.1);
+  // The model ends within the margin at the top.
+  view = Placement({{0.54, 0.19}, {0.66, 0.305}});
+  ClipToOutline(outlines, view);
+  EXPECT_TRUE(view.round_clip);
+  EXPECT_NEAR(view.clip_bounds.min.y, 0.20, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.y, 0.30, 1e-12);
+}
+
+TEST(DrawingDetailOutlineTest, KeepsViewWithoutOutlineOfItsOwn) {
+  const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5}};
+  // It contains the circle of a detail.
+  auto view = Placement({{0.4, 0.1}, {0.7, 0.4}});
   ClipToOutline(outlines, view);
   EXPECT_FALSE(view.round_clip);
-  EXPECT_EQ(view.clip_bounds.max.x, 0.56);
+  EXPECT_EQ(view.clip_bounds.max.x, 0.7);
+  // It has the size of one that is elsewhere.
+  view = Placement({{0.14, 0.19}, {0.26, 0.31}});
+  ClipToOutline(outlines, view);
+  EXPECT_FALSE(view.round_clip);
+  EXPECT_EQ(view.clip_bounds.max.x, 0.26);
 }
 
 TEST(DrawingDetailOutlineTest, DoesNotGuessBetweenCircleAndSquare) {
-  const std::vector<DetailOutline> outlines = {{true, 0.5, 0.5},
-                                               {false, 0.5, 0.5}};
-  auto view = Placement(0.06, 0.06, 0.1);
+  const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5},
+                                               {false, {1, 0}, 0.5, 0.5}};
+  auto view = Placement({{0.54, 0.19}, {0.66, 0.31}});
   ClipToOutline(outlines, view);
   EXPECT_FALSE(view.round_clip);
-  EXPECT_EQ(view.clip_bounds.max.x, 0.56);
+  EXPECT_EQ(view.clip_bounds.max.x, 0.66);
 }
 
 }  // namespace

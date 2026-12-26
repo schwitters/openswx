@@ -128,7 +128,7 @@ std::optional<DetailOutline> FindRectangle(std::span<const uint8_t> sketch,
     half = std::abs(corner.across);
   }
   if (!half) return std::nullopt;
-  return DetailOutline{false, horizontal ? known : *half,
+  return DetailOutline{false, shape.center, horizontal ? known : *half,
                        horizontal ? *half : known};
 }
 
@@ -163,7 +163,8 @@ std::vector<DetailOutline> ReadDetailOutlines(
       if (shape->entities == 1u) {
         const double radius = std::hypot(shape->border.x - shape->center.x,
                                          shape->border.y - shape->center.y);
-        if (radius > 0.0) outlines.push_back({true, radius, radius});
+        if (radius > 0.0)
+          outlines.push_back({true, shape->center, radius, radius});
       } else {
         const std::size_t begin =
             offset > kMaximumSketchBytes ? offset - kMaximumSketchBytes : 0u;
@@ -181,25 +182,40 @@ void ClipToOutline(std::span<const DetailOutline> outlines,
                    DrawingViewPlacement& placement) {
   constexpr double kMargin = 1.2;
   constexpr double kToleranceM = 1e-7;
-  Rect2& clip = placement.clip_bounds;
-  const double half_width = (clip.max.x - clip.min.x) / 2.0 / kMargin;
-  const double half_height = (clip.max.y - clip.min.y) / 2.0 / kMargin;
-  std::optional<bool> round;
+  const Rect2 clip = placement.clip_bounds;
+  const auto equal = [](double a, double b) {
+    return std::abs(a - b) < kToleranceM;
+  };
+  std::optional<Rect2> found;
+  bool round = false;
   for (const DetailOutline& outline : outlines) {
-    if (std::abs(outline.half_width * placement.scale - half_width) >
-            kToleranceM ||
-        std::abs(outline.half_height * placement.scale - half_height) >
-            kToleranceM)
+    const Vec2 center{placement.center.x + placement.scale * outline.center.x,
+                      placement.center.y + placement.scale * outline.center.y};
+    const double width = placement.scale * outline.half_width;
+    const double height = placement.scale * outline.half_height;
+    const Rect2 bounds{{center.x - width, center.y - height},
+                       {center.x + width, center.y + height}};
+    if (bounds.min.x < clip.min.x - kToleranceM ||
+        bounds.min.y < clip.min.y - kToleranceM ||
+        bounds.max.x > clip.max.x + kToleranceM ||
+        bounds.max.y > clip.max.y + kToleranceM)
       continue;
-    if (round && *round != outline.round) return;
+    // Outlines of the details of a view are within its clip rectangle, too.
+    if (!equal(clip.max.x - clip.min.x, 2.0 * kMargin * width) &&
+        !equal(clip.max.y - clip.min.y, 2.0 * kMargin * height))
+      continue;
+    if (found &&
+        (round != outline.round || !equal(found->min.x, bounds.min.x) ||
+         !equal(found->min.y, bounds.min.y) ||
+         !equal(found->max.x, bounds.max.x) ||
+         !equal(found->max.y, bounds.max.y)))
+      return;
+    found = bounds;
     round = outline.round;
   }
-  if (!round) return;
-  const Vec2 center{(clip.min.x + clip.max.x) / 2.0,
-                    (clip.min.y + clip.max.y) / 2.0};
-  clip = {{center.x - half_width, center.y - half_height},
-          {center.x + half_width, center.y + half_height}};
-  placement.round_clip = *round;
+  if (!found) return;
+  placement.clip_bounds = *found;
+  placement.round_clip = round;
 }
 
 }  // namespace openswx::internal
