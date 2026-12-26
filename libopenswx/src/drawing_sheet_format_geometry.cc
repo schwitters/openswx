@@ -453,57 +453,80 @@ DrawingGeometryReader::ReadSheetFormatText(
   return Result<std::vector<TextAnnotation>>::Ok(std::move(annotations));
 }
 
-Result<std::vector<RasterImage2D>> DrawingGeometryReader::ReadSketchBitmap(
+std::vector<RasterImage2D> DrawingGeometryReader::ReadSketchBitmaps(
     std::span<const uint8_t> definition,
-    std::span<const uint8_t> sketch_bitmap) {
-  constexpr std::string_view kBitmapDataClass = "moSketchBitmapData_c";
-  const auto found = std::search(definition.begin(), definition.end(),
-                                 kBitmapDataClass.begin(),
-                                 kBitmapDataClass.end());
-  if (found == definition.end() || sketch_bitmap.size() < 6u) {
-    return Result<std::vector<RasterImage2D>>::Ok({});
-  }
-  const std::size_t data_offset =
-      static_cast<std::size_t>(std::distance(definition.begin(), found)) +
-      kBitmapDataClass.size();
-  if (data_offset + 56u > definition.size() ||
-      sketch_bitmap[0] != 0xFFu || sketch_bitmap[1] != 0xFFu) {
-    return Result<std::vector<RasterImage2D>>::Ok({});
-  }
+    std::span<const SketchBitmapStream> sketch_bitmaps) {
+  // f64 x, y, rotation, pixel width and height, 8 zero bytes, u32 columns,
+  // u32 rows, u32 0, then the name of the stream
+  constexpr std::size_t kRecordBytes = 60u;
+  constexpr std::string_view kNamePrefix = "SketchBitmap";
+  std::vector<RasterImage2D> images;
+  std::set<std::string> seen;
+  for (std::size_t offset = kRecordBytes;
+       offset + kUtf16Marker.size() < definition.size(); ++offset) {
+    if (!Matches(definition, offset, kUtf16Marker)) continue;
+    const auto field = ReadUtf16Field(definition, offset);
+    if (!field || !field->value.starts_with(kNamePrefix)) continue;
+    const auto stream = std::find_if(sketch_bitmaps.begin(),
+                                     sketch_bitmaps.end(),
+                                     [&](const SketchBitmapStream& item) {
+                                       return item.name == field->value;
+                                     });
+    if (stream == sketch_bitmaps.end() || seen.contains(field->value)) continue;
 
-  const Vec2 bottom_left = {ReadF64Le(definition, data_offset),
-                            ReadF64Le(definition, data_offset + 8u)};
-  const double rotation = ReadF64Le(definition, data_offset + 16u);
-  const double pixel_width_m = ReadF64Le(definition, data_offset + 24u);
-  const double pixel_height_m = ReadF64Le(definition, data_offset + 32u);
-  const uint32_t pixel_width = ReadU32Le(definition, data_offset + 48u);
-  const uint32_t pixel_height = ReadU32Le(definition, data_offset + 52u);
-  const uint32_t declared_bytes = ReadU32Le(sketch_bitmap, 2u);
-  if (!IsPlausibleSheetPoint(bottom_left) || !std::isfinite(rotation) ||
-      std::abs(rotation) > 1e-10 || !std::isfinite(pixel_width_m) ||
-      !std::isfinite(pixel_height_m) || pixel_width_m <= 0.0 ||
-      pixel_height_m <= 0.0 || pixel_width_m > 0.001 ||
-      pixel_height_m > 0.001 || pixel_width == 0u || pixel_height == 0u ||
-      pixel_width > 8192u || pixel_height > 8192u ||
-      declared_bytes != sketch_bitmap.size() - 6u) {
-    return Result<std::vector<RasterImage2D>>::Ok({});
-  }
-  const std::size_t expected_bytes =
-      static_cast<std::size_t>(pixel_width) * pixel_height * 4u;
-  if (expected_bytes != declared_bytes) {
-    return Result<std::vector<RasterImage2D>>::Ok({});
-  }
+    const std::size_t record = offset - kRecordBytes;
+    const Vec2 bottom_left = {ReadF64Le(definition, record),
+                              ReadF64Le(definition, record + 8u)};
+    const double rotation = ReadF64Le(definition, record + 16u);
+    const double pixel_width_m = ReadF64Le(definition, record + 24u);
+    const double pixel_height_m = ReadF64Le(definition, record + 32u);
+    const uint32_t pixel_width = ReadU32Le(definition, record + 48u);
+    const uint32_t pixel_height = ReadU32Le(definition, record + 52u);
+    if (!IsPlausibleSheetPoint(bottom_left) || !std::isfinite(rotation) ||
+        std::abs(rotation) > 1e-10 || !std::isfinite(pixel_width_m) ||
+        !std::isfinite(pixel_height_m) || pixel_width_m <= 0.0 ||
+        pixel_height_m <= 0.0 || pixel_width_m > 0.001 ||
+        pixel_height_m > 0.001 || pixel_width == 0u || pixel_height == 0u ||
+        pixel_width > 8192u || pixel_height > 8192u)
+      continue;
 
-  RasterImage2D image;
-  image.bottom_left = bottom_left;
-  image.width = pixel_width_m * static_cast<double>(pixel_width);
-  image.height = pixel_height_m * static_cast<double>(pixel_height);
-  image.pixel_width = pixel_width;
-  image.pixel_height = pixel_height;
-  image.rgba.assign(sketch_bitmap.begin() + 6, sketch_bitmap.end());
-  image.source_table =
-      "Contents/Definition/moSketchBitmapData_c+Contents/SketchBitmapN";
-  return Result<std::vector<RasterImage2D>>::Ok({std::move(image)});
+    // The byte count is a u16, or 0xFFFF and a u32 if it does not fit. The
+    // rows from the top down have no padding and contain RGB or RGBA.
+    const std::span<const uint8_t> data = stream->data;
+    if (data.size() < 6u) continue;
+    const bool wide = data[0] == 0xFFu && data[1] == 0xFFu;
+    const std::size_t header = wide ? 6u : 2u;
+    const std::size_t declared_bytes =
+        wide ? ReadU32Le(data, 2u)
+             : static_cast<std::size_t>(data[0]) |
+                   static_cast<std::size_t>(data[1]) << 8u;
+    const std::size_t pixels =
+        static_cast<std::size_t>(pixel_width) * pixel_height;
+    if (declared_bytes != data.size() - header ||
+        (declared_bytes != pixels * 3u && declared_bytes != pixels * 4u))
+      continue;
+    const std::span<const uint8_t> source = data.subspan(header);
+
+    RasterImage2D image;
+    image.bottom_left = bottom_left;
+    image.width = pixel_width_m * static_cast<double>(pixel_width);
+    image.height = pixel_height_m * static_cast<double>(pixel_height);
+    image.pixel_width = pixel_width;
+    image.pixel_height = pixel_height;
+    if (declared_bytes == pixels * 4u) {
+      image.rgba.assign(source.begin(), source.end());
+    } else {
+      image.rgba.assign(pixels * 4u, 0xFFu);
+      for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+        for (std::size_t channel = 0; channel < 3u; ++channel)
+          image.rgba[pixel * 4u + channel] = source[pixel * 3u + channel];
+      }
+    }
+    image.source_table = "Contents/" + field->value;
+    seen.insert(field->value);
+    images.push_back(std::move(image));
+  }
+  return images;
 }
 
 Result<std::vector<RasterImage2D>> DrawingGeometryReader::ReadOleImages(

@@ -1830,7 +1830,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     std::span<const uint8_t> keywords, std::span<const uint8_t> definition,
     std::span<const uint8_t> vb_lists, std::span<const uint8_t> tables,
     std::string_view sheet_name, std::span<const uint8_t> display_lists,
-    std::span<const uint8_t> sketch_bitmap,
+    std::span<const SketchBitmapStream> sketch_bitmaps,
     std::span<const uint8_t> printing,
     std::span<const std::span<const uint8_t>> section_bodies) {
   const auto keyword_views = ParseKeywordViews(keywords, sheet_name);
@@ -1906,15 +1906,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   const int hatch_line_weight =
       FindConfiguredLineWeight(definition, "Crosshatch").value_or(0);
   std::vector<Line2D> section_hatch_lines;
-  if (!sketch_bitmap.empty()) {
-    auto parsed_bitmap = ReadSketchBitmap(definition, sketch_bitmap);
-    if (parsed_bitmap.ok()) {
-      std::vector<RasterImage2D> images = std::move(parsed_bitmap).value();
-      for (auto image = images.rbegin(); image != images.rend(); ++image) {
-        sheet.entities.insert(sheet.entities.begin(), std::move(*image));
-      }
-    }
-  }
+  // Every sheet object contains the pictures of its sheet and its format.
+  const std::span<const uint8_t> sheet_object =
+      sheet_object_range ? definition.subspan(sheet_object_range->first,
+                                              sheet_object_range->second -
+                                                  sheet_object_range->first)
+                         : definition;
+  for (RasterImage2D &image : ReadSketchBitmaps(sheet_object, sketch_bitmaps))
+    sheet.entities.emplace_back(std::move(image));
   const std::set<std::string> selected(keyword_views->selected.begin(),
                                        keyword_views->selected.end());
   std::set<std::string> selected_placement_names(selected.begin(),

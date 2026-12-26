@@ -633,33 +633,54 @@ TEST(DrawingViewGeometryTest, ReadsOleImagesOfOneSheet) {
   EXPECT_TRUE(DrawingGeometryReader::ReadOleImages({}, {}, "List1").ok());
 }
 
-TEST(DrawingViewGeometryTest, ReadsRawRgbaSketchBitmapPlacement) {
-  std::vector<uint8_t> definition;
-  const std::string_view bitmap_class = "moSketchBitmapData_c";
-  definition.insert(definition.end(), bitmap_class.begin(), bitmap_class.end());
-  AppendF64(definition, 0.38);
-  AppendF64(definition, 0.03);
-  AppendF64(definition, 0.0);
-  AppendF64(definition, 0.0001);
-  AppendF64(definition, 0.0002);
+void AppendSketchBitmap(std::vector<uint8_t> &definition, double x,
+                        double rotation, uint32_t width, uint32_t height,
+                        std::string_view name) {
+  for (const double value : {x, 0.03, rotation, 0.0001, 0.0002})
+    AppendF64(definition, value);
   AppendU64(definition, 0u);
-  AppendU32(definition, 2u);
-  AppendU32(definition, 1u);
-  std::vector<uint8_t> bitmap = {0xFF, 0xFF};
-  AppendU32(bitmap, 8u);
-  bitmap.insert(bitmap.end(), {255, 0, 0, 255, 0, 255, 0, 255});
+  AppendU32(definition, width);
+  AppendU32(definition, height);
+  AppendU32(definition, 0u);
+  AppendUtf16(definition, name);
+}
 
-  auto result = DrawingGeometryReader::ReadSketchBitmap(definition, bitmap);
+TEST(DrawingViewGeometryTest, ReadsSketchBitmapsByStreamName) {
+  std::vector<uint8_t> definition(7u);
+  AppendSketchBitmap(definition, 0.38, 0.0, 2u, 1u, "SketchBitmap12");
+  AppendSketchBitmap(definition, 0.10, 0.0, 1u, 2u, "SketchBitmap1");
+  AppendSketchBitmap(definition, 0.20, 0.0, 1u, 2u, "SketchBitmap1");
+  AppendSketchBitmap(definition, 0.20, 0.5, 1u, 2u, "SketchBitmap2");
+  AppendSketchBitmap(definition, 0.20, 0.0, 1u, 2u, "SketchBitmap3");
+  AppendSketchBitmap(definition, 0.20, 0.0, 1u, 2u, "SketchBitmap4");
+  // The byte count is a u16, or FF FF and a u32.
+  const std::vector<uint8_t> rgb = {6, 0, 1, 2, 3, 4, 5, 6};
+  const std::vector<uint8_t> rgba = {0xFF, 0xFF, 8, 0, 0,   0, 255,
+                                     0,    0,    9, 0, 255, 0, 8};
+  const std::vector<uint8_t> truncated = {6, 0, 1, 2, 3, 4, 5};
+  const std::vector<SketchBitmapStream> streams = {
+      {"SketchBitmap1", rgb},
+      {"SketchBitmap12", rgba},
+      {"SketchBitmap2", rgb},
+      {"SketchBitmap3", truncated}};
 
-  ASSERT_TRUE(result.ok()) << result.error();
-  ASSERT_EQ(result.value().size(), 1u);
-  EXPECT_DOUBLE_EQ(result.value().front().bottom_left.x, 0.38);
-  EXPECT_DOUBLE_EQ(result.value().front().bottom_left.y, 0.03);
-  EXPECT_DOUBLE_EQ(result.value().front().width, 0.0002);
-  EXPECT_DOUBLE_EQ(result.value().front().height, 0.0002);
-  EXPECT_EQ(result.value().front().pixel_width, 2u);
-  EXPECT_EQ(result.value().front().pixel_height, 1u);
-  EXPECT_EQ(result.value().front().rgba.size(), 8u);
+  const auto images =
+      DrawingGeometryReader::ReadSketchBitmaps(definition, streams);
+
+  ASSERT_EQ(images.size(), 2u);
+  EXPECT_DOUBLE_EQ(images[0].bottom_left.x, 0.38);
+  EXPECT_DOUBLE_EQ(images[0].bottom_left.y, 0.03);
+  EXPECT_DOUBLE_EQ(images[0].width, 0.0002);
+  EXPECT_DOUBLE_EQ(images[0].height, 0.0002);
+  EXPECT_EQ(images[0].pixel_width, 2u);
+  EXPECT_EQ(images[0].pixel_height, 1u);
+  EXPECT_EQ(images[0].rgba, (std::vector<uint8_t>{255, 0, 0, 9, 0, 255, 0, 8}));
+  EXPECT_EQ(images[0].source_table, "Contents/SketchBitmap12");
+  EXPECT_DOUBLE_EQ(images[1].bottom_left.x, 0.10);
+  EXPECT_EQ(images[1].rgba, (std::vector<uint8_t>{1, 2, 3, 255, 4, 5, 6, 255}));
+
+  EXPECT_TRUE(DrawingGeometryReader::ReadSketchBitmaps({}, streams).empty());
+  EXPECT_TRUE(DrawingGeometryReader::ReadSketchBitmaps(definition, {}).empty());
 }
 
 TEST(DrawingViewGeometryTest, ReadsRotatedDisplayListTextBySelectedView) {

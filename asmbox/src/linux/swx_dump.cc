@@ -511,17 +511,6 @@ const openswx::StreamInfo* FindDecodedStream(
   return fallback;
 }
 
-const openswx::StreamInfo* FindDecodedStreamPrefix(
-    const openswx::ContainerInspection& inspection, std::string_view prefix) {
-  for (const auto& stream : inspection.streams) {
-    if (stream.name.starts_with(prefix) &&
-        stream.status == openswx::StreamDecodeStatus::kDecoded) {
-      return &stream;
-    }
-  }
-  return nullptr;
-}
-
 bool WriteTextFile(const std::filesystem::path& path,
                    const std::string& contents) {
   std::ofstream output(path, std::ios::binary);
@@ -1149,8 +1138,6 @@ int main(int argc, char* argv[]) {
         inspection.value(), "Contents/DisplayLists");
     const openswx::StreamInfo* tables = FindDecodedStream(
         inspection.value(), "swXmlContents/Tables");
-    const openswx::StreamInfo* sketch_bitmap = FindDecodedStreamPrefix(
-        inspection.value(), "Contents/SketchBitmap");
     const openswx::StreamInfo* printing = FindDecodedStream(
         inspection.value(), "Contents/Printing");
     if (keywords == nullptr || definition == nullptr || vb_lists == nullptr) {
@@ -1158,10 +1145,16 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     std::vector<std::span<const uint8_t>> section_bodies;
+    std::vector<openswx::SketchBitmapStream> sketch_bitmaps;
     for (const auto& stream : inspection.value().streams) {
-      if (stream.name.starts_with("SectionBodies/") &&
-          stream.status == openswx::StreamDecodeStatus::kDecoded)
+      constexpr std::string_view kContents = "Contents/";
+      if (stream.status != openswx::StreamDecodeStatus::kDecoded) continue;
+      if (stream.name.starts_with("SectionBodies/"))
         section_bodies.push_back(stream.decoded_data);
+      if (stream.name.starts_with("Contents/SketchBitmap"))
+        sketch_bitmaps.push_back(
+            {std::string_view(stream.name).substr(kContents.size()),
+             stream.decoded_data});
     }
     auto sheet = openswx::DrawingGeometryReader::ReadCachedSheet(
         keywords->decoded_data, definition->decoded_data,
@@ -1172,9 +1165,7 @@ int main(int argc, char* argv[]) {
         display_lists != nullptr
             ? std::span<const uint8_t>(display_lists->decoded_data)
             : std::span<const uint8_t>{},
-        sketch_bitmap != nullptr
-            ? std::span<const uint8_t>(sketch_bitmap->decoded_data)
-            : std::span<const uint8_t>{},
+        sketch_bitmaps,
         printing != nullptr ? std::span<const uint8_t>(printing->decoded_data)
                             : std::span<const uint8_t>{},
         section_bodies);

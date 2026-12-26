@@ -355,6 +355,13 @@ struct DrawingViewPlacement {
   bool renamed = false;
 };
 
+/// A Contents/SketchBitmapN stream.
+struct SketchBitmapStream {
+  /// Without the directory.
+  std::string_view name;
+  std::span<const uint8_t> data;
+};
+
 /// Reads the XML stored in the modern swXmlContents/Tables stream.
 class DrawingGeometryReader {
  public:
@@ -563,11 +570,12 @@ class DrawingGeometryReader {
                       std::span<const std::string> sheet_names,
                       std::string_view sheet_name);
 
-  /// Reads one raw RGBA Contents/SketchBitmapN stream and its placement from
-  /// moSketchBitmapData_c in Definition. Unsupported layouts return no image.
-  [[nodiscard]] static Result<std::vector<RasterImage2D>> ReadSketchBitmap(
+  /// Reads the pictures that moSketchBitmapData_c records in `definition` place
+  /// on a sheet. Each record names its stream. Pass the object of one sheet to
+  /// get only the pictures of that sheet. Unsupported ones are left out.
+  [[nodiscard]] static std::vector<RasterImage2D> ReadSketchBitmaps(
       std::span<const uint8_t> definition,
-      std::span<const uint8_t> sketch_bitmap);
+      std::span<const SketchBitmapStream> sketch_bitmaps);
 
   /// Reads the embedded OLE objects of one sheet: `item_data` is the stream
   /// OleItemInformation/OLE_Item_Data with their rectangles, images[i] the
@@ -594,7 +602,7 @@ class DrawingGeometryReader {
       std::span<const uint8_t> tables,
       std::string_view sheet_name,
       std::span<const uint8_t> display_lists = {},
-      std::span<const uint8_t> sketch_bitmap = {},
+      std::span<const SketchBitmapStream> sketch_bitmaps = {},
       std::span<const uint8_t> printing = {},
       std::span<const std::span<const uint8_t>> section_bodies = {});
 };
