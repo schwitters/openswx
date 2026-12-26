@@ -335,6 +335,9 @@ struct CachedDrawingView {
   std::vector<Line3D> hatch_lines;
   /// Where the profile of a break-out cuts the visible faces.
   std::vector<Line3D> break_out_lines;
+  /// Edges that are not drawn, except tangent ones. In views that show hidden
+  /// edges, these are edges below other lines.
+  std::vector<Line3D> suppressed_lines;
   DrawingSheetGeometry geometry;
 };
 

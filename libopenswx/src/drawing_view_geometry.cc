@@ -413,6 +413,14 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
         first = second;
       }
     };
+    const auto append_record = [&](std::vector<Line3D> &lines,
+                                   std::size_t offset, uint32_t point_count,
+                                   uint8_t record_type) {
+      for (uint32_t point = 1u; point < point_count; ++point)
+        lines.push_back({cached_point(offset, point - 1u),
+                         cached_point(offset, point),
+                         static_cast<uint64_t>(offset), record_type});
+    };
     std::vector<std::pair<std::size_t, uint32_t>> suppressed_records;
     for (std::size_t offset = start + 42u; offset + 8u <= end; ++offset) {
       const auto point_count = ReadCachedPolylinePointCount(data, offset, end);
@@ -423,10 +431,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
           8u + static_cast<std::size_t>(*point_count) * 3u * sizeof(double);
       ++modern_records;
       if (record_type == kBreakOutType) {
-        for (uint32_t point = 1u; point < *point_count; ++point)
-          view.break_out_lines.push_back(
-              {cached_point(offset, point - 1u), cached_point(offset, point),
-               static_cast<uint64_t>(offset), record_type});
+        append_record(view.break_out_lines, offset, *point_count, record_type);
         offset += record_bytes - 1u;
         continue;
       }
@@ -448,6 +453,9 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       if (IsSuppressedCachedPolyline(record_type)) {
         view.has_suppressed_edge_cache = true;
         suppressed_records.emplace_back(offset, *point_count);
+        if (record_type == 0x01u || record_type == 0x11u)
+          append_record(view.suppressed_lines, offset, *point_count,
+                        record_type);
         offset += record_bytes - 1u;
         continue;
       }
@@ -473,6 +481,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       view.source_lines.clear();
       view.hatch_lines.clear();
       view.break_out_lines.clear();
+      view.suppressed_lines.clear();
       view.has_suppressed_edge_cache = false;
       emitted_segments.clear();
       for (const LegacyPolyline &record : legacy) {

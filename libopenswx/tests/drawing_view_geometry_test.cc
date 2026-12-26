@@ -2460,6 +2460,45 @@ TEST(DrawingViewGeometryTest, FacesTellHiddenSilhouettes) {
   EXPECT_EQ(SilhouettePattern(0.3, {}), LinePattern::kHidden);
 }
 
+// Appends a record of the type 0x01 behind the number of its edge.
+void AppendNumberedRecord(std::vector<uint8_t> &cache, uint32_t number,
+                          double start, double end) {
+  AppendU32(cache, number);
+  AppendU32(cache, 1u);
+  cache.insert(cache.end(), {0x01, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {start, 0.0, -0.3, end, 0.0, -0.3})
+    AppendF64(cache, value);
+}
+
+TEST(DrawingViewGeometryTest, DrawsSuppressedEdgesThatNoLineCovers) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  AppendNumberedRecord(cache, 7u, 0.5, 0.6);
+  const auto views = DrawingGeometryReader::ReadViewBuckets(cache);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().at(0).source_lines.size(), 1u);
+  const Line3D drawn = views.value()[0].source_lines[0];
+  EXPECT_EQ(views.value()[0].suppressed_lines.size(), 1u);
+  // Below the edge of the fixture.
+  AppendNumberedRecord(cache, 8u, drawn.start.x, drawn.end.x);
+
+  const auto count = [&](uint8_t mode) {
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), PlacementWithMode(mode), cache, {}, "A");
+    EXPECT_TRUE(result.ok()) << result.error();
+    std::size_t lines = 0u;
+    if (result.ok()) {
+      for (const DrawingEntity &entity : result.value().entities)
+        lines += std::holds_alternative<Line2D>(entity) ? 1u : 0u;
+    }
+    return lines;
+  };
+  EXPECT_EQ(count(1u), 2u);
+  // Where hidden edges are removed, the suppressed ones are hidden.
+  EXPECT_EQ(count(2u), 1u);
+}
+
 TEST(DrawingViewGeometryTest, DrawsOutlineOfBreakOut) {
   const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
                          "<View Name=\"V\"/></Sheet></Keywords>";
@@ -2482,16 +2521,6 @@ TEST(DrawingViewGeometryTest, DrawsOutlineOfBreakOut) {
   EXPECT_NEAR(outline->start.y, 0.11, 1e-12);
   EXPECT_NEAR(outline->end.x, 0.17, 1e-12);
   EXPECT_EQ(outline->style.pattern, LinePattern::kSolid);
-}
-
-// Appends a record of the type 0x01 behind the number of its edge.
-void AppendNumberedRecord(std::vector<uint8_t> &cache, uint32_t number,
-                          double start, double end) {
-  AppendU32(cache, number);
-  AppendU32(cache, 1u);
-  cache.insert(cache.end(), {0x01, 3, 0, 0, 2, 0, 0, 0});
-  for (const double value : {start, 0.0, -0.3, end, 0.0, -0.3})
-    AppendF64(cache, value);
 }
 
 TEST(DrawingViewGeometryTest, DrawsCachedHatchOnce) {

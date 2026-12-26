@@ -1256,6 +1256,58 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
   return placed;
 }
 
+// A view that shows hidden edges only lacks edges below other lines. The cache
+// can lack the other line though, for example the near half of the rim of a
+// cross hole. Adds the suppressed edges that no line covers to the edges.
+void RestoreUncoveredEdges(const DrawingViewPlacement &placement,
+                           CachedDrawingView &view) {
+  // Much less than the width of a line.
+  constexpr double kToleranceM = 1e-4;
+  const auto project = [&](Vec3 point) {
+    return Vec2{placement.scale * ColumnDot(placement.model_to_view, 0u, point),
+                placement.scale *
+                    ColumnDot(placement.model_to_view, 1u, point)};
+  };
+  const auto covers = [&](const Line3D &line, Vec2 point) {
+    const Vec2 start = project(line.start);
+    const Vec2 end = project(line.end);
+    const Vec2 along{end.x - start.x, end.y - start.y};
+    const double square = along.x * along.x + along.y * along.y;
+    const double fraction = square > 0.0
+                                ? std::clamp(((point.x - start.x) * along.x +
+                                              (point.y - start.y) * along.y) /
+                                                 square,
+                                             0.0, 1.0)
+                                : 0.0;
+    return std::hypot(start.x + fraction * along.x - point.x,
+                      start.y + fraction * along.y - point.y) <= kToleranceM;
+  };
+  const std::vector<Line3D> suppressed = std::move(view.suppressed_lines);
+  view.suppressed_lines.clear();
+  const std::vector<Line3D> drawn = view.source_lines;
+  const auto is_covered = [&](const Line3D &edge) {
+    const Vec2 start = project(edge.start);
+    const Vec2 end = project(edge.end);
+    const Vec2 middle{(start.x + end.x) / 2.0, (start.y + end.y) / 2.0};
+    const auto covers_middle = [&](const Line3D &line) {
+      return covers(line, middle);
+    };
+    return std::any_of(drawn.begin(), drawn.end(), covers_middle) ||
+           std::any_of(view.break_out_lines.begin(), view.break_out_lines.end(),
+                       covers_middle);
+  };
+  // The segments of an edge are consecutive.
+  for (auto begin = suppressed.begin(); begin != suppressed.end();) {
+    const auto end =
+        std::find_if(begin, suppressed.end(), [&](const Line3D &line) {
+          return line.source_offset != begin->source_offset;
+        });
+    if (!std::all_of(begin, end, is_covered))
+      view.source_lines.insert(view.source_lines.end(), begin, end);
+    begin = end;
+  }
+}
+
 // The complete models that fill the clip rectangle of the view, each one once.
 std::vector<std::vector<FaceTessellation>>
 ModelsFillingView(const DrawingViewPlacement &placement,
@@ -2693,6 +2745,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         }
       }
     }
+    if (placement.display_mode == DrawingDisplayMode::kHiddenLinesVisible &&
+        !bucket->only_suppressed_edges && !bucket->on_sheet)
+      RestoreUncoveredEdges(placement, *bucket);
     const std::size_t view_entity_begin = sheet.entities.size();
     if (placement.alternate_position) {
       // SolidWorks draws all visible edges as thin phantom lines below the view
