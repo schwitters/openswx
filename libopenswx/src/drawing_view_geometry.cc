@@ -362,23 +362,26 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     // two copies can differ by sub-nanometre floating-point noise.
     constexpr double kDuplicateCoordinateToleranceM = 1e-8;
     std::set<std::array<int64_t, 6>> emitted_segments;
+    std::set<std::array<int64_t, 6>> hatch_segments;
     const auto quantize = [](double value) {
       return static_cast<int64_t>(
           std::llround(value / kDuplicateCoordinateToleranceM));
     };
-    const auto emit_segment = [&](Vec3 first, Vec3 second, LineStyle style,
-                                  std::size_t record_offset,
-                                  uint8_t record_type) {
+    const auto segment_key = [&](Vec3 first, Vec3 second) {
       std::array<int64_t, 3> first_key = {quantize(first.x), quantize(first.y),
                                           quantize(first.z)};
       std::array<int64_t, 3> second_key = {
           quantize(second.x), quantize(second.y), quantize(second.z)};
       if (second_key < first_key)
         std::swap(first_key, second_key);
-      const std::array<int64_t, 6> segment_key = {
-          first_key[0], first_key[1], first_key[2],
-          second_key[0], second_key[1], second_key[2]};
-      if (emitted_segments.insert(segment_key).second) {
+      return std::array<int64_t, 6>{first_key[0],  first_key[1],
+                                    first_key[2],  second_key[0],
+                                    second_key[1], second_key[2]};
+    };
+    const auto emit_segment = [&](Vec3 first, Vec3 second, LineStyle style,
+                                  std::size_t record_offset,
+                                  uint8_t record_type) {
+      if (emitted_segments.insert(segment_key(first, second)).second) {
         view.geometry.entities.emplace_back(Line2D{
             Project(first, horizontal, vertical, view.scale_denominator),
             Project(second, horizontal, vertical, view.scale_denominator),
@@ -389,20 +392,20 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     };
 
     std::size_t modern_records = 0u;
+    const auto cached_point = [&](std::size_t offset, uint32_t point_index) {
+      const std::size_t coordinates =
+          offset + 8u +
+          static_cast<std::size_t>(point_index) * 3u * sizeof(double);
+      return Vec3{ReadF64Le(data, coordinates),
+                  ReadF64Le(data, coordinates + 8u),
+                  ReadF64Le(data, coordinates + 16u)};
+    };
     const auto emit_record = [&](std::size_t offset, uint32_t point_count,
                                  LineStyle style, uint8_t record_type) {
-      const auto point_at = [&](uint32_t point_index) {
-        const std::size_t coordinates =
-            offset + 8u +
-            static_cast<std::size_t>(point_index) * 3u * sizeof(double);
-        return Vec3{ReadF64Le(data, coordinates),
-                    ReadF64Le(data, coordinates + 8u),
-                    ReadF64Le(data, coordinates + 16u)};
-      };
-      Vec3 first = point_at(0u);
+      Vec3 first = cached_point(offset, 0u);
       for (uint32_t point_index = 1u; point_index < point_count;
            ++point_index) {
-        const Vec3 second = point_at(point_index);
+        const Vec3 second = cached_point(offset, point_index);
         emit_segment(first, second, style, offset, record_type);
         first = second;
       }
@@ -416,6 +419,21 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       const std::size_t record_bytes =
           8u + static_cast<std::size_t>(*point_count) * 3u * sizeof(double);
       ++modern_records;
+      // The edge number is before the record. The hatch of cut faces has the
+      // type of suppressed edges, but no number.
+      constexpr uint8_t kHatchType = 0x01u;
+      constexpr std::size_t kNumberBeforeRecord = 8u;
+      if (record_type == kHatchType && *point_count == 2u &&
+          ReadU32Le(data, offset - kNumberBeforeRecord) == 0xFFFFFFFFu) {
+        view.has_suppressed_edge_cache = true;
+        const Vec3 first = cached_point(offset, 0u);
+        const Vec3 second = cached_point(offset, 1u);
+        if (hatch_segments.insert(segment_key(first, second)).second)
+          view.hatch_lines.push_back(
+              {first, second, static_cast<uint64_t>(offset), record_type});
+        offset += record_bytes - 1u;
+        continue;
+      }
       if (IsSuppressedCachedPolyline(record_type)) {
         view.has_suppressed_edge_cache = true;
         suppressed_records.emplace_back(offset, *point_count);
@@ -442,6 +460,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     if (legacy.size() > modern_records) {
       view.geometry.entities.clear();
       view.source_lines.clear();
+      view.hatch_lines.clear();
       view.has_suppressed_edge_cache = false;
       emitted_segments.clear();
       for (const LegacyPolyline &record : legacy) {

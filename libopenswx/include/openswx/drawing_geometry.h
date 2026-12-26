@@ -331,6 +331,8 @@ struct CachedDrawingView {
   /// Names of the components with edges in this view. See DrawingComponent.
   std::vector<std::string> components;
   std::vector<Line3D> source_lines;
+  /// The hatch of cut faces, if the cache tells it from the edges.
+  std::vector<Line3D> hatch_lines;
   DrawingSheetGeometry geometry;
 };
 

@@ -2426,6 +2426,42 @@ TEST(DrawingViewGeometryTest, ShadesViewWhoseEdgesDoNotTellTheFaces) {
   EXPECT_EQ(smaller.lines, 1u);
 }
 
+// Appends a record of the type 0x01 behind the number of its edge.
+void AppendNumberedRecord(std::vector<uint8_t> &cache, uint32_t number,
+                          double start, double end) {
+  AppendU32(cache, number);
+  AppendU32(cache, 1u);
+  cache.insert(cache.end(), {0x01, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {start, 0.0, -0.3, end, 0.0, -0.3})
+    AppendF64(cache, value);
+}
+
+TEST(DrawingViewGeometryTest, DrawsCachedHatchOnce) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  AppendNumberedRecord(cache, 0xFFFFFFFFu, 0.5, 0.6);
+  AppendNumberedRecord(cache, 0xFFFFFFFFu, 0.6, 0.5);
+  // A suppressed edge.
+  AppendNumberedRecord(cache, 7u, 0.7, 0.8);
+  const auto views = DrawingGeometryReader::ReadViewBuckets(cache);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().size(), 1u);
+  EXPECT_EQ(views.value()[0].source_lines.size(), 1u);
+  ASSERT_EQ(views.value()[0].hatch_lines.size(), 1u);
+  EXPECT_EQ(views.value()[0].hatch_lines[0].start.x, 0.5);
+
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *hatch = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(hatch, nullptr);
+  EXPECT_NEAR(hatch->start.x, 0.15, 1e-12);
+  EXPECT_NEAR(hatch->end.x, 0.16, 1e-12);
+  EXPECT_EQ(hatch->style.source_line_weight, 0);
+}
+
 TEST(DrawingViewGeometryTest, UsesSuppressedEdgesOnlyInShadedViews) {
   // The edge does not fill the view. Scale and direction are unique.
   auto cache = UnnamedBucketFixture();

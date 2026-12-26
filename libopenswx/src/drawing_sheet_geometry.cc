@@ -2978,10 +2978,21 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         }
       }
     }
-    // The cut faces of a section view are the ones nearest to the observer,
-    // in the plane that also limits its edges.
-    if (std::find(section_assembly_names.begin(), section_assembly_names.end(),
-                  placement.name) != section_assembly_names.end()) {
+    if (!bucket->hatch_lines.empty()) {
+      LineStyle style;
+      style.source_line_weight = hatch_line_weight;
+      for (const Line3D &line : bucket->hatch_lines) {
+        Vec2 start = project(line.start);
+        Vec2 end = project(line.end);
+        if (ClipToView(placement, start, end))
+          section_hatch_lines.push_back(Line2D{
+              start, end, style, "Contents/VBLists/hatch/" + placement.name});
+      }
+    } else if (std::find(section_assembly_names.begin(),
+                         section_assembly_names.end(),
+                         placement.name) != section_assembly_names.end()) {
+      // The cut faces of a section view are the ones nearest to the observer,
+      // in the plane that also limits its edges.
       std::size_t object_begin = 0u;
       for (const DrawingViewPlacement &other : placements) {
         if (other.source_offset < placement.source_offset)
