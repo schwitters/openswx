@@ -178,12 +178,22 @@ struct Arc2D {
   double normal_z = 1.0;
   LineStyle style;
   std::string source_table;
+  /// The sector between the arc and its center is filled with the line colour.
+  bool filled = false;
 };
 
 struct FilledTriangle2D {
   std::array<Vec2, 3> points;
   uint32_t rgb = 0xD9D9D9u;
   double opacity = 1.0;
+  std::string source_table;
+};
+
+/// A filled area, for example a part of a logo. A point is inside if it is
+/// inside an odd number of loops.
+struct FilledRegion2D {
+  std::vector<std::vector<Vec2>> loops;
+  uint32_t rgb = 0x000000u;
   std::string source_table;
 };
 
@@ -263,9 +273,9 @@ struct BomBalloon {
   double text_height_m = 0.0;
 };
 
-using DrawingEntity = std::variant<Line2D, Arc2D, FilledTriangle2D,
-                                    RasterImage2D, TextAnnotation, Dimension,
-                                    BomBalloon>;
+using DrawingEntity =
+    std::variant<Line2D, Arc2D, FilledTriangle2D, FilledRegion2D, RasterImage2D,
+                 TextAnnotation, Dimension, BomBalloon>;
 
 /// The symbols of texts, such as the diameter sign, that a drawing refers to
 /// by name.

@@ -254,6 +254,11 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
           } else if constexpr (std::is_same_v<T, FilledTriangle2D>) {
             for (const Vec2 point : item.points)
               bounds.Add(point);
+          } else if constexpr (std::is_same_v<T, FilledRegion2D>) {
+            for (const std::vector<Vec2> &loop : item.loops) {
+              for (const Vec2 point : loop)
+                bounds.Add(point);
+            }
           } else if constexpr (std::is_same_v<T, RasterImage2D>) {
             bounds.Add(item.bottom_left);
             bounds.Add({item.bottom_left.x + item.width,
@@ -455,6 +460,20 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
               }
               const int large_arc = std::abs(delta) > std::numbers::pi ? 1 : 0;
               const int sweep = item.normal_z > 0.0 ? 0 : 1;
+              if (item.filled) {
+                svg << "    <path d=\"M "
+                    << item.center.x * kMetresToMillimetres << ' '
+                    << -item.center.y * kMetresToMillimetres << " L "
+                    << item.start.x * kMetresToMillimetres << ' '
+                    << -item.start.y * kMetresToMillimetres << " A "
+                    << radius * kMetresToMillimetres << ' '
+                    << radius * kMetresToMillimetres << " 0 " << large_arc
+                    << ' ' << sweep << ' ' << item.end.x * kMetresToMillimetres
+                    << ' ' << -item.end.y * kMetresToMillimetres
+                    << " Z\" fill=\"" << ColorHex(item.style.rgb)
+                    << "\" stroke=\"none\" data-source-table=\""
+                    << EscapeXml(item.source_table) << "\"/>\n";
+              }
               svg << "    <path d=\"M " << item.start.x * kMetresToMillimetres
                   << ' ' << -item.start.y * kMetresToMillimetres << " A "
                   << radius * kMetresToMillimetres << ' '
@@ -462,10 +481,12 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
                   << sweep << ' ' << item.end.x * kMetresToMillimetres << ' '
                   << -item.end.y * kMetresToMillimetres;
             }
-            svg << "\" fill=\"none\" stroke=\"" << ColorHex(item.style.rgb)
+            svg << "\" fill=\""
+                << (item.filled && full_circle ? ColorHex(item.style.rgb)
+                                               : "none")
+                << "\" stroke=\"" << ColorHex(item.style.rgb)
                 << "\" stroke-width=\""
-                << StrokeWidthMm(item.style, sheet, options)
-                << "\"";
+                << StrokeWidthMm(item.style, sheet, options) << "\"";
             const std::string_view dash_array = DashArray(item.style.pattern);
             if (!dash_array.empty()) {
               svg << " stroke-dasharray=\"" << dash_array << "\"";
@@ -487,6 +508,21 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
               svg << " fill-opacity=\"" << item.opacity << "\"";
             }
             svg << " data-source-table=\"" << EscapeXml(item.source_table)
+                << "\"/>\n";
+          } else if constexpr (std::is_same_v<T, FilledRegion2D>) {
+            svg << "    <path d=\"";
+            for (const std::vector<Vec2> &loop : item.loops) {
+              char command = 'M';
+              for (const Vec2 point : loop) {
+                svg << command << ' ' << point.x * kMetresToMillimetres << ' '
+                    << -point.y * kMetresToMillimetres << ' ';
+                command = 'L';
+              }
+              svg << "Z ";
+            }
+            svg << "\" fill=\"" << ColorHex(item.rgb)
+                << "\" fill-rule=\"evenodd\" stroke=\"none\""
+                << " data-source-table=\"" << EscapeXml(item.source_table)
                 << "\"/>\n";
           } else if constexpr (std::is_same_v<T, RasterImage2D>) {
             const auto png = item.png.empty()

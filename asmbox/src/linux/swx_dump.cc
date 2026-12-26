@@ -1216,12 +1216,16 @@ int main(int argc, char* argv[]) {
     std::size_t dimensions = 0;
     std::size_t balloons = 0;
     std::size_t filled_triangles = 0;
+    std::size_t filled_regions = 0;
     std::size_t raster_images = 0;
     for (const auto& entity : geometry.entities) {
       if (std::holds_alternative<openswx::Line2D>(entity)) ++lines;
       if (std::holds_alternative<openswx::Arc2D>(entity)) ++arcs;
       if (std::holds_alternative<openswx::FilledTriangle2D>(entity)) {
         ++filled_triangles;
+      }
+      if (std::holds_alternative<openswx::FilledRegion2D>(entity)) {
+        ++filled_regions;
       }
       if (std::holds_alternative<openswx::RasterImage2D>(entity)) {
         ++raster_images;
@@ -1237,6 +1241,7 @@ int main(int argc, char* argv[]) {
                        {"line_count", lines},
                        {"arc_count", arcs},
                       {"filled_triangle_count", filled_triangles},
+                      {"filled_region_count", filled_regions},
                       {"raster_image_count", raster_images},
                       {"text_count", texts},
                       {"dimension_count", dimensions},

@@ -39,6 +39,32 @@ TEST(SvgWriterTest, WritesBoldTextWeight) {
   EXPECT_NE(result.value().find("font-weight=\"bold\""), std::string::npos);
 }
 
+TEST(SvgWriterTest, WritesFilledArcsAndRegions) {
+  DrawingSheetGeometry sheet;
+  sheet.name = "Fills";
+  Arc2D sector{{.02, .01}, {.01, .02}, {.01, .01}, 1.0, {}, "sector", true};
+  Arc2D disc{{.05, .01}, {.05, .01}, {.04, .01}, 1.0, {}, "disc", true};
+  disc.style.rgb = 0x0000FFu;
+  FilledRegion2D region;
+  region.loops = {{{0, 0}, {.004, 0}, {.004, .004}},
+                  {{.002, .001}, {.003, .001}, {.003, .002}}};
+  sheet.entities = {sector, disc, region};
+
+  const auto svg = SvgWriter::WriteSheet(sheet);
+
+  ASSERT_TRUE(svg.ok()) << svg.error();
+  EXPECT_NE(svg.value().find("M 10 -10 L 20 -10 A 10 10 0 0 0 10 -20 Z\" "
+                             "fill=\"#000000\" stroke=\"none\""),
+            std::string::npos);
+  // The outline itself is not closed.
+  EXPECT_NE(svg.value().find("M 20 -10 A 10 10 0 0 0 10 -20\" fill=\"none\""),
+            std::string::npos);
+  EXPECT_NE(svg.value().find("r=\"10\" fill=\"#0000ff\""), std::string::npos);
+  EXPECT_NE(svg.value().find("M 0 -0 L 4 -0 L 4 -4 Z M 2 -1 L 3 -1 L 3 -2 Z \" "
+                             "fill=\"#000000\" fill-rule=\"evenodd\""),
+            std::string::npos);
+}
+
 TEST(SvgWriterTest, RejectsEmptySheet) {
   auto result = SvgWriter::WriteSheet({"Empty", {}});
   EXPECT_FALSE(result.ok());

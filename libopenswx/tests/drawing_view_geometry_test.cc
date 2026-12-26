@@ -1176,6 +1176,27 @@ TEST(DrawingViewGeometryTest, ReadsHiddenLayers) {
   EXPECT_TRUE(DrawingGeometryReader::ReadHiddenLayers({}).empty());
 }
 
+TEST(DrawingViewGeometryTest, ReadsFilledArcs) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayArc(display, {.2, .1, 0}, {.1, .2, 0}, {.1, .1, 0});
+  AppendU32(display, 1u);
+  AppendDisplayArc(display, {.1, .2, 0}, {0, .1, 0}, {.1, .1, 0});
+  AppendU32(display, 0u);
+  // At the end of the data the flag is missing.
+  AppendDisplayArc(display, {0, .1, 0}, {.1, 0, 0}, {.1, .1, 0});
+  const std::array<uint32_t, 1> ids{42u};
+
+  const auto arcs = DrawingGeometryReader::ReadDisplayListArcs(display, {}, {},
+                                                               .42, .297, ids);
+
+  ASSERT_TRUE(arcs.ok()) << arcs.error();
+  ASSERT_EQ(arcs.value().size(), 3u);
+  EXPECT_TRUE(arcs.value()[0].filled);
+  EXPECT_FALSE(arcs.value()[1].filled);
+  EXPECT_FALSE(arcs.value()[2].filled);
+}
+
 TEST(DrawingViewGeometryTest, LeavesOutCommandsOnHiddenLayers) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);

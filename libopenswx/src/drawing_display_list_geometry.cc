@@ -781,7 +781,8 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
 
   const auto line_styles = FindLineStyles(display_lists);
   std::vector<Arc2D> arcs;
-  std::set<std::tuple<double, double, double, double, double, double>> seen;
+  std::set<std::tuple<double, double, double, double, double, double, bool>>
+      seen;
   for (std::size_t offset = 0;
        offset + kArcPayloadBytes <= display_lists.size(); ++offset) {
     if (ReadU32Le(display_lists, offset) != kArcOpcode ||
@@ -829,13 +830,17 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
             std::max(1e-7, start_radius * 1e-5)) {
       continue;
     }
-    const auto key =
-        std::make_tuple(start.x, start.y, end.x, end.y, center.x, center.y);
+    const bool filled =
+        ReadU32Le(display_lists, offset + 4u) == kArcPayload &&
+        offset + kArcPayloadBytes + 4u <= display_lists.size() &&
+        ReadU32Le(display_lists, offset + kArcPayloadBytes) == 1u;
+    const auto key = std::make_tuple(start.x, start.y, end.x, end.y, center.x,
+                                     center.y, filled);
     if (!seen.insert(key).second)
       continue;
     const LineStyle style = FindLineStyle(line_styles, offset);
     arcs.push_back(Arc2D{start, end, center, normal_z, style,
-                         "Contents/DisplayLists/arc/" + *owner_label});
+                         "Contents/DisplayLists/arc/" + *owner_label, filled});
     offset += kArcPayloadBytes - 1u;
   }
   return Result<std::vector<Arc2D>>::Ok(std::move(arcs));

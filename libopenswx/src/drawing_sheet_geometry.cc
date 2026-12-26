@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include "drawing_area_fill.h"
 #include "drawing_hidden_line_geometry.h"
 #include "drawing_section_hatch.h"
 #include "openswx/drawing_geometry.h"
@@ -2850,6 +2851,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<TextAnnotation> hidden_text;
   if (!display_lists.empty()) {
     const std::vector<uint32_t> hidden_layers = ReadHiddenLayers(definition);
+    const auto cached_begin =
+        static_cast<std::ptrdiff_t>(sheet.entities.size());
     auto display_lines = ReadDisplayListLines(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
@@ -2897,6 +2900,31 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       for (Arc2D &arc : symbols.arcs)
         sheet.entities.emplace_back(std::move(arc));
       sheet.unknown_symbols = std::move(symbols.unknown);
+    }
+    // The fills belong below the lines.
+    if (const auto fills = internal::ReadAreaFills(definition);
+        !fills.empty()) {
+      std::vector<Line2D> lines;
+      std::vector<Arc2D> arcs;
+      for (auto entity = sheet.entities.begin() + cached_begin;
+           entity != sheet.entities.end(); ++entity) {
+        if (const auto *line = std::get_if<Line2D>(&*entity))
+          lines.push_back(*line);
+        else if (const auto *arc = std::get_if<Arc2D>(&*entity))
+          arcs.push_back(*arc);
+      }
+      std::vector<internal::BlockPlacement> blocks =
+          internal::ReadBlockPlacements(definition);
+      // The sketch of the sheet itself has the coordinates of the sheet.
+      std::erase_if(blocks, [](const internal::BlockPlacement &placement) {
+        return placement.cosine == 1.0 && placement.scale == 1.0 &&
+               placement.translation.x == 0.0 && placement.translation.y == 0.0;
+      });
+      blocks.insert(blocks.begin(), internal::BlockPlacement{});
+      auto regions = internal::PlaceAreaFills(fills, blocks, lines, arcs);
+      sheet.entities.insert(sheet.entities.begin() + cached_begin,
+                            std::make_move_iterator(regions.begin()),
+                            std::make_move_iterator(regions.end()));
     }
     auto parsed_text = ReadDisplayListText(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
