@@ -3384,5 +3384,51 @@ TEST(DrawingViewGeometryTest, ReadsLegacySchemaVersionDisplayObjectIds) {
   EXPECT_EQ(ids.value()[6], 6700u);
 }
 
+TEST(DrawingViewGeometryTest, ReadsIdsOfNotesWithLinkedObjects) {
+  const auto style_end = [](std::vector<uint8_t> &data) {
+    data.insert(data.end(), {0, 0, 0x80, 0xBF, 0, 0, 0, 0});
+  };
+  const auto class_name = [](std::vector<uint8_t> &data,
+                             std::string_view name) {
+    data.insert(data.end(),
+                {0xFF, 0xFF, 1, 0, static_cast<uint8_t>(name.size()), 0});
+    data.insert(data.end(), name.begin(), name.end());
+  };
+  std::vector<uint8_t> def;
+  AppendUtf16(def, "Sheet1");
+  style_end(def);
+  AppendU32(def, 2116u);
+  class_name(def, "moLinkedDispObjArray_c");
+  def.insert(def.end(), {1, 0});
+  class_name(def, "moLinkToDispObj_c");
+  AppendU32(def, 2110u);
+  // Later notes have the tokens of the two classes.
+  style_end(def);
+  AppendU32(def, 2117u);
+  def.insert(def.end(), {0xE2, 0xA5, 2, 0, 0xE4, 0xA5});
+  // Without a line style, without links and with an unrelated second token.
+  AppendU32(def, 2118u);
+  def.insert(def.end(), {0xE2, 0xA5, 2, 0, 0xE4, 0xA5});
+  style_end(def);
+  AppendU32(def, 2119u);
+  def.insert(def.end(), {0xE2, 0xA5, 0, 0, 0xE4, 0xA5});
+  style_end(def);
+  AppendU32(def, 2120u);
+  def.insert(def.end(), {0xE2, 0xA5, 2, 0, 0xE8, 0xA5});
+  AppendUtf16(def, "Sheet2");
+  style_end(def);
+  AppendU32(def, 2121u);
+  def.insert(def.end(), {0xE2, 0xA5, 1, 0, 0xE4, 0xA5});
+  const std::vector<std::string> sheets = {"Sheet1", "Sheet2"};
+  const auto first =
+      DrawingGeometryReader::ReadDisplayObjectIds(def, sheets, "Sheet1");
+  ASSERT_TRUE(first.ok()) << first.error();
+  EXPECT_EQ(first.value(), (std::vector<uint32_t>{2116u, 2117u}));
+  const auto second =
+      DrawingGeometryReader::ReadDisplayObjectIds(def, sheets, "Sheet2");
+  ASSERT_TRUE(second.ok()) << second.error();
+  EXPECT_EQ(second.value(), (std::vector<uint32_t>{2121u}));
+}
+
 } // namespace
 } // namespace openswx

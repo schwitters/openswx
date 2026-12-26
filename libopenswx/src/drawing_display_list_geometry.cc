@@ -660,6 +660,54 @@ bool IsObjectSchemaVersion(uint16_t version) {
              kIrregular.end();
 }
 
+// Finds the IDs of notes that contain other objects, such as a balloon within a
+// line of text. An array of links takes the place of the usual zeros there: its
+// class, the number of links and the class of the first link. A class has its
+// name at the first use and a token afterwards. The two classes are declared
+// together, so that their tokens differ by 2.
+std::vector<std::size_t>
+FindIdsBeforeLinkedObjects(std::span<const uint8_t> definition) {
+  constexpr std::string_view kClass = "moLinkedDispObjArray_c";
+  constexpr std::array<uint8_t, 6> kDeclaration = {
+      0xFF, 0xFF, 0x01, 0x00, static_cast<uint8_t>(kClass.size()), 0x00};
+  // The line style before the ID ends with the scale -1 and a zero.
+  constexpr std::array<uint8_t, 8> kStyleEnd = {0x00, 0x00, 0x80, 0xBF,
+                                                0x00, 0x00, 0x00, 0x00};
+  constexpr uint16_t kMaximumLinks = 256u;
+  const std::size_t prefix = kStyleEnd.size() + 4u;
+  std::vector<std::size_t> ids;
+  const auto name = std::search(definition.begin(), definition.end(),
+                                kClass.begin(), kClass.end());
+  if (name == definition.end())
+    return ids;
+  const auto name_offset = static_cast<std::size_t>(name - definition.begin());
+  if (name_offset < kDeclaration.size())
+    return ids;
+  const std::size_t declaration = name_offset - kDeclaration.size();
+  const auto follows_style = [&](std::size_t offset) {
+    return offset >= prefix &&
+           std::equal(kStyleEnd.begin(), kStyleEnd.end(),
+                      definition.begin() +
+                          static_cast<std::ptrdiff_t>(offset - prefix));
+  };
+  if (!std::equal(kDeclaration.begin(), kDeclaration.end(),
+                  definition.begin() +
+                      static_cast<std::ptrdiff_t>(declaration)))
+    return ids;
+  if (follows_style(declaration))
+    ids.push_back(declaration - 4u);
+  for (std::size_t offset = declaration + kDeclaration.size() + kClass.size();
+       offset + 6u <= definition.size(); ++offset) {
+    const uint16_t token = ReadU16Le(definition, offset);
+    const uint16_t count = ReadU16Le(definition, offset + 2u);
+    if ((token & 0x8000u) != 0u && count != 0u && count <= kMaximumLinks &&
+        ReadU16Le(definition, offset + 4u) == token + 2u &&
+        follows_style(offset))
+      ids.push_back(offset - 4u);
+  }
+  return ids;
+}
+
 } // namespace
 
 std::vector<uint32_t>
@@ -1099,17 +1147,10 @@ Result<std::vector<uint32_t>> DrawingGeometryReader::ReadDisplayObjectIds(
   std::set<uint32_t> ids;
   constexpr std::array<uint8_t, 6> kDefinitionObjectZeros = {
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-  for (std::size_t offset = 0; offset + 12u <= definition.size(); ++offset) {
-    if (!std::equal(
-            kDefinitionObjectZeros.begin(), kDefinitionObjectZeros.end(),
-            definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u))) {
-      continue;
-    }
-    if (!IsObjectSchemaVersion(ReadU16Le(definition, offset + 10u)))
-      continue;
+  const auto add = [&](std::size_t offset) {
     const uint32_t id = ReadU32Le(definition, offset);
     if (id == 0u || id > 10000000u)
-      continue;
+      return;
     const auto owner = std::upper_bound(
         sheet_references.begin(), sheet_references.end(), offset,
         [](std::size_t value, const ViewReference &reference) {
@@ -1119,6 +1160,17 @@ Result<std::vector<uint32_t>> DrawingGeometryReader::ReadDisplayObjectIds(
         std::prev(owner)->name == sheet_name) {
       ids.insert(id);
     }
+  };
+  for (const std::size_t offset : FindIdsBeforeLinkedObjects(definition))
+    add(offset);
+  for (std::size_t offset = 0; offset + 12u <= definition.size(); ++offset) {
+    if (!std::equal(
+            kDefinitionObjectZeros.begin(), kDefinitionObjectZeros.end(),
+            definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u))) {
+      continue;
+    }
+    if (IsObjectSchemaVersion(ReadU16Le(definition, offset + 10u)))
+      add(offset);
   }
   return Result<std::vector<uint32_t>>::Ok(
       std::vector<uint32_t>(ids.begin(), ids.end()));
