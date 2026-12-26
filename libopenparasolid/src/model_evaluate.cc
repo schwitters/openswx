@@ -283,8 +283,15 @@ Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
   // V of a blend runs from the first to the second supporting surface as XT
   // describes it. All known intersection charts on blends nevertheless need the
   // opposite of the cross product as the natural normal.
+  auto basis = geometry;
+  while (const auto* offset =
+             std::get_if<OffsetSurfaceGeometry>(&basis.value()->payload)) {
+    // The evaluation above has already followed and validated the offsets.
+    basis = Geometry(model, offset->surface);
+    if (!basis.ok()) return Result<Vector3>::Err(basis.error());
+  }
   const bool blend =
-      std::holds_alternative<BlendedEdgeGeometry>(geometry.value()->payload);
+      std::holds_alternative<BlendedEdgeGeometry>(basis.value()->payload);
   return internal::UnitSurfaceNormal(sample.value(), (*sense == '-') != blend);
 }
 Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,

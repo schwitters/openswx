@@ -179,37 +179,67 @@ TEST(NurbsPatch, AcceptsAnApex) {
         ExpectFlux(patch.value(),
                    (transposed ? -1 : 1) * Flux(0, a, b, {.01, .01, .01}));
       }
-  // Three edges without a collapsed side, and an apex with curved generators.
+  // Three edges without a collapsed side.
   auto open = Sector(kTop, 0, kPi / 2);
   open.geometry.pop_back();
   open.range.pop_back();
   EXPECT_FALSE(Validate(open.Curves(), Frustum(kTop)).ok());
-  auto bent = Frustum(0);
-  bent.v = Axis(2, 3, {0, 1}, {3, 3});
-  std::vector<double> values;
-  for (std::size_t i = 0; i < 9; ++i) {
-    const auto* p = &bent.controls.values[8 * i];
-    const double w = p[3];
-    values.insert(values.end(), {p[0], p[1], p[2], w});
-    values.insert(values.end(), {p[0], p[1], w * kHeight, w});
-    values.insert(values.end(), {p[4], p[5], p[6], w});
-  }
-  bent.controls.values = values;
-  auto dome = Sector(0, 0, kPi / 2);
+}
+// A quarter around Z whose generator has these (r, z) controls, the last one on
+// the axis.
+struct Dome {
+  NurbsSurfaceGeometry surface = Frustum(0);
+  Loop loop = Sector(0, 0, kPi / 2);
+};
+Dome Bent(const std::vector<std::array<double, 2>>& generator) {
+  Dome out;
+  const auto count = static_cast<uint32_t>(generator.size());
+  const auto round = Frustum(1).controls.values;
+  out.surface.v = Axis(count - 1, count, {0, 1},
+                       {static_cast<uint16_t>(count),
+                        static_cast<uint16_t>(count)});
+  out.surface.controls.values.clear();
+  // The upper circle of this frustum has the radius 1.
+  for (std::size_t i = 0; i < 9; ++i)
+    for (const auto& [r, z] : generator) {
+      const auto* p = &round[8 * i + 4];
+      out.surface.controls.values.insert(out.surface.controls.values.end(),
+                                         {r * p[0], r * p[1], z * p[3], p[3]});
+    }
+  auto& arc = std::get<CircleGeometry>(out.loop.geometry[0]);
+  arc.radius = generator.front()[0];
+  arc.center.z = generator.front()[1];
   for (const unsigned i : {1u, 2u}) {
     NurbsCurveGeometry side;
-    side.axis = bent.v;
+    side.axis = out.surface.v;
     side.controls.dimension = 3;
-    const double x = i == 1 ? 0 : kBase, y = i == 1 ? kBase : 0;
-    side.controls.values = {x, y, 0, x, y, kHeight, 0, 0, kHeight};
-    dome.geometry[i] = side;
-    dome.range[i] = i == 1 ? std::array{0., 1.} : std::array{1., 0.};
+    for (const auto& [r, z] : generator)
+      side.controls.values.insert(side.controls.values.end(),
+                                  {i == 1 ? 0 : r, i == 1 ? r : 0, z});
+    out.loop.geometry[i] = side;
+    out.loop.range[i] = i == 1 ? std::array{0., 1.} : std::array{1., 0.};
   }
-  const auto rejected = Validate(dome.Curves(), bent);
-  ASSERT_FALSE(rejected.ok());
-  EXPECT_NE(rejected.error().message.find("straight generators"),
-            std::string::npos)
-      << rejected.error().message;
+  return out;
+}
+TEST(NurbsPatch, AcceptsAnApexWithCurvedGenerators) {
+  const auto dome = Bent({{kBase, 0}, {kBase, kHeight}, {0, kHeight}});
+  for (const bool transposed : {false, true}) {
+    const auto patch = Validate(
+        dome.loop.Curves(transposed, transposed ? 1 : 0),
+        transposed ? Transposed(dome.surface) : dome.surface, true);
+    ASSERT_TRUE(patch.ok()) << patch.error().message;
+    // r = B (1 - v^2) and z = H (2 v - v^2).
+    ExpectFlux(patch.value(), (transposed ? -1 : 1) * 2.2 * (kPi / 2) * kBase *
+                                  kBase * kHeight);
+  }
+}
+TEST(NurbsPatch, RejectsAnApexBehindASelfIntersection) {
+  // The generator crosses itself on the way to the axis.
+  const auto loop = Bent({{.002, -.002}, {.03, .03}, {.03, -.03}, {0, .01}});
+  const auto patch = Validate(loop.loop.Curves(), loop.surface);
+  ASSERT_FALSE(patch.ok());
+  EXPECT_EQ(patch.error().message,
+            "Spline patch returns to the point of its apex");
 }
 TEST(NurbsPatch, RejectsEdgesBesideTheParameterLines) {
   const auto surface = Frustum(kTop);

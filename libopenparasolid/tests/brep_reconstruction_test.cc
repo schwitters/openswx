@@ -219,6 +219,32 @@ TEST(ParasolidChartFinIntervals, BindsDirectIntersectionsInBothFinDirections) {
                 1e-12);
   }
 }
+TEST(ParasolidChartFinIntervals, EndsAtATerminatorBeyondTheChart) {
+  const Vector3 branch{std::cos(1.5), std::sin(1.5), 0};
+  auto f = IntersectionFace(
+      false, true, {{1, 0, 0}, {std::cos(.8), std::sin(.8), 0}, branch});
+  f.Add(41, 405,
+        {ByteValue("type", 'T', FieldType::kCharacter),
+         Array("positions", FieldType::kIntersectionPoint,
+               {0., 1., 0., branch.x, branch.y, branch.z})});
+  Set(f, 401, "end", 405);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto chart =
+      EvaluateIntersectionChart(model.value(), NodeId{401}, 1e-12);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto& limit = chart.value().terminators[1];
+  ASSERT_TRUE(limit);
+  const auto result =
+      BindFaceTrimming(model.value(), NodeId{30}, 1e-12, {},
+                       IntersectionEvaluationOptions{1e-12, 1e-12});
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  const auto& fins = result.value().loops[0].fins;
+  EXPECT_EQ(fins[0].start, 0);
+  EXPECT_EQ(fins[0].end, limit->parameter);
+  EXPECT_EQ(fins[1].start, limit->parameter);
+  EXPECT_EQ(fins[1].end, 0);
+}
 TEST(ParasolidChartFinIntervals,
      SelectsInteriorChartPointsInOriginalParameterUnits) {
   auto f = IntersectionFace(

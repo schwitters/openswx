@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <string>
+#include <optional>
 #include <utility>
 
 #include "evaluate_internal.h"
@@ -55,6 +56,88 @@ ParseError AtPoint(ParseError error, std::size_t point, std::size_t surface) {
   error.message = "Intersection chart point " + std::to_string(point) +
                   ", surface " + std::to_string(surface) + ": " + error.message;
   return error;
+}
+using Vector = std::array<long double, 3>;
+long double Dot(const Vector& a, const Vector& b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+Vector Read(Vector3 p) { return {p.x, p.y, p.z}; }
+Vector Chord(Vector3 from, Vector3 to) {
+  return {static_cast<long double>(to.x) - from.x,
+          static_cast<long double>(to.y) - from.y,
+          static_cast<long double>(to.z) - from.z};
+}
+// Reads a limit of the type T. The curve must reach it in the direction of the
+// chart and the first plane must be defined.
+std::optional<IntersectionTerminator> FindTerminator(
+    const Model& model, const IntersectionCurveGeometry& curve,
+    const IntersectionChartEvaluation& chart, bool at_end, double tolerance) {
+  const auto& limit = at_end ? curve.end : curve.start;
+  if (limit.type != 'T' || limit.positions.size() != 2) return std::nullopt;
+  const auto& points = curve.chart.positions;
+  const auto& branch = at_end ? points.back() : points.front();
+  const auto offset = Chord(limit.positions[1], branch);
+  if (std::hypot(offset[0], offset[1], offset[2]) > tolerance)
+    return std::nullopt;
+  IntersectionTerminator out;
+  out.position = limit.positions[0];
+  // Both chords and the tangent run in the direction of the parameter.
+  auto chord = at_end ? Chord(branch, out.position)
+                      : Chord(out.position, branch);
+  auto inner = at_end ? Chord(points[points.size() - 2], branch)
+                      : Chord(branch, points[1]);
+  const auto length = std::hypot(chord[0], chord[1], chord[2]),
+             inner_length = std::hypot(inner[0], inner[1], inner[2]);
+  if (!std::isfinite(length) || !(length > 0) || !(inner_length > 0))
+    return std::nullopt;
+  for (auto& x : chord) x /= length;
+  for (auto& x : inner) x /= inner_length;
+  const auto tangent = Read(at_end ? chart.tangents.back()
+                                   : chart.tangents.front());
+  const auto outward = Dot(tangent, chord), inward = Dot(tangent, inner);
+  if (!(outward > 0) || !(inward > 0)) return std::nullopt;
+  const auto& parameters = chart.parameterization.parameters;
+  const auto& scales = chart.parameterization.chord_scales;
+  const long double step = length *
+                           (at_end ? scales.back() : scales.front()) * inward /
+                           outward;
+  out.parameter = static_cast<double>(at_end ? parameters.back() + step
+                                             : parameters.front() - step);
+  if (!std::isfinite(out.parameter) ||
+      out.parameter == (at_end ? parameters.back() : parameters.front()))
+    return std::nullopt;
+  // The normals of both surfaces at the singular point.
+  std::array<std::optional<Vector3>, 2> normals;
+  std::array<SurfaceParameters, 2> parameters_at{};
+  const auto& branch_uv = at_end ? chart.surface_parameters.back()
+                                 : chart.surface_parameters.front();
+  for (std::size_t side = 0; side < 2; ++side) {
+    parameters_at[side] = branch_uv[side];
+    const auto uv = InvertSurface(
+        model, curve.surfaces[side], out.position, tolerance,
+        SurfaceParameterSeed{branch_uv[side].u, branch_uv[side].v});
+    if (!uv.ok()) continue;
+    const auto normal = EvaluateSurfaceNormal(model, curve.surfaces[side],
+                                              uv.value().u, uv.value().v);
+    if (!normal.ok()) continue;
+    parameters_at[side] = uv.value();
+    normals[side] = normal.value();
+  }
+  const auto* first = model.FindNode(curve.surfaces[0]);
+  constexpr uint8_t kSecond = 'S';
+  if ((first && first->node_type == 59) || limit.term_use == kSecond ||
+      (!normals[0] && normals[1]))
+    out.surface = 1;
+  out.surface_parameters = parameters_at[out.surface];
+  auto direction = normals[out.surface] ? Read(*normals[out.surface]) : tangent;
+  const auto along = Dot(direction, chord);
+  for (std::size_t i = 0; i < 3; ++i) direction[i] -= along * chord[i];
+  const auto size = std::hypot(direction[0], direction[1], direction[2]);
+  if (!(size > 1e-9)) return std::nullopt;
+  out.direction = {static_cast<double>(direction[0] / size),
+                   static_cast<double>(direction[1] / size),
+                   static_cast<double>(direction[2] / size)};
+  return out;
 }
 }  // namespace
 
@@ -149,6 +232,9 @@ Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
   if (!parameterized.ok())
     return Result<IntersectionChartEvaluation>::Err(parameterized.error());
   result.parameterization = std::move(parameterized).value();
+  for (const bool at_end : {false, true})
+    result.terminators[at_end ? 1 : 0] =
+        FindTerminator(model, intersection, result, at_end, tolerance);
   return Result<IntersectionChartEvaluation>::Ok(std::move(result));
 }
 }  // namespace openparasolid

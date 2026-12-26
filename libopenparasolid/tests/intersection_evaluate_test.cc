@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -1359,6 +1360,96 @@ TEST(ParasolidIntersectionEvaluate,
     EXPECT_EQ(direct.error().code, ErrorCode::kInvalidOptions);
   }
   EXPECT_TRUE(EvaluateCurve(model.value(), NodeId{1}, .5, {0, 1e-13, 0}).ok());
+}
+// Two equal cylinders around Y and Z cross in (cos a, sin a, sin a) and in a
+// second ellipse. Both curves pass (1, 0, 0), where the surfaces are tangent.
+ModelFixture CrossingCylinders(bool at_end, Vector3 branch) {
+  ModelFixture f;
+  std::vector<Vector3> points;
+  for (double angle : {.5, .3, .15, .05})
+    points.push_back({std::cos(angle), std::sin(angle), std::sin(angle)});
+  if (!at_end) std::reverse(points.begin(), points.end());
+  Definition(f, points);
+  // The order of the surfaces decides the direction of the curve.
+  for (const uint32_t id : {50u, 51u}) {
+    const bool around_z = (id == 50) == at_end;
+    f.Add(51, id,
+          {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, around_z ? 0. : 1., around_z ? 1. : 0.},
+                   FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("radius", {1}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  }
+  f.Add(41, 5,
+        {ByteValue("type", 'T', FieldType::kCharacter),
+         Array("positions", FieldType::kIntersectionPoint,
+               {1., 0., 0., branch.x, branch.y, branch.z})});
+  // The pointers to the start and the end.
+  for (auto& node : f.report.nodes)
+    if (node.index == 1) node.fields[at_end ? 3 : 2].values = {uint64_t{5}};
+  return f;
+}
+TEST(ParasolidIntersectionEvaluate, ReachesASingularPointBeyondTheChart) {
+  const Vector3 branch{std::cos(.05), std::sin(.05), std::sin(.05)};
+  const IntersectionEvaluationOptions options{1e-9, 1e-12};
+  for (const bool at_end : {false, true}) {
+    SCOPED_TRACE(at_end);
+    const auto model =
+        ModelBuilder::Build(CrossingCylinders(at_end, branch).report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto chart = EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-9);
+    ASSERT_TRUE(chart.ok()) << chart.error().message;
+    EXPECT_FALSE(chart.value().terminators[at_end ? 0 : 1]);
+    const auto& limit = chart.value().terminators[at_end ? 1 : 0];
+    ASSERT_TRUE(limit);
+    EXPECT_EQ(limit->surface, 0);
+    const auto& t = chart.value().parameterization.parameters;
+    const double from = at_end ? t.back() : t.front(), to = limit->parameter;
+    EXPECT_EQ(to > from, at_end);
+    for (const double s : {0., .001, .3, .8, 1.}) {
+      SCOPED_TRACE(s);
+      const double u = std::lerp(from, to, s);
+      const auto at =
+          EvaluateIntersectionCurve(model.value(), NodeId{1}, u, options);
+      ASSERT_TRUE(at.ok()) << at.error().message;
+      const auto p = at.value().position;
+      EXPECT_NEAR(std::hypot(p.x, p.y), 1, 1e-11);
+      EXPECT_NEAR(p.y, p.z, 1e-11);
+      if (s == 0) EXPECT_NEAR(p.y, branch.y, 1e-12);
+      if (s == 1) EXPECT_NEAR(p.y, 0, 1e-12);
+      if (s < .1 || s > .9) continue;
+      const double h = (to - from) * 1e-3;
+      const auto a = EvaluateIntersectionCurve(model.value(), NodeId{1}, u - h,
+                                               options),
+                 b = EvaluateIntersectionCurve(model.value(), NodeId{1}, u + h,
+                                               options);
+      ASSERT_TRUE(a.ok() && b.ok());
+      const auto d = at.value().first_derivative;
+      EXPECT_NEAR(d.x, (b.value().position.x - a.value().position.x) / (2 * h),
+                  1e-7);
+      EXPECT_NEAR(d.y, (b.value().position.y - a.value().position.y) / (2 * h),
+                  1e-7);
+      EXPECT_NEAR(d.z, (b.value().position.z - a.value().position.z) / (2 * h),
+                  1e-7);
+    }
+    EXPECT_FALSE(EvaluateIntersectionCurve(model.value(), NodeId{1},
+                                           to + (to - from) * .1, options)
+                     .ok());
+  }
+}
+TEST(ParasolidIntersectionEvaluate, KeepsToTheChartIfTheLimitIsElsewhere) {
+  const auto model =
+      ModelBuilder::Build(CrossingCylinders(true, {1, .02, .02}).report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-9);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  EXPECT_FALSE(chart.value().terminators[1]);
+  EXPECT_FALSE(EvaluateIntersectionCurve(
+                   model.value(), NodeId{1},
+                   chart.value().parameterization.parameters.back() + .01,
+                   {1e-9, 1e-12})
+                   .ok());
 }
 }  // namespace
 }  // namespace openparasolid

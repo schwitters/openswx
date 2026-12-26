@@ -43,12 +43,13 @@ namespace openparasolid::internal {
 [[nodiscard]] Result<Vector3> UnitSurfaceNormal(
     const SurfaceEvaluation& sample, bool reverse);
 // Applies all offsets to an analytic basis. A B-surface has no exact offset of
-// its own kind: if `remaining` is given, the basis itself is returned together
-// with the sum of the distances along its natural normal.
+// its own kind, and blends depend on the model: if `remaining` is given, such a
+// basis itself is returned together with the sum of the distances along its
+// natural normal. `basis` receives the node of the basis.
 [[nodiscard]] Result<GeometryPayload> ResolveOffsetSurface(
     const Model& model, NodeId surface,
     std::optional<SurfaceParameterSeed> parameters = std::nullopt,
-    double* remaining = nullptr);
+    double* remaining = nullptr, NodeId* basis = nullptr);
 // Moves an analytic surface along its natural normal.
 [[nodiscard]] std::optional<ParseError> ShiftAnalyticSurface(
     GeometryPayload& surface, double distance);
@@ -69,12 +70,16 @@ struct SurfaceCurvature {
 [[nodiscard]] Result<SurfaceParameters> InvertNurbsOffset(
     const NurbsSurfaceGeometry& surface, double distance, Vector3 point,
     double tolerance, std::optional<SurfaceParameterSeed> seed);
+// The surface parallel to a blend at a distance along its natural normal has
+// the same spine and another radius. Boundaries of blends have no offsets.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateBlend(const Model& model,
                                                       NodeId surface, double u,
-                                                      double v);
+                                                      double v,
+                                                      double distance = 0);
 [[nodiscard]] Result<SurfaceParameters> InvertBlend(
     const Model& model, NodeId surface, Vector3 point, double tolerance,
-    std::optional<SurfaceParameterSeed> seed = std::nullopt);
+    std::optional<SurfaceParameterSeed> seed = std::nullopt,
+    double distance = 0);
 [[nodiscard]] Result<SurfaceParameters> InvertSweptSurface(
     const Model& model, NodeId surface, Vector3 point, double tolerance,
     std::optional<SurfaceParameterSeed> seed = std::nullopt);

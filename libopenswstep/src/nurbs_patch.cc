@@ -613,6 +613,88 @@ Result<Rectangle> WithoutApex(const NurbsSurfaceGeometry& s, unsigned apex_side,
   return Return::Ok(out);
 }
 
+// A side that collapses to a point without straight generators. The patch is
+// split into strips, each half as long as the one before. Every two adjacent
+// strips together are simple, and all others are separated by planes. The rest
+// at the point lies within a quarter of the tolerance around it.
+Result<bool> SimpleUpToApex(const NurbsSurfaceGeometry& s, unsigned apex_side,
+                            const Rectangle& r, double tolerance,
+                            uint64_t& checks) {
+  using Return = Result<bool>;
+  const unsigned low = apex_side % 2 == 0 ? 2 : 0;
+  const bool at_low = apex_side == 0 || apex_side == 3;
+  const double length = r[low + 1] - r[low];
+  // The part between two distances from the collapsed side.
+  const auto between = [&](double near, double far) {
+    auto out = r;
+    if (at_low) {
+      out[low] = near > 0 ? r[low] + near : r[low];
+      out[low + 1] = far < length ? r[low] + far : r[low + 1];
+    } else {
+      out[low] = far < length ? r[low + 1] - far : r[low];
+      out[low + 1] = near > 0 ? r[low + 1] - near : r[low + 1];
+    }
+    return out;
+  };
+  const auto apex = Points(Side(s, apex_side), false).front();
+  constexpr unsigned kMaxStrips = 48, kParts = 4;
+  struct Strip {
+    std::array<V, kParts> parts;
+  };
+  std::vector<Strip> strips;
+  bool reached = false;
+  for (unsigned k = 0; k < kMaxStrips && !reached; ++k) {
+    const double far = std::ldexp(length, -static_cast<int>(k)), near = far / 2;
+    Strip strip;
+    const auto range = between(near, far);
+    const unsigned across = low == 0 ? 2 : 0;
+    for (unsigned i = 0; i < kParts; ++i) {
+      auto part = range;
+      part[across] =
+          std::lerp(r[across], r[across + 1], static_cast<double>(i) / kParts);
+      part[across + 1] = i + 1 == kParts
+                             ? r[across + 1]
+                             : std::lerp(r[across], r[across + 1],
+                                         static_cast<double>(i + 1) / kParts);
+      const auto bounds = EncloseNurbsSurface(s, part, apex, checks);
+      if (!bounds.ok()) return Return::Err(bounds.error());
+      strip.parts[i] = bounds.value().position;
+    }
+    const auto pair = between(near, std::min(2 * far, length));
+    const auto piece = RestrictNurbsSurface(s, pair, checks);
+    if (!piece.ok()) return Return::Err(piece.error());
+    const auto simple = Injective(piece.value(), pair, checks);
+    if (!simple.ok()) return simple;
+    strips.push_back(strip);
+    const auto rest = EncloseNurbsSurface(s, between(0, near), apex, checks);
+    if (!rest.ok()) return Return::Err(rest.error());
+    reached = b::Length(rest.value().position) <= tolerance / 4;
+  }
+  if (!reached)
+    return Return::Err(Failure("Spline patch does not approach its apex"));
+  const auto middle = [](const V& v) {
+    return Vector3{static_cast<double>(std::midpoint(v[0].low, v[0].high)),
+                   static_cast<double>(std::midpoint(v[1].low, v[1].high)),
+                   static_cast<double>(std::midpoint(v[2].low, v[2].high))};
+  };
+  for (std::size_t i = 0; i < strips.size(); ++i)
+    for (std::size_t k = i + 2; k < strips.size(); ++k)
+      for (const auto& x : strips[i].parts)
+        for (const auto& y : strips[k].parts) {
+          if (!b::Spend(checks, 8)) return Return::Err(Limit());
+          const auto a = middle(x), c = middle(y);
+          bool separate = false;
+          for (const Vector3 axis : {a, Sub(a, c), Vector3{1, 0, 0},
+                                     Vector3{0, 1, 0}, Vector3{0, 0, 1}}) {
+            const auto p = b::Dot(x, b::Vec(axis)), q = b::Dot(y, b::Vec(axis));
+            separate = separate || p.high < q.low || q.high < p.low;
+          }
+          if (!separate)
+            return Return::Err(
+                Failure("Spline patch returns to the point of its apex"));
+        }
+  return Return::Ok(true);
+}
 // --- Volume ---------------------------------------------------------------
 std::pair<Tensor, Tensor> Halves(const Tensor& a, bool along_u) {
   Tensor left = a, right = a;
@@ -913,11 +995,16 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
     auto simple = Result<Rectangle>::Ok(r);
     if (apex_side)
       simple = WithoutApex(patch.value(), *apex_side, r, tolerance);
-    if (!simple.ok()) return Return::Err(simple.error());
-    auto regular = Result<NurbsSurfaceGeometry>::Ok(patch.value());
-    if (apex_side) regular = Restrict(patch.value(), simple.value(), checks);
-    if (!regular.ok()) return Return::Err(regular.error());
-    const auto injective = Injective(regular.value(), simple.value(), checks);
+    auto injective = Result<bool>::Ok(true);
+    if (!simple.ok()) {
+      injective =
+          SimpleUpToApex(patch.value(), *apex_side, r, tolerance, checks);
+    } else {
+      auto regular = Result<NurbsSurfaceGeometry>::Ok(patch.value());
+      if (apex_side) regular = Restrict(patch.value(), simple.value(), checks);
+      if (!regular.ok()) return Return::Err(regular.error());
+      injective = Injective(regular.value(), simple.value(), checks);
+    }
     if (!injective.ok()) return Return::Err(injective.error());
     const auto flux = Flux(patch.value(), volume_origin, checks);
     if (!flux.ok()) return Return::Err(flux.error());

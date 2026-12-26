@@ -60,7 +60,10 @@ bool IsBlendEdge(const Model& model, const IntersectionCurveGeometry& c) {
     else if (!IsAnalytic(model, surface))
       return false;
   }
-  return special && c.start.type == 'L' && c.end.type == 'L';
+  const auto open = [](const IntersectionLimit& limit) {
+    return limit.type == 'L' || limit.type == 'T';
+  };
+  return special && open(c.start) && open(c.end);
 }
 Vector3 Along(Vector3 p, Vector3 d, double s) {
   return {p.x + s * d.x, p.y + s * d.y, p.z + s * d.z};

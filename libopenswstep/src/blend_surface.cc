@@ -58,7 +58,8 @@ Result<Section> SectionAt(const Model& model, NodeId id, double radius,
   const double length2 = Dot(chord, chord),
                w2 = 1 - length2 / (4 * radius * radius);
   constexpr double kMinWeight = .02;  // nearly half a turn
-  if (!(length2 > 1e-12 * radius * radius) || !(w2 > kMinWeight * kMinWeight))
+  // A blend can end in a point, where the arc has no length.
+  if (!std::isfinite(length2) || !(w2 > kMinWeight * kMinWeight))
     return Return::Err(Failure("Blend cross section has no regular arc"));
   const double w = std::sqrt(w2),
                w_change = -Dot(chord, chord_change) / (4 * radius * radius * w);

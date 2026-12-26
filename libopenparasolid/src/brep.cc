@@ -391,6 +391,21 @@ Result<FinParameterInterval> ChartInterval(
     }
   }
   const auto& parameters = chart.value().parameterization.parameters;
+  // A vertex at a terminator lies beyond the chart, but close to its end.
+  const auto terminal = [&](Vector3 point,
+                            const std::optional<std::size_t>& found)
+      -> std::optional<double> {
+    for (const auto& limit : chart.value().terminators) {
+      if (!limit) continue;
+      const double distance = Distance(limit->position, point);
+      if (distance <= tolerance &&
+          (!found || distance < Distance(positions[*found], point)))
+        return limit->parameter;
+    }
+    return std::nullopt;
+  };
+  const auto first_end = terminal(start.value(), first),
+             last_end = terminal(end.value(), last);
   ChartRecoveryBudget budget;
   if (positions.size() > budget.point_visits)
     return Result<FinParameterInterval>::Err(
@@ -398,13 +413,15 @@ Result<FinParameterInterval> ChartInterval(
               ErrorCode::kResourceLimit));
   budget.point_visits -= positions.size();  // The initial chart preparation.
   const auto first_parameter =
-      first ? Result<double>::Ok(parameters[*first])
+      first_end ? Result<double>::Ok(*first_end)
+      : first   ? Result<double>::Ok(parameters[*first])
             : RecoverChartParameter(model, curve, chart.value(), start.value(),
                                     tolerance, *intersection, budget);
   if (!first_parameter.ok())
     return Result<FinParameterInterval>::Err(first_parameter.error());
   const auto last_parameter =
-      last ? Result<double>::Ok(parameters[*last])
+      last_end ? Result<double>::Ok(*last_end)
+      : last   ? Result<double>::Ok(parameters[*last])
            : RecoverChartParameter(model, curve, chart.value(), end.value(),
                                    tolerance, *intersection, budget);
   if (!last_parameter.ok())

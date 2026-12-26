@@ -1122,8 +1122,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                                      first[1] + loop.winding_v * 2 * kPi}),
                end = Scaled(s, last);
     if (std::hypot(begin[0] - end[0], begin[1] - end[1]) > uv_tolerance ||
-        std::abs(loop.winding) > (torus ? 0 : 1) ||
-        std::abs(loop.winding_v) > 1)
+        std::abs(loop.winding) + std::abs(loop.winding_v) > 1)
       return Return::Err(
           Failure("Analytic region loop does not close in its chart"));
     // Narrow loops need shorter segments before their winding is certain.
@@ -1225,7 +1224,57 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   };
   std::size_t lower = 0, upper = 0;
   I closure{};
-  if (!outer && torus) {
+  if (!outer && torus && region[bands[0]].winding) {
+    // The loops run around the axis in opposite directions. The region begins
+    // at the lower one and ends where V first reaches the upper one. Only this
+    // copy of the upper loop gives the flux: the potential is not periodic.
+    lower = bands[0];
+    upper = bands[1];
+    if ((region[lower].winding > 0) != natural_sense) std::swap(lower, upper);
+    if (region[lower].winding + region[upper].winding != 0)
+      return Return::Err(
+          Failure("Analytic ring band loops do not run in opposite "
+                  "directions around the axis"));
+    if (region.size() != 2)
+      return Return::Err(Failure("Analytic ring bands with holes are not "
+                                 "supported"));
+    const auto shifted = [](RegionLoop loop, int turns) {
+      const auto shift = b::Exact(2 * kPi * turns);
+      for (auto& segment : loop.segments) {
+        segment = Shifted(segment, 0, turns);
+        // Integrate() takes the height of a circle from its piece.
+        if (segment.p.fixed_v) segment.p.fixed_v = b::Add(*segment.p.fixed_v, shift);
+      }
+      loop.box[1] = b::Add(loop.box[1], shift);
+      return loop;
+    };
+    const auto above = [&](const RegionLoop& loop, const RegionLoop& from) {
+      for (std::size_t i = 0; i < std::min<std::size_t>(from.segments.size(), 4);
+           ++i)
+        if (const auto odd =
+                CrossesAbove(s, loop, SplitSegment(s, from.segments[i]).first.c,
+                             checks))
+          return *odd;
+      return false;
+    };
+    const auto next = shifted(region[lower], 1);
+    const auto &a = region[lower].box[1], &c = region[upper].box[1];
+    const auto first = static_cast<int>(
+                   std::floor((a.low - c.high) / (2 * kPi))),
+               last = static_cast<int>(
+                   std::ceil((a.high + 2 * kPi - c.low) / (2 * kPi)));
+    bool placed = false;
+    for (int turns = first; turns <= last && !placed; ++turns) {
+      auto copy = shifted(region[upper], turns);
+      placed = above(copy, region[lower]) && above(next, copy);
+      if (placed) region[upper] = std::move(copy);
+    }
+    if (!placed)
+      return Return::Err(
+          checks < 8 ? Limit()
+                     : Failure("Analytic region is not a band between its "
+                               "loops around the axis"));
+  } else if (!outer && torus) {
     // The loops run around the tube in opposite directions, so exactly one of
     // the two pieces of the ring lies to the left of both. Its flux needs the
     // cut between the loops because the potential is not periodic in V.

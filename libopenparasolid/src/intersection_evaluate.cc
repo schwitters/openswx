@@ -232,6 +232,104 @@ Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
         Invalid("Intersection Newton iteration did not converge"));
   return Result<State>::Ok(state);
 }
+// The curve between the branch point at the end of the chart and a terminator:
+// the point of one surface on the line where the first plane, which contains
+// the chord, meets the second one, which crosses it.
+Result<IntersectionCurveEvaluation> EvaluateTerminal(
+    const Model& model, const IntersectionCurveGeometry& curve,
+    const IntersectionChartEvaluation& chart, bool at_end, double parameter,
+    const IntersectionEvaluationOptions& options) {
+  using Return = Result<IntersectionCurveEvaluation>;
+  // The surfaces need not meet at an angle here.
+  if (options.minimum_normal_sine > 0)
+    return Return::Err(
+        Invalid("Intersection surface normal sine is below the requested "
+                "minimum"));
+  const auto& end = *chart.terminators[at_end ? 1 : 0];
+  const auto& parameters = chart.parameterization.parameters;
+  const double from = at_end ? parameters.back() : parameters.front();
+  const auto branch = at_end ? curve.chart.positions.back()
+                             : curve.chart.positions.front();
+  const long double fraction =
+      (static_cast<long double>(parameter) - from) / (end.parameter - from);
+  Vector rate = Difference(end.position, branch);
+  for (auto& x : rate) x /= static_cast<long double>(end.parameter) - from;
+  const auto w = Components(end.direction);
+  const auto id = curve.surfaces[end.surface];
+  const auto& start = (at_end ? chart.surface_parameters.back()
+                              : chart.surface_parameters.front())[end.surface];
+  const auto f = static_cast<double>(fraction);
+  const Vector3 chord{std::lerp(branch.x, end.position.x, f),
+                      std::lerp(branch.y, end.position.y, f),
+                      std::lerp(branch.z, end.position.z, f)};
+  long double u = std::lerp(start.u, end.surface_parameters.u, f),
+              v = std::lerp(start.v, end.surface_parameters.v, f), s = 0;
+  const auto cross = [](const Vector& a, const Vector& b) {
+    return Vector{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                  a[0] * b[1] - a[1] * b[0]};
+  };
+  const auto finish = [&](Vector3 position,
+                          const Vector& derivative) -> Return {
+    IntersectionCurveEvaluation out{};
+    out.curve.position = position;
+    out.curve.first_derivative = {static_cast<double>(derivative[0]),
+                                  static_cast<double>(derivative[1]),
+                                  static_cast<double>(derivative[2])};
+    out.diagnostics.tangent_chord_projection = static_cast<double>(
+        std::hypot(rate[0], rate[1], rate[2]) /
+        std::hypot(derivative[0], derivative[1], derivative[2]));
+    if (!std::isfinite(out.diagnostics.tangent_chord_projection))
+      return Return::Err(Invalid("Intersection derivative is not finite"));
+    if (out.diagnostics.tangent_chord_projection <
+        options.minimum_chord_projection)
+      return Return::Err(
+          Invalid("Intersection tangent chord projection is below the "
+                  "requested minimum"));
+    return Return::Ok(out);
+  };
+  constexpr unsigned kSteps = 32;
+  for (unsigned step = 0; step < kSteps; ++step) {
+    const auto at = EvaluateSurface(model, id, static_cast<double>(u),
+                                    static_cast<double>(v));
+    if (!at.ok()) {
+      // The surface can be singular at the terminator itself.
+      if (fraction == 1) return finish(end.position, rate);
+      return Return::Err(at.error());
+    }
+    const auto a = Components(at.value().u_derivative),
+               c = Components(at.value().v_derivative), n = cross(a, c);
+    const auto height = Dot(n, w);
+    const auto size = std::hypot(n[0], n[1], n[2]);
+    if (!(std::abs(height) > 1e-9L * size)) {
+      if (fraction == 1) return finish(end.position, rate);
+      return Return::Err(
+          Invalid("Intersection terminal region is not transversal"));
+    }
+    auto gap = Difference(chord, at.value().position);
+    for (unsigned i = 0; i < 3; ++i) gap[i] += s * w[i];
+    if (std::hypot(gap[0], gap[1], gap[2]) <= options.solve_tolerance) {
+      Vector derivative = rate;
+      const auto change = -Dot(n, rate) / height;
+      for (unsigned i = 0; i < 3; ++i) derivative[i] += change * w[i];
+      return finish(fraction == 1   ? end.position
+                    : fraction == 0 ? branch
+                                    : at.value().position,
+                    derivative);
+    }
+    // gap + ds * w = du * a + dv * c
+    s -= Dot(n, gap) / height;
+    auto move = Difference(chord, at.value().position);
+    for (unsigned i = 0; i < 3; ++i) move[i] += s * w[i];
+    const auto aa = Dot(a, a), ac = Dot(a, c), cc = Dot(c, c),
+               am = Dot(a, move), cm = Dot(c, move),
+               determinant = aa * cc - ac * ac;
+    u += (am * cc - cm * ac) / determinant;
+    v += (cm * aa - am * ac) / determinant;
+    if (!Representable(u) || !Representable(v)) break;
+  }
+  return Return::Err(
+      Invalid("Intersection terminal region did not converge"));
+}
 }  // namespace
 
 Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
@@ -268,6 +366,20 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
         closed.start.source == closed.end.source && positions.size() >= 4 &&
         std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= options.chart_tolerance)
       parameter -= period;
+  }
+  for (const bool at_end : {false, true}) {
+    const auto& end = prepared.terminators[at_end ? 1 : 0];
+    if (!end || !(at_end ? parameter > parameters.back()
+                         : parameter < parameters.front()))
+      continue;
+    const double t = at_end ? std::min(parameter, end->parameter)
+                            : std::max(parameter, end->parameter);
+    if (std::abs(parameter - t) > options.chart_parameter_tolerance) break;
+    return EvaluateTerminal(
+        model,
+        std::get<IntersectionCurveGeometry>(
+            model.geometry()[*model.FindNode(curve)->geometry].payload),
+        prepared, at_end, t, options);
   }
   if (parameter < parameters.front() || parameter > parameters.back()) {
     const double endpoint = parameter < parameters.front() ? parameters.front()

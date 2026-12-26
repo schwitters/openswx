@@ -14,6 +14,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -526,6 +527,8 @@ struct ModelOptions {
 };
 namespace internal {
 class ModelAssembler;
+class BlendCache;
+struct BlendAccess;
 }
 /// @brief Owned graph and typed geometry; indices survive copies and moves.
 ///
@@ -610,11 +613,14 @@ class Model {
 
  private:
   friend class internal::ModelAssembler;
+  friend struct internal::BlendAccess;
   std::vector<ModelNode> nodes_;
   std::vector<GeometryObject> geometry_;
   std::vector<ModelIssue> issues_;
   std::unordered_map<uint32_t, std::size_t> positions_;
   ModelStatistics statistics_;
+  // Prepared once per blend; the nodes and the geometry never change.
+  std::shared_ptr<internal::BlendCache> blends_;
 };
 /// @brief Builds an owned graph from a complete decoded logical snapshot.
 ///

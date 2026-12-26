@@ -294,6 +294,52 @@ TEST(AnalyticPatch, BoundsRegularTorusFlux) {
   EXPECT_LE(patch.value().volume6.low, expected);
   EXPECT_GE(patch.value().volume6.high, expected);
 }
+TEST(AnalyticRegion, BoundsRingBandsAroundTheAxis) {
+  constexpr double a = -.4, b = .6;
+  const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+  const Vector3 origin{1, -2, .5};
+  const auto ring = [](double v, bool forward) {
+    return Loop{{CircleGeometry{
+                    {0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)}},
+                {forward ? std::pair{0., 2 * std::numbers::pi}
+                         : std::pair{2 * std::numbers::pi, 0.}}};
+  };
+  // Twice the flux of (p - origin) below V, up to a constant.
+  const auto flux = [&](double v) {
+    const double c = std::cos(v);
+    return 4 * std::numbers::pi *
+           (10 * std::sin(v) + 4.5 * v + .75 * std::sin(2 * v) +
+            origin.z * (3 * c + c * c / 2));
+  };
+  // The same circles bound the outer and the inner part of the ring.
+  for (const bool outer : {false, true})
+    for (const bool natural : {false, true})
+      for (const bool swapped : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << outer << natural << swapped);
+        const auto x = ring(a, outer == natural), y = ring(b, outer != natural);
+        std::vector loops{x.Curves(), y.Curves()};
+        if (swapped) std::swap(loops[0], loops[1]);
+        uint64_t checks = 10000000;
+        const auto region = internal::ValidateAnalyticRegion(
+            loops, torus, natural, origin, 1e-7, checks);
+        ASSERT_TRUE(region.ok()) << region.error().message;
+        EXPECT_FALSE(region.value().outer_loop);
+        const double expected = outer
+                                    ? flux(b) - flux(a)
+                                    : flux(a + 2 * std::numbers::pi) - flux(b);
+        const auto& volume = region.value().patch.volume6;
+        EXPECT_LE(volume.low, expected);
+        EXPECT_GE(volume.high, expected);
+        EXPECT_LT(volume.high - volume.low, 1);
+      }
+  // Both loops in the same direction.
+  const auto x = ring(a, true), y = ring(b, true);
+  const std::vector loops{x.Curves(), y.Curves()};
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, torus, true, origin,
+                                                1e-7, checks)
+                   .ok());
+}
 // Two analytic supports with nodes 20 and 21 and a chart through the points.
 struct RingFixture {
   ModelFixture f;

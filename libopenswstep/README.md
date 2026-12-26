@@ -46,9 +46,9 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | SPUN_SURF with an unbounded circular generator in an axial meridian plane of a regular ring torus | Equivalent analytic `TOROIDAL_SURFACE`, preserving source normal orientation and boundary edges |
 | SPUN_SURF with a centered circular pole-to-pole half-meridian | Equivalent analytic `SPHERICAL_SURFACE`; complete circular cuts may be oblique to the source spin axis |
 | SPUN_SURF with an elliptic generator parallel to the spin axis, also beside it | Exact `SURFACE_OF_REVOLUTION` of the ellipse; the same interval checks as for ring tori |
-| B_SURF patches whose four edges run along parameter lines, or three edges and an apex with straight generators | Exact B-spline surface restricted to the patch, rational or not; certified edges, regularity, simplicity and volume |
+| B_SURF patches whose four edges run along parameter lines, or three edges and an apex | Exact B-spline surface restricted to the patch, rational or not; certified edges, regularity, simplicity and volume |
 | B_SURF faces inside other loops, with or without holes, whose edges are lines, circles, ellipses or splines up to degree three | Exact B-spline surface; every edge is proven to follow it within a quarter of the tolerance, the loops to be simple and separate in the parameter plane, the surface to be regular and free of self-intersections around them |
-| BLENDED_EDGE faces: rolling balls with a constant radius | Rational B-spline surface fitted to the blend, then checked like a B_SURF face; the distance from the blend is only sampled between the fitted sections |
+| BLENDED_EDGE faces: rolling balls with a constant radius, also on other blends and ending in a point | Rational B-spline surface fitted to the blend, then checked like a B_SURF face; the distance from the blend is only sampled between the fitted sections |
 | Tolerant edges between planes, cylinders and B-surfaces, as in lofts | One of the stored curves, exact in space; all others, including helices on cylinders, are proven to follow it within the tolerance |
 | Intersections and helices between a cylinder and a B-surface along a knot line of the B-surface | This knot line, exact on the B-surface and proven to run beside the cylinder within the tolerance |
 | Certified paired planar/rotational and cylinder/rational-carrier tolerant circular edges | Shared exact circular 3D master with `SURFACE_CURVE`, both source `PCURVE` representations and declared edge uncertainty |
@@ -225,7 +225,7 @@ are never emitted as additional edges. Rational spline bounds, polynomial
 degrees above three and additional hole loops inside spline outer contours
 remain unsupported.
 B-surface faces whose loops cross a seam, tolerant edges between B-surfaces and
-curved surfaces other than cylinders, blends on blends and blends with a
+curved surfaces other than cylinders, cliff edge blends and blends with a
 variable radius remain open.
 
 Each Bezier piece consumes one plane check per control; each cubic additionally
@@ -1213,7 +1213,7 @@ explicitly. Vertex-free rings receive a synthetic seam vertex.
 If none of the special face boundaries applies, a CYLINDER, CONE, SPHERE or ring
 TORUS face is checked as a general region: either one enclosing loop with any
 number of holes, or two loops around the axis with any number of holes between
-them. Every loop is enclosed in parameter boxes and proven simple and separated
+them (for TORUS without holes). Every loop is enclosed in parameter boxes and proven simple and separated
 from the other loops and their periodic copies. Crossing parity then proves the
 nesting. The special cases and their exact areas are still tried first. For
 spheres, the check may use a turned frame, so that the poles lie outside the

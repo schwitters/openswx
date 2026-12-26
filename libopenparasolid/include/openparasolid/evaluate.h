@@ -128,10 +128,10 @@ struct SurfaceEvaluation {
 /// analytic or 3D NURBS generator, and supported analytic OFFSET_SURF chains.
 /// Offset bases may be planes, cylinders, cones, spheres or regular ring tori;
 /// basis sense affects signed offsets, with a 64-layer/cycle bound.
-/// B-surface offsets are supported too; blend offsets and singular offset
-/// transitions remain unsupported.
+/// B-surface and blend offsets are supported too; singular offset transitions
+/// remain unsupported.
 /// Rolling ball BLENDED_EDGE surfaces need one constant radius, no limits, and
-/// analytic, B-surface or offset supports. u is the spine parameter; v runs
+/// analytic, B-surface, blend or offset supports. u is the spine parameter; v runs
 /// from 0 on the first support to 1 on the second one, or back if the spine has
 /// sense '-'. The natural normal of a blend is opposite to dP/du x dP/dv. A
 /// BLEND_BOUND has the same u; v is the distance from the boundary curve.
@@ -357,6 +357,26 @@ struct IntersectionChartParameters {
 [[nodiscard]] Result<IntersectionChartParameters> ParameterizeIntersectionChart(
     const IntersectionChart& chart, std::span<const Vector3> tangents);
 
+/// @brief The end of an intersection at a singular point just beyond its chart.
+///
+/// Between the last chart point and this point, the curve is the intersection
+/// of one surface and two planes. Both planes contain or cross the chord
+/// between these points.
+///
+/// @see @ref xt_intersection "XT 5.2.1.5: Intersection (p. 44)"
+struct IntersectionTerminator {
+  /// Natural curve parameter of the singular point.
+  double parameter = 0;
+  /// Stored position of the singular point.
+  Vector3 position;
+  /// Index of the surface that carries the curve up to the singular point.
+  std::size_t surface = 0;
+  /// Parameters of the singular point on this surface.
+  SurfaceParameters surface_parameters;
+  /// Unit direction orthogonal to the chord that spans the first plane.
+  Vector3 direction;
+};
+
 /// @brief Chart samples with recovered UV pairs, tangents and parameterization.
 ///
 /// @see @ref xt_intersection "XT 5.2.1.5: Intersection (p. 44)"
@@ -372,6 +392,9 @@ struct IntersectionChartEvaluation {
   std::vector<Vector3> tangents;
   /// Reconstructed natural chart parameters and per-chord scales.
   IntersectionChartParameters parameterization;
+  /// Singular points beyond the start and the end of the chart. They are absent
+  /// for other limits, and if the surfaces do not determine the curve there.
+  std::array<std::optional<IntersectionTerminator>, 2> terminators;
 };
 
 /// Reconstructs a directly referenced INTERSECTION's chart from the model.

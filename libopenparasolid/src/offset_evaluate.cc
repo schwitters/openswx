@@ -41,7 +41,8 @@ std::optional<ParseError> ShiftAnalyticSurface(GeometryPayload& payload,
 }
 Result<GeometryPayload> ResolveOffsetSurface(
     const Model& model, NodeId id,
-    std::optional<SurfaceParameterSeed> parameters, double* remaining) {
+    std::optional<SurfaceParameterSeed> parameters, double* remaining,
+    NodeId* basis_id) {
   if (remaining) *remaining = 0;
   struct Layer {
     double distance;
@@ -106,8 +107,10 @@ Result<GeometryPayload> ResolveOffsetSurface(
     layers[count++] = {offset->distance, *sense == '-'};
     id = offset->surface;
   }
+  if (basis_id) *basis_id = id;
   if (remaining &&
-      std::holds_alternative<NurbsSurfaceGeometry>(geometry->payload)) {
+      (std::holds_alternative<NurbsSurfaceGeometry>(geometry->payload) ||
+       std::holds_alternative<BlendedEdgeGeometry>(geometry->payload))) {
     for (std::size_t i = 0; i < count; ++i)
       *remaining += layers[i].reverse ? -layers[i].distance : layers[i].distance;
     if (!std::isfinite(*remaining))
@@ -145,9 +148,12 @@ Result<GeometryPayload> ResolveOffsetSurface(
 Result<SurfaceEvaluation> EvaluateOffsetSurface(const Model& model, NodeId id,
                                                 double u, double v) {
   double distance = 0;
-  auto payload =
-      ResolveOffsetSurface(model, id, SurfaceParameterSeed{u, v}, &distance);
+  NodeId basis;
+  auto payload = ResolveOffsetSurface(model, id, SurfaceParameterSeed{u, v},
+                                      &distance, &basis);
   if (!payload.ok()) return Result<SurfaceEvaluation>::Err(payload.error());
+  if (std::holds_alternative<BlendedEdgeGeometry>(payload.value()))
+    return EvaluateBlend(model, basis, u, v, distance);
   if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
     return EvaluateNurbsOffset(*nurbs, distance, u, v);
   return EvaluateSurface(payload.value(), u, v);
@@ -157,8 +163,12 @@ Result<SurfaceParameters> InvertOffsetSurface(
     const Model& model, NodeId id, Vector3 point, double tolerance,
     std::optional<SurfaceParameterSeed> seed) {
   double distance = 0;
-  auto payload = ResolveOffsetSurface(model, id, std::nullopt, &distance);
+  NodeId basis;
+  auto payload =
+      ResolveOffsetSurface(model, id, std::nullopt, &distance, &basis);
   if (!payload.ok()) return Result<SurfaceParameters>::Err(payload.error());
+  if (std::holds_alternative<BlendedEdgeGeometry>(payload.value()))
+    return InvertBlend(model, basis, point, tolerance, seed, distance);
   if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
     return InvertNurbsOffset(*nurbs, distance, point, tolerance, seed);
   auto uv = seed ? InvertSurface(payload.value(), point, tolerance, *seed)

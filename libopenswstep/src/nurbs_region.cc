@@ -133,25 +133,24 @@ class Flux {
         out.lines_[k][i] = at;
       }
     }
-    for (unsigned j = 0; j < kCells; ++j) {
-      const auto row = RestrictNurbsSurface(
-          surface, {r[0], r[1], out.lines_[1][j], out.lines_[1][j + 1]},
-          checks);
-      if (!row.ok()) return Return::Err(row.error());
-      I sum{};
-      for (unsigned i = 0; i < kCells; ++i) {
-        const auto cell =
-            EncloseNurbsSurface(row.value(),
-                                {out.lines_[0][i], out.lines_[0][i + 1],
-                                 out.lines_[1][j], out.lines_[1][j + 1]},
-                                origin, checks);
+    // Each strip has few spans left, so that its cells are cheap.
+    for (unsigned i = 0; i < kCells; ++i) {
+      const auto& u = out.lines_[0];
+      const auto strip =
+          RestrictNurbsSurface(surface, {u[i], u[i + 1], r[2], r[3]}, checks);
+      if (!strip.ok()) return Return::Err(strip.error());
+      for (unsigned j = 0; j < kCells; ++j) {
+        const auto& v = out.lines_[1];
+        const auto cell = EncloseNurbsSurface(
+            strip.value(), {u[i], u[i + 1], v[j], v[j + 1]}, origin, checks);
         if (!cell.ok()) return Return::Err(cell.error());
         const auto& c = cell.value();
-        out.before_[j][i] = sum;
         out.density_[j][i] = b::Dot(c.position, b::Cross(c.u, c.v));
-        sum = b::Add(sum, b::Mul(out.density_[j][i],
-                                 b::Sub(b::Exact(out.lines_[0][i + 1]),
-                                        b::Exact(out.lines_[0][i]))));
+        if (i)
+          out.before_[j][i] =
+              b::Add(out.before_[j][i - 1],
+                     b::Mul(out.density_[j][i - 1],
+                            b::Sub(b::Exact(u[i]), b::Exact(u[i - 1]))));
       }
     }
     return Return::Ok(std::move(out));

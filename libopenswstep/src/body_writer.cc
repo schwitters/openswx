@@ -815,8 +815,10 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     if (!boundary.ok() && boundary.error().message ==
                               "Annular sector arc winding or spans disagree")
       return PrepareSimplePlanarFace(face);
-    if (!boundary.ok() && spline &&
-        boundary.error().code == ErrorCode::kUnsupportedFormat)
+    if (!boundary.ok() &&
+        boundary.error().code == ErrorCode::kUnsupportedFormat &&
+        (spline || boundary.error().message ==
+                       "Annular sector arcs and radial edges must alternate"))
       return PrepareSimplePlanarFace(face);
     if (!boundary.ok())
       return Result<bool>::Err(Error(face.source->face, boundary.error().code,

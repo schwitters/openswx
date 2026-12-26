@@ -2,9 +2,11 @@
 // Copyright (c) 2026 openswx contributors
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -266,6 +268,239 @@ TEST(ParasolidBlendSurface, BoundIsOrthogonalToTheOtherSupport) {
     for (const double v : {-1., 0., .5}) CheckAt(model.value(), kBound, 3, v);
   }
 }
+// The blend 30 between two planes is a part of the cylinder 12. A second blend
+// 40 lies between it and the plane y = 0.
+constexpr double kSmall = .5;
+struct Nested {
+  bool on_blend = true, reversed_spine = false, reversed_support = false;
+  double range = kSmall;
+  bool intersection = false;
+};
+Result<Model> NestedBlend(const Nested& n) {
+  ModelFixture f;
+  Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+  Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+  Plane(f, 13, {0, 1, 0}, {0, 0, 1});
+  SpineLine(f, n.reversed_spine ? '-' : '+');
+  const uint8_t sense = n.reversed_support ? '-' : '+';
+  f.Add(56, 30,
+        {ByteValue("blend_type", 'R', FieldType::kCharacter),
+         {{"surface", FieldType::kPointer, 1006, 2, true},
+          {uint64_t{10}, uint64_t{11}}},
+         Pointer("spine", 20, 1008),
+         {{"range", FieldType::kDouble, 0, 2, true}, {kRadius, kRadius}},
+         Pointer("start", 0, 1008),
+         Pointer("end", 0, 1008),
+         Sense(sense)});
+  // The natural normal of the blend changes with the sense of its spine.
+  const bool outward = n.reversed_spine == n.reversed_support;
+  f.Add(51, 12,
+        {Triple("origin", {kRadius, 0, kRadius}), Triple("axis", {0, 1, 0}),
+         Triple("x_axis", {1, 0, 0}), Numbers("radius", {kRadius}),
+         Sense(outward ? '+' : '-')});
+  const uint32_t support = n.on_blend ? 30 : 12;
+  const double radius = kRadius + (outward ? n.range : -n.range);
+  f.Add(31, 21,
+        {Triple("center", {kRadius, kSmall, kRadius}),
+         Triple("normal", {0, 1, 0}), Triple("x_axis", {0, 0, -1}),
+         Numbers("radius", {radius}), Sense('+')});
+  f.Add(60, 50,
+        {Pointer("surface", support, 1006), Numbers("offset", {n.range}),
+         Sense(sense)});
+  f.Add(
+      60, 51,
+      {Pointer("surface", 13, 1006), Numbers("offset", {kSmall}), Sense('+')});
+  if (n.intersection) {
+    // Its direction follows from both normals.
+    const bool forward = !n.reversed_spine;
+    std::vector<ScalarValue> positions;
+    std::vector<Vector3> ends;
+    constexpr unsigned kPoints = 9;
+    for (unsigned i = 0; i < kPoints; ++i) {
+      const double a = std::numbers::pi / 2 * (forward ? kPoints - 1 - i : i) /
+                       (kPoints - 1);
+      const Vector3 p{kRadius - radius * std::sin(a), kSmall,
+                      kRadius - radius * std::cos(a)};
+      ends.push_back(p);
+      for (const double value : {p.x, p.y, p.z}) positions.emplace_back(value);
+    }
+    f.Add(38, 1,
+          {{{"surface", FieldType::kPointer, 1006, 2, true},
+            {uint64_t{50}, uint64_t{51}}},
+           Pointer("chart", 2, 40),
+           Pointer("start", 3, 41),
+           Pointer("end", 4, 41),
+           Sense('+')});
+    f.Add(40, 2,
+          {Numbers("base_parameter", {0.}),
+           Numbers("base_scale", {1.}),
+           Integer("chart_count", kPoints),
+           Numbers("chordal_error", {.1}),
+           Numbers("angular_error", {1.}),
+           {{"parameter_error", FieldType::kDouble, 0, 2, true},
+            {std::monostate{}, std::monostate{}}},
+           Array("positions", FieldType::kIntersectionPoint,
+                 std::move(positions))});
+    for (const uint32_t id : {3u, 4u}) {
+      const auto p = id == 3 ? ends.front() : ends.back();
+      f.Add(
+          41, id,
+          {ByteValue("type", 'L', FieldType::kCharacter),
+           Array("positions", FieldType::kIntersectionPoint, {p.x, p.y, p.z})});
+    }
+  }
+  BlendFields b;
+  b.surfaces[0] = support;
+  b.surfaces[1] = 13;
+  b.ranges[0] = n.range;
+  b.ranges[1] = kSmall;
+  b.spine = n.intersection ? 1 : 21;
+  Blend(f, b, 40);
+  return ModelBuilder::Build(f.report);
+}
+TEST(ParasolidBlendSurface, LiesOnAnotherBlend) {
+  constexpr NodeId kOuter{40};
+  for (const bool spine : {false, true})
+    for (const bool support : {false, true})
+      for (const double range : {kSmall, -kSmall}) {
+        SCOPED_TRACE(::testing::Message()
+                     << spine << ", " << support << ", " << range);
+        const auto on_blend = NestedBlend({true, spine, support, range}),
+                   on_cylinder = NestedBlend({false, spine, support, range});
+        ASSERT_TRUE(on_blend.ok()) << on_blend.error().message;
+        ASSERT_TRUE(on_cylinder.ok()) << on_cylinder.error().message;
+        for (const double u : {.2, .8, 1.4})
+          for (const double v : {0., .4, 1.}) {
+            const auto a = EvaluateSurface(on_blend.value(), kOuter, u, v),
+                       b = EvaluateSurface(on_cylinder.value(), kOuter, u, v);
+            ASSERT_TRUE(a.ok()) << a.error().message;
+            ASSERT_TRUE(b.ok()) << b.error().message;
+            Near(a.value().position, b.value().position);
+            Near(a.value().u_derivative, b.value().u_derivative);
+            Near(a.value().v_derivative, b.value().v_derivative);
+            CheckAt(on_blend.value(), kOuter, u, v);
+          }
+      }
+}
+TEST(ParasolidBlendSurface, FollowsASpineOnTheOffsetOfABlend) {
+  constexpr NodeId kOffset{50}, kOuter{40};
+  for (const bool reversed : {false, true})
+    for (const double range : {kSmall, -kSmall}) {
+      SCOPED_TRACE(::testing::Message() << reversed << ", " << range);
+      const auto model = NestedBlend({true, reversed, false, range, true});
+      ASSERT_TRUE(model.ok()) << model.error().message;
+      const double outward = reversed ? -1 : 1,
+                   radius = kRadius + outward * range;
+      for (const double v : {0., .3, 1.}) {
+        const double a = std::numbers::pi / 2 * (reversed ? 1 - v : v);
+        const Vector3 radial{-std::sin(a), 0, -std::cos(a)};
+        const auto at = EvaluateSurface(model.value(), kOffset, 3, v);
+        ASSERT_TRUE(at.ok()) << at.error().message;
+        Near(at.value().position,
+             {kRadius + radius * radial.x, 3, kRadius + radius * radial.z});
+        const auto normal = EvaluateSurfaceNormal(model.value(), kOffset, 3, v);
+        ASSERT_TRUE(normal.ok()) << normal.error().message;
+        Near(normal.value(), {outward * radial.x, 0, outward * radial.z});
+        CheckAt(model.value(), kOffset, 3, v);
+      }
+      // Its points have the distance kSmall from the spine circle.
+      const auto chart =
+          EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-6, 1e-9);
+      ASSERT_TRUE(chart.ok()) << chart.error().message;
+      const auto& t = chart.value().parameterization.parameters;
+      for (const double s : {.1, .47, .9})
+        for (const double v : {0., .6, 1.}) {
+          const double u = std::lerp(t.front(), t.back(), s);
+          const auto at = EvaluateSurface(model.value(), kOuter, u, v);
+          ASSERT_TRUE(at.ok()) << at.error().message;
+          const auto p = at.value().position;
+          EXPECT_NEAR(
+              std::hypot(std::hypot(p.x - kRadius, p.z - kRadius) - radius,
+                         p.y - kSmall),
+              kSmall, 1e-9);
+          CheckAt(model.value(), kOuter, u, v);
+        }
+    }
+}
+TEST(ParasolidBlendSurface, RejectsOffsetsBeyondTheSpine) {
+  const auto model = NestedBlend({true, false, false, -kRadius});
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  EXPECT_FALSE(EvaluateSurface(model.value(), NodeId{50}, 0, .5).ok());
+  EXPECT_FALSE(InvertSurface(model.value(), NodeId{50}, {}, 1e-6).ok());
+}
+TEST(ParasolidBlendSurface, RejectsCycles) {
+  ModelFixture f;
+  Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+  SpineLine(f);
+  BlendFields b;
+  b.surfaces[1] = 32;
+  Blend(f, b);
+  b.surfaces[1] = 30;
+  Blend(f, b, 32);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto at = EvaluateSurface(model.value(), kBlend, 0, .5);
+    ASSERT_FALSE(at.ok());
+    EXPECT_EQ(at.error().message, "Blend depends on itself");
+  }
+}
+TEST(ParasolidBlendSurface, CanBeEvaluatedConcurrently) {
+  const auto model = NestedBlend({true, false, false, kSmall, true});
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto copy = model.value();
+  std::array<Vector3, 8> points{};
+  std::vector<std::thread> threads;
+  for (std::size_t i = 0; i < points.size(); ++i)
+    threads.emplace_back([&, i] {
+      const auto at =
+          EvaluateSurface(i % 2 ? copy : model.value(), NodeId{40}, 1, .5);
+      if (at.ok()) points[i] = at.value().position;
+    });
+  for (auto& thread : threads) thread.join();
+  EXPECT_GT(std::hypot(points[0].x, points[0].y, points[0].z), 0);
+  for (const auto& p : points) Near(p, points[0], 0);
+}
+TEST(ParasolidBlendSurface, EndsInAPointWhereItsSupportsTouch) {
+  // Cylinders around X and Y. The spine is (c, c, s) * 7 at the angle u, and
+  // both contacts meet in (0, 0, 5) at its top.
+  constexpr double kCylinder = 5, kSpine = kCylinder + kRadius;
+  const double r = std::sqrt(.5), top = std::numbers::pi / 2;
+  ModelFixture f;
+  for (const uint32_t id : {10u, 11u})
+    f.Add(51, id,
+          {Triple("origin", {}),
+           Triple("axis", id == 10 ? Vector3{1, 0, 0} : Vector3{0, 1, 0}),
+           Triple("x_axis", {0, 0, 1}), Numbers("radius", {kCylinder}),
+           Sense('+')});
+  f.Add(32, 20,
+        {Triple("center", {}), Triple("normal", {r, -r, 0}),
+         Triple("x_axis", {r, r, 0}), Numbers("major_radius", {kSpine / r}),
+         Numbers("minor_radius", {kSpine}), Sense('+')});
+  Blend(f);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  for (const double u : {.9, 1.4}) {
+    const double c = std::cos(u), s = std::sin(u);
+    for (const double v : {0., 1.}) {
+      const auto at = EvaluateSurface(model.value(), kBlend, u, v);
+      ASSERT_TRUE(at.ok()) << at.error().message;
+      Near(at.value().position,
+           {(v == 0 ? kSpine : kCylinder) * c,
+            (v == 0 ? kCylinder : kSpine) * c, kCylinder * s});
+    }
+    CheckAt(model.value(), kBlend, u, .4);
+  }
+  for (const double v : {0., .4, 1.}) {
+    const auto at = EvaluateSurface(model.value(), kBlend, top, v);
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    Near(at.value().position, {0, 0, kCylinder});
+    Near(at.value().v_derivative, {});
+    if (v == .4) continue;
+    Near(at.value().u_derivative,
+         {v == 0 ? -kSpine : -kCylinder, v == 0 ? -kCylinder : -kSpine, 0});
+  }
+}
 TEST(ParasolidBlendSurface, RejectsUnsupportedBlends) {
   struct Case {
     BlendFields fields;
@@ -280,7 +515,7 @@ TEST(ParasolidBlendSurface, RejectsUnsupportedBlends) {
   cases[2].message = "Blends require one nonzero constant radius";
   cases[3].fields.ranges[0] = cases[3].fields.ranges[1] = 0;
   cases[3].message = cases[2].message;
-  cases[4].fields.surfaces[1] = 32;
+  cases[4].fields.surfaces[1] = 31;
   cases[4].message = "Blend support is not supported";
   for (const auto& c : cases) {
     SCOPED_TRACE(c.message);
@@ -288,7 +523,7 @@ TEST(ParasolidBlendSurface, RejectsUnsupportedBlends) {
     Plane(f, 10, {0, 0, 1}, {1, 0, 0});
     Plane(f, 11, {1, 0, 0}, {0, 1, 0});
     SpineLine(f);
-    Blend(f, {}, 32);
+    Bound(f, 0);
     Blend(f, c.fields);
     const auto model = ModelBuilder::Build(f.report);
     ASSERT_TRUE(model.ok()) << model.error().message;

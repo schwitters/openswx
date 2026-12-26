@@ -28,9 +28,10 @@ struct AnalyticRegion {
   std::optional<std::size_t> outer_loop;
 };
 // A connected region with any number of holes in the same charts: either inside
-// one contractible loop, or between two loops that wind once around a cylinder
-// or cone, or between two loops that wind once around the tube of a ring. A
-// given elliptic ring replaces the surface. All loops are simple and separated, also from their periodic copies.
+// one contractible loop, or between two loops that wind once around the axis, or
+// between two loops that wind once around the tube of a ring. A given elliptic
+// ring replaces the surface. All loops are simple and separated, also from their
+// periodic copies. Bands of rings have no holes.
 // Crossing parity on the certified boxes proves how they are nested.
 [[nodiscard]] openparasolid::Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,

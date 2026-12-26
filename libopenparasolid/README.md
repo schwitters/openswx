@@ -468,7 +468,9 @@ including the initial chart preparation. Exhaustion returns `kResourceLimit`,
 even after a candidate matched. Subsequent membership samples retain their
 existing evaluation limits. Closed/vertex-free edges, ambiguous stored matches
 and unrecoverable parameters still require explicit intervals or partial
-overrides. Recovery never extends the chart or guesses terminator branches.
+overrides. A vertex at a stored terminator gets its parameter beyond the chart
+(see [Intersection terminators](#intersection-terminators)); otherwise recovery
+never extends the chart.
 
 The automatic overload also resolves source trims of intersections using their
 transmitted parameters. Omitting solver options retains the explicit
@@ -482,7 +484,7 @@ the existing solver semantics. Face membership and vertex matching still use
 the separate binding tolerance. Directed tangents retain their scale/reversal
 with respect to the fin fraction. Chart bounds, source trim bounds, dependency
 and work limits remain in force. This provides local chart evaluation, without
-certifying a global intersection branch or extending to terminators. Stored
+certifying a global intersection branch. Stored
 point matching precedes chord-plane recovery; all resulting intervals still
 undergo the existing finite face/vertex membership checks.
 
@@ -516,10 +518,24 @@ frame residuals, off-surface points, invalid requests and unsupported profiles.
 `BLENDED_EDGE` and `BLEND_BOUND` are evaluated and inverted from their
 supporting surfaces and spine; nothing is fitted. Supported are rolling ball
 blends (type `R`) with one constant radius between analytic surfaces,
-B-surfaces and their offsets. A spine may extend past the edge of a B-surface;
-the surface is then continued with its end polynomials. Variable radii, cliff
-edges, limited spines and blends on other blends return an error. STEP export
-is limited to blend faces with four edges along the parameter lines.
+B-surfaces, other such blends and offsets of all of them. The offset of a blend
+is another blend surface around the same spine. A model prepares every blend
+once and keeps it, also for its copies; this is safe for concurrent use. A spine
+may extend past the edge of a B-surface; the surface is then continued with its
+end polynomials. A blend may end in a point where its supports touch. Variable
+radii, cliff edges, limited spines, balls that do not fit into their support and
+blends that depend on themselves return an error.
+
+## Intersection terminators
+
+An intersection can end at a point where its surfaces are tangent. Parasolid
+then stores a limit of the type `T` with this singular point and the last chart
+point. `IntersectionChartEvaluation::terminators` gives the singular point and
+its parameter. Between the two points, `EvaluateIntersectionCurve` intersects
+one of the surfaces with two planes, as the format prescribes (p. 44-48). A
+limit whose second point is not the end of the chart is ignored. Without a usable
+terminator, the curve ends with its chart. A requested minimum normal sine is
+rejected in this part, because the surfaces need not meet at an angle there.
 
 ## Analytic offset surfaces
 
@@ -1632,7 +1648,7 @@ are rejected. Tangent normalization is scaled to handle extreme magnitudes.
 Runtime is linear, with only the two bounded output arrays retained.
 
 This API does not recover surface UV coordinates or tangents from positions,
-certify curve membership or chart error estimates, extend to terminators,
+certify curve membership or chart error estimates
 or solve/evaluate the exact intersection between chart points. `EvaluateCurve`
 without options continues to require explicit intersection tolerances. No CLI
 settings, environment variables or dependencies are added; code remains MIT
@@ -1720,8 +1736,7 @@ estimates do not relax it. Normals are sampled at the recovered UV values,
 whose forward positions may differ from the stored point by that tolerance.
 The result does not certify exact surface/curve membership, chart accuracy,
 conditioning, branch topology or limit correspondence. Additional type-204
-UV data is not inferred or applied. Trim wrappers and terminator extensions
-are not traversed. The separate `EvaluateIntersectionCurve` API evaluates
+UV data is not inferred or applied. Trim wrappers are not traversed. The separate `EvaluateIntersectionCurve` API evaluates
 supported surface interiors with explicit solver options. `EvaluateCurve` without
 options retains its unsupported result. No CLI settings or dependencies
 are added; the implementation remains MIT and STL-only.
@@ -1815,9 +1830,8 @@ interior solve tolerance. Knot derivatives use the following chord, except
 at the final endpoint. Source rounding can affect numerical C1 agreement.
 
 Chart preparation is repeated per call and retains its bounds and dependency
-checks. Parameters outside the chart beyond the explicit endpoint tolerance
-are invalid options; terminator extensions,
-trim wrappers and other surface kinds remain unsupported by this direct API.
+checks. Parameters outside the chart and its terminators beyond the explicit
+endpoint tolerance are invalid options; trim wrappers and other surface kinds remain unsupported by this direct API.
 Residual tolerances are not bounds on point/derivative error near poorly
 conditioned intersections. Global branch identity, regularity, chart accuracy
 and topology are not certified. No CLI settings or dependencies are added;
@@ -1923,8 +1937,8 @@ interval and basis-sense check applies, with cycle detection and a maximum of
 errors. Source basis parameters and natural derivatives are preserved without
 reparameterising or reversing them; the intersection's reconstructed chart
 bounds and optional chart endpoint tolerance also apply. Stored endpoint
-agreement, periodic spans, branch topology
-and terminator extension are not certified or inferred. No default tolerances,
+agreement, periodic spans and branch topology
+are not certified or inferred. No default tolerances,
 CLI settings or dependencies are added; code remains MIT and STL-only.
 
 Tests cover nested forward references, descending intersection sense, inclusive

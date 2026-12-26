@@ -11,6 +11,7 @@
 #include <string_view>
 #include <unordered_set>
 
+#include "blend_cache.h"
 #include "model_internal.h"
 
 namespace openparasolid {
@@ -635,6 +636,7 @@ std::optional<ParseError> ModelAssembler::BuildGeometry() {
   return std::nullopt;
 }
 Result<Model> ModelAssembler::Build() {
+  model_.blends_ = std::make_shared<BlendCache>();
   if (auto error = ValidateAndIndex())
     return Result<Model>::Err(std::move(*error));
   LinkReferences();
