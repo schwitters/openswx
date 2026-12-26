@@ -1209,7 +1209,7 @@ DrawingGeometryReader::ReadViewPlacements(
     if (name == names.begin())
       continue;
     const NamedOffset &owner = *std::prev(name);
-    if (offset - owner.offset > 100000u || seen.contains(owner.name))
+    if (offset - owner.offset > 250000u || seen.contains(owner.name))
       continue;
 
     DrawingViewPlacement placement;

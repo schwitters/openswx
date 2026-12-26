@@ -812,19 +812,20 @@ Result<std::vector<uint32_t>> DrawingGeometryReader::ReadDisplayObjectIds(
   }
 
   std::set<uint32_t> ids;
-  constexpr std::array<uint8_t, 8> kDefinitionObjectSuffix = {
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x4A};
-  constexpr std::array<uint8_t, 8> kLegacyNoteObjectSuffix = {
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0x46};
+  constexpr std::array<uint8_t, 6> kDefinitionObjectZeros = {
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   for (std::size_t offset = 0; offset + 12u <= definition.size(); ++offset) {
     if (!std::equal(
-            kDefinitionObjectSuffix.begin(), kDefinitionObjectSuffix.end(),
-            definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u)) &&
-        !std::equal(
-            kLegacyNoteObjectSuffix.begin(), kLegacyNoteObjectSuffix.end(),
+            kDefinitionObjectZeros.begin(), kDefinitionObjectZeros.end(),
             definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u))) {
       continue;
     }
+    const uint16_t schema_version = ReadU16Le(definition, offset + 10u);
+    const bool known_schema_version =
+        schema_version >= 5000u && schema_version <= 25000u &&
+        (schema_version % 1000u == 0u || schema_version == 12800u);
+    if (!known_schema_version)
+      continue;
     const uint32_t id = ReadU32Le(definition, offset);
     if (id == 0u || id > 10000000u)
       continue;

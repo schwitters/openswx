@@ -2393,5 +2393,22 @@ TEST(DrawingViewGeometryTest, ReadsMixedRotatedAndIdentityViewPlacementTransform
   EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[3], -1.0);
 }
 
+TEST(DrawingViewGeometryTest, ReadsLegacySchemaVersionDisplayObjectIds) {
+  std::vector<uint8_t> def;
+  AppendUtf16(def, "Blatt1");
+  def.resize(def.size() + 16u, 0u);
+  // SW 2023 (16000 = 0x3E80) and SW 2020 (13000 = 0x32C8) object IDs.
+  AppendU32(def, 1798u);
+  def.insert(def.end(), {0, 0, 0, 0, 0, 0, 0x80, 0x3E});
+  AppendU32(def, 1815u);
+  def.insert(def.end(), {0, 0, 0, 0, 0, 0, 0xC8, 0x32});
+  const std::vector<std::string> sheets = {"Blatt1"};
+  auto ids = DrawingGeometryReader::ReadDisplayObjectIds(def, sheets, "Blatt1");
+  ASSERT_TRUE(ids.ok()) << ids.error();
+  ASSERT_EQ(ids.value().size(), 2u);
+  EXPECT_EQ(ids.value()[0], 1798u);
+  EXPECT_EQ(ids.value()[1], 1815u);
+}
+
 } // namespace
 } // namespace openswx
