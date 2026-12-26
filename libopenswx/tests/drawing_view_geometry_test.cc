@@ -2792,6 +2792,27 @@ TEST(DrawingViewGeometryTest, ReadsAllLegacyViewBucketEdges) {
   }
 }
 
+// The bytes before a record look like a header, too. The real header must not
+// become a point near the origin.
+TEST(DrawingViewGeometryTest, SkipsChanceHeaderBeforeLegacyEdge) {
+  auto vb = LegacyViewBucket(1.0);
+  AppendU32(vb, 0u);
+  AppendU32(vb, 0u);
+  AppendU32(vb, 4u);
+  AppendLegacyEdge(vb, true, 1u, 1u,
+                   {{0.5, 0.5, 0}, {0.5, 0.75, 0}, {0.75, 0.75, 0}}, 1u, 12u,
+                   0x66u);
+  const auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().size(), 1u);
+  const auto &lines = views.value()[0].source_lines;
+  ASSERT_EQ(lines.size(), 2u);
+  EXPECT_EQ(lines[0].start.x, 0.5);
+  EXPECT_EQ(lines[0].end.y, 0.75);
+  EXPECT_EQ(lines[1].end.x, 0.75);
+  EXPECT_EQ(lines[0].source_record_type, 0x23u);
+}
+
 TEST(DrawingViewGeometryTest, ReadsLongLegacyPolyline) {
   auto vb = LegacyViewBucket(1.0);
   std::vector<Vec3> points;

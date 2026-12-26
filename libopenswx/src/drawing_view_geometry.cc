@@ -127,7 +127,15 @@ ReadLegacyPolylines(std::span<const uint8_t> data, std::size_t start,
                     std::size_t end, bool float32) {
   std::vector<LegacyPolyline> records;
   for (std::size_t offset = start; offset < end;) {
-    const auto record = ReadLegacyPolyline(data, offset, end, float32);
+    auto record = ReadLegacyPolyline(data, offset, end, float32);
+    // The bytes before a header can look like the header of a record with one
+    // more point. Its first point is the real header then.
+    while (record && float32) {
+      const auto inner = ReadLegacyPolyline(data, record->points, end, true);
+      if (!inner || inner->end != record->end)
+        break;
+      record = inner;
+    }
     if (record)
       records.push_back(*record);
     offset = record ? record->end : offset + 1u;
