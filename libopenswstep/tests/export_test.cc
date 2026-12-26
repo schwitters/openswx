@@ -22,6 +22,7 @@
 #include "../src/cylinder_patch.h"
 #include "../src/nurbs_wire.h"
 #include "../src/sphere_boundary.h"
+#include "../src/spun_ellipse.h"
 #include "../src/spun_sphere.h"
 #include "../src/spun_torus.h"
 #include "../src/tolerant_circle.h"
@@ -2208,6 +2209,65 @@ TEST(OpenSwStep, ExportsFullMeridianTorusSectorsInSourceWinding) {
                 .ok());
       }
 }
+TEST(OpenSwStep, ExportsEllipticRingSectors) {
+  for (const double axial : {.5, 2.})
+    for (const double offset : {0., .2, -.2})
+      for (const bool reverse : {false, true})
+        for (const bool major : {false, true})
+          for (const bool solid : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << axial << ' ' << offset << ' ' << reverse << ' '
+                         << major << ' ' << solid);
+            const auto f = test::EllipticRingSector(axial, offset, reverse,
+                                                    major, solid);
+            for (const auto& source : {f, test::RotateAndTranslate(f)}) {
+              const auto result = Export(source);
+              ASSERT_TRUE(result.ok()) << result.error().message;
+              EXPECT_EQ(result.value().statistics.faces, solid ? 3 : 1);
+              EXPECT_EQ(result.value().statistics.edges, 2);
+              EXPECT_EQ(result.value().statistics.solids, solid ? 1 : 0);
+              EXPECT_NE(result.value().text.find("=SURFACE_OF_REVOLUTION("),
+                        std::string::npos);
+              CheckReferences(result.value());
+            }
+          }
+  // The face normal points into the material.
+  auto wrong = test::EllipticRingSector(.5);
+  test::Set(wrong, 702, "sense", '-');
+  EXPECT_FALSE(Export(wrong).ok());
+}
+TEST(OpenSwStep, RecognizesAlignedSpunEllipsesOnly) {
+  SpunSurfaceGeometry spun;
+  spun.axis = {0, 0, 1};
+  const EllipseGeometry ellipse{{3, .2, 5}, {0, 1, 0}, {1, 0, 0}, 1, .5};
+  const auto ring = internal::RecognizeSpunEllipse(spun, ellipse, 1e-7);
+  ASSERT_TRUE(ring.ok()) << ring.error().message;
+  EXPECT_DOUBLE_EQ(ring.value().torus.major_radius, 3);
+  EXPECT_DOUBLE_EQ(ring.value().torus.minor_radius, 1);
+  EXPECT_DOUBLE_EQ(ring.value().axial_radius, .5);
+  EXPECT_DOUBLE_EQ(std::abs(ring.value().plane_offset), .2);
+  EXPECT_DOUBLE_EQ(ring.value().torus.center.z, 5);
+  EXPECT_TRUE(ring.value().same_normal);
+  EXPECT_DOUBLE_EQ(ring.value().step_axis.z, -1);
+  const auto rejected = [&](auto change) {
+    auto s = spun;
+    auto e = ellipse;
+    change(s, e);
+    EXPECT_FALSE(internal::RecognizeSpunEllipse(s, e, 1e-7).ok());
+  };
+  rejected([](auto& s, auto&) { s.start_parameter = 0; });
+  rejected([](auto& s, auto&) { s.end_parameter = 1; });
+  rejected([](auto& s, auto&) { s.axis.z = 2; });
+  rejected([](auto&, auto& e) { e.center.x = 1; });
+  rejected([](auto&, auto& e) { e.normal = {0, 0, 1}; });
+  rejected([](auto&, auto& e) {
+    e.x_axis = {std::cos(.1), 0, std::sin(.1)};
+  });
+  rejected([](auto&, auto& e) {
+    e.normal = {0, std::cos(.1), std::sin(.1)};
+  });
+  EXPECT_FALSE(internal::RecognizeSpunEllipse(spun, ellipse, 0).ok());
+}
 TEST(OpenSwStep, RejectsUncertifiedMeridianTorusCuts) {
   for (unsigned bad = 0; bad < 4; ++bad) {
     auto f = test::MeridianToroidalBand(false);
@@ -2813,6 +2873,74 @@ TEST(OpenSwStep, ExportsCompleteToroidalFacesWithoutInventingSourceBounds) {
                  test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
                  test::ByteValue("sense", '+', FieldType::kCharacter)});
   ASSERT_FALSE(Export(unbounded).ok());
+}
+TEST(OpenSwStep, ExportsCompleteSpheres) {
+  for (const bool solid : {false, true}) {
+    const auto f = test::CompleteSphere(solid);
+    for (const auto& source : {f, test::RotateAndTranslate(f)}) {
+      const auto result = Export(source);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, 1);
+      EXPECT_EQ(result.value().statistics.edges, 0);
+      EXPECT_EQ(result.value().statistics.vertices, 1);
+      EXPECT_EQ(result.value().statistics.solids, solid ? 1 : 0);
+      EXPECT_NE(result.value().text.find("=SPHERICAL_SURFACE("),
+                std::string::npos);
+      EXPECT_NE(result.value().text.find("=VERTEX_LOOP("), std::string::npos);
+      CheckReferences(result.value());
+    }
+  }
+  EXPECT_TRUE(Export(test::CompleteSphere(false, true)).ok());
+  EXPECT_FALSE(Export(test::CompleteSphere(true, true)).ok());
+}
+TEST(OpenSwStep, ExportsSplineSurfacesAlongParameterLines) {
+  for (const double top : {0., .005, .02, .03})
+    for (const bool transposed : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << top << ' ' << transposed);
+      const auto f = test::SplineConeQuarter(top, transposed);
+      const auto result = Export(f);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, top > 0 ? 5 : 4);
+      EXPECT_EQ(result.value().statistics.solids, 1);
+      EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE("),
+                std::string::npos);
+      CheckReferences(result.value());
+      // The surface sense decides which side of the face is the material.
+      auto wrong = f;
+      test::Set(wrong, top > 0 ? 704 : 703, "sense", transposed ? '+' : '-');
+      EXPECT_FALSE(Export(wrong).ok());
+      const auto bytes = test::Serialize(f);
+      const auto binary =
+          ExportParasolid(bytes.bytes, NodeId{1}, Options(), &bytes.catalog);
+      EXPECT_TRUE(binary.ok()) << binary.error().message;
+    }
+}
+TEST(OpenSwStep, ExportsLoftsWithTolerantEdges) {
+  for (const bool edge_curves : {false, true})
+    for (const double aside : {0., 4e-8}) {
+      const auto result = Export(test::TwistedPrism(aside, edge_curves));
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, 6);
+      EXPECT_EQ(result.value().statistics.edges, 12);
+      EXPECT_EQ(result.value().statistics.vertices, 8);
+      EXPECT_EQ(result.value().statistics.solids, 1);
+      EXPECT_NE(result.value().text.find("=B_SPLINE_SURFACE_WITH_KNOTS("),
+                std::string::npos);
+      // The straight edges stay lines.
+      EXPECT_EQ(result.value().text.find("B_SPLINE_CURVE"), std::string::npos);
+      CheckReferences(result.value());
+    }
+  const auto backward = Export(test::TwistedPrism(0, true, 0, true));
+  EXPECT_TRUE(backward.ok()) << backward.error().message;
+  // Beyond the tolerance, and across the parameter lines.
+  EXPECT_FALSE(Export(test::TwistedPrism(3e-7)).ok());
+  EXPECT_FALSE(Export(test::TwistedPrism(0, true, 1e-3)).ok());
+  auto options = Options();
+  options.max_polygon_checks = 40;
+  const auto limited = Export(test::TwistedPrism(), options);
+  ASSERT_FALSE(limited.ok());
+  EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit)
+      << limited.error().message;
 }
 TEST(OpenSwStep, ExportsConvexCurvedHolesWithPolygonalAndCircularOuterBounds) {
   for (const bool two : {false, true})

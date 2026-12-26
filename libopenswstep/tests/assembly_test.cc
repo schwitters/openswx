@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -365,6 +366,27 @@ TEST_F(AssemblyTest, ExportsPart) {
   ASSERT_TRUE(written.ok());
   EXPECT_EQ(written.value(), document.text.size());
   EXPECT_FALSE(WriteStepFile(ModelDocument{}, root / "empty.step").ok());
+}
+TEST_F(AssemblyTest, RepeatsThinBodiesWithTheFallbackTolerance) {
+  auto disk = test::Cylinder();
+  for (auto& node : disk.report.nodes)
+    if (node.index == 4001 || node.index == 701)
+      node.fields[0].values = {0., 0., 1.5e-6};
+  Write("disk.sldprt", PartStreams(disk));
+  const auto path = root / "disk.sldprt";
+  const auto thin = ExportModel(path);
+  ASSERT_TRUE(thin.ok()) << thin.error().message;
+  EXPECT_TRUE(thin.value().complete());
+  EXPECT_EQ(thin.value().statistics.bodies, 1u);
+  ModelExportOptions options;
+  options.fallback_tolerance = 0;
+  const auto once = ExportModel(path, options);
+  ASSERT_TRUE(once.ok()) << once.error().message;
+  EXPECT_FALSE(once.value().complete());
+  for (const double invalid : {-1., std::numeric_limits<double>::infinity()}) {
+    options.fallback_tolerance = invalid;
+    EXPECT_FALSE(ExportModel(path, options).ok());
+  }
 }
 TEST_F(AssemblyTest, KeepsStructureNamesAndPlacements) {
   Write("box.sldprt", PartStreams(Box()));

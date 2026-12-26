@@ -4,6 +4,7 @@
 #define OPENSWSTEP_SRC_TOLERANT_CIRCLE_H_
 
 #include <map>
+#include <set>
 #include <vector>
 
 #include "openparasolid/brep.h"
@@ -38,7 +39,8 @@ struct CircularEdgeRecovery {
 RecoverTolerantCircles(const openparasolid::Model& model,
                        const openparasolid::BodyGeometryBinding& body,
                        double tolerance, bool use_source_tolerances,
-                       uint64_t& remaining_checks);
+                       uint64_t& remaining_checks,
+                       const std::set<uint32_t>& skipped_edges = {});
 // Export-only recovery for single-fin ring loops with explicit stored trims.
 // Supplies intervals only after the entire paired circular geometry has passed
 // the same certificate used by the writer. Generic reader inference is

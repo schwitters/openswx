@@ -475,6 +475,15 @@ class ModelExporter {
     if (!model.ok()) return fail(model.error().message);
     for (const auto body : selected) {
       auto shape = internal::ExportShape(model.value(), body, options_.body);
+      if (!shape.ok() && options_.fallback_tolerance > 0 &&
+          options_.fallback_tolerance < options_.body.tolerance) {
+        // Details close to the tolerance, such as a step of one micrometre,
+        // are ambiguous only at the coarser setting. Keep the first error.
+        auto fine = options_.body;
+        fine.tolerance = options_.fallback_tolerance;
+        auto second = internal::ExportShape(model.value(), body, fine);
+        if (second.ok()) shape = std::move(second);
+      }
       if (shape.ok())
         bodies.push_back({std::move(shape).value(), {}});
       else
@@ -765,6 +774,8 @@ ExportOptions SolidWorksExportOptions() {
   openparasolid::IntersectionEvaluationOptions intersection;
   intersection.chart_tolerance = 1e-7;
   intersection.solve_tolerance = 1e-9;
+  // Stored trims can end a few nanometres behind the stored chart.
+  intersection.chart_parameter_tolerance = 1e-8;
   options.binding.intersection = intersection;
   options.parsing.max_nodes = options.model.max_nodes = 2000000;
   options.parsing.max_total_fields = options.model.max_fields = 20000000;
@@ -784,6 +795,11 @@ Result<ModelDocument> ExportModel(const std::filesystem::path& input,
   if (options.body.length_unit != LengthUnit::kMetre)
     return Result<ModelDocument>::Err(
         {ErrorCode::kInvalidOptions, 0, "SolidWorks files store metres"});
+  if (!std::isfinite(options.fallback_tolerance) ||
+      options.fallback_tolerance < 0)
+    return Result<ModelDocument>::Err(
+        {ErrorCode::kInvalidOptions, 0,
+         "The fallback tolerance must be finite and not negative"});
   if (!options.max_entities || !options.max_output_bytes ||
       !options.max_documents || !options.max_occurrences)
     return Result<ModelDocument>::Err(

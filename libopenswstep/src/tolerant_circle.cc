@@ -668,7 +668,8 @@ Result<CircularEdgeRecovery> RecoverPair(
 }  // namespace
 Result<std::vector<CircularEdgeRecovery>> RecoverTolerantCircles(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
-    bool use_source_tolerances, uint64_t& remaining_checks) {
+    bool use_source_tolerances, uint64_t& remaining_checks,
+    const std::set<uint32_t>& skipped_edges) {
   using Return = Result<std::vector<CircularEdgeRecovery>>;
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err({ErrorCode::kInvalidOptions, 0,
@@ -683,6 +684,7 @@ Result<std::vector<CircularEdgeRecovery>> RecoverTolerantCircles(
     vertices.emplace(vertex.vertex.value, vertex.position);
   std::vector<CircularEdgeRecovery> result;
   for (const auto& [id, fins] : edges) {
+    if (skipped_edges.contains(id)) continue;
     if (std::none_of(fins.begin(), fins.end(),
                      [](auto* fin) { return fin->use.fin_curve.value != 0; }))
       continue;

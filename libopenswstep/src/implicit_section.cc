@@ -6,8 +6,10 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <utility>
 
 #include "openparasolid/evaluate.h"
+#include "spun_ellipse.h"
 #include "spun_sphere.h"
 #include "spun_torus.h"
 #include "sweep_bounds.h"
@@ -84,6 +86,10 @@ Polynomial Offset(Polynomial a, b::Interval shift) {
 struct Implicit {
   Vector3 origin, x, y, z;
   double radius = 0, major = 0, slope = 0;
+  // Elliptic rings: scale of the axial coordinate and squared distance between
+  // the axis and the generator's plane.
+  double stretch = 1;
+  b::Interval offset2{};
   bool torus = false, plane = false, sphere = false;
   // Implicit function along the cubic, zero on the surface.
   Polynomial Value(const Cubic& controls) const {
@@ -109,7 +115,9 @@ struct Implicit {
         h[k].high = std::max(h[k].high, value.high);
       }
       for (const auto direction : directions)
-        h[k] = b::Add(h[k], b::Mul(b::Dot(b::Vec(axes[k]), b::Vec(direction)),
+        h[k] = b::Add(h[k], b::Mul(b::Mul(b::Exact(k == 2 ? stretch : 1),
+                                          b::Dot(b::Vec(axes[k]),
+                                                 b::Vec(direction))),
                                    b::Enclose(-tube, tube)));
     }
     b::Vector gradient{};
@@ -118,13 +126,15 @@ struct Implicit {
     } else if (torus) {
       auto sum = b::Sub(b::Mul(b::Exact(major), b::Exact(major)),
                         b::Mul(b::Exact(radius), b::Exact(radius)));
+      sum = b::Sub(sum, offset2);
       for (auto v : h) sum = b::Add(sum, b::Mul(v, v));
       const auto radial =
           b::Sub(sum, b::Mul(b::Exact(2),
                              b::Mul(b::Exact(major), b::Exact(major))));
       gradient = {b::Mul(b::Exact(4), b::Mul(h[0], radial)),
                   b::Mul(b::Exact(4), b::Mul(h[1], radial)),
-                  b::Mul(b::Exact(4), b::Mul(h[2], sum))};
+                  b::Mul(b::Exact(4), b::Mul(b::Exact(stretch),
+                                             b::Mul(h[2], sum)))};
     } else {
       for (unsigned k = 0; k < 3; ++k) gradient[k] = b::Mul(b::Exact(2), h[k]);
       if (!sphere) {
@@ -152,17 +162,19 @@ struct Implicit {
         auto delta = b::Diff(p, origin);
         for (unsigned j = 0; j < 3; ++j)
           delta[j] = b::Add(delta[j], b::Vec(offset)[j]);
-        out[k].push_back(b::Dot(delta, b::Vec(axes[k])));
+        out[k].push_back(b::Mul(b::Exact(k == 2 ? stretch : 1),
+                                b::Dot(delta, b::Vec(axes[k]))));
       }
     return out;
   }
   Polynomial Residual(const Cubic& controls, Vector3 offset) const {
     const auto c = Coordinates(controls, offset);
-    const auto radial = Sum(Product(c[0], c[0]), Product(c[1], c[1]));
+    auto radial = Sum(Product(c[0], c[0]), Product(c[1], c[1]));
     if (!torus) {
       const auto r = Offset(Multiply(c[2], b::Exact(slope)), b::Exact(radius));
       return Sum(radial, Product(r, r), true);
     }
+    radial = Offset(std::move(radial), b::Mul(b::Exact(-1), offset2));
     const auto sum = Offset(Sum(radial, Product(c[2], c[2])),
                             b::Sub(b::Mul(b::Exact(major), b::Exact(major)),
                                    b::Mul(b::Exact(radius), b::Exact(radius))));
@@ -184,7 +196,8 @@ struct Implicit {
         hull[k].low = std::min(hull[k].low, value.low);
         hull[k].high = std::max(hull[k].high, value.high);
       }
-      direction[k] = b::Dot(b::Vec(axes[k]), b::Vec(transverse));
+      direction[k] = b::Mul(b::Exact(k == 2 ? stretch : 1),
+                            b::Dot(b::Vec(axes[k]), b::Vec(transverse)));
       hull[k] = b::Add(hull[k], b::Mul(direction[k], b::Enclose(-tube, tube)));
     }
     auto derivative =
@@ -198,6 +211,7 @@ struct Implicit {
     }
     auto sum = b::Sub(b::Mul(b::Exact(major), b::Exact(major)),
                       b::Mul(b::Exact(radius), b::Exact(radius)));
+    sum = b::Sub(sum, offset2);
     for (auto h : hull) sum = b::Add(sum, b::Mul(h, h));
     return b::Mul(
         b::Exact(4),
@@ -246,18 +260,31 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
       const auto* p = Geometry(model, s->profile);
       const auto* circle =
           p ? std::get_if<CircleGeometry>(&p->payload) : nullptr;
-      if (!circle)
+      const auto* ellipse =
+          p ? std::get_if<EllipseGeometry>(&p->payload) : nullptr;
+      if (ellipse) {
+        const auto ring = RecognizeSpunEllipse(*s, *ellipse, tolerance / 32);
+        if (!ring.ok()) return Result<Implicit>::Err(ring.error());
+        torus = ring.value().torus;
+        out.stretch = torus.minor_radius / ring.value().axial_radius;
+        out.offset2 = b::Mul(b::Exact(ring.value().plane_offset),
+                             b::Exact(ring.value().plane_offset));
+      } else if (circle) {
+        const auto spherical =
+            RecognizeSpunSphere(*s, *circle, tolerance / 32);
+        if (spherical.ok()) {
+          GeometryObject equivalent = source;
+          equivalent.payload = spherical.value().geometry;
+          return ReadImplicit(model, equivalent, tolerance);
+        }
+        const auto recognized =
+            RecognizeSpunTorus(*s, *circle, tolerance / 32);
+        if (!recognized.ok()) return Result<Implicit>::Err(recognized.error());
+        torus = recognized.value().geometry;
+      } else {
         return Result<Implicit>::Err(
-            Unsupported("Implicit section spun profile is not circular"));
-      const auto spherical = RecognizeSpunSphere(*s, *circle, tolerance / 32);
-      if (spherical.ok()) {
-        GeometryObject equivalent = source;
-        equivalent.payload = spherical.value().geometry;
-        return ReadImplicit(model, equivalent, tolerance);
+            Unsupported("Implicit section spun profile is not a conic"));
       }
-      const auto recognized = RecognizeSpunTorus(*s, *circle, tolerance / 32);
-      if (!recognized.ok()) return Result<Implicit>::Err(recognized.error());
-      torus = recognized.value().geometry;
     } else
       return Result<Implicit>::Err(
           Unsupported("Implicit section support is unsupported"));

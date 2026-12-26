@@ -93,6 +93,60 @@ TEST(ParasolidSpunSurface, InvertsCircularRingsInSourceCoordinates) {
     }
   }
 }
+void Ellipse(ModelFixture& f, Vector3 center, Vector3 normal, Vector3 x,
+             double major, double minor) {
+  f.Add(32, 1,
+        {Numbers("center", {center.x, center.y, center.z}, FieldType::kVector),
+         Numbers("normal", {normal.x, normal.y, normal.z}, FieldType::kVector),
+         Numbers("x_axis", {x.x, x.y, x.z}, FieldType::kVector),
+         Numbers("major_radius", {major}), Numbers("minor_radius", {minor}),
+         ByteValue("sense", '-', FieldType::kCharacter)});
+}
+TEST(ParasolidSpunSurface, InvertsEllipticRingsAlsoBesideTheAxis) {
+  // A tilted ellipse, planes that miss the axis, and an oblique axis.
+  const double c = std::cos(.4), s = std::sin(.4);
+  for (int kind = 0; kind < 6; ++kind) {
+    ModelFixture f;
+    if (kind == 5) {
+      Spun(f, 1, {}, {}, {1, 2, 3}, {0, .6, .8});
+      Ellipse(f, {4, 2.4, 2.7}, {0, .8, -.6}, {.8, .36, .48}, 2, .5);
+    } else {
+      Spun(f);
+      const double offset = kind == 1 ? .5 : kind == 2 ? -.5 : 0;
+      Ellipse(f, {kind == 3 ? -3. : 3., offset, 0},
+              {0, kind == 4 ? -1. : 1., 0}, {c, 0, s}, 2, .5);
+    }
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (double u : {-3., -.8, 0., 1.7, 3.})
+      for (double v : {-2.7, 0., .6, 2.9}) {
+        SCOPED_TRACE(::testing::Message() << kind << ' ' << u << ' ' << v);
+        const auto point = EvaluateSurface(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(point.ok());
+        const auto inverse = InvertSurface(model.value(), NodeId{20},
+                                           point.value().position, 1e-12);
+        ASSERT_TRUE(inverse.ok()) << inverse.error().message;
+        EXPECT_NEAR(inverse.value().u, u, 1e-11);
+        EXPECT_NEAR(inverse.value().v, v, 1e-11);
+      }
+    EXPECT_FALSE(
+        InvertSurface(model.value(), NodeId{20}, {20, 0, 0}, 1e-6).ok());
+  }
+}
+TEST(ParasolidSpunSurface, RejectsIrregularEllipticRings) {
+  for (int kind = 0; kind < 3; ++kind) {
+    ModelFixture f;
+    Spun(f);
+    if (kind == 0) Ellipse(f, {1, 0, 0}, {0, 1, 0}, {1, 0, 0}, 2, .5);
+    if (kind == 1) Ellipse(f, {3, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2, .5);
+    if (kind == 2) Ellipse(f, {.4, 9, 0}, {0, 1, 0}, {0, 0, 1}, 2, .5);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    const auto inverse = InvertSurface(model.value(), NodeId{20}, {3, 0, 0}, 1);
+    ASSERT_FALSE(inverse.ok());
+    EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
+  }
+}
 TEST(ParasolidSpunSurface, InversionHonorsLiftedAndOneSidedProfileBounds) {
   for (int bounds = 0; bounds < 3; ++bounds) {
     ModelFixture f;

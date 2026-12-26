@@ -158,6 +158,68 @@ Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
   return Result<SurfaceParameterSeed>::Ok(
       {Clamp(spun, static_cast<double>(u)), static_cast<double>(v)});
 }
+// An ellipse whose plane is parallel to the axis. The plane may miss the axis:
+// the distance to the axis then combines the in-plane distance and this offset.
+Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
+                                           const EllipseGeometry& ellipse,
+                                           Vector3 point) {
+  using Return = Result<SurfaceParameterSeed>;
+  constexpr long double kTurn = 2 * std::numbers::pi_v<long double>;
+  auto axis = Components(spun.axis);
+  const long double axis_length = Length(axis);
+  for (auto& value : axis) value /= axis_length;
+  const auto normal = Components(ellipse.normal);
+  if (std::abs(Dot(normal, axis)) > 1e-10L)
+    return Return::Err(Error("Spun ellipse plane must be parallel to the axis",
+                             ErrorCode::kUnsupportedFormat));
+  auto side = Cross(axis, normal);
+  const auto side_length = Length(side);
+  for (auto& value : side) value /= side_length;
+  const auto x = Components(ellipse.x_axis), y = Cross(normal, x);
+  const long double a = ellipse.major_radius, b = ellipse.minor_radius;
+  const Vector center{static_cast<long double>(ellipse.center.x) - spun.base.x,
+                      static_cast<long double>(ellipse.center.y) - spun.base.y,
+                      static_cast<long double>(ellipse.center.z) - spun.base.z};
+  auto major = Dot(center, side);
+  if (major < 0) {
+    major = -major;
+    for (auto& value : side) value = -value;
+  }
+  const auto offset = Dot(center, normal), height = Dot(center, axis);
+  const auto extent = std::hypot(a * Dot(x, side), b * Dot(y, side));
+  if (!std::isfinite(major) || !(a > 0) || !(b > 0) || major <= extent)
+    return Return::Err(Error("Spun inversion requires a regular elliptic ring",
+                             ErrorCode::kUnsupportedFormat));
+  const Vector relative{static_cast<long double>(point.x) - spun.base.x,
+                        static_cast<long double>(point.y) - spun.base.y,
+                        static_cast<long double>(point.z) - spun.base.z};
+  const auto across = Dot(relative, side), out = Dot(relative, normal);
+  const auto radius = std::hypot(across, out);
+  const auto inside =
+      std::sqrt(std::max(0.L, (radius - offset) * (radius + offset)));
+  const auto axial = Dot(relative, axis) - height;
+  Vector local{};
+  for (std::size_t i = 0; i < 3; ++i)
+    local[i] = (inside - major) * side[i] + axial * axis[i];
+  auto u = std::atan2(Dot(local, y) / b, Dot(local, x) / a);
+  // The spin angle turns the profile point, not its plane, to the point.
+  const auto from = std::atan2(Dot(Cross(side, normal), axis) * offset, inside);
+  const auto to = std::atan2(Dot(Cross(side, normal), axis) * out, across);
+  const auto v = std::remainder(to - from, kTurn);
+  long double target = 0;
+  if (spun.start_parameter && spun.end_parameter)
+    target = std::midpoint(static_cast<long double>(*spun.start_parameter),
+                           static_cast<long double>(*spun.end_parameter));
+  else if (spun.start_parameter)
+    target = static_cast<long double>(*spun.start_parameter) + kTurn / 2;
+  else if (spun.end_parameter)
+    target = static_cast<long double>(*spun.end_parameter) - kTurn / 2;
+  u += std::round((target - u) / kTurn) * kTurn;
+  if (!Representable(u) || !Representable(v))
+    return Return::Err(Error("Spun inverse parameters are not representable"));
+  return Return::Ok(
+      {Clamp(spun, static_cast<double>(u)), static_cast<double>(v)});
+}
 struct Sample {
   SurfaceEvaluation geometry;
   SurfaceParameterSeed uv;
@@ -269,23 +331,25 @@ Result<SurfaceParameters> InvertSpunSurface(
   if (profile->node_type != 30 && profile->node_type != 31 &&
       profile->node_type != 32 && profile->node_type != 134)
     return Result<SurfaceParameters>::Err(Error("Invalid spun profile type"));
-  if (profile->node_type != 31)
+  if (profile->node_type != 31 && profile->node_type != 32)
     return Result<SurfaceParameters>::Err(
-        Error("Spun inversion requires a circle profile",
+        Error("Spun inversion requires a circle or ellipse profile",
               ErrorCode::kUnsupportedFormat));
   if (!profile->geometry)
     return Result<SurfaceParameters>::Err(
         Error("Untyped spun profile", ErrorCode::kUnsupportedFormat));
   const auto& geometry = model.geometry()[*profile->geometry].payload;
   const auto* circle = std::get_if<CircleGeometry>(&geometry);
-  if (!circle)
-    return Result<SurfaceParameters>::Err(Error("Invalid spun circle payload"));
-  const auto circle_sample = EvaluateCurve(geometry, 0);
-  if (!circle_sample.ok())
-    return Result<SurfaceParameters>::Err(circle_sample.error());
-  const auto valid = EvaluateSpunProfile(*spun, circle_sample.value(), 0);
+  const auto* ellipse = std::get_if<EllipseGeometry>(&geometry);
+  if (!circle && !ellipse)
+    return Result<SurfaceParameters>::Err(Error("Invalid spun conic payload"));
+  const auto profile_sample = EvaluateCurve(geometry, 0);
+  if (!profile_sample.ok())
+    return Result<SurfaceParameters>::Err(profile_sample.error());
+  const auto valid = EvaluateSpunProfile(*spun, profile_sample.value(), 0);
   if (!valid.ok()) return Result<SurfaceParameters>::Err(valid.error());
-  const auto initial = Start(*spun, *circle, point);
+  const auto initial = circle ? Start(*spun, *circle, point)
+                              : EllipticStart(*spun, *ellipse, point);
   if (!initial.ok()) return Result<SurfaceParameters>::Err(initial.error());
   uint32_t remaining = 128;
   if (seed) {

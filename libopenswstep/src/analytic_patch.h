@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "convex_boundary.h"
+#include "spun_ellipse.h"
 #include "sweep_bounds.h"
 namespace openswstep::internal {
 struct AnalyticPatch {
@@ -28,11 +29,13 @@ struct AnalyticRegion {
 };
 // A connected region with any number of holes in the same charts: either inside
 // one contractible loop, or between two loops that wind once around a cylinder
-// or cone. All loops are simple and separated, also from their periodic copies.
+// or cone, or between two loops that wind once around the tube of a ring. A
+// given elliptic ring replaces the surface. All loops are simple and separated, also from their periodic copies.
 // Crossing parity on the certified boxes proves how they are nested.
 [[nodiscard]] openparasolid::Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
-    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
+    const EllipticRing* ring = nullptr);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_ANALYTIC_PATCH_H_

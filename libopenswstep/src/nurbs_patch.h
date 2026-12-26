@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWSTEP_SRC_NURBS_PATCH_H_
+#define OPENSWSTEP_SRC_NURBS_PATCH_H_
+#include <span>
+
+#include "convex_boundary.h"
+#include "step_writer.h"
+#include "sweep_bounds.h"
+namespace openswstep::internal {
+struct NurbsPatch {
+  // The B-surface, clamped to the parameter rectangle of the face.
+  openparasolid::NurbsSurfaceGeometry surface;
+  // Boundary integral of (p-origin).n dA, multiplied by two, for the natural
+  // normal dS/du x dS/dv.
+  sweep_bounds::Interval volume6;
+};
+// Faces on B-surfaces that are bounded by four edges along two U and two V
+// parameter lines. One side may be a point if the patch is a cone with this
+// apex; it then has no edge. Proves that every edge follows its parameter line
+// within the tolerance, that the loop runs in the direction of the face normal,
+// and that the patch is regular and does not intersect itself.
+[[nodiscard]] openparasolid::Result<NurbsPatch> ValidateNurbsPatch(
+    std::span<const PlanarCurve> curves,
+    const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+// The parameter line of a B-surface at V=`at` (along U) or U=`at` as a clamped
+// spline over the complete domain.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsCurveGeometry>
+ParameterLine(const openparasolid::NurbsSurfaceGeometry& surface, bool along_u,
+              double at, uint64_t& checks);
+// Proves that an edge and a clamped spline, reversed on request, run beside
+// each other with a distance below the tolerance and without turning back.
+[[nodiscard]] openparasolid::Result<bool> FollowsCurve(
+    const PlanarCurve& edge, const openparasolid::NurbsCurveGeometry& curve,
+    bool reverse, double tolerance, uint64_t& checks);
+Id WriteNurbsSurface(StepWriter& writer,
+                     const openparasolid::NurbsSurfaceGeometry& surface);
+}  // namespace openswstep::internal
+#endif  // OPENSWSTEP_SRC_NURBS_PATCH_H_

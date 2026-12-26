@@ -34,6 +34,9 @@ struct ModelExportOptions {
   /// Settings of the body geometry. `product_name` is not used.
   /// `max_entities` and `max_output_bytes` limit each body.
   ExportOptions body = SolidWorksExportOptions();
+  /// Tolerance in metres of a second attempt for bodies that cannot be exported
+  /// with `body.tolerance`. Zero, or a value that is not smaller, disables it.
+  double fallback_tolerance = 1e-7;
   /// Configuration of the exported document. Empty: the configuration that was
   /// active when the file was saved, otherwise the first one.
   std::string configuration;

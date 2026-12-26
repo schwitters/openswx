@@ -232,6 +232,8 @@ struct SurfaceParameterSeed {
 /// placing its endpoints at the poles. These bounds select the source polar
 /// branch; horn/spindle rings and incomplete or repeated meridians remain
 /// unsupported. Polar spin angles are nonunique at the poles.
+/// Elliptic profiles in a plane parallel to the spin axis are inverted too, if
+/// the ring stays regular; that plane may miss the axis by an offset.
 /// It preserves source profile bounds and refines against the source evaluator:
 /// at most 128 evaluations shared by the preferred and analytic starts, with
 /// 24 updates and eight damping trials per update. Exhaustion returns
@@ -279,7 +281,7 @@ struct SurfaceParameterSeed {
                                                       double tolerance);
 
 /// Supplies a preferred starting UV pair for bounded NURBS or model-based
-/// circular spun inversion. Spun seeds are clamped to stored profile bounds.
+/// circular or elliptic spun inversion. Spun seeds are clamped to stored profile bounds.
 /// Both coordinates must be finite and, for NURBS, inside the defined knot
 /// domain. Other deterministic starts are tried if local iteration fails.
 /// Analytic surfaces and analytic sweeps validate the finite seed and use their
@@ -455,7 +457,7 @@ struct IntersectionEvaluationOptions {
     const IntersectionEvaluationOptions& options);
 
 /// Evaluates a directly referenced INTERSECTION with analytic, NURBS, supported
-/// circular spun ring/sphere, supported swept-section or analytic-offset surfaces
+/// circular or elliptic spun ring, spun sphere, supported swept-section or analytic-offset surfaces
 /// within its chart.
 /// Requires a finite parameter and explicit finite chart/solve tolerances in
 /// source units. Optional endpoint tolerance uses original parameter units.

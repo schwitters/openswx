@@ -21,16 +21,19 @@
 #include "cylinder_band.h"
 #include "cylinder_patch.h"
 #include "intersection_circle.h"
+#include "nurbs_patch.h"
 #include "nurbs_wire.h"
 #include "planar_boundary.h"
 #include "simple_boundary.h"
 #include "sphere_boundary.h"
 #include "spline_sweep.h"
+#include "spun_ellipse.h"
 #include "spun_sphere.h"
 #include "spun_torus.h"
 #include "step_writer.h"
 #include "strip_pcurve.h"
 #include "tolerant_circle.h"
+#include "tolerant_spline.h"
 #include "torus_boundary.h"
 #include "torus_meridian.h"
 
@@ -99,7 +102,9 @@ struct FaceData {
   const ConeGeometry* cone = nullptr;
   std::optional<TorusGeometry> torus;
   std::optional<SphereGeometry> sphere;
+  std::optional<EllipticRing> ring;
   bool spherical_spun = false;
+  bool complete_sphere = false;
   bool natural_sense = true;
   std::vector<std::vector<Vector3>> polygons;
   std::optional<std::size_t> outer_loop = 0;
@@ -117,6 +122,7 @@ struct FaceData {
   std::optional<std::size_t> apex_loop;
   std::optional<SplineSweepPatch> spline_sweep;
   std::optional<AnalyticPatch> analytic_patch;
+  std::optional<NurbsPatch> nurbs_patch;
 };
 struct EdgeUse {
   std::size_t face;
@@ -171,6 +177,8 @@ class BodyWriter {
   Id Vertex(NodeId id);
   Result<bool> PrepareFaces();
   Result<bool> PrepareSplineSweepFace(FaceData& face);
+  Result<bool> PrepareNurbsPatchFace(FaceData& face,
+                                     const NurbsSurfaceGeometry& surface);
   Result<bool> PrepareConicFace(FaceData& face);
   Result<bool> PrepareConeApexFace(FaceData& face);
   Result<bool> PrepareCurvedPlanarFace(FaceData& face);
@@ -1119,7 +1127,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
                                       : GeometryPayload{*face.torus};
   auto region = ValidateAnalyticRegion(
       loops, support, face.natural_sense, volume_origin_, options_.tolerance,
-      polygon_checks_remaining_);
+      polygon_checks_remaining_, face.ring ? &*face.ring : nullptr);
   if (!region.ok() && face.sphere &&
       region.error().code != ErrorCode::kResourceLimit) {
     // The certificate may use any frame of the sphere. Turn its poles away
@@ -1172,6 +1180,39 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
     }
   return Result<bool>::Ok(true);
 }
+Result<bool> BodyWriter::PrepareNurbsPatchFace(
+    FaceData& face, const NurbsSurfaceGeometry& surface) {
+  if (face.source->loops.size() != 1 ||
+      face.source->loops.front().isolated_vertex)
+    return Result<bool>::Err(
+        Error(face.source->face, ErrorCode::kUnsupportedFormat,
+              "Spline surface faces require one non-isolated loop"));
+  std::vector<PlanarCurve> curves;
+  for (const auto& fin : face.source->loops.front().fins) {
+    if (fin.use.fin_curve.value || !fin.use.start_vertex.value ||
+        !fin.use.end_vertex.value)
+      return Result<bool>::Err(
+          Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                "Spline surface faces need accurate edges with vertices"));
+    const auto basis = Basis(fin.curve);
+    if (!basis.ok()) return Result<bool>::Err(basis.error());
+    curves.push_back({&basis.value()->payload, fin.start, fin.end});
+  }
+  auto patch = ValidateNurbsPatch(curves, surface, face.natural_sense,
+                                  volume_origin_, options_.tolerance,
+                                  polygon_checks_remaining_);
+  if (!patch.ok())
+    return Result<bool>::Err(Error(face.source->face, patch.error().code,
+                                   patch.error().message.c_str()));
+  face.nurbs_patch = std::move(patch).value();
+  face.reference_point = volume_origin_;
+  for (const auto& fin : face.source->loops.front().fins) {
+    uses_[fin.use.edge.value].push_back(
+        {faces_.size(), fin.use.sense == TopologySense::kForward});
+    analytic_boundary_edges_.insert(fin.use.edge.value);
+  }
+  return Result<bool>::Ok(true);
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
     const auto surface = Geometry(source.surface);
@@ -1184,21 +1225,34 @@ Result<bool> BodyWriter::PrepareFaces() {
     const auto* sphere = std::get_if<SphereGeometry>(&surface.value()->payload);
     const auto* swept =
         std::get_if<SweptSurfaceGeometry>(&surface.value()->payload);
+    const auto* nurbs =
+        std::get_if<NurbsSurfaceGeometry>(&surface.value()->payload);
     std::optional<SpunTorus> spun_torus;
     std::optional<SpunSphere> spun_sphere;
+    std::optional<EllipticRing> ring;
     if (const auto* spun =
             std::get_if<SpunSurfaceGeometry>(&surface.value()->payload)) {
       const auto profile = Geometry(spun->profile);
       if (!profile.ok()) return Result<bool>::Err(profile.error());
       const auto* circle =
           std::get_if<CircleGeometry>(&profile.value()->payload);
-      if (!circle)
+      const auto* ellipse =
+          std::get_if<EllipseGeometry>(&profile.value()->payload);
+      if (!circle && !ellipse)
         return Result<bool>::Err(
             Error(source.face, ErrorCode::kUnsupportedFormat,
-                  "Spun surface export requires a CIRCLE generator"));
-      const auto spherical =
+                  "Spun surface export requires a CIRCLE or ELLIPSE "
+                  "generator"));
+      if (ellipse) {
+        const auto recognized =
+            RecognizeSpunEllipse(*spun, *ellipse, options_.tolerance);
+        if (!recognized.ok())
+          return Result<bool>::Err(Error(source.face, recognized.error().code,
+                                         recognized.error().message.c_str()));
+        ring = recognized.value();
+      } else if (const auto spherical =
           RecognizeSpunSphere(*spun, *circle, options_.tolerance);
-      if (spherical.ok()) {
+          spherical.ok()) {
         spun_sphere = spherical.value();
       } else {
         // The torus route excludes all bounded profiles. Do not replace a
@@ -1216,11 +1270,11 @@ Result<bool> BodyWriter::PrepareFaces() {
       }
     }
     if (!plane && !cylinder && !cone && !torus && !sphere && !spun_torus &&
-        !spun_sphere && !swept)
+        !spun_sphere && !ring && !swept && !nurbs)
       return Result<bool>::Err(Error(
           source.face, ErrorCode::kUnsupportedFormat,
-          "Face export requires PLANE/CYLINDER/CONE/SPHERE "
-          "or ring TORUS surfaces, or supported spline SWEPT_SURF patches"));
+          "Face export requires PLANE/CYLINDER/CONE/SPHERE, ring TORUS or "
+          "B_SURFACE surfaces, or supported spline SWEPT_SURF patches"));
     if (!source.face_sense ||
         (*source.face_sense != '+' && *source.face_sense != '-') ||
         !surface.value()->sense ||
@@ -1234,6 +1288,8 @@ Result<bool> BodyWriter::PrepareFaces() {
     face.cone = cone;
     if (torus) face.torus = *torus;
     if (spun_torus) face.torus = spun_torus->geometry;
+    if (ring) face.torus = ring->torus;
+    face.ring = ring;
     if (sphere) face.sphere = *sphere;
     if (spun_sphere) {
       face.sphere = spun_sphere->geometry;
@@ -1244,6 +1300,21 @@ Result<bool> BodyWriter::PrepareFaces() {
       face.natural_sense = !face.natural_sense;
     if (spun_torus && !spun_torus->same_normal)
       face.natural_sense = !face.natural_sense;
+    if (ring && !ring->same_normal) face.natural_sense = !face.natural_sense;
+    if (source.loops.empty() && sphere) {
+      // A complete sphere. Validate the frame like every other support.
+      const auto sample = EvaluateSurface(surface.value()->payload, 0, 0);
+      if (!sample.ok()) return Result<bool>::Err(sample.error());
+      if (sphere->radius <= options_.tolerance)
+        return Result<bool>::Err(Error(source.face,
+                                       ErrorCode::kUnsupportedFormat,
+                                       "Complete sphere is degenerate"));
+      face.complete_sphere = true;
+      face.reference_point = sphere->center;
+      face.outer_loop = std::nullopt;
+      faces_.push_back(std::move(face));
+      continue;
+    }
     if (source.loops.empty()) {
       // A regular complete TORUS is compact and needs no trimming boundary.
       // Other unbounded/periodic supports require their own closure proof.
@@ -1254,13 +1325,26 @@ Result<bool> BodyWriter::PrepareFaces() {
               options_.tolerance)
         return Result<bool>::Err(
             Error(source.face, ErrorCode::kUnsupportedFormat,
-                  "Boundary-free faces require a regular complete ring TORUS"));
+                  "Boundary-free faces require a complete SPHERE or regular "
+                  "ring TORUS"));
       if (!polygon_checks_remaining_)
         return Result<bool>::Err(Error(source.face, ErrorCode::kResourceLimit,
                                        "Complete torus check limit exceeded"));
       --polygon_checks_remaining_;
       face.torus_band = TorusBand{0, 2 * std::numbers::pi_v<long double>};
       face.reference_point = torus->center;
+      faces_.push_back(std::move(face));
+      continue;
+    }
+    if (nurbs) {
+      const auto prepared = PrepareNurbsPatchFace(face, *nurbs);
+      if (!prepared.ok()) return prepared;
+      faces_.push_back(std::move(face));
+      continue;
+    }
+    if (ring) {
+      const auto prepared = PrepareAnalyticRegionFace(face);
+      if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;
     }
@@ -1565,16 +1649,20 @@ Result<bool> BodyWriter::CheckSolid() {
   const auto& first = faces_.front();
   const bool analytic =
       std::any_of(faces_.begin(), faces_.end(),
-                  [](const auto& f) { return f.analytic_patch.has_value(); });
+                  [](const auto& f) {
+                    return f.analytic_patch.has_value() ||
+                           f.nurbs_patch.has_value();
+                  });
   const auto origin = analytic                 ? volume_origin_
                       : first.polygons.empty() ? first.reference_point
                                                : first.polygons.front().front();
   long double volume6 = 0, volume_error = 0;
   for (std::size_t i = 0; i < faces_.size(); ++i) {
     const auto& face = faces_[i];
-    if (face.analytic_patch) {
+    if (face.analytic_patch || face.nurbs_patch) {
       const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;
-      const auto interval = face.analytic_patch->volume6;
+      const auto interval = face.analytic_patch ? face.analytic_patch->volume6
+                                                : face.nurbs_patch->volume6;
       volume6 += sign * std::midpoint(interval.low, interval.high);
       volume_error += (interval.high - interval.low) / 2;
       continue;
@@ -1591,6 +1679,10 @@ Result<bool> BodyWriter::CheckSolid() {
           return Result<bool>::Err(Error(face.source->face, flux.error().code,
                                          flux.error().message.c_str()));
         volume6 += sign * flux.value();
+      } else if (face.complete_sphere) {
+        const long double radius = face.sphere->radius;
+        volume6 += sign * 8 * std::numbers::pi_v<long double> * radius *
+                   radius * radius;
       } else if (face.sphere) {
         volume6 +=
             sign * SphereBandVolume6(*face.sphere, *face.sphere_band, origin);
@@ -1674,6 +1766,14 @@ Result<bool> BodyWriter::CheckSolid() {
   return Result<bool>::Ok(true);
 }
 Id BodyWriter::Surface(const FaceData& face) {
+  if (face.nurbs_patch) {
+    // Faces with a common surface own different parameter rectangles.
+    const auto [found, added] =
+        swept_surfaces_.emplace(face.source->face.value, 0);
+    if (added)
+      found->second = WriteNurbsSurface(writer_, face.nurbs_patch->surface);
+    return found->second;
+  }
   if (face.spline_sweep) {
     if (const auto found = swept_surfaces_.find(face.source->face.value);
         found != swept_surfaces_.end())
@@ -1752,6 +1852,21 @@ Id BodyWriter::Surface(const FaceData& face) {
         writer_.Placement(sphere.center, sphere.axis, sphere.x_axis);
     surface = writer_.Add("SPHERICAL_SURFACE(''," + Reference(placement) + ',' +
                           writer_.Number(sphere.radius) + ')');
+  } else if (face.ring) {
+    const auto& ring = *face.ring;
+    const auto& ellipse = ring.generator;
+    const auto frame =
+        writer_.Placement(ellipse.center, ellipse.normal, ellipse.x_axis);
+    const auto generator =
+        writer_.Add("ELLIPSE(''," + Reference(frame) + ',' +
+                    writer_.Number(ellipse.major_radius) + ',' +
+                    writer_.Number(ellipse.minor_radius) + ')');
+    const auto axis =
+        writer_.Add("AXIS1_PLACEMENT(''," +
+                    Reference(writer_.Point(ring.torus.center)) + ',' +
+                    Reference(writer_.Direction(ring.step_axis)) + ')');
+    surface = writer_.Add("SURFACE_OF_REVOLUTION(''," + Reference(generator) +
+                          ',' + Reference(axis) + ')');
   } else if (face.torus) {
     const auto& torus = *face.torus;
     const auto placement =
@@ -1867,6 +1982,21 @@ Result<Id> BodyWriter::Face(std::size_t index) {
                         ? "FACE_OUTER_BOUND"
                         : "FACE_BOUND") +
         "(''," + Reference(loop) + ',' + Logical(!reversed_[index]) + ')'));
+  }
+  if (face.complete_sphere) {
+    // STEP bounds a complete sphere by a vertex loop, here at a pole.
+    const auto& sphere = *face.sphere;
+    const auto pole = writer_.Add(
+        "VERTEX_POINT(''," +
+        Reference(writer_.Point(
+            {sphere.center.x + sphere.radius * sphere.axis.x,
+             sphere.center.y + sphere.radius * sphere.axis.y,
+             sphere.center.z + sphere.radius * sphere.axis.z})) +
+        ')');
+    ++statistics_.vertices;
+    const auto loop = writer_.Add("VERTEX_LOOP(''," + Reference(pole) + ')');
+    bounds.push_back(
+        writer_.Add("FACE_BOUND(''," + Reference(loop) + ",.T.)"));
   }
   const auto surface = Surface(face);
   const auto result = writer_.Add(
@@ -2006,20 +2136,27 @@ Result<BodyShape> BuildBody(const Model& model,
                             const BodyGeometryBinding& body,
                             const ExportOptions& options) {
   uint64_t remaining = options.max_polygon_checks;
-  const auto recovered =
-      RecoverTolerantCircles(model, body, options.tolerance,
-                             options.use_source_edge_tolerances, remaining);
+  const auto splines =
+      RecoverTolerantSplines(model, body, options.tolerance, remaining);
+  if (!splines.ok()) return Result<BodyShape>::Err(splines.error());
+  std::set<uint32_t> spline_edges;
+  for (const auto& edge : splines.value()) spline_edges.insert(edge.edge.value);
+  const auto recovered = RecoverTolerantCircles(
+      model, body, options.tolerance, options.use_source_edge_tolerances,
+      remaining, spline_edges);
   if (!recovered.ok()) return Result<BodyShape>::Err(recovered.error());
-  const auto intersections =
+  auto intersections =
       RecoverIntersectionCurves(model, body, options.tolerance, remaining);
   if (!intersections.ok())
     return Result<BodyShape>::Err(intersections.error());
-  if (recovered.value().empty() && intersections.value().empty())
+  auto curves = std::move(intersections).value();
+  curves.insert(curves.end(), splines.value().begin(), splines.value().end());
+  if (recovered.value().empty() && curves.empty())
     return BodyWriter(model, body, options, {}, remaining).Build();
   auto normalized = body;
   std::map<uint32_t, std::pair<NodeId, const FinParameterInterval*>>
       intersection_uses;
-  for (const auto& edge : intersections.value())
+  for (const auto& edge : curves)
     for (const auto& use : edge.uses)
       intersection_uses.emplace(use.fin.value, std::pair{edge.edge, &use});
   for (auto& face : normalized.faces)
@@ -2030,6 +2167,7 @@ Result<BodyShape> BuildBody(const Model& model,
         fin.curve = found->second.first;
         fin.start = found->second.second->start;
         fin.end = found->second.second->end;
+        fin.use.fin_curve = {};
       }
   std::map<uint32_t, std::pair<NodeId, const CircularEdgeRecovery::Use*>> uses;
   for (const auto& edge : recovered.value())
@@ -2046,7 +2184,7 @@ Result<BodyShape> BuildBody(const Model& model,
         fin.use.fin_curve = {};
       }
   return BodyWriter(model, normalized, options, recovered.value(), remaining,
-                    intersections.value())
+                    curves)
       .Build();
 }
 }  // namespace openswstep::internal

@@ -131,21 +131,32 @@ struct Sample {
   V p, d;
 };
 Sample Enclose(const Piece& p) {
+  // Coordinates relative to the first point. With changing weights, the
+  // quotient rule would otherwise multiply the distance to the origin with the
+  // width of the bounds.
+  V first{};
+  std::array<V, 4> controls = p.h;
+  for (unsigned k = 0; k < 3; ++k) {
+    first[k] = b::Exact(Middle(b::Div(p.h[0][k], p.w[0])));
+    for (unsigned i = 0; i <= p.degree; ++i)
+      controls[i][k] = b::Sub(p.h[i][k], b::Mul(first[k], p.w[i]));
+  }
   I w = p.w[0], dw{b::kInfinity, -b::kInfinity};
-  V h = p.h[0], dh{};
+  V h = controls[0], dh{};
   for (auto& v : dh) v = {b::kInfinity, -b::kInfinity};
   for (unsigned i = 1; i <= p.degree; ++i) {
     w = Hull(w, p.w[i]);
     dw = Hull(dw, b::Mul(b::Sub(p.w[i], p.w[i - 1]), b::Exact(p.degree)));
     for (unsigned k = 0; k < 3; ++k) {
-      h[k] = Hull(h[k], p.h[i][k]);
-      dh[k] = Hull(
-          dh[k], b::Mul(b::Sub(p.h[i][k], p.h[i - 1][k]), b::Exact(p.degree)));
+      h[k] = Hull(h[k], controls[i][k]);
+      dh[k] = Hull(dh[k],
+                   b::Mul(b::Sub(controls[i][k], controls[i - 1][k]),
+                          b::Exact(p.degree)));
     }
   }
   Sample out;
   for (unsigned k = 0; k < 3; ++k) {
-    out.p[k] = b::Div(h[k], w);
+    out.p[k] = b::Add(first[k], b::Div(h[k], w));
     out.d[k] = b::Div(b::Sub(b::Mul(dh[k], w), b::Mul(h[k], dw)), Square(w));
   }
   return out;
@@ -156,15 +167,26 @@ struct Surface {
   Vector3 origin, x, y, z;
   double radius = 0, major = 0, slope = 0;
   double u_scale = 1, v_scale = 1;
+  // Elliptic rings (kTorus): the axial semi-axis of the generator is
+  // radius / stretch, and offset is the distance of its plane from the axis.
+  double stretch = 1, offset = 0;
   V displacement{};
+  I Offset2() const { return b::Mul(b::Exact(offset), b::Exact(offset)); }
+  // Distance from the axis within the generator's plane.
+  I Inside(I rho2) const {
+    return offset == 0 ? Sqrt(rho2) : Sqrt(b::Sub(rho2, Offset2()));
+  }
+  I AxialRadius() const { return b::Div(b::Exact(radius), b::Exact(stretch)); }
   V Local(Vector3 p) const {
     const auto delta = b::Diff(p, origin);
     return {b::Dot(delta, b::Vec(x)), b::Dot(delta, b::Vec(y)),
-            b::Dot(delta, b::Vec(z))};
+            stretch == 1 ? b::Dot(delta, b::Vec(z))
+                         : b::Mul(b::Exact(stretch), b::Dot(delta, b::Vec(z)))};
   }
 };
 Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
-                            double tolerance) {
+                            double tolerance,
+                            const EllipticRing* ring = nullptr) {
   Surface out;
   if (const auto* c = std::get_if<CylinderGeometry>(&payload)) {
     out.kind = Surface::Kind::kCylinder;
@@ -198,6 +220,15 @@ Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
     out.major = torus->major_radius;
     out.u_scale = torus->major_radius;
     out.v_scale = torus->minor_radius;
+    if (ring) {
+      out.stretch = torus->minor_radius / ring->axial_radius;
+      out.offset = ring->plane_offset;
+      out.v_scale = std::min(torus->minor_radius, ring->axial_radius);
+      if (!std::isfinite(out.offset) || !std::isfinite(out.stretch) ||
+          ring->axial_radius <= tolerance)
+        return Result<Surface>::Err(
+            Failure("General elliptic ring trims require finite radii"));
+    }
     if (out.major <= out.radius + tolerance)
       return Result<Surface>::Err(
           Failure("General torus trims require a regular ring support"));
@@ -231,14 +262,15 @@ UV ParameterBounds(const Surface& s, const Sample& sample,
   const auto& p = sample.p;
   const auto& d = sample.d;
   const auto rho2 = b::Add(Square(p[0]), Square(p[1]));
-  const auto rho = Sqrt(rho2);
   out.box[0] = Angle(p[1], p[0], anchor[0]);
   out.derivative[0] =
       b::Div(b::Sub(b::Mul(p[0], d[1]), b::Mul(p[1], d[0])), rho2);
   if (s.kind == Surface::Kind::kTorus) {
-    const auto radial = b::Sub(rho, b::Exact(s.major));
+    const auto inside = s.Inside(rho2);
+    const auto radial = b::Sub(inside, b::Exact(s.major));
     out.box[1] = Angle(p[2], radial, anchor[1]);
-    const auto dr = b::Div(b::Add(b::Mul(p[0], d[0]), b::Mul(p[1], d[1])), rho);
+    const auto dr =
+        b::Div(b::Add(b::Mul(p[0], d[0]), b::Mul(p[1], d[1])), inside);
     out.derivative[1] = b::Div(b::Sub(b::Mul(radial, d[2]), b::Mul(p[2], dr)),
                                b::Add(Square(radial), Square(p[2])));
   } else {
@@ -370,15 +402,17 @@ Result<std::vector<Piece>> Pieces(std::span<const PlanarCurve> curves,
             std::hypot(alignment.x, alignment.y, alignment.z) * circle->radius <
                 error &&
             std::hypot(Middle(center[0]), Middle(center[1])) < error) {
+          const auto axial = error * std::max(1., s.stretch);
           const auto z =
-              b::Enclose(Middle(center[2]) - error, Middle(center[2]) + error);
-          p.fixed_v =
-              s.kind == Surface::Kind::kTorus
-                  ? Angle(z,
-                          b::Enclose(circle->radius - s.major - error,
-                                     circle->radius - s.major + error),
-                          std::atan2(Middle(z), circle->radius - s.major))
-                  : z;
+              b::Enclose(Middle(center[2]) - axial, Middle(center[2]) + axial);
+          const auto radial = b::Sub(
+              s.Inside(Square(b::Enclose(circle->radius - error,
+                                         circle->radius + error))),
+              b::Exact(s.major));
+          p.fixed_v = s.kind == Surface::Kind::kTorus
+                          ? Angle(z, radial,
+                                  std::atan2(Middle(z), Middle(radial)))
+                          : z;
         }
       }
       out.push_back(p);
@@ -396,8 +430,10 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
     w.push_back(p.w[i]);
     minw = std::min(minw, p.w[i].low);
   }
-  const auto radial = Add(Product(x, x), Product(y, y));
+  auto radial = Add(Product(x, x), Product(y, y));
   const auto ww = Product(w, w);
+  if (s.offset != 0)
+    radial = Add(radial, Scale(ww, b::Mul(b::Exact(-1), s.Offset2())));
   Polynomial residual;
   long double denominator = 0;
   unsigned degree = 2;
@@ -410,7 +446,13 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
                    Scale(Product(radial, ww),
                          b::Mul(b::Exact(-4),
                                 b::Mul(b::Exact(s.major), b::Exact(s.major)))));
-    denominator = 4.L * s.major * (s.major - s.radius) * s.radius;
+    // At the distance d from the tube the residual is at least
+    // d (2r - d) (2(R - r) - d) (2R - d), which increases up to the tolerance
+    // and well beyond it. ReadSurface keeps all factors positive.
+    denominator = (2.L * s.radius - tolerance) *
+                  (2.L * (static_cast<long double>(s.major) - s.radius) -
+                   tolerance) *
+                  (2.L * s.major - tolerance) * std::min(1., s.stretch);
     degree = 4;
   } else if (s.kind == Surface::Kind::kCone) {
     const auto radius =
@@ -425,7 +467,8 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
     residual = Add(
         s.kind == Surface::Kind::kSphere ? Add(radial, Product(z, z)) : radial,
         Scale(ww, b::Mul(b::Exact(-s.radius), b::Exact(s.radius))));
-    denominator = s.radius;
+    // At the distance d the residual is at least d (2r - d).
+    denominator = 2.L * s.radius - tolerance;
   }
   if (denominator <= 0 || minw <= 0) return false;
   long double maximum = 0;
@@ -583,17 +626,19 @@ I Potential(const Surface& s, const UV& uv) {
   const auto cos2integral =
       b::Add(b::Mul(v, b::Exact(.5)),
              b::Mul(Sin(b::Mul(v, b::Exact(2))), b::Exact(.25)));
-  auto result =
-      b::Add(b::Mul(b::Mul(R, R), sinv), b::Mul(b::Mul(R, r), cos2integral));
+  // Elliptic rings: the transverse part uses the distance within the
+  // generator's plane; the caller adds the bound of that replacement.
+  auto result = b::Add(b::Mul(b::Add(b::Mul(R, R), s.Offset2()), sinv),
+                       b::Mul(b::Mul(R, r), cos2integral));
   result = b::Add(result,
                   b::Add(b::Mul(b::Mul(r, R), v), b::Mul(b::Mul(r, r), sinv)));
   result = b::Add(
       result, b::Mul(radial, b::Add(b::Mul(R, sinv), b::Mul(r, cos2integral))));
-  result = b::Add(
-      result, b::Mul(s.displacement[2],
-                     b::Add(b::Mul(b::Mul(R, cosv), b::Exact(-1)),
-                            b::Mul(b::Mul(r, Square(sinv)), b::Exact(.5)))));
-  return b::Mul(r, result);
+  return b::Add(
+      b::Mul(s.AxialRadius(), result),
+      b::Mul(b::Mul(r, s.displacement[2]),
+             b::Add(b::Mul(b::Mul(R, cosv), b::Exact(-1)),
+                    b::Mul(b::Mul(r, Square(sinv)), b::Exact(.5)))));
 }
 // Derivative of the potential along U. Only the transverse displacement of the
 // volume origin depends on the angle.
@@ -621,7 +666,7 @@ I PotentialAlongU(const Surface& s, const UV& uv) {
   const auto cos2integral =
       b::Add(b::Mul(v, b::Exact(.5)),
              b::Mul(Sin(b::Mul(v, b::Exact(2))), b::Exact(.25)));
-  return b::Mul(b::Mul(turn, b::Exact(s.radius)),
+  return b::Mul(b::Mul(turn, s.AxialRadius()),
                 b::Add(b::Mul(b::Exact(s.major), Sin(v)),
                        b::Mul(b::Exact(s.radius), cos2integral)));
 }
@@ -642,12 +687,16 @@ I Density(const Surface& s, const UV& uv) {
         b::Add(b::Exact(s.radius), b::Mul(b::Exact(s.slope), v)),
         b::Add(radial, b::Sub(b::Exact(s.radius),
                               b::Mul(b::Exact(s.slope), s.displacement[2]))));
-  return b::Mul(
-      b::Mul(b::Exact(s.radius),
-             b::Add(b::Exact(s.major), b::Mul(b::Exact(s.radius), Cos(v)))),
-      b::Add(
-          b::Add(b::Mul(b::Exact(s.major), Cos(v)), b::Exact(s.radius)),
-          b::Add(b::Mul(radial, Cos(v)), b::Mul(s.displacement[2], Sin(v)))));
+  const auto inside =
+      b::Add(b::Exact(s.major), b::Mul(b::Exact(s.radius), Cos(v)));
+  const auto outward = b::Add(
+      b::Mul(s.AxialRadius(),
+             b::Add(b::Add(b::Mul(b::Exact(s.major), Cos(v)),
+                           b::Exact(s.radius)),
+                    b::Mul(radial, Cos(v)))),
+      b::Mul(b::Exact(s.radius), b::Mul(s.displacement[2], Sin(v))));
+  return b::Add(b::Mul(inside, outward),
+                b::Mul(b::Mul(s.Offset2(), s.AxialRadius()), Cos(v)));
 }
 Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
                     long double goal, uint64_t& checks) {
@@ -816,14 +865,15 @@ Result<bool> VisitClosePairs(const Surface& s, const BoxTree& x,
 Result<bool> ValidateLoop(const Surface& s,
                           const std::vector<Segment>& segments,
                           double uv_tolerance, uint64_t& checks,
-                          int winding = 0) {
+                          int winding = 0, int winding_v = 0) {
+  const bool winds = winding != 0 || winding_v != 0;
   using Return = Result<bool>;
   const BoxTree tree(segments);
   for (std::size_t i = 0; i < segments.size(); ++i) {
     if (!b::Spend(checks, 1)) return Return::Err(Limit());
     const auto next = (i + 1) % segments.size();
     const auto following =
-        next == 0 ? Shifted(segments[0], winding, 0) : segments[next];
+        next == 0 ? Shifted(segments[0], winding, winding_v) : segments[next];
     if (!Join(s, segments[i], following, uv_tolerance)) {
       const auto a = Scaled(s, segments[i].c), c = Scaled(s, following.a);
       if (std::hypot(a[0] - c[0], a[1] - c[1]) > uv_tolerance ||
@@ -840,10 +890,14 @@ Result<bool> ValidateLoop(const Surface& s,
     const auto separate = VisitClosePairs(
         s, tree, tree, 0, 0, uv_tolerance, checks,
         [&](std::size_t i, std::size_t j) -> Result<bool> {
-          if (j < i + 2 ||
-              (winding == 0 && i == 0 && j + 1 == segments.size()) ||
-              CertifySeparate(s, segments[i], segments[j], uv_tolerance,
-                              checks))
+          if (j < i + 2 || (!winds && i == 0 && j + 1 == segments.size()))
+            return Return::Ok(true);
+          // Next to a sharp corner, the second neighbor is always closer than
+          // the tolerance. It must not intersect.
+          const bool corner =
+              j == i + 2 || (!winds && i + segments.size() == j + 2);
+          if (CertifySeparate(s, segments[i], segments[j],
+                              corner ? 0 : uv_tolerance, checks))
             return Return::Ok(true);
           return Return::Err(
               checks < 8
@@ -872,10 +926,11 @@ Result<bool> ValidateLoop(const Surface& s,
             s, tree, tree, shift_u, shift_v, uv_tolerance, checks,
             [&](std::size_t i, std::size_t j) -> Result<bool> {
               // Consecutive segments of a winding loop meet across the seam.
-              if (winding && ((i + 1 == segments.size() && j == 0 &&
-                               shift_u == winding) ||
-                              (j + 1 == segments.size() && i == 0 &&
-                               shift_u == -winding)))
+              if (winds &&
+                  ((i + 1 == segments.size() && j == 0 && shift_u == winding &&
+                    shift_v == winding_v) ||
+                   (j + 1 == segments.size() && i == 0 && shift_u == -winding &&
+                    shift_v == -winding_v)))
                 return Return::Ok(true);
               if (CertifySeparate(s, segments[i],
                                   Shifted(segments[j], shift_u, shift_v),
@@ -910,7 +965,10 @@ Result<std::vector<Segment>> Segments(std::span<const PlanarCurve> curves,
       p[k] = Middle(b::Div(piece.h[0][k], piece.w[0]));
     anchor[0] = std::atan2(p[1], p[0]);
     if (s.kind == Surface::Kind::kTorus)
-      anchor[1] = std::atan2(p[2], std::hypot(p[0], p[1]) - s.major);
+      anchor[1] = std::atan2(
+          p[2], std::sqrt(std::max(0.L, p[0] * p[0] + p[1] * p[1] -
+                                            Middle(s.Offset2()))) -
+                    s.major);
   }
   for (const auto& initial : source.value()) {
     std::vector<Piece> pending{initial};
@@ -947,6 +1005,8 @@ Result<std::vector<Segment>> Segments(std::span<const PlanarCurve> curves,
 struct RegionLoop {
   std::vector<Segment> segments;
   int winding = 0;
+  // Turns around the tube of a ring.
+  int winding_v = 0;
   long double area2 = 0, area_error = 0;
   std::array<I, 2> box;
 };
@@ -1031,12 +1091,14 @@ Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
 Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
-    double tolerance, uint64_t& checks) {
+    double tolerance, uint64_t& checks, const EllipticRing* ring) {
   using Return = Result<AnalyticRegion>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || loops.empty())
     return Return::Err(
         Failure("Analytic region needs finite positive tolerance and loops"));
-  const auto prepared = ReadSurface(payload, volume_origin, tolerance);
+  const auto prepared =
+      ReadSurface(ring ? GeometryPayload{ring->torus} : payload, volume_origin,
+                  tolerance, ring);
   if (!prepared.ok()) return Return::Err(prepared.error());
   const auto& s = prepared.value();
   const bool torus = s.kind == Surface::Kind::kTorus;
@@ -1052,12 +1114,16 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     const auto first = loop.segments.front().a, last = loop.segments.back().c;
     loop.winding =
         static_cast<int>(std::lround((last[0] - first[0]) / (2 * kPi)));
+    if (torus)
+      loop.winding_v =
+          static_cast<int>(std::lround((last[1] - first[1]) / (2 * kPi)));
     const auto begin = Scaled(s, std::array<long double, 2>{
                                      first[0] + loop.winding * 2 * kPi,
-                                     first[1]}),
+                                     first[1] + loop.winding_v * 2 * kPi}),
                end = Scaled(s, last);
     if (std::hypot(begin[0] - end[0], begin[1] - end[1]) > uv_tolerance ||
-        std::abs(loop.winding) > (torus ? 0 : 1))
+        std::abs(loop.winding) > (torus ? 0 : 1) ||
+        std::abs(loop.winding_v) > 1)
       return Return::Err(
           Failure("Analytic region loop does not close in its chart"));
     // Narrow loops need shorter segments before their winding is certain.
@@ -1072,7 +1138,8 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
         loop.area_error += 2 * (p.uv.box[0].high - p.uv.box[0].low) *
                            (p.uv.box[1].high - p.uv.box[1].low);
       }
-      if (loop.winding || std::abs(loop.area2) > loop.area_error ||
+      if (loop.winding || loop.winding_v ||
+          std::abs(loop.area2) > loop.area_error ||
           refinement == 8)
         break;
       if (!b::Spend(checks, 32 * loop.segments.size()))
@@ -1099,9 +1166,10 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
       return Return::Err(
           Failure("Analytic region is too close to a pole of its chart"));
     const auto simple =
-        ValidateLoop(s, loop.segments, uv_tolerance, checks, loop.winding);
+        ValidateLoop(s, loop.segments, uv_tolerance, checks, loop.winding,
+                     loop.winding_v);
     if (!simple.ok()) return Return::Err(simple.error());
-    if (loop.winding) {
+    if (loop.winding || loop.winding_v) {
       bands.push_back(region.size());
     } else {
       if (std::abs(loop.area2) <= loop.area_error)
@@ -1156,7 +1224,36 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     return false;
   };
   std::size_t lower = 0, upper = 0;
-  if (!outer) {
+  I closure{};
+  if (!outer && torus) {
+    // The loops run around the tube in opposite directions, so exactly one of
+    // the two pieces of the ring lies to the left of both. Its flux needs the
+    // cut between the loops because the potential is not periodic in V.
+    lower = bands[0];
+    upper = bands[1];
+    if ((region[upper].winding_v > 0) != natural_sense) std::swap(lower, upper);
+    if (region[lower].winding_v == region[upper].winding_v)
+      return Return::Err(
+          Failure("Analytic ring band loops run in the same direction"));
+    if (region.size() != 2)
+      return Return::Err(Failure("Analytic ring bands with holes are not "
+                                 "supported"));
+    const auto &a = region[lower].box[0], &c = region[upper].box[0];
+    const auto shift = std::floor((c.low - a.high) / (2 * kPi)) * 2 * kPi;
+    if (a.high + shift >= c.low || a.low + shift + 2 * kPi <= c.high)
+      return Return::Err(
+          Failure("Analytic ring band loops overlap around the axis"));
+    const auto from = b::Exact(region[lower].segments.front().a[0] + shift),
+               to = b::Exact(region[upper].segments.front().a[0]);
+    const auto turn = b::Mul(
+        b::Exact(1.5L), b::Mul(b::Exact(s.major), b::Sub(to, from)));
+    const auto moved =
+        b::Mul(b::Exact(.5),
+               b::Sub(b::Mul(s.displacement[0], b::Sub(Sin(to), Sin(from))),
+                      b::Mul(s.displacement[1], b::Sub(Cos(to), Cos(from)))));
+    closure = b::Mul(b::Mul(b::Exact(2 * kPi * s.radius), s.AxialRadius()),
+                     b::Add(turn, moved));
+  } else if (!outer) {
     lower = bands[0];
     upper = bands[1];
     if ((region[lower].winding > 0) != natural_sense) std::swap(lower, upper);
@@ -1185,7 +1282,17 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     height = std::max(
         {height, std::abs(loop.box[1].low), std::abs(loop.box[1].high)});
   const long double scale = torus ? s.major + s.radius : height;
-  I flux{};
+  I flux = b::Mul(closure, b::Exact(natural_sense ? -1 : 1));
+  if (s.offset != 0) {
+    // (r - s) * |transverse displacement| * axial radius over one whole ring.
+    const auto transverse =
+        Sqrt(b::Add(Square(s.displacement[0]), Square(s.displacement[1])));
+    const auto error =
+        b::Mul(b::Mul(transverse, s.AxialRadius()),
+               b::Mul(b::Div(s.Offset2(), b::Exact(2 * (s.major - s.radius))),
+                      b::Exact(4 * kPi * kPi)));
+    flux = b::Add(flux, b::Enclose(-error.high, error.high));
+  }
   for (const auto& loop : region) {
     const auto part = Integrate(
         s, loop.segments, scale * scale * scale * 1e-3L / region.size(),

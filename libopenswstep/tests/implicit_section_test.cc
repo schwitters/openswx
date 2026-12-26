@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <utility>
 
 #include "../../libopenparasolid/tests/model_test_helpers.h"
 #include "../src/analytic_patch.h"
@@ -297,7 +298,17 @@ struct RingFixture {
   ModelFixture f;
   std::vector<Vector3> points;
 };
-enum class Pair { kCylinders, kSphere, kCone, kTorus, kPlane, kSingular };
+enum class Pair {
+  kCylinders,
+  kSphere,
+  kCone,
+  kTorus,
+  kPlane,
+  kEllipticRing,
+  kSingular
+};
+// Generator x = 3 + cos(t), z = .6 * sin(t) in the plane y = kPlaneOffset.
+constexpr double kPlaneOffset = .4;
 double Residual(Pair pair, Vector3 p) {
   const double rho = std::hypot(p.x, p.y);
   switch (pair) {
@@ -310,6 +321,15 @@ double Residual(Pair pair, Vector3 p) {
     case Pair::kTorus:
       return std::hypot(std::hypot(rho - 3, p.z) - 1,
                         std::hypot(p.y, p.z) - .5);
+    case Pair::kEllipticRing: {
+      const double inside =
+          std::sqrt(rho * rho - kPlaneOffset * kPlaneOffset) - 3;
+      // First-order distance: the implicit value over its gradient.
+      const double value =
+          inside * inside + p.z * p.z / (.6 * .6) - 1;
+      return std::hypot(value / std::hypot(2 * inside, 2 * p.z / (.6 * .6)),
+                        std::hypot(p.y, p.z) - .5);
+    }
     case Pair::kPlane:
       return std::hypot(rho - 2, (2 * p.x + p.z) / std::sqrt(5.));
     case Pair::kSingular:
@@ -344,7 +364,24 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
     f.Add(54, 20,
           {vector("center", {}), vector("axis", z), vector("x_axis", x),
            Numbers("major_radius", {3}), Numbers("minor_radius", {1}), sense});
-  else
+  else if (pair == Pair::kEllipticRing) {
+    f.Add(32, 22,
+          {vector("center", {3, kPlaneOffset, 0}), vector("normal", y),
+           vector("x_axis", x), Numbers("major_radius", {1}),
+           Numbers("minor_radius", {.6}), sense});
+    const auto null_vector = [](const char* name) -> ModelField {
+      return {{name, FieldType::kVector},
+              {std::monostate{}, std::monostate{}, std::monostate{}}};
+    };
+    const auto null_number = [](const char* name) -> ModelField {
+      return {{name, FieldType::kDouble}, {std::monostate{}}};
+    };
+    f.Add(68, 20,
+          {Pointer("profile", 22, 1008), vector("base", {}), vector("axis", z),
+           null_vector("start"), null_vector("end"), null_vector("x_axis"),
+           null_number("start_param"), null_number("end_param"),
+           null_number("scale"), sense});
+  } else
     cylinder(20, z, x, pair == Pair::kSingular ? 1 : 2);
   const double root = std::sqrt(5.);
   if (pair == Pair::kPlane)
@@ -352,12 +389,14 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
           {vector("origin", {}), vector("normal", {2 / root, 0, 1 / root}),
            vector("x_axis", y), sense});
   else
-    cylinder(21, x, y, pair == Pair::kTorus ? .5 : 1);
+    cylinder(21, x, y,
+             pair == Pair::kTorus || pair == Pair::kEllipticRing ? .5 : 1);
   constexpr unsigned kCount = 24;
   std::vector<ScalarValue> values;
   for (unsigned i = 0; i <= (ring ? kCount : kCount / 3); ++i) {
     const double t = 2 * std::numbers::pi * (i % kCount) / kCount;
-    const double r = pair == Pair::kTorus ? .5 : 1;
+    const double r =
+        pair == Pair::kTorus || pair == Pair::kEllipticRing ? .5 : 1;
     Vector3 p{0, r * std::cos(t), r * std::sin(t)};
     if (pair == Pair::kPlane)
       p = {2 * std::cos(t), 2 * std::sin(t), -4 * std::cos(t)};
@@ -367,6 +406,9 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
       p.x = std::sqrt(4 - p.y * p.y - p.z * p.z);
     else if (pair == Pair::kCone)
       p.x = std::sqrt((2 + .2 * p.z) * (2 + .2 * p.z) - p.y * p.y);
+    else if (pair == Pair::kEllipticRing)
+      p.x = std::sqrt(std::pow(3 + std::sqrt(1 - p.z * p.z / (.6 * .6)), 2) +
+                      kPlaneOffset * kPlaneOffset - p.y * p.y);
     else if (pair == Pair::kTorus)
       p.x = std::sqrt(std::pow(3 + std::sqrt(1 - p.z * p.z), 2) - p.y * p.y);
     else
@@ -433,7 +475,7 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
 }
 TEST(ImplicitIntersection, StaysWithinTheToleranceOfBothSupports) {
   for (const auto pair : {Pair::kCylinders, Pair::kSphere, Pair::kCone,
-                          Pair::kTorus, Pair::kPlane})
+                          Pair::kTorus, Pair::kPlane, Pair::kEllipticRing})
     for (const bool ring : {false, true}) {
       SCOPED_TRACE(::testing::Message()
                    << static_cast<int>(pair) << " ring " << ring);
@@ -561,6 +603,85 @@ TEST(AnalyticRegion, IntegratesATubeWithACrossBore) {
     }
   }
   EXPECT_EQ(accepted, 2u);  // one orientation of the bore, both seams
+}
+TEST(AnalyticRegion, IntegratesRingBandsAroundTheTube) {
+  constexpr double kPi = std::numbers::pi;
+  for (const double axial : {1., .5, 2.})
+    for (const double offset : {0., .3})
+      for (const auto& [from, sweep] :
+           {std::pair{0., .3}, std::pair{2., 5.5}, std::pair{-3., 2.5}}) {
+          SCOPED_TRACE(::testing::Message() << axial << ' ' << offset << ' '
+                                            << from << ' ' << sweep);
+          internal::EllipticRing ring;
+          ring.torus = {{1, 2, 3}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+          ring.axial_radius = axial;
+          ring.plane_offset = offset;
+          // The generator turned about the axis bounds both ends.
+          const auto cut = [&](double angle) {
+            const Vector3 radial{std::cos(angle), std::sin(angle), 0},
+                normal{std::sin(angle), -std::cos(angle), 0};
+            const Vector3 center{1 + 3 * radial.x + offset * normal.x,
+                                 2 + 3 * radial.y + offset * normal.y, 3};
+            return axial > 1 ? EllipseGeometry{center, normal, {0, 0, 1}, axial,
+                                               1}
+                             : EllipseGeometry{center, normal, radial, 1,
+                                               axial};
+          };
+          const std::array<GeometryPayload, 2> ends{cut(from),
+                                                    cut(from + sweep)};
+          // The parameters run around the tube from the radial to the axial
+          // direction. The region is left of its loops.
+          const Vector3 origin{2, -1, 5};
+          const double wedge = kPi * axial * 3 * sweep;
+          double expected = 6 * wedge;
+          for (unsigned i = 0; i < 2; ++i) {
+            const auto& e = std::get<EllipseGeometry>(ends[i]);
+            const double height = (e.center.x - origin.x) * e.normal.x +
+                                  (e.center.y - origin.y) * e.normal.y;
+            expected -= 2 * kPi * axial * height * (i ? -1 : 1);
+          }
+          std::vector<std::vector<internal::PlanarCurve>> loops{
+              {{&ends[0], 2 * kPi, 0}}, {{&ends[1], 0, 2 * kPi}}};
+          uint64_t checks = 10000000;
+          const auto region = internal::ValidateAnalyticRegion(
+              loops, ring.torus, true, origin, 1e-7, checks, &ring);
+          ASSERT_TRUE(region.ok()) << region.error().message;
+          EXPECT_FALSE(region.value().outer_loop);
+          const auto volume = region.value().patch.volume6;
+          EXPECT_LE(volume.low, expected);
+          EXPECT_GE(volume.high, expected);
+          EXPECT_LT(volume.high - volume.low, offset > 0 ? 30 : 1);
+          // Reversed loops bound the rest of the ring.
+          for (auto& loop : loops) std::swap(loop[0].start, loop[0].end);
+          checks = 10000000;
+          const auto rest = internal::ValidateAnalyticRegion(
+              loops, ring.torus, true, origin, 1e-7, checks, &ring);
+          ASSERT_TRUE(rest.ok()) << rest.error().message;
+          const double whole = 12 * kPi * kPi * axial * 3;
+          EXPECT_LE(rest.value().patch.volume6.low, whole - expected);
+          EXPECT_GE(rest.value().patch.volume6.high, whole - expected);
+          // An inward face with these loops is the first region again.
+          checks = 10000000;
+          const auto inward = internal::ValidateAnalyticRegion(
+              loops, ring.torus, false, origin, 1e-7, checks, &ring);
+          ASSERT_TRUE(inward.ok()) << inward.error().message;
+          EXPECT_LE(inward.value().patch.volume6.low, expected);
+          EXPECT_GE(inward.value().patch.volume6.high, expected);
+          std::swap(loops[0][0].start, loops[0][0].end);
+          checks = 10000000;
+          EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, ring.torus, true,
+                                                        origin, 1e-7, checks,
+                                                        &ring)
+                           .ok());
+          // A ring of another height does not contain the loops.
+          std::swap(loops[0][0].start, loops[0][0].end);
+          ring.axial_radius *= 1.001;
+          checks = 10000000;
+          EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, ring.torus, true,
+                                                        origin, 1e-7, checks,
+                                                        &ring)
+                           .ok());
+        }
 }
 TEST(AnalyticRegion, IntegratesASphereOctantAwayFromThePoles) {
   const double third = 1 / std::sqrt(3.), half = 1 / std::sqrt(2.);
