@@ -2426,6 +2426,64 @@ TEST(DrawingViewGeometryTest, ShadesViewWhoseEdgesDoNotTellTheFaces) {
   EXPECT_EQ(smaller.lines, 1u);
 }
 
+// The pattern of a silhouette in a view with visible hidden edges.
+LinePattern SilhouettePattern(double z, std::span<const float> model_sizes) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  cache[kRecordType] = 0x31;
+  SetF64(cache, kRecordType + 8u + 16u, z);
+  SetF64(cache, kRecordType + 8u + 40u, z);
+  for (const float high : model_sizes)
+    AppendTriangle(cache, -0.5F, high);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementWithMode(1u), cache, {}, "A");
+  EXPECT_TRUE(result.ok()) << result.error();
+  if (!result.ok())
+    return LinePattern::kCenter;
+  for (const DrawingEntity &entity : result.value().entities) {
+    if (const auto *line = std::get_if<Line2D>(&entity))
+      return line->style.pattern;
+  }
+  ADD_FAILURE() << "No line";
+  return LinePattern::kCenter;
+}
+
+TEST(DrawingViewGeometryTest, FacesTellHiddenSilhouettes) {
+  // The face is at z = 0 and the observer above it.
+  const std::array<float, 1> filling{0.9F};
+  EXPECT_EQ(SilhouettePattern(0.3, filling), LinePattern::kSolid);
+  EXPECT_EQ(SilhouettePattern(-0.3, filling), LinePattern::kHidden);
+  // The faces of another model tell nothing.
+  const std::array<float, 1> smaller{0.8F};
+  EXPECT_EQ(SilhouettePattern(0.3, smaller), LinePattern::kHidden);
+  EXPECT_EQ(SilhouettePattern(0.3, {}), LinePattern::kHidden);
+}
+
+TEST(DrawingViewGeometryTest, DrawsOutlineOfBreakOut) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  cache.insert(cache.end(), {0x41, 3, 0, 0, 3, 0, 0, 0});
+  for (const double value : {0.5, 0.0, 0.0, 0.6, 0.1, 0.0, 0.7, 0.0, 0.0})
+    AppendF64(cache, value);
+  const auto views = DrawingGeometryReader::ReadViewBuckets(cache);
+  ASSERT_TRUE(views.ok()) << views.error();
+  EXPECT_EQ(views.value().at(0).source_lines.size(), 1u);
+  EXPECT_EQ(views.value().at(0).break_out_lines.size(), 2u);
+
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 3u);
+  const auto *outline = std::get_if<Line2D>(&result.value().entities[2]);
+  ASSERT_NE(outline, nullptr);
+  EXPECT_NEAR(outline->start.x, 0.16, 1e-12);
+  EXPECT_NEAR(outline->start.y, 0.11, 1e-12);
+  EXPECT_NEAR(outline->end.x, 0.17, 1e-12);
+  EXPECT_EQ(outline->style.pattern, LinePattern::kSolid);
+}
+
 // Appends a record of the type 0x01 behind the number of its edge.
 void AppendNumberedRecord(std::vector<uint8_t> &cache, uint32_t number,
                           double start, double end) {

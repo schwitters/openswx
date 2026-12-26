@@ -1256,14 +1256,12 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
   return placed;
 }
 
-// The faces of a shaded view whose cached edges are missing or do not tell the
-// faces. The complete model must fill the clip rectangle.
-// Returns nothing if no model does, or if several different ones do.
-std::vector<FaceTessellation>
-FacesFillingView(const DrawingViewPlacement &placement,
-                 std::span<const FaceTessellation> faces,
-                 std::span<const DrawingComponent> components,
-                 std::string_view document) {
+// The complete models that fill the clip rectangle of the view, each one once.
+std::vector<std::vector<FaceTessellation>>
+ModelsFillingView(const DrawingViewPlacement &placement,
+                  std::span<const FaceTessellation> faces,
+                  std::span<const DrawingComponent> components,
+                  std::string_view document) {
   // The mesh is coarser than the exact edges that define the rectangle.
   constexpr double kToleranceM = 5e-4;
   std::vector<std::vector<FaceTessellation>> models;
@@ -1303,7 +1301,7 @@ FacesFillingView(const DrawingViewPlacement &placement,
       }
     }
   }
-  std::vector<FaceTessellation> found;
+  std::vector<std::vector<FaceTessellation>> found;
   for (std::vector<FaceTessellation> &model : models) {
     Bounds3 bounds;
     for (const FaceTessellation &face : model) {
@@ -1312,23 +1310,36 @@ FacesFillingView(const DrawingViewPlacement &placement,
     }
     if (!FillsClipBounds(placement, bounds, kToleranceM))
       continue;
-    if (found.empty()) {
-      found = std::move(model);
-      continue;
-    }
     // The same model can be stored again for another view.
-    if (!std::equal(found.begin(), found.end(), model.begin(), model.end(),
-                    [](const FaceTessellation &a, const FaceTessellation &b) {
-                      return std::equal(a.vertices.begin(), a.vertices.end(),
-                                        b.vertices.begin(), b.vertices.end(),
-                                        [](const Vec3 &p, const Vec3 &q) {
-                                          return p.x == q.x && p.y == q.y &&
-                                                 p.z == q.z;
-                                        });
-                    }))
-      return {};
+    const auto is_same = [&](const std::vector<FaceTessellation> &other) {
+      return std::equal(
+          other.begin(), other.end(), model.begin(), model.end(),
+          [](const FaceTessellation &a, const FaceTessellation &b) {
+            return std::equal(a.vertices.begin(), a.vertices.end(),
+                              b.vertices.begin(), b.vertices.end(),
+                              [](const Vec3 &p, const Vec3 &q) {
+                                return p.x == q.x && p.y == q.y && p.z == q.z;
+                              });
+          });
+    };
+    if (std::none_of(found.begin(), found.end(), is_same))
+      found.push_back(std::move(model));
   }
   return found;
+}
+
+// The faces of a shaded view whose cached edges are missing or do not tell the
+// faces. Returns nothing if no model fills the view, or if several different
+// ones do.
+std::vector<FaceTessellation>
+FacesFillingView(const DrawingViewPlacement &placement,
+                 std::span<const FaceTessellation> faces,
+                 std::span<const DrawingComponent> components,
+                 std::string_view document) {
+  auto models = ModelsFillingView(placement, faces, components, document);
+  if (models.size() != 1u)
+    return {};
+  return std::move(models.front());
 }
 
 // A view and its alternate position have the same direction, scale and often
@@ -2550,12 +2561,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     const DrawingViewPlacement *const whole_view = whole;
     std::vector<FaceTessellation> model_faces;
+    const auto document = keyword_views->documents.find(placement.name);
+    const std::string_view view_document =
+        document != keyword_views->documents.end()
+            ? std::string_view(document->second)
+            : std::string_view();
     const auto faces_filling_view = [&] {
-      const auto document = keyword_views->documents.find(placement.name);
       return FacesFillingView(*whole_view, face_tessellations, components,
-                              document != keyword_views->documents.end()
-                                  ? std::string_view(document->second)
-                                  : std::string_view());
+                              view_document);
     };
     if (bucket == nullptr || !HasUsableEdges(placement, *bucket)) {
       const Rect2 &clip = placement.clip_bounds;
@@ -2624,12 +2637,35 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         (remove_hidden_edges && bucket->has_suppressed_edge_cache &&
          !bucket->only_suppressed_edges) ||
         placement.display_mode == DrawingDisplayMode::kHiddenLinesRemoved;
-    // Record 0x31 is a hidden edge where hidden edges are shown. Where they are
-    // removed, SolidWorks still draws these records: they are silhouettes.
+    // Record 0x31 is a silhouette. Where hidden edges are removed, all of them
+    // are visible. Where they are shown, the record does not tell whether it is
+    // hidden, but the faces do. The model can be stored with and without a
+    // break-out. The silhouette is visible if it is so in all of them.
+    std::vector<FaceOccluder> silhouette_occluders;
+    if (placement.display_mode == DrawingDisplayMode::kHiddenLinesVisible &&
+        !bucket->on_sheet) {
+      for (const auto &model : ModelsFillingView(
+               *whole_view, face_tessellations, components, view_document))
+        silhouette_occluders.emplace_back(model, placement.model_to_view);
+    }
+    const auto is_hidden_silhouette = [&](const Line3D &edge) {
+      const auto hides = [&](FaceOccluder &occluder) {
+        double hidden_fraction = 0.0;
+        for (const LineVisibilitySpan &span : occluder.Split(edge)) {
+          if (span.hidden)
+            hidden_fraction += span.end_fraction - span.start_fraction;
+        }
+        return hidden_fraction >= 0.5;
+      };
+      return silhouette_occluders.empty() ||
+             std::any_of(silhouette_occluders.begin(),
+                         silhouette_occluders.end(), hides);
+    };
     const auto is_cached_hidden = [&](const Line3D &edge) {
       return edge.source_record_type == 0x33u ||
              (edge.source_record_type == 0x31u &&
-              !(remove_hidden_edges && placement.display_mode.has_value()));
+              !(remove_hidden_edges && placement.display_mode.has_value()) &&
+              is_hidden_silhouette(edge));
     };
     // The cache of some shaded sections contains only the hatch. The edges are
     // those of the cut body, which are then tested against the faces.
@@ -2978,16 +3014,22 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         }
       }
     }
-    if (!bucket->hatch_lines.empty()) {
+    const auto add_thin_lines = [&](const std::vector<Line3D> &lines,
+                                    std::string_view kind) {
       LineStyle style;
       style.source_line_weight = hatch_line_weight;
-      for (const Line3D &line : bucket->hatch_lines) {
+      for (const Line3D &line : lines) {
         Vec2 start = project(line.start);
         Vec2 end = project(line.end);
         if (ClipToView(placement, start, end))
           section_hatch_lines.push_back(Line2D{
-              start, end, style, "Contents/VBLists/hatch/" + placement.name});
+              start, end, style,
+              "Contents/VBLists/" + std::string(kind) + "/" + placement.name});
       }
+    };
+    add_thin_lines(bucket->break_out_lines, "break-out");
+    if (!bucket->hatch_lines.empty()) {
+      add_thin_lines(bucket->hatch_lines, "hatch");
     } else if (std::find(section_assembly_names.begin(),
                          section_assembly_names.end(),
                          placement.name) != section_assembly_names.end()) {
@@ -3234,7 +3276,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       const Line3D &source = bucket->source_lines[source_index];
       const bool cached_hidden = is_cached_hidden(source);
       visibility_spans[source_index] = {{0.0, 1.0, cached_hidden}};
-      if (!view_faces.empty() && !edges_are_visible) {
+      if (!view_faces.empty() && !edges_are_visible &&
+          !(source.source_record_type == 0x31u &&
+            !silhouette_occluders.empty())) {
         visibility_spans[source_index] = occluder.Split(source);
       }
       fully_hidden_active_edge[source_index] =

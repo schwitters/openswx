@@ -143,6 +143,9 @@ ReadLegacyPolylines(std::span<const uint8_t> data, std::size_t start,
   return records;
 }
 
+/// The profile of a break-out on the faces that it cuts.
+constexpr uint8_t kBreakOutType = 0x41u;
+
 std::optional<uint32_t>
 ReadCachedPolylinePointCount(std::span<const uint8_t> data,
                              std::size_t offset, std::size_t limit) {
@@ -153,11 +156,11 @@ ReadCachedPolylinePointCount(std::span<const uint8_t> data,
     return std::nullopt;
   }
   const uint8_t record_type = data[offset];
-  const bool known_type =
-      record_type == 0x01u || record_type == 0x03u ||
-      record_type == 0x11u || record_type == 0x13u ||
-      record_type == 0x21u || record_type == 0x23u ||
-      record_type == 0x31u || record_type == 0x33u;
+  const bool known_type = record_type == 0x01u || record_type == 0x03u ||
+                          record_type == 0x11u || record_type == 0x13u ||
+                          record_type == 0x21u || record_type == 0x23u ||
+                          record_type == 0x31u || record_type == 0x33u ||
+                          record_type == kBreakOutType;
   if (!known_type)
     return std::nullopt;
   const uint32_t count = ReadU32Le(data, offset + 4u);
@@ -419,6 +422,14 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       const std::size_t record_bytes =
           8u + static_cast<std::size_t>(*point_count) * 3u * sizeof(double);
       ++modern_records;
+      if (record_type == kBreakOutType) {
+        for (uint32_t point = 1u; point < *point_count; ++point)
+          view.break_out_lines.push_back(
+              {cached_point(offset, point - 1u), cached_point(offset, point),
+               static_cast<uint64_t>(offset), record_type});
+        offset += record_bytes - 1u;
+        continue;
+      }
       // The edge number is before the record. The hatch of cut faces has the
       // type of suppressed edges, but no number.
       constexpr uint8_t kHatchType = 0x01u;
@@ -461,6 +472,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       view.geometry.entities.clear();
       view.source_lines.clear();
       view.hatch_lines.clear();
+      view.break_out_lines.clear();
       view.has_suppressed_edge_cache = false;
       emitted_segments.clear();
       for (const LegacyPolyline &record : legacy) {

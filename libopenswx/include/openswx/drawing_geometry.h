@@ -333,6 +333,8 @@ struct CachedDrawingView {
   std::vector<Line3D> source_lines;
   /// The hatch of cut faces, if the cache tells it from the edges.
   std::vector<Line3D> hatch_lines;
+  /// Where the profile of a break-out cuts the visible faces.
+  std::vector<Line3D> break_out_lines;
   DrawingSheetGeometry geometry;
 };
 
