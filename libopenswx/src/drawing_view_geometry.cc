@@ -202,7 +202,8 @@ void AppendUtf8(std::string &output, uint32_t codepoint) {
   }
 }
 
-std::optional<std::string> FindViewReference(std::span<const uint8_t> data) {
+std::vector<std::string> FindViewReferences(std::span<const uint8_t> data) {
+  std::vector<std::string> references;
   for (std::size_t offset = 0; offset + 4u <= data.size(); ++offset) {
     if (data[offset] != 0xFFu || data[offset + 1u] != 0xFEu ||
         data[offset + 2u] != 0xFFu) {
@@ -210,7 +211,7 @@ std::optional<std::string> FindViewReference(std::span<const uint8_t> data) {
     }
     const std::size_t units = data[offset + 3u];
     const std::size_t start = offset + 4u;
-    if (units == 0u || units > 127u || start > data.size() ||
+    if (units == 0u || units == 255u || start > data.size() ||
         units > (data.size() - start) / 2u) {
       continue;
     }
@@ -225,14 +226,23 @@ std::optional<std::string> FindViewReference(std::span<const uint8_t> data) {
       }
       AppendUtf8(value, codepoint);
     }
-    const auto separator = value.find('@');
-    if (valid && separator != std::string::npos && separator > 0u &&
-        separator + 1u < value.size() &&
-        value.find('@', separator + 1u) == std::string::npos &&
-        value.find_first_of("/\\") == std::string::npos)
-      return value;
+    if (valid && value.find('@') != std::string::npos)
+      references.push_back(std::move(value));
   }
-  return std::nullopt;
+  return references;
+}
+
+/// The first reference to a view or to a component of the top assembly.
+std::optional<std::string>
+FindViewReference(std::span<const std::string> references) {
+  const auto found = std::find_if(
+      references.begin(), references.end(), [](const std::string &value) {
+        const auto separator = value.find('@');
+        return separator > 0u && separator + 1u < value.size() &&
+               value.find('@', separator + 1u) == std::string::npos &&
+               value.find_first_of("/\\") == std::string::npos;
+      });
+  return found == references.end() ? std::nullopt : std::optional(*found);
 }
 
 Vec3 Cross(Vec3 left, Vec3 right) {
@@ -321,7 +331,8 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     view.direction = {ReadF64Le(data, start), ReadF64Le(data, start + 8u),
                       ReadF64Le(data, start + 16u)};
     view.scale_denominator = ReadF64Le(data, start + 32u);
-    const auto reference = FindViewReference(data.subspan(start, end - start));
+    view.components = FindViewReferences(data.subspan(start, end - start));
+    const auto reference = FindViewReference(view.components);
     if (reference) {
       const std::size_t separator = reference->find('@');
       view.referenced_document = reference->substr(0, separator);

@@ -615,6 +615,178 @@ void ExtendBounds(Bounds3 &bounds, Vec3 point) {
   bounds.max.z = std::max(bounds.max.z, point.z);
 }
 
+/// The components of one state of an assembly. The same assembly is stored
+/// again for views with another configuration.
+struct AssemblyState {
+  std::string_view name;
+  std::set<std::string_view> names;
+  std::vector<const DrawingComponent *> components;
+};
+
+std::vector<AssemblyState>
+GroupComponents(std::span<const DrawingComponent> components) {
+  std::vector<AssemblyState> states;
+  for (const DrawingComponent &component : components) {
+    // The top assembly follows the first component of the path.
+    std::string_view top = component.name;
+    top = top.substr(0u, top.find('/'));
+    top.remove_prefix(top.find('@') + 1u);
+    if (states.empty() || states.back().name != top ||
+        states.back().names.contains(component.name))
+      states.push_back({top, {}, {}});
+    states.back().names.insert(component.name);
+    states.back().components.push_back(&component);
+  }
+  return states;
+}
+
+FaceTessellation Placed(const FaceTessellation &face,
+                        const DrawingComponent &component) {
+  FaceTessellation out = face;
+  if (component.material)
+    out.material = component.material;
+  const auto &m = component.rotation;
+  const auto turn = [&m](Vec3 p) {
+    return Vec3{p.x * m[0] + p.y * m[3] + p.z * m[6],
+                p.x * m[1] + p.y * m[4] + p.z * m[7],
+                p.x * m[2] + p.y * m[5] + p.z * m[8]};
+  };
+  for (Vec3 &vertex : out.vertices) {
+    const Vec3 p = turn(vertex);
+    vertex = {p.x * component.scale + component.translation.x,
+              p.y * component.scale + component.translation.y,
+              p.z * component.scale + component.translation.z};
+  }
+  for (Vec3 &normal : out.normals)
+    normal = turn(normal);
+  const double determinant = m[0] * (m[4] * m[8] - m[5] * m[7]) -
+                             m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                             m[2] * (m[3] * m[7] - m[4] * m[6]);
+  if (determinant < 0.0) {
+    for (auto &triangle : out.triangles)
+      std::swap(triangle[1], triangle[2]);
+  }
+  return out;
+}
+
+using Channels = std::array<double, 3>;
+
+/// The colour of a point as SolidWorks shows it in shaded views: the model of
+/// OpenGL for an observer far away, without attenuation. The lights belong to
+/// the view, `normal` is a unit vector in the view.
+Channels Illuminate(const DrawingMaterial &material, Vec3 normal,
+                    std::span<const DrawingSceneLight> lights) {
+  constexpr double kGreatestExponent = 128.0;
+  Channels out{};
+  const auto channel = [](uint32_t rgb, std::size_t index) {
+    return static_cast<double>((rgb >> (16u - 8u * index)) & 0xFFu) / 255.0;
+  };
+  for (std::size_t index = 0; index < out.size(); ++index)
+    out[index] = material.emission * channel(material.rgb, index);
+  for (const DrawingSceneLight &light : lights) {
+    if (!light.enabled)
+      continue;
+    double facing = 0.0;
+    double highlight = 0.0;
+    if (light.kind == DrawingLightKind::kDirectional) {
+      Vec3 d = light.direction;
+      const double length = std::hypot(d.x, d.y, d.z);
+      if (!(length > 0.0))
+        continue;
+      d = {d.x / length, d.y / length, d.z / length};
+      facing = std::max(0.0, normal.x * d.x + normal.y * d.y + normal.z * d.z);
+      const Vec3 half{d.x, d.y, d.z + 1.0};
+      const double size = std::hypot(half.x, half.y, half.z);
+      if (facing > 0.0 && size > 0.0) {
+        const double cosine =
+            (normal.x * half.x + normal.y * half.y + normal.z * half.z) / size;
+        highlight = std::pow(std::max(0.0, cosine),
+                             material.shininess * kGreatestExponent);
+      }
+    }
+    for (std::size_t index = 0; index < out.size(); ++index) {
+      const double base = channel(material.rgb, index);
+      // Only the first factor of ambient lights is used.
+      const double diffuse = light.ambient * material.ambient +
+                             light.diffuse * material.diffuse * facing;
+      out[index] +=
+          channel(light.rgb, index) *
+          (base * diffuse + light.specular * material.specular * highlight);
+    }
+  }
+  return out;
+}
+
+double BoundsMismatch(const Bounds3 &left, const Bounds3 &right) {
+  if (!left.valid || !right.valid)
+    return std::numeric_limits<double>::infinity();
+  return std::abs(left.min.x - right.min.x) +
+         std::abs(left.min.y - right.min.y) +
+         std::abs(left.min.z - right.min.z) +
+         std::abs(left.max.x - right.max.x) +
+         std::abs(left.max.y - right.max.y) +
+         std::abs(left.max.z - right.max.z);
+}
+
+/// The faces of the components that a view of an assembly shows, at their place
+/// in the assembly. Nothing if the view does not show a stored assembly.
+std::optional<std::vector<FaceTessellation>>
+FacesForAssemblyView(std::span<const FaceTessellation> faces,
+                     std::span<const DrawingComponent> components,
+                     const CachedDrawingView &view) {
+  if (components.empty())
+    return std::nullopt;
+  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  for (const FaceTessellation &face : faces)
+    groups[face.source_group_offset].push_back(&face);
+  // Later components of the same model refer to the faces of the first one.
+  std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
+  std::map<const DrawingComponent *, uint64_t> mesh_of;
+  for (const DrawingComponent &component : components) {
+    const std::pair<std::string_view, std::string_view> model{
+        component.referenced_document, component.configuration};
+    if (groups.contains(component.source_group_offset))
+      meshes[model] = component.source_group_offset;
+    if (const auto mesh = meshes.find(model); mesh != meshes.end())
+      mesh_of.emplace(&component, mesh->second);
+  }
+
+  Bounds3 view_bounds;
+  for (const Line3D &line : view.source_lines) {
+    ExtendBounds(view_bounds, line.start);
+    ExtendBounds(view_bounds, line.end);
+  }
+  const std::set<std::string_view> shown(view.components.begin(),
+                                         view.components.end());
+  std::optional<std::vector<FaceTessellation>> best;
+  std::size_t best_count = 0u;
+  double best_mismatch = std::numeric_limits<double>::infinity();
+  for (const AssemblyState &state : GroupComponents(components)) {
+    std::vector<FaceTessellation> placed;
+    Bounds3 bounds;
+    std::size_t count = 0u;
+    for (const DrawingComponent *component : state.components) {
+      const auto mesh = mesh_of.find(component);
+      if (mesh == mesh_of.end() || !shown.contains(component->name))
+        continue;
+      ++count;
+      for (const FaceTessellation *face : groups[mesh->second]) {
+        placed.push_back(Placed(*face, *component));
+        for (const Vec3 vertex : placed.back().vertices)
+          ExtendBounds(bounds, vertex);
+      }
+    }
+    const double mismatch = BoundsMismatch(bounds, view_bounds);
+    if (count == 0u || count < best_count ||
+        (count == best_count && !(mismatch < best_mismatch)))
+      continue;
+    best = std::move(placed);
+    best_count = count;
+    best_mismatch = mismatch;
+  }
+  return best;
+}
+
 std::vector<FaceTessellation>
 FacesForView(std::span<const FaceTessellation> faces,
              const CachedDrawingView &view,
@@ -1668,7 +1840,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<DrawingViewPlacement> placements;
   std::vector<CachedDrawingView> buckets;
   std::vector<FaceTessellation> face_tessellations;
-  std::vector<DrawingAppearance> appearances;
+  std::vector<DrawingComponent> components;
+  std::optional<DrawingMaterial> model_material;
   std::vector<DrawingSceneLight> scene_lights;
   std::multiset<std::string> display_arrowhead_object_ids;
   if (!all_names.empty()) {
@@ -1700,7 +1873,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     if (parsed_faces.ok()) {
       face_tessellations = std::move(parsed_faces).value();
     }
-    appearances = ReadAppearances(vb_lists);
+    components = ReadComponents(vb_lists);
+    model_material = ReadModelMaterial(vb_lists);
     scene_lights = ReadSceneLights(vb_lists);
   }
 
@@ -1767,8 +1941,12 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       sheet.views_without_edges.push_back(placement.name);
       continue;
     }
+    std::optional<std::vector<FaceTessellation>> assembly_faces =
+        FacesForAssemblyView(face_tessellations, components, *bucket);
+    const bool is_assembly = assembly_faces.has_value();
     const std::vector<FaceTessellation> view_faces =
-        FacesForView(face_tessellations, *bucket, buckets);
+        is_assembly ? std::move(*assembly_faces)
+                    : FacesForView(face_tessellations, *bucket, buckets);
     // Without a readable display mode, a bucket containing both the suppressed
     // edge cache and owned face tessellation is taken for a shaded view.
     const DrawingDisplayMode display_mode = placement.display_mode.value_or(
@@ -1778,12 +1956,15 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     const bool remove_hidden_edges =
         display_mode == DrawingDisplayMode::kHiddenLinesRemoved ||
         display_mode == DrawingDisplayMode::kShaded;
-    // With a suppressed edge cache, SolidWorks has already sorted the hidden
-    // edges out. The active ones are visible, and more precisely so than a
-    // depth test against the coarse face tessellation can tell.
+    // Where hidden edges are removed, or with a suppressed edge cache,
+    // SolidWorks has already sorted the hidden edges out. The active ones are
+    // visible, and more precisely so than a depth test against the coarse face
+    // tessellation can tell. That one does not know the cut of sections either.
+    // Shaded views without the cache contain all edges.
     const bool edges_are_visible =
         display_mode == DrawingDisplayMode::kWireframe ||
-        (remove_hidden_edges && bucket->has_suppressed_edge_cache);
+        (remove_hidden_edges && bucket->has_suppressed_edge_cache) ||
+        placement.display_mode == DrawingDisplayMode::kHiddenLinesRemoved;
     // Record 0x31 is a hidden edge where hidden edges are shown. Where they are
     // removed, SolidWorks still draws these records: they are silhouettes.
     const auto is_cached_hidden = [&](const Line3D &edge) {
@@ -1851,10 +2032,24 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       struct ShadedTriangle {
         std::array<Vec2, 3> points;
         std::array<double, 3> depths;
-        uint32_t rgb = 0;
+        std::array<Channels, 3> colours;
         double opacity = 1.0;
       };
       std::vector<ShadedTriangle> projected_faces;
+      std::vector<DrawingSceneLight> view_lights = scene_lights;
+      for (DrawingSceneLight &light : view_lights) {
+        if (light.fixed_to_model)
+          light.direction = {
+              ColumnDot(placement.model_to_view, 0u, light.direction),
+              ColumnDot(placement.model_to_view, 1u, light.direction),
+              ColumnDot(placement.model_to_view, 2u, light.direction)};
+      }
+      const bool lit =
+          std::any_of(scene_lights.begin(), scene_lights.end(),
+                      [](const DrawingSceneLight &light) {
+                        return light.enabled &&
+                               light.kind == DrawingLightKind::kDirectional;
+                      });
       Rect2 projected_face_bounds;
       bool has_projected_face_bounds = false;
       for (const FaceTessellation &face : view_faces) {
@@ -1902,93 +2097,62 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                             ab.x * ac.y - ab.y * ac.x};
           const double normal_length = std::sqrt(
               normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
-          const uint32_t base_rgb =
-              appearances.size() == 1u ? appearances.front().rgb : 0xD9D9D9u;
-          std::array<double, 3> illumination = {0.0, 0.0, 0.0};
-          bool used_scene_lighting = false;
+          std::array<Channels, 3> colours{};
           if (normal_length > 0.0) {
-            Vec3 view_normal{
-                ColumnDot(placement.model_to_view, 0u, normal) / normal_length,
-                ColumnDot(placement.model_to_view, 1u, normal) / normal_length,
-                ColumnDot(placement.model_to_view, 2u, normal) / normal_length};
+            const auto in_view = [&](Vec3 vector) {
+              return Vec3{ColumnDot(placement.model_to_view, 0u, vector),
+                          ColumnDot(placement.model_to_view, 1u, vector),
+                          ColumnDot(placement.model_to_view, 2u, vector)};
+            };
+            const Vec3 flat =
+                in_view({normal.x / normal_length, normal.y / normal_length,
+                         normal.z / normal_length});
             // SolidWorks' shaded cache contains closed-body back faces as well
             // as the sheet-facing surface. SVG has no depth buffer, so drawing
             // both makes rear panels bleed through the model even after an
             // average-depth sort. Cull triangles facing away from the sheet,
             // matching the back-face stage of the native 3D renderer.
-            if (view_normal.z < 0.0)
+            if (flat.z < 0.0)
               continue;
-            const auto add_light = [&](const DrawingSceneLight &light,
-                                       double factor) {
-              for (uint32_t channel = 0u; channel < 3u; ++channel) {
-                const uint32_t shift = (2u - channel) * 8u;
-                const double colour =
-                    static_cast<double>((light.rgb >> shift) & 0xFFu) / 255.0;
-                illumination[channel] += factor * colour;
+            const std::optional<DrawingMaterial> &material =
+                face.material ? face.material : model_material;
+            for (std::size_t corner = 0; corner < colours.size(); ++corner) {
+              if (!lit || !material) {
+                colours[corner].fill((0.88 + 0.28 * flat.z) * 0xD9 / 255.0);
+                continue;
               }
-            };
-            // RGB alone does not define how a material responds to the cached
-            // scene lights. Until those coefficients are decoded, retain the
-            // neutral facing fallback; otherwise valid named appearances such
-            // as item 8556's aluminium become much too dark.
-            if (appearances.size() == 1u &&
-                appearances.front().has_material_response) {
-              for (const DrawingSceneLight &light : scene_lights) {
-                if (!light.enabled)
-                  continue;
-                used_scene_lighting = true;
-                if (light.kind == DrawingLightKind::kAmbient) {
-                  add_light(light, light.ambient);
-                  continue;
+              Vec3 unit = flat;
+              if (indices[corner] < face.normals.size()) {
+                const Vec3 stored = in_view(face.normals[indices[corner]]);
+                const double length = std::hypot(stored.x, stored.y, stored.z);
+                const double side =
+                    stored.x * flat.x + stored.y * flat.y + stored.z * flat.z;
+                if (length > 0.5 && side != 0.0) {
+                  const double scale = std::copysign(1.0 / length, side);
+                  unit = {stored.x * scale, stored.y * scale, stored.z * scale};
                 }
-                const double direction_length =
-                    std::sqrt(light.direction.x * light.direction.x +
-                              light.direction.y * light.direction.y +
-                              light.direction.z * light.direction.z);
-                if (direction_length <= 0.0)
-                  continue;
-                const double lambert =
-                    std::max(0.0, (view_normal.x * light.direction.x +
-                                   view_normal.y * light.direction.y +
-                                   view_normal.z * light.direction.z) /
-                                      direction_length);
-                add_light(light, light.ambient + light.diffuse * lambert);
               }
+              colours[corner] = Illuminate(*material, unit, view_lights);
             }
           }
-          if (!used_scene_lighting) {
-            const double facing =
-                normal_length > 0.0
-                    ? std::abs(ColumnDot(placement.model_to_view, 2u, normal)) /
-                          normal_length
-                    : 0.0;
-            illumination.fill(0.88 + 0.28 * facing);
-          }
-          const auto shade_channel = [&](uint32_t shift) {
-            const std::size_t channel = 2u - shift / 8u;
-            return static_cast<uint32_t>(std::clamp(
-                std::round(static_cast<double>((base_rgb >> shift) & 0xFFu) *
-                           std::clamp(illumination[channel], 0.0, 1.35)),
-                0.0, 255.0));
-          };
-          const uint32_t rgb = (shade_channel(16u) << 16u) |
-                               (shade_channel(8u) << 8u) | shade_channel(0u);
           projected_faces.push_back(ShadedTriangle{
               points,
               {ColumnDot(placement.model_to_view, 2u, a),
                ColumnDot(placement.model_to_view, 2u, b),
                ColumnDot(placement.model_to_view, 2u, c)},
-              rgb,
-              appearances.size() == 1u ? appearances.front().opacity : 1.0});
+              colours,
+              1.0 - (face.material ? face.material->transparency : 0.0)});
         }
       }
 
-      // Face caches can include body-local geometry whose component transform
-      // has not been decoded yet. The authoritative active edge cache still
-      // gives us the visible silhouette. Select the edge cluster intersecting
-      // the projected face region and constrain shaded pixels to its bounds;
-      // the Definition clip rectangle is intentionally much looser.
-      if (has_projected_face_bounds) {
+      // The faces of parts can include geometry that the view does not show.
+      // The active edge cache still gives us the visible silhouette. Select the
+      // edge cluster intersecting the projected face region and constrain
+      // shaded pixels to its bounds; the Definition clip rectangle is
+      // intentionally much looser. The faces of assemblies are known exactly.
+      if (is_assembly && has_projected_face_bounds) {
+        shaded_bounds = projected_face_bounds;
+      } else if (has_projected_face_bounds) {
         Rect2 edge_bounds;
         bool has_edge_bounds = false;
         for (const Line3D &source : bucket->source_lines) {
@@ -2098,12 +2262,13 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                 continue;
               depth_buffer[pixel] = depth;
               const std::size_t rgba_offset = pixel * 4u;
-              rgba[rgba_offset] =
-                  static_cast<uint8_t>((triangle.rgb >> 16u) & 0xFFu);
-              rgba[rgba_offset + 1u] =
-                  static_cast<uint8_t>((triangle.rgb >> 8u) & 0xFFu);
-              rgba[rgba_offset + 2u] =
-                  static_cast<uint8_t>(triangle.rgb & 0xFFu);
+              for (std::size_t channel = 0; channel < 3u; ++channel) {
+                const double value = weight0 * triangle.colours[0][channel] +
+                                     weight1 * triangle.colours[1][channel] +
+                                     weight2 * triangle.colours[2][channel];
+                rgba[rgba_offset + channel] = static_cast<uint8_t>(
+                    std::clamp(std::round(value * 255.0), 0.0, 255.0));
+              }
               rgba[rgba_offset + 3u] = static_cast<uint8_t>(
                   std::clamp(std::round(triangle.opacity * 255.0), 0.0, 255.0));
               wrote_pixel = true;

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
-#include "openswx/drawing_geometry.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <optional>
 #include <string_view>
+
+#include "drawing_material.h"
+#include "openswx/drawing_geometry.h"
 
 namespace openswx {
 namespace {
@@ -114,11 +115,7 @@ std::optional<DrawingSceneLight> ParseLightRecord(
     std::span<const uint8_t> data, std::size_t payload_offset,
     std::size_t source_offset, DrawingLightKind kind) {
   constexpr std::size_t kNameOffset = 44u;
-  constexpr std::size_t kDirectionOffset = 128u;
-  const std::size_t required = kind == DrawingLightKind::kDirectional
-                                   ? kDirectionOffset + 24u
-                                   : kNameOffset + 4u;
-  if (!Has(data, payload_offset, required)) return std::nullopt;
+  if (!Has(data, payload_offset, kNameOffset + 4u)) return std::nullopt;
   const Vec3 coefficients{ReadF64Le(data, payload_offset),
                           ReadF64Le(data, payload_offset + 8u),
                           ReadF64Le(data, payload_offset + 16u)};
@@ -137,11 +134,21 @@ std::optional<DrawingSceneLight> ParseLightRecord(
   light.specular = coefficients.z;
   light.rgb = ColorRefToRgb(ReadU32Le(data, payload_offset + 24u));
   light.enabled = ReadU32Le(data, payload_offset + 40u) != 0u;
+  light.fixed_to_model = ReadU32Le(data, payload_offset + 32u) != 0u;
   light.source_offset = source_offset;
   if (kind == DrawingLightKind::kDirectional) {
-    light.direction = {ReadF64Le(data, payload_offset + kDirectionOffset),
-                       ReadF64Le(data, payload_offset + kDirectionOffset + 8u),
-                       ReadF64Le(data, payload_offset + kDirectionOffset + 16u)};
+    // The direction follows a second, localized name.
+    constexpr std::size_t kDirectionOffset = 40u;
+    const std::size_t second =
+        payload_offset + kNameOffset + 4u +
+        2u * std::size_t{data[payload_offset + kNameOffset + 3u]};
+    if (!ReadUtf16Name(data, second)) return std::nullopt;
+    const std::size_t direction =
+        second + 4u + 2u * std::size_t{data[second + 3u]} + kDirectionOffset;
+    if (!Has(data, direction, 24u)) return std::nullopt;
+    light.direction = {ReadF64Le(data, direction),
+                       ReadF64Le(data, direction + 8u),
+                       ReadF64Le(data, direction + 16u)};
     const double length_squared =
         light.direction.x * light.direction.x +
         light.direction.y * light.direction.y +
@@ -155,6 +162,52 @@ std::optional<DrawingSceneLight> ParseLightRecord(
 }
 
 }  // namespace
+
+namespace internal {
+
+std::optional<StoredMaterial> ReadMaterial(std::span<const uint8_t> data,
+                                           std::size_t offset) {
+  // Colour, four bytes, second colour, two strings and the factors.
+  constexpr std::size_t kColourBytes = 12u;
+  constexpr std::size_t kFactors = 6u;
+  if (!Has(data, offset, kColourBytes) || data[offset + 3u] != 0u)
+    return std::nullopt;
+  std::size_t cursor = offset + kColourBytes;
+  for (unsigned index = 0; index < 2u; ++index) {
+    if (!Has(data, cursor, 4u) ||
+        !std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
+                    data.begin() + static_cast<std::ptrdiff_t>(cursor)) ||
+        data[cursor + 3u] == 0xFFu)
+      return std::nullopt;
+    cursor += 4u + 2u * std::size_t{data[cursor + 3u]};
+  }
+  if (!Has(data, cursor, kFactors * sizeof(double))) return std::nullopt;
+  std::array<double, kFactors> factors{};
+  for (double& factor : factors) {
+    factor = ReadF64Le(data, cursor);
+    if (!(factor >= 0.0 && factor <= 1.0)) return std::nullopt;
+    cursor += sizeof(double);
+  }
+  return StoredMaterial{
+      {ColorRefToRgb(ReadU32Le(data, offset)), factors[0], factors[1],
+       factors[2], factors[3], factors[4], factors[5]},
+      cursor};
+}
+
+}  // namespace internal
+
+std::optional<DrawingMaterial> DrawingGeometryReader::ReadModelMaterial(
+    std::span<const uint8_t> data) {
+  const auto found =
+      std::search(data.begin(), data.end(), kVisualPropertiesClass.begin(),
+                  kVisualPropertiesClass.end());
+  if (found == data.end()) return std::nullopt;
+  const auto stored = internal::ReadMaterial(
+      data, static_cast<std::size_t>(found - data.begin()) +
+                kVisualPropertiesClass.size());
+  if (!stored) return std::nullopt;
+  return stored->material;
+}
 
 std::vector<DrawingAppearance> DrawingGeometryReader::ReadAppearances(
     std::span<const uint8_t> data) {
@@ -227,7 +280,8 @@ std::vector<DrawingSceneLight> DrawingGeometryReader::ReadSceneLights(
       if (kind == DrawingLightKind::kDirectional) {
         for (std::size_t offset = payload_offset;
              offset + 2u <= limit; ++offset) {
-          if (data[offset] != 0x07u || data[offset + 1u] != 0x80u) continue;
+          // Further lights start with the number of the class instead.
+          if (data[offset + 1u] != 0x80u) continue;
           if (auto light = ParseLightRecord(data, offset + 2u, offset, kind)) {
             lights.push_back(std::move(*light));
           }

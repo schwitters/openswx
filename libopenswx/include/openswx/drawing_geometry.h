@@ -35,6 +35,20 @@ struct Line3D {
   uint8_t source_record_type = 0;
 };
 
+/// Colour and reflection of a face, body or component, with the values of the
+/// SolidWorks API: factors from 0 to 1 for the light of the scene.
+struct DrawingMaterial {
+  uint32_t rgb = 0xC0C0C0u;
+  double ambient = 1.0;
+  double diffuse = 1.0;
+  double specular = 1.0;
+  double shininess = 0.3125;
+  double transparency = 0.0;
+  double emission = 0.0;
+
+  bool operator==(const DrawingMaterial &) const = default;
+};
+
 /// One cached face mesh recovered from Contents/VBLists. Coordinates remain
 /// in the source model unit (metres for the drawing caches observed so far).
 /// The triangles are expanded from SolidWorks triangle strips.
@@ -52,6 +66,29 @@ struct FaceTessellation {
   std::vector<Vec3> normals;
   std::vector<uint32_t> strip_lengths;
   std::vector<std::array<uint32_t, 3>> triangles;
+  /// The own material of the face, or otherwise that of its body.
+  std::optional<DrawingMaterial> material;
+};
+
+/// A component of an assembly as stored with the face meshes in
+/// Contents/VBLists.
+struct DrawingComponent {
+  uint64_t source_offset = 0;
+  /// Path like "sub-1@top/part-2@sub". The mesh of the component is absent if
+  /// an earlier component of the same model already has it.
+  std::string name;
+  std::string referenced_document;
+  std::string configuration;
+  /// Equals FaceTessellation::source_group_offset for the faces of its own.
+  uint64_t source_group_offset = 0;
+  /// Place in the top assembly, also for components of subassemblies:
+  /// p * scale * rotation + translation, with p as a row and the rotation row
+  /// by row.
+  std::array<double, 9> rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  Vec3 translation;
+  double scale = 1.0;
+  /// Replaces the materials of all faces.
+  std::optional<DrawingMaterial> material;
 };
 
 /// One cached SolidWorks visual-property definition recovered from
@@ -90,6 +127,9 @@ struct DrawingSceneLight {
   double specular = 0.0;
   uint32_t rgb = 0xFFFFFFu;
   bool enabled = true;
+  /// The direction belongs to the model, otherwise to the view.
+  bool fixed_to_model = false;
+  /// Points to the light.
   Vec3 direction;
   uint64_t source_offset = 0;
 };
@@ -269,6 +309,8 @@ struct CachedDrawingView {
   /// Detail, broken and cropped views have their edges in the plane and scale of
   /// the sheet, relative to the center of the placement, not in the model.
   bool on_sheet = false;
+  /// Names of the components with edges in this view. See DrawingComponent.
+  std::vector<std::string> components;
   std::vector<Line3D> source_lines;
   DrawingSheetGeometry geometry;
 };
@@ -319,11 +361,20 @@ class DrawingGeometryReader {
   [[nodiscard]] static Result<std::vector<FaceTessellation>>
   ReadFaceTessellations(std::span<const uint8_t> vb_lists);
 
+  /// Reads the components of assemblies whose model is known, in file order.
+  [[nodiscard]] static std::vector<DrawingComponent>
+  ReadComponents(std::span<const uint8_t> vb_lists);
+
   /// Reads confirmed moVisualProperties_c definitions from Contents/VBLists.
   /// This exposes definitions only; ownership is deliberately left unresolved
   /// when more than one appearance is present.
   [[nodiscard]] static std::vector<DrawingAppearance> ReadAppearances(
       std::span<const uint8_t> vb_lists);
+
+  /// Reads the material of the model or assembly itself. It applies to faces
+  /// without one of their own.
+  [[nodiscard]] static std::optional<DrawingMaterial>
+  ReadModelMaterial(std::span<const uint8_t> vb_lists);
 
   /// Reads class-level and inline moAmbientLight_c/moDirectionLight_c records
   /// from Contents/VBLists. Values are exposed for diagnostics first.

@@ -1651,7 +1651,9 @@ TEST(DrawingViewGeometryTest, ReadsAmbientAndInlineDirectionalLights) {
         data.resize(payload + 40u, 0u);
         AppendU32(data, 1u);
         AppendUtf16(data, name);
-        data.resize(payload + 128u, 0u);
+        // The direction follows the localized name and is not aligned.
+        AppendUtf16(data, "Richtung");
+        data.resize(data.size() + 40u, 0u);
         AppendF64(data, direction.x);
         AppendF64(data, direction.y);
         AppendF64(data, direction.z);

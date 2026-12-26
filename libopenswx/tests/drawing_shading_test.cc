@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "openswx/drawing_geometry.h"
+
+namespace openswx {
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+using Rgb = std::array<uint8_t, 3>;
+
+template <typename T>
+void Append(Bytes& data, T value) {
+  const std::size_t offset = data.size();
+  data.resize(offset + sizeof(value));
+  std::memcpy(data.data() + offset, &value, sizeof(value));
+}
+
+void AppendRaw(Bytes& data, std::initializer_list<uint8_t> bytes) {
+  data.insert(data.end(), bytes);
+}
+
+void AppendText(Bytes& data, std::string_view text) {
+  data.insert(data.end(), text.begin(), text.end());
+}
+
+void AppendString(Bytes& data, std::string_view text) {
+  AppendRaw(data, {0xFF, 0xFE, 0xFF, static_cast<uint8_t>(text.size())});
+  for (const char c : text) AppendRaw(data, {static_cast<uint8_t>(c), 0});
+}
+
+/// A colour that only reflects diffuse light, behind its object tag.
+void AppendMaterial(Bytes& data, Rgb rgb) {
+  AppendRaw(data, {0x10, 0x80, rgb[0], rgb[1], rgb[2], 0, 0, 0, 0, 0, 0xC0,
+                   0xC0, 0xC0, 0});
+  AppendString(data, "");
+  AppendString(data, "");
+  for (const double factor : {1.0, 1.0, 0.0, 0.5, 0.0, 0.0})
+    Append(data, factor);
+}
+
+/// The values in front of each reference to a material.
+void AppendReferenceMark(Bytes& data) {
+  AppendRaw(data, {1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF});
+}
+
+void AppendDescriptor(Bytes& data, uint32_t size, uint32_t kind,
+                      uint32_t count) {
+  for (const uint32_t value : {size, kind, 2u, count}) Append(data, value);
+}
+
+/// The square from (x, 0, 0) to (x + 1, 1, 0) that faces +Z.
+void AppendSquare(Bytes& data, float x) {
+  AppendDescriptor(data, 4u, 8u, 1u);
+  Append(data, uint32_t{4});
+  AppendDescriptor(data, 12u, 100u, 4u);
+  for (const float value :
+       {x, 0.F, 0.F, x + 1.F, 0.F, 0.F, x, 1.F, 0.F, x + 1.F, 1.F, 0.F})
+    Append(data, value);
+  AppendDescriptor(data, 12u, 100u, 4u);
+  for (int corner = 0; corner < 4; ++corner) {
+    for (const float value : {0.F, 0.F, 1.F}) Append(data, value);
+  }
+  AppendDescriptor(data, 4u, 8u, 0u);
+  AppendDescriptor(data, 4u, 8u, 1u);
+  Append(data, uint32_t{6});
+  AppendDescriptor(data, 1u, 8u, 0u);
+}
+
+void AppendFaceClass(Bytes& data) {
+  constexpr std::string_view kClass = "uoTempFaceTessData_c";
+  AppendRaw(data, {0xFF, 0xFF, 1, 0, kClass.size(), 0});
+  AppendText(data, kClass);
+  Append(data, uint32_t{2});
+  Append(data, uint32_t{1});
+}
+
+void AppendBodyProperties(Bytes& data) {
+  constexpr std::string_view kClass = "uoBodyPropInfo_c";
+  AppendReferenceMark(data);
+  AppendRaw(data, {0xFF, 0xFF, 1, 0, kClass.size(), 0});
+  AppendText(data, kClass);
+}
+
+struct Component {
+  std::string_view name;
+  std::optional<std::array<double, 9>> rotation;
+  Vec3 translation;
+  double scale = 1.0;
+  std::optional<Rgb> colour;
+};
+
+void AppendComponent(Bytes& data, const Component& component) {
+  AppendString(data, component.name);
+  data.push_back(component.rotation ? 1u : 0u);
+  if (component.rotation) {
+    for (const double value : *component.rotation) Append(data, value);
+  }
+  for (const double value : {component.translation.x, component.translation.y,
+                             component.translation.z, component.scale})
+    Append(data, value);
+  data.resize(data.size() + 81u, 0u);
+  if (component.colour)
+    AppendMaterial(data, *component.colour);
+  else
+    AppendRaw(data, {0, 0});
+  AppendString(data, "Default");
+  AppendString(data, "part");
+  AppendString(data, "C:\\models\\part.SLDPRT");
+}
+
+constexpr std::array<double, 9> kQuarterTurn = {0, 1, 0, -1, 0, 0, 0, 0, 1};
+constexpr std::array<double, 9> kMirrored = {-1, 0, 0, 0, 1, 0, 0, 0, 1};
+constexpr Rgb kRed = {200, 0, 0};
+constexpr Rgb kGreen = {0, 200, 0};
+constexpr Rgb kBlue = {0, 0, 200};
+
+/// One view of an assembly with the given components. The first one contains
+/// the mesh, a square with a colour of its own and one with that of the body.
+Bytes AssemblyCache(std::span<const Component> components,
+                    std::span<const std::string_view> shown) {
+  constexpr std::string_view kBucket = "uiViewBucket_c";
+  Bytes data{1, 0, 0, 0, 0xFF, 0xFF, 1, 0, kBucket.size(), 0};
+  AppendText(data, kBucket);
+  for (const double value : {0.0, 0.0, 1.0, 1.0, 10.0}) Append(data, value);
+  // An edge behind all faces.
+  AppendRaw(data, {0, 0, 0x21, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {0.2, 0.5, -0.3, 0.4, 0.5, -0.3})
+    Append(data, value);
+  AppendString(data, "asm@View1");
+  for (const std::string_view name : shown) {
+    AppendString(data, name);
+    data.push_back(2u);
+  }
+  AppendText(data, "uoTempAssemblySHDData_c");
+  bool first = true;
+  for (const Component& component : components) {
+    AppendComponent(data, component);
+    if (!first) continue;
+    first = false;
+    AppendFaceClass(data);
+    AppendSquare(data, 0.F);
+    AppendReferenceMark(data);
+    AppendMaterial(data, kRed);
+    AppendSquare(data, 1.F);
+    AppendReferenceMark(data);
+    AppendRaw(data, {0, 0});
+    AppendBodyProperties(data);
+    AppendReferenceMark(data);
+    AppendMaterial(data, kGreen);
+  }
+  return data;
+}
+
+void AppendLight(Bytes& data, std::string_view class_name,
+                 std::array<double, 3> factors, bool fixed_to_model,
+                 std::string_view name, Vec3 direction) {
+  AppendText(data, class_name);
+  for (const double value : factors) Append(data, value);
+  Append(data, uint32_t{0x00FFFFFF});
+  Append(data, uint32_t{0});
+  Append(data, uint32_t{fixed_to_model ? 1u : 0u});
+  Append(data, uint32_t{0});
+  Append(data, uint32_t{1});
+  AppendString(data, name);
+  AppendString(data, name);
+  data.resize(data.size() + 40u, 0u);
+  for (const double value : {direction.x, direction.y, direction.z})
+    Append(data, value);
+}
+
+/// A view in the scale 1:10 whose origin is at (0.1, 0.1) on the sheet.
+Bytes Definition(DrawingDisplayMode mode, const std::array<double, 9>& matrix) {
+  Bytes data(520u, 0u);
+  const auto set = [&data](std::size_t offset, double value) {
+    std::memcpy(data.data() + offset, &value, sizeof(value));
+  };
+  const Bytes name = {0x09, 0x89, 0xFF, 0xFE, 0xFF, 5, 'V', 0,
+                      'i',  0,    'e',  0,    'w',  0, '1', 0};
+  std::copy(name.begin(), name.end(), data.begin());
+  for (std::size_t index = 0; index < matrix.size(); ++index)
+    set(83u + index * 8u, matrix[index]);
+  set(155u, 0.1);
+  set(163u, 0.1);
+  set(179u, 0.1);
+  const std::array<double, 11> placement = {0.02, 0.01, 0.35, 0.27, 0.03, 0.02,
+                                            0.34, 0.26, 0.1,  0.1,  0.0};
+  for (std::size_t index = 0; index < placement.size(); ++index)
+    set(400u + index * 8u, placement[index]);
+  const Bytes record = {static_cast<uint8_t>(mode),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        2,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0xFF,
+                        0xFF,
+                        0xFF,
+                        0xFF};
+  std::copy(record.begin(), record.end(), data.begin() + 490);
+  return data;
+}
+
+constexpr std::array<double, 9> kIdentity = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+
+DrawingSheetGeometry Sheet(
+    const Bytes& cache, DrawingDisplayMode mode = DrawingDisplayMode::kShaded,
+    const std::array<double, 9>& matrix = kIdentity) {
+  const std::string keywords =
+      "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+      "<View Name=\"View1\"/></Sheet></Keywords>";
+  auto sheet = DrawingGeometryReader::ReadCachedSheet(
+      {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+      Definition(mode, matrix), cache, {}, "List1");
+  EXPECT_TRUE(sheet.ok()) << sheet.error();
+  return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+}
+
+/// The colour that the image of the sheet shows at a point of the model.
+std::optional<Rgb> ColourAt(const DrawingSheetGeometry& sheet, double x,
+                            double y) {
+  for (const DrawingEntity& entity : sheet.entities) {
+    const auto* image = std::get_if<RasterImage2D>(&entity);
+    if (image == nullptr) continue;
+    const double column = (0.1 + 0.1 * x - image->bottom_left.x) /
+                          image->width * image->pixel_width;
+    const double row = (image->bottom_left.y + image->height - 0.1 - 0.1 * y) /
+                       image->height * image->pixel_height;
+    if (column < 0 || row < 0 || column >= image->pixel_width ||
+        row >= image->pixel_height)
+      return std::nullopt;
+    const std::size_t offset =
+        4u * (static_cast<std::size_t>(row) * image->pixel_width +
+              static_cast<std::size_t>(column));
+    if (image->rgba[offset + 3u] == 0u) return std::nullopt;
+    return Rgb{image->rgba[offset], image->rgba[offset + 1u],
+               image->rgba[offset + 2u]};
+  }
+  return std::nullopt;
+}
+
+TEST(DrawingShadingTest, ReadsMaterialsOfFacesAndBody) {
+  Bytes data;
+  AppendString(data, "C:\\models\\part.SLDPRT");
+  AppendFaceClass(data);
+  const auto reference = [&data](uint16_t number) {
+    AppendReferenceMark(data);
+    Append(data, number);
+  };
+  AppendSquare(data, 0.F);
+  AppendReferenceMark(data);
+  AppendMaterial(data, kRed);
+  AppendSquare(data, 1.F);
+  reference(20);
+  AppendSquare(data, 2.F);
+  AppendReferenceMark(data);
+  AppendMaterial(data, kBlue);
+  AppendSquare(data, 3.F);
+  reference(24);
+  AppendSquare(data, 4.F);
+  reference(20);
+  AppendSquare(data, 5.F);
+  reference(0);
+  AppendSquare(data, 6.F);
+  reference(22);  // never defined
+  AppendBodyProperties(data);
+  AppendReferenceMark(data);
+  AppendMaterial(data, kGreen);
+
+  const auto faces = DrawingGeometryReader::ReadFaceTessellations(data);
+
+  ASSERT_TRUE(faces.ok()) << faces.error();
+  std::vector<uint32_t> colours;
+  for (const FaceTessellation& face : faces.value())
+    colours.push_back(face.material ? face.material->rgb : 0u);
+  EXPECT_EQ(colours,
+            (std::vector<uint32_t>{0xC80000u, 0xC80000u, 0x0000C8u, 0x0000C8u,
+                                   0xC80000u, 0x00C800u, 0x00C800u}));
+  EXPECT_DOUBLE_EQ(faces.value().front().material->specular, 0.0);
+  EXPECT_DOUBLE_EQ(faces.value().front().material->shininess, 0.5);
+}
+
+TEST(DrawingShadingTest, ReadsPlacementOfComponents) {
+  const std::array components = {
+      Component{"part-1@asm", {}, {1, 2, 3}, 1.0, {}},
+      Component{"sub-1@asm/part-2@sub", kQuarterTurn, {4, 5, 6}, 2.0, kBlue}};
+  const auto read =
+      DrawingGeometryReader::ReadComponents(AssemblyCache(components, {}));
+
+  ASSERT_EQ(read.size(), 2u);
+  EXPECT_EQ(read[0].name, "part-1@asm");
+  EXPECT_EQ(read[0].referenced_document, "part");
+  EXPECT_EQ(read[0].configuration, "Default");
+  EXPECT_EQ(read[0].rotation, kIdentity);
+  // Components that are not turned are moved nevertheless.
+  EXPECT_EQ(read[0].translation.x, 1.0);
+  EXPECT_EQ(read[0].translation.z, 3.0);
+  EXPECT_FALSE(read[0].material);
+  EXPECT_EQ(read[1].name, "sub-1@asm/part-2@sub");
+  EXPECT_EQ(read[1].rotation, kQuarterTurn);
+  EXPECT_EQ(read[1].translation.y, 5.0);
+  EXPECT_EQ(read[1].scale, 2.0);
+  ASSERT_TRUE(read[1].material);
+  EXPECT_EQ(read[1].material->rgb, 0x0000C8u);
+}
+
+TEST(DrawingShadingTest, RejectsDamagedPlacement) {
+  const std::array components = {
+      Component{"part-1@asm",
+                std::array<double, 9>{1, 1, 0, 0, 1, 0, 0, 0, 1},
+                {},
+                1.0,
+                {}},
+      Component{"part-2@asm", {}, {}, 0.0, {}}};
+  EXPECT_TRUE(
+      DrawingGeometryReader::ReadComponents(AssemblyCache(components, {}))
+          .empty());
+}
+
+TEST(DrawingShadingTest, ShadesComponentsAtTheirPlace) {
+  const std::array components = {
+      Component{"part-1@asm", {}, {0, 0, 0}, 1.0, {}},
+      Component{"part-2@asm", kQuarterTurn, {-0.2, 0, 0}, 0.5, {}},
+      Component{"part-3@asm", kMirrored, {2, -0.8, 0}, 0.5, kBlue},
+      Component{"part-4@asm", {}, {0, 1.2, 0}, 0.5, {}}};
+  constexpr std::array<std::string_view, 3> kShown = {
+      "part-1@asm", "part-2@asm", "part-3@asm"};
+  Bytes cache = AssemblyCache(components, kShown);
+  AppendLight(cache, "moAmbientLight_c", {0.2, 1.0, 0.0}, false, "Ambient", {});
+  AppendLight(cache, "moDirectionLight_c", {0.1, 0.5, 0.0}, false, "Light",
+              {0, 0, 2});
+  const DrawingSheetGeometry sheet = Sheet(cache);
+
+  // 200 * (0.2 + 0.1 + 0.5)
+  EXPECT_EQ(ColourAt(sheet, 0.5, 0.5), (Rgb{160, 0, 0}));
+  EXPECT_EQ(ColourAt(sheet, 1.5, 0.5), (Rgb{0, 160, 0}));
+  // Turned: x becomes y, y becomes -x.
+  EXPECT_EQ(ColourAt(sheet, -0.45, 0.25), (Rgb{160, 0, 0}));
+  EXPECT_EQ(ColourAt(sheet, -0.45, 0.75), (Rgb{0, 160, 0}));
+  // The colour of the component replaces those of its faces.
+  EXPECT_EQ(ColourAt(sheet, 1.75, -0.55), (Rgb{0, 0, 160}));
+  EXPECT_EQ(ColourAt(sheet, 1.25, -0.55), (Rgb{0, 0, 160}));
+  // The view does not show the last component.
+  EXPECT_EQ(ColourAt(sheet, 0.25, 1.45), std::nullopt);
+  // The edge is behind the first component.
+  EXPECT_TRUE(std::none_of(sheet.entities.begin(), sheet.entities.end(),
+                           [](const auto& entity) {
+                             return std::holds_alternative<Line2D>(entity);
+                           }));
+}
+
+TEST(DrawingShadingTest, TurnsLightsWithTheModelOnlyIfFixedToIt) {
+  const std::array components = {Component{"part-1@asm", {}, {}, 1.0, {}}};
+  constexpr std::array<std::string_view, 1> kShown = {"part-1@asm"};
+  // The view looks at the square from an angle of 60 degrees.
+  constexpr double kSine = 0.8660254037844386;
+  const std::array<double, 9> tilted = {0.5, 0, -kSine, 0, 1, 0, kSine, 0, 0.5};
+  const auto brightest = [&](bool fixed) {
+    Bytes cache = AssemblyCache(components, kShown);
+    AppendLight(cache, "moDirectionLight_c", {0.0, 1.0, 0.0}, fixed, "Light",
+                {0, 0, 1});
+    const DrawingSheetGeometry sheet =
+        Sheet(cache, DrawingDisplayMode::kShaded, tilted);
+    int red = 0;
+    for (const DrawingEntity& entity : sheet.entities) {
+      if (const auto* image = std::get_if<RasterImage2D>(&entity)) {
+        for (std::size_t at = 0; at + 3u < image->rgba.size(); at += 4u)
+          red = std::max(red, int{image->rgba[at]});
+      }
+    }
+    return red;
+  };
+  EXPECT_EQ(brightest(true), 200);
+  EXPECT_EQ(brightest(false), 100);
+}
+
+TEST(DrawingShadingTest, KeepsEdgesWhereSolidWorksRemovedTheHiddenOnes) {
+  const std::array components = {Component{"part-1@asm", {}, {}, 1.0, {}}};
+  constexpr std::array<std::string_view, 1> kShown = {"part-1@asm"};
+  const DrawingSheetGeometry sheet =
+      Sheet(AssemblyCache(components, kShown),
+            DrawingDisplayMode::kHiddenLinesRemoved);
+
+  ASSERT_EQ(sheet.entities.size(), 1u);
+  EXPECT_TRUE(std::holds_alternative<Line2D>(sheet.entities.front()));
+}
+
+}  // namespace
+}  // namespace openswx

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
-#include "openswx/drawing_geometry.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,6 +10,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+
+#include "drawing_material.h"
+#include "openswx/drawing_geometry.h"
 
 namespace openswx {
 namespace {
@@ -57,6 +59,12 @@ struct ModelReference {
   std::string stem;
 };
 
+struct StoredString {
+  std::size_t offset = 0;
+  std::size_t end = 0;
+  std::string value;
+};
+
 uint16_t ReadU16Le(std::span<const uint8_t> data, std::size_t offset) {
   return static_cast<uint16_t>(data[offset]) |
          static_cast<uint16_t>(static_cast<uint16_t>(data[offset + 1u]) << 8u);
@@ -91,9 +99,9 @@ bool EndsWithAsciiCaseInsensitive(std::string_view value,
                     });
 }
 
-std::vector<ModelReference> FindModelReferences(
-    std::span<const uint8_t> data) {
-  std::vector<ModelReference> references;
+/// All MFC strings of up to 254 UTF-16 units that contain no surrogates.
+std::vector<StoredString> FindStrings(std::span<const uint8_t> data) {
+  std::vector<StoredString> strings;
   for (std::size_t offset = 0; offset + 4u <= data.size(); ++offset) {
     if (data[offset] != 0xFFu || data[offset + 1u] != 0xFEu ||
         data[offset + 2u] != 0xFFu) {
@@ -117,19 +125,87 @@ std::vector<ModelReference> FindModelReferences(
       }
       AppendUtf8(value, codepoint);
     }
-    if (!valid ||
-        (!EndsWithAsciiCaseInsensitive(value, ".sldprt") &&
-         !EndsWithAsciiCaseInsensitive(value, ".sldasm"))) {
-      continue;
-    }
-    const std::size_t separator = value.find_last_of("/\\");
-    std::string filename = value.substr(
-        separator == std::string::npos ? 0u : separator + 1u);
-    const std::size_t extension = filename.find_last_of('.');
-    if (extension != std::string::npos) filename.resize(extension);
-    if (!filename.empty()) references.push_back({offset, std::move(filename)});
+    if (valid)
+      strings.push_back({offset, start + units * 2u, std::move(value)});
+  }
+  return strings;
+}
+
+/// The file name without folder and extension if the string is a model path.
+std::string ModelStem(std::string_view value) {
+  if (!EndsWithAsciiCaseInsensitive(value, ".sldprt") &&
+      !EndsWithAsciiCaseInsensitive(value, ".sldasm"))
+    return {};
+  const std::size_t separator = value.find_last_of("/\\");
+  if (separator != std::string_view::npos) value.remove_prefix(separator + 1u);
+  return std::string(value.substr(0u, value.find_last_of('.')));
+}
+
+std::vector<ModelReference> FindModelReferences(
+    std::span<const StoredString> strings) {
+  std::vector<ModelReference> references;
+  for (const StoredString& text : strings) {
+    std::string stem = ModelStem(text.value);
+    if (!stem.empty()) references.push_back({text.offset, std::move(stem)});
   }
   return references;
+}
+
+double ReadF64Le(std::span<const uint8_t> data, std::size_t offset) {
+  const uint64_t bits =
+      ReadU32Le(data, offset) |
+      (static_cast<uint64_t>(ReadU32Le(data, offset + 4u)) << 32u);
+  double value = 0.0;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+/// A component name ends with "name-<number>@<assembly>".
+bool IsComponentName(std::string_view value) {
+  value.remove_prefix(value.find_last_of('/') + 1u);  // npos + 1 is zero
+  const std::size_t at = value.find('@');
+  if (at == std::string_view::npos || at + 1u >= value.size()) return false;
+  const std::string_view instance = value.substr(0u, at);
+  const std::size_t dash = instance.find_last_of('-');
+  return dash != std::string_view::npos && dash > 0u &&
+         dash + 1u < instance.size() &&
+         std::all_of(instance.begin() + static_cast<std::ptrdiff_t>(dash + 1u),
+                     instance.end(),
+                     [](char c) { return c >= '0' && c <= '9'; });
+}
+
+/// Reads a byte that tells whether the component is turned, only then the nine
+/// numbers of the rotation, and always three of a translation and a scale.
+/// Returns the end or nothing if there is no placement.
+std::optional<std::size_t> ReadPlacement(std::span<const uint8_t> data,
+                                         std::size_t offset,
+                                         DrawingComponent& component) {
+  if (!Has(data, offset, 1u) || data[offset] > 1u) return std::nullopt;
+  const std::size_t first = data[offset] == 1u ? 0u : 9u;
+  ++offset;
+  std::array<double, 13> values = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  if (!Has(data, offset, (values.size() - first) * sizeof(double)))
+    return std::nullopt;
+  for (std::size_t index = first; index < values.size(); ++index) {
+    values[index] = ReadF64Le(data, offset);
+    if (!std::isfinite(values[index])) return std::nullopt;
+    offset += sizeof(double);
+  }
+  constexpr double kTolerance = 1e-6;
+  for (std::size_t row = 0; row < 3u; ++row) {
+    for (std::size_t other = row; other < 3u; ++other) {
+      double product = 0.0;
+      for (std::size_t column = 0; column < 3u; ++column)
+        product += values[row * 3u + column] * values[other * 3u + column];
+      if (std::abs(product - (row == other ? 1.0 : 0.0)) > kTolerance)
+        return std::nullopt;
+    }
+  }
+  if (!(values[12] > 0.0)) return std::nullopt;
+  std::copy_n(values.begin(), 9u, component.rotation.begin());
+  component.translation = {values[9], values[10], values[11]};
+  component.scale = values[12];
+  return offset;
 }
 
 const ModelReference* ModelReferenceAt(
@@ -274,17 +350,90 @@ std::vector<std::size_t> FindClassOffsets(std::span<const uint8_t> data) {
   return offsets;
 }
 
+/// Materials are written in full once and referred to by number afterwards. The
+/// numbers count all objects of the archive and are not known in advance, but
+/// the first reference always follows the material that it means.
+class MaterialTable {
+ public:
+  void Add(const DrawingMaterial& material) { latest_ = material; }
+  std::optional<DrawingMaterial> Find(uint16_t number) {
+    for (const auto& [known, material] : known_) {
+      if (known == number) return material;
+    }
+    if (!latest_ || (!known_.empty() && number < known_.back().first))
+      return std::nullopt;
+    known_.emplace_back(number, *latest_);
+    latest_.reset();
+    return known_.back().second;
+  }
+
+ private:
+  std::vector<std::pair<uint16_t, DrawingMaterial>> known_;
+  std::optional<DrawingMaterial> latest_;
+};
+
+/// Reads the materials of the last face in `meshes` and, after the last face of
+/// a body, of the body from the data between two meshes. `body` is the first
+/// face of the current body.
+void ReadMaterials(std::span<const uint8_t> data, std::size_t offset,
+                   std::size_t limit, MaterialTable& table,
+                   std::vector<FaceTessellation>& meshes, std::size_t& body) {
+  // Each reference follows a one and -1. The first one belongs to the face. The
+  // one of the body follows the object with the properties of the body.
+  constexpr std::array<uint8_t, 8> kBefore = {1u,    0u,    0u,    0u,
+                                              0xFFu, 0xFFu, 0xFFu, 0xFFu};
+  constexpr std::string_view kBodyClass = "uoBodyPropInfo_c";
+  constexpr std::size_t kMaximumBytes = 8192u;
+  limit = std::min(limit, offset + kMaximumBytes);
+  enum class Next { kFace, kOther, kBody } next = Next::kFace;
+  const auto end = data.begin() + static_cast<std::ptrdiff_t>(limit);
+  auto cursor = data.begin() + static_cast<std::ptrdiff_t>(offset);
+  while (true) {
+    cursor = std::search(cursor, end, kBefore.begin(), kBefore.end());
+    if (cursor == end) return;
+    cursor += static_cast<std::ptrdiff_t>(kBefore.size());
+    const auto at = static_cast<std::size_t>(cursor - data.begin());
+    if (!Has(data, at, 2u) || at + 2u > limit) return;
+    const uint16_t tag = ReadU16Le(data, at);
+    std::optional<DrawingMaterial> material;
+    bool other_object = false;
+    if (tag == 0xFFFFu) {
+      other_object =
+          Has(data, at + 6u, kBodyClass.size()) &&
+          std::equal(kBodyClass.begin(), kBodyClass.end(), cursor + 6);
+    } else if ((tag & 0x8000u) != 0u) {
+      if (const auto stored = internal::ReadMaterial(data, at + 2u)) {
+        material = stored->material;
+        table.Add(*material);
+      } else {
+        other_object = true;
+      }
+    } else if (tag != 0u && next != Next::kOther) {
+      material = table.Find(tag);
+    }
+    if (next == Next::kFace) {
+      meshes.back().material = material;
+    } else if (next == Next::kBody) {
+      for (; body < meshes.size(); ++body) {
+        if (!meshes[body].material) meshes[body].material = material;
+      }
+      return;
+    }
+    next = other_object ? Next::kBody : Next::kOther;
+  }
+}
+
 }  // namespace
 
 Result<std::vector<FaceTessellation>>
 DrawingGeometryReader::ReadFaceTessellations(
     std::span<const uint8_t> data) {
   const std::vector<std::size_t> class_offsets = FindClassOffsets(data);
-  const std::vector<ModelReference> model_references =
-      FindModelReferences(data);
   if (class_offsets.empty()) {
     return Result<std::vector<FaceTessellation>>::Ok({});
   }
+  const std::vector<ModelReference> model_references =
+      FindModelReferences(FindStrings(data));
 
   std::vector<FaceTessellation> meshes;
   for (std::size_t class_index = 0; class_index < class_offsets.size();
@@ -322,6 +471,9 @@ DrawingGeometryReader::ReadFaceTessellations(
       first->mesh.source_group_offset = reference->offset;
     }
     std::size_t cursor = first->end;
+    std::size_t end = first->end;
+    std::size_t body = meshes.size();
+    MaterialTable materials;
     meshes.push_back(std::move(first->mesh));
 
     while (cursor + 4u <= limit) {
@@ -340,9 +492,13 @@ DrawingGeometryReader::ReadFaceTessellations(
         table->mesh.referenced_document = reference->stem;
         table->mesh.source_group_offset = reference->offset;
       }
-      cursor = table->end;
+      ReadMaterials(data, end, cursor, materials, meshes, body);
+      if (meshes.back().source_group_offset != table->mesh.source_group_offset)
+        body = meshes.size();
+      cursor = end = table->end;
       meshes.push_back(std::move(table->mesh));
     }
+    ReadMaterials(data, end, limit, materials, meshes, body);
   }
 
   if (meshes.empty()) {
@@ -350,6 +506,52 @@ DrawingGeometryReader::ReadFaceTessellations(
         "uoTempFaceTessData_c was found but no valid descriptor table decoded");
   }
   return Result<std::vector<FaceTessellation>>::Ok(std::move(meshes));
+}
+
+std::vector<DrawingComponent> DrawingGeometryReader::ReadComponents(
+    std::span<const uint8_t> data) {
+  // The records follow the edges of the views, which contain the names, too.
+  constexpr std::string_view kAssemblyClass = "uoTempAssemblySHDData_c";
+  const auto first = std::search(data.begin(), data.end(),
+                                 kAssemblyClass.begin(), kAssemblyClass.end());
+  if (first == data.end()) return {};
+  const auto start = static_cast<std::size_t>(first - data.begin());
+
+  // A record is the name, the placement, sizes, an optional appearance,
+  // configuration, title and path of the model.
+  constexpr std::size_t kMaximumHeaderBytes = 2048u;
+  const std::vector<StoredString> strings = FindStrings(data.subspan(start));
+  std::vector<DrawingComponent> components;
+  for (std::size_t index = 0; index < strings.size(); ++index) {
+    const StoredString& name = strings[index];
+    if (!IsComponentName(name.value)) continue;
+    DrawingComponent component;
+    component.source_offset = start + name.offset;
+    component.name = name.value;
+    const auto placement = ReadPlacement(data, start + name.end, component);
+    if (!placement) continue;
+    // Some numbers about its size precede a material of its own.
+    constexpr std::size_t kSizeBytes = 81u;
+    const std::size_t material = *placement + kSizeBytes;
+    if (Has(data, material, 2u) && (data[material + 1u] & 0x80u) != 0u) {
+      if (const auto stored = internal::ReadMaterial(data, material + 2u))
+        component.material = stored->material;
+    }
+    for (std::size_t next = index + 1u;
+         next < strings.size() &&
+         strings[next].offset - name.end <= kMaximumHeaderBytes &&
+         !IsComponentName(strings[next].value);
+         ++next) {
+      component.referenced_document = ModelStem(strings[next].value);
+      if (component.referenced_document.empty()) continue;
+      component.source_group_offset = start + strings[next].offset;
+      if (next >= index + 3u)
+        component.configuration = strings[next - 2u].value;
+      components.push_back(std::move(component));
+      break;
+    }
+  }
+  return components;
 }
 
 }  // namespace openswx

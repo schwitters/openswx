@@ -103,6 +103,7 @@ if(BUILD_TESTING)
     tests/drawing_geometry_test.cc
     tests/drawing_probe_test.cc
     tests/drawing_section_hatch_test.cc
+    tests/drawing_shading_test.cc
     tests/drawing_view_geometry_test.cc
     tests/mates_test.cc
     tests/modern_parser_test.cc
