@@ -18,8 +18,18 @@ inline Interval Exact(long double x) { return {x, x}; }
 inline bool Valid(Interval x) {
   return std::isfinite(x.low) && std::isfinite(x.high) && x.low <= x.high;
 }
+// Steps of at least one unit in the last place, but at most about two. The
+// functions std::nextafter() would take most of the time of all certificates.
+// A step |x| * epsilon is not below the distance to the next number, and the
+// smallest normal number covers zero and subnormal numbers.
+inline long double Step(long double x) {
+  return std::abs(x) * std::numeric_limits<long double>::epsilon() +
+         std::numeric_limits<long double>::min();
+}
+inline long double Down(long double x) { return x - Step(x); }
+inline long double Up(long double x) { return x + Step(x); }
 inline Interval Enclose(long double low, long double high) {
-  return {std::nextafter(low, -kInfinity), std::nextafter(high, kInfinity)};
+  return {Down(low), Up(high)};
 }
 inline Interval Unbounded() { return {-kInfinity, kInfinity}; }
 inline Interval Add(Interval a, Interval b) {
@@ -32,12 +42,13 @@ inline Interval Sub(Interval a, Interval b) {
 }
 inline Interval Mul(Interval a, Interval b) {
   if (!Valid(a) || !Valid(b)) return Unbounded();
-  const std::array<long double, 4> v{a.low * b.low, a.low * b.high,
-                                     a.high * b.low, a.high * b.high};
-  for (auto x : v)
-    if (!std::isfinite(x)) return Unbounded();
-  return Enclose(*std::min_element(v.begin(), v.end()),
-                 *std::max_element(v.begin(), v.end()));
+  const auto p = a.low * b.low, q = a.low * b.high, r = a.high * b.low,
+             s = a.high * b.high;
+  const auto low = std::min(std::min(p, q), std::min(r, s)),
+             high = std::max(std::max(p, q), std::max(r, s));
+  // The factors are finite, so that no product is a NaN.
+  if (!std::isfinite(low) || !std::isfinite(high)) return Unbounded();
+  return Enclose(low, high);
 }
 inline Interval Div(Interval a, Interval b) {
   if (b.high < 0) return Div(Mul(a, Exact(-1)), Mul(b, Exact(-1)));
@@ -69,9 +80,9 @@ inline long double Length(Vector a) {
   for (auto v : a) {
     if (!Valid(v)) return kInfinity;
     const auto x = std::max(std::abs(v.low), std::abs(v.high));
-    sum = std::nextafter(sum + std::nextafter(x * x, kInfinity), kInfinity);
+    sum = Up(sum + Up(x * x));
   }
-  return std::nextafter(std::sqrt(sum), kInfinity);
+  return Up(std::sqrt(sum));
 }
 inline bool Spend(uint64_t& remaining, uint64_t count) {
   if (count > remaining) return false;

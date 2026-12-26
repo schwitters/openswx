@@ -434,6 +434,7 @@ CASES = {
     "disk-negative-normal": (1, 1, 1, 0, "area", math.pi),
     "tetra": (4, 6, 4, 1, "volume", 1 / 6),
     "cube": (8, 12, 6, 1, "volume", 1),
+    "box-with-voids": (18, 27, 13, 1, "volume", 14**3 - 8 - 32 * math.pi / 3),
     "perforated-sheet": (8, 8, 1, 0, "area", 12),
     "hole-first-sheet": (8, 8, 1, 0, "area", 12),
     "two-hole-sheet": (12, 12, 1, 0, "area", 21),

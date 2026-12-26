@@ -117,10 +117,13 @@ Body binding validates recorded incidence, directed intervals, finite curve
 membership samples, loop closure and shared-edge endpoints. The exporter also
 checks polygon area/orientation, bounded segment comparisons and containment,
 edge valence and connected vertex links. Sheet orientations propagate across
-shared edges; nonorientable components fail explicitly. For solids, the material
-shell's face sides determine outward orientation, paired edges must agree, and
-signed enclosed volume must be positive. The source's void exterior region is
-not emitted as an additional solid.
+shared edges; nonorientable components fail explicitly. For solids, the face
+sides of the material shells determine outward orientation, and paired edges must
+agree. The signed volume of every shell is enclosed: exactly one shell must be
+positive, the outer one. All others are negative and become the voids of a
+`BREP_WITH_VOIDS`; together they must be smaller than the outer shell. It is not
+checked that voids lie inside the outer shell and beside each other. The void
+regions of the source are not emitted as additional solids.
 
 Each planar face has exactly one outer loop whose winding agrees with its
 effective source normal. Hole loops have opposite winding and must lie strictly
@@ -226,8 +229,7 @@ degrees above three and additional hole loops inside spline outer contours
 remain unsupported.
 B-surface faces whose loops cross a seam, tolerant edges between B-surfaces and
 curved surfaces other than cylinders, blends along cliff edges that are neither
-straight nor circular, and blends with a variable radius remain open. Solids with
-voids are rejected before any face is checked.
+straight nor circular, and blends with a variable radius remain open.
 
 Each Bezier piece consumes one plane check per control; each cubic additionally
 consumes one derivative-cone check. These are charged alongside the existing
@@ -713,8 +715,7 @@ two-full-meridian subset,
 torus intervals reaching the axis or inner sheet, uncertified apex loops,
 explicit seam fins, other non-planar surfaces, other tolerant fin-specific
 curves/pcurves, isolated face loops, compounds/assemblies, general
-mixed-dimensional bodies, multiple material regions and solid void shells are
-not supported. Unsupported selected geometry fails the entire export. No partial document is returned and no part of the selected body is
+mixed-dimensional bodies and multiple material regions are not supported. Unsupported selected geometry fails the entire export. No partial document is returned and no part of the selected body is
 silently discarded. Unrelated source geometry is not exported.
 
 Ghost payloads and unapplied delta streams are rejected by the source adapters.
@@ -884,7 +885,7 @@ Independent inputs can be exported concurrently.
 unspecified entities retain the source library's automatic inference. Overrides
 do not enable unsupported output geometry or bypass validation.
 
-The shared source-boundary validation budget defaults to 10,000,000 checks,
+The shared source-boundary validation budget defaults to 200,000,000 checks,
 matching the larger finite read profile. Explicit smaller budgets still fail
 with `kResourceLimit`; no automatic retry or unlimited mode is used.
 The default source `SchemaLimits` and `ModelOptions` both allow 100,000 nodes

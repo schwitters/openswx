@@ -644,6 +644,11 @@ int main(int argc, char** argv) {
           {"disk-negative-normal",
            test::ConicSheet({{{0, 0, 0}, 1, 1, false, true, false, true}})},
           {"cube", test::Cube()},
+          {"box-with-voids",
+           test::WithVoid(
+               test::WithVoid(test::Box({-5, -5, -5}, {9, 9, 9}),
+                              test::Box({-4, -4, -4}, {-2, -2, -2}, true)),
+               test::CompleteSphere(true, true), 40000)},
           {"perforated-sheet", test::PerforatedSheet()},
           {"hole-first-sheet", test::PerforatedSheet(true)},
           {"two-hole-sheet", test::TwoHoleSheet()},

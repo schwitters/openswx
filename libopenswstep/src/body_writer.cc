@@ -143,12 +143,11 @@ Result<const RegionBoundary*> MaterialRegion(const BodyGeometryBinding& body) {
   const RegionBoundary* material = nullptr;
   for (const auto& region : body.topology.boundary.regions) {
     if (region.kind != RegionKind::kSolid) continue;
-    if (material || region.shells.size() != 1)
+    if (material || region.shells.empty())
       return Return::Err(
           {ErrorCode::kUnsupportedFormat, 0,
            "STEP node " + std::to_string(region.region.value) +
-               ": Solid export requires one material region with one shell; "
-               "voids are not yet supported"});
+               ": Solid export requires one material region with shells"});
     material = &region;
   }
   return Return::Ok(material);
@@ -213,6 +212,11 @@ class BodyWriter {
   Result<std::vector<ConicBoundary>> ConicLoops(const FaceData& face);
   Result<bool> CheckVertexLinks();
   Result<bool> OrientFaces();
+  struct Volume {
+    long double value = 0;
+    long double error = 0;
+  };
+  Result<Volume> EnclosedVolume(const FaceComponent& component);
   Result<bool> CheckSolid();
   Result<BodyShape> Wires();
   Result<BodyShape> Faces();
@@ -243,6 +247,7 @@ class BodyWriter {
   std::vector<FaceData> faces_;
   std::vector<bool> reversed_;
   std::vector<FaceComponent> components_;
+  std::vector<std::size_t> shell_of_;  // of each face of a solid
   uint64_t polygon_checks_remaining_;
   bool solid_ = false;
   // Common origin of the volume integrals of analytic patches.
@@ -1660,24 +1665,34 @@ Result<bool> BodyWriter::OrientFaces() {
     const auto region = MaterialRegion(body_);
     if (!region.ok()) return Result<bool>::Err(region.error());
     const auto* material = region.value();
-    if (!material || material->shells.front().faces.size() != faces_.size() ||
-        material->shells.front().face_uses.size() != faces_.size())
-      return Result<bool>::Err(Error(
-          body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
-          "Material shell must use every exported face on exactly one side"));
     std::map<uint32_t, std::size_t> indices;
     for (std::size_t i = 0; i < faces_.size(); ++i)
       indices.emplace(faces_[i].source->face.value, i);
-    const auto& shell = material->shells.front();
-    for (const auto use : shell.face_uses) {
-      const auto found = indices.find(shell.faces[use.boundary].face.value);
-      if (found == indices.end())
-        return Result<bool>::Err(
-            Error(shell.shell, ErrorCode::kInvalidRecord,
-                  "Material shell contains an unbound face"));
-      // Region lies on the named side; outward is away from the material.
-      reversed_[found->second] = use.side == ShellFaceSide::kFront;
+    const auto incomplete = [&] {
+      return Result<bool>::Err(Error(
+          body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
+          "Material shells must use every exported face on exactly one side"));
+    };
+    if (!material) return incomplete();
+    shell_of_.assign(faces_.size(), material->shells.size());
+    std::size_t used = 0;
+    for (std::size_t s = 0; s < material->shells.size(); ++s) {
+      const auto& shell = material->shells[s];
+      for (const auto use : shell.face_uses) {
+        const auto found = indices.find(shell.faces[use.boundary].face.value);
+        if (found == indices.end())
+          return Result<bool>::Err(
+              Error(shell.shell, ErrorCode::kInvalidRecord,
+                    "Material shell contains an unbound face"));
+        if (shell_of_[found->second] != material->shells.size())
+          return incomplete();
+        shell_of_[found->second] = s;
+        ++used;
+        // Region lies on the named side; outward is away from the material.
+        reversed_[found->second] = use.side == ShellFaceSide::kFront;
+      }
     }
+    if (used != faces_.size()) return incomplete();
   }
   std::vector<bool> visited(faces_.size(), false);
   for (std::size_t root = 0; root < faces_.size(); ++root) {
@@ -1689,6 +1704,10 @@ Result<bool> BodyWriter::OrientFaces() {
       const auto current = component.faces[at];
       component.closed = component.closed && !boundary[current];
       for (const auto& [neighbor, relation] : neighbors[current]) {
+        if (solid_ && shell_of_[neighbor] != shell_of_[current])
+          return Result<bool>::Err(Error(faces_[neighbor].source->face,
+                                         ErrorCode::kInvalidRecord,
+                                         "Material shells share an edge"));
         const bool reverse = reversed_[current] != relation;
         if (!visited[neighbor]) {
           if (solid_ && reversed_[neighbor] != reverse)
@@ -1708,24 +1727,22 @@ Result<bool> BodyWriter::OrientFaces() {
   }
   return Result<bool>::Ok(true);
 }
-Result<bool> BodyWriter::CheckSolid() {
-  if (components_.size() != 1 || !components_.front().closed)
-    return Result<bool>::Err(
-        Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
-              "Solid export requires one connected closed face shell"));
+// Six times the volume that a closed component encloses, negative around a
+// void.
+Result<BodyWriter::Volume> BodyWriter::EnclosedVolume(
+    const FaceComponent& component) {
   // Use a local boundary point rather than an arbitrary distant surface origin.
-  const auto& first = faces_.front();
-  const bool analytic =
-      std::any_of(faces_.begin(), faces_.end(),
-                  [](const auto& f) {
-                    return f.analytic_patch.has_value() ||
-                           f.nurbs_patch.has_value();
-                  });
+  const auto& first = faces_[component.faces.front()];
+  const bool analytic = std::any_of(
+      component.faces.begin(), component.faces.end(), [&](std::size_t i) {
+        return faces_[i].analytic_patch.has_value() ||
+               faces_[i].nurbs_patch.has_value();
+      });
   const auto origin = analytic                 ? volume_origin_
                       : first.polygons.empty() ? first.reference_point
                                                : first.polygons.front().front();
   long double volume6 = 0, volume_error = 0;
-  for (std::size_t i = 0; i < faces_.size(); ++i) {
+  for (const std::size_t i : component.faces) {
     const auto& face = faces_[i];
     if (face.analytic_patch || face.nurbs_patch) {
       const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;
@@ -1744,8 +1761,8 @@ Result<bool> BodyWriter::CheckSolid() {
             *face.spline_sweep, origin, polygon_checks_remaining_, &flux_error);
         volume_error += flux_error;
         if (!flux.ok())
-          return Result<bool>::Err(Error(face.source->face, flux.error().code,
-                                         flux.error().message.c_str()));
+          return Result<Volume>::Err(Error(face.source->face, flux.error().code,
+                                           flux.error().message.c_str()));
         volume6 += sign * flux.value();
       } else if (face.complete_sphere) {
         const long double radius = face.sphere->radius;
@@ -1821,16 +1838,56 @@ Result<bool> BodyWriter::CheckSolid() {
       }
     }
   }
-  if (std::isfinite(volume6) && std::isfinite(volume_error) && volume6 > 0 &&
-      volume6 <= volume_error)
-    return Result<bool>::Err(Error(body_.topology.boundary.body,
-                                   ErrorCode::kUnsupportedFormat,
-                                   "Closed shell signed volume is unresolved "
-                                   "within rational integral bounds"));
-  if (!std::isfinite(volume6) || !std::isfinite(volume_error) || volume6 <= 0)
+  return Result<Volume>::Ok({volume6, volume_error});
+}
+// One shell encloses the material, all others are voids in it. Moves the outer
+// shell to the front.
+Result<bool> BodyWriter::CheckSolid() {
+  const auto body = body_.topology.boundary.body;
+  // Every source shell is one component, as components do not cross shells.
+  const auto shells =
+      std::set<std::size_t>(shell_of_.begin(), shell_of_.end()).size();
+  if (components_.size() != shells ||
+      !std::all_of(components_.begin(), components_.end(),
+                   [](const auto& c) { return c.closed; }))
     return Result<bool>::Err(
-        Error(body_.topology.boundary.body, ErrorCode::kInvalidRecord,
-              "Closed shell has nonpositive or unrepresentable signed volume"));
+        Error(body, ErrorCode::kUnsupportedFormat,
+              "Solid export requires connected closed face shells"));
+  std::optional<std::size_t> outer;
+  Volume total;
+  for (std::size_t i = 0; i < components_.size(); ++i) {
+    const auto volume = EnclosedVolume(components_[i]);
+    if (!volume.ok()) return Result<bool>::Err(volume.error());
+    const auto [value, error] = volume.value();
+    if (!std::isfinite(value) || !std::isfinite(error) || value == 0)
+      return Result<bool>::Err(
+          Error(body, ErrorCode::kInvalidRecord,
+                "Closed shell has zero or unrepresentable signed volume"));
+    if (std::abs(value) <= error)
+      return Result<bool>::Err(
+          Error(body, ErrorCode::kUnsupportedFormat,
+                "Closed shell signed volume is unresolved within rational "
+                "integral bounds"));
+    if (value > 0) {
+      if (outer)
+        return Result<bool>::Err(
+            Error(body, ErrorCode::kInvalidRecord,
+                  "Material region has more than one outer shell"));
+      outer = i;
+    }
+    total.value += value;
+    total.error += error;
+  }
+  if (!outer)
+    return Result<bool>::Err(
+        Error(body, ErrorCode::kInvalidRecord,
+              "Closed shell has nonpositive signed volume"));
+  if (total.value <= total.error)
+    return Result<bool>::Err(Error(body, ErrorCode::kInvalidRecord,
+                                   "Voids are not smaller than their solid"));
+  std::rotate(components_.begin(),
+              components_.begin() + static_cast<std::ptrdiff_t>(*outer),
+              components_.begin() + static_cast<std::ptrdiff_t>(*outer) + 1);
   return Result<bool>::Ok(true);
 }
 Id BodyWriter::Surface(const FaceData& face) {
@@ -2106,9 +2163,17 @@ Result<BodyShape> BodyWriter::Faces() {
         Error(body_.topology.boundary.body, ErrorCode::kUnsupportedFormat,
               "Body contains vertices outside its exported face boundaries"));
   if (solid_) {
+    const auto name =
+        '(' + Quote(options_.product_name) + ',' + Reference(shells.front());
+    // The normals of all shells point away from the material.
+    std::vector<Id> voids;
+    for (std::size_t i = 1; i < shells.size(); ++i)
+      voids.push_back(writer_.Add("ORIENTED_CLOSED_SHELL('',*," +
+                                  Reference(shells[i]) + ",.T.)"));
     const auto solid =
-        writer_.Add("MANIFOLD_SOLID_BREP(" + Quote(options_.product_name) +
-                    ',' + Reference(shells.front()) + ')');
+        writer_.Add(voids.empty() ? "MANIFOLD_SOLID_BREP" + name + ')'
+                                  : "BREP_WITH_VOIDS" + name + ',' +
+                                        References(voids) + ')');
     statistics_.solids = 1;
     const std::array<Id, 1> items{solid};
     return writer_.Shape("ADVANCED_BREP_SHAPE_REPRESENTATION", items,

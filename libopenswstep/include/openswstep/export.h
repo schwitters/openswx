@@ -77,7 +77,9 @@ struct ExportOptions {
   /// serialization share this budget, including restriction work in both stages
   /// and the existing corner checks. Spline-hole envelopes additionally charge
   /// one check per retained control and their own interval restriction work.
-  uint64_t max_polygon_checks = 10000000;
+  /// The certificates of one fitted blend face take up to about four million
+  /// checks, so that bodies with many of them need a large budget.
+  uint64_t max_polygon_checks = 200000000;
   /// Limits for sequential decoding of an extracted binary payload.
   openparasolid::SchemaLimits parsing;
   /// Limits for building the source model graph.

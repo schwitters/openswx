@@ -2205,6 +2205,65 @@ inline ModelFixture Cube() {
                      {3, 0, 4, 7}},
                     true);
 }
+// An axis-parallel box. The material of an inward box is around it.
+inline ModelFixture Box(Vector3 low, Vector3 high, bool inward = false) {
+  std::vector<std::vector<unsigned>> polygons{{0, 3, 2, 1}, {4, 5, 6, 7},
+                                              {0, 1, 5, 4}, {1, 2, 6, 5},
+                                              {2, 3, 7, 6}, {3, 0, 4, 7}};
+  if (inward)
+    for (auto& polygon : polygons) std::reverse(polygon.begin(), polygon.end());
+  return Polyhedron({{low.x, low.y, low.z},
+                     {high.x, low.y, low.z},
+                     {high.x, high.y, low.z},
+                     {low.x, high.y, low.z},
+                     {low.x, low.y, high.z},
+                     {high.x, low.y, high.z},
+                     {high.x, high.y, high.z},
+                     {low.x, high.y, high.z}},
+                    polygons, true);
+}
+// Adds the boundary of an inward solid as another shell of the material and
+// its outside as another void region.
+inline ModelFixture WithVoid(ModelFixture f, const ModelFixture& donor,
+                             uint32_t offset = 20000) {
+  const auto last = [&f](uint32_t id) {
+    while (const auto next = PointerValue(f, id, "next")) id = next;
+    return id;
+  };
+  const auto append = [&](const char* field, uint32_t id) {
+    if (const auto first = PointerValue(f, 1, field)) {
+      const auto end = last(first);
+      Set(f, end, "next", id);
+      Set(f, id, "previous", end);
+    } else {
+      Set(f, 1, field, id);
+    }
+  };
+  // The body 1 and its material region 3 are shared.
+  for (const auto& node : donor.report.nodes) {
+    if (node.index == 1 || node.index == 3) continue;
+    const auto& definitions =
+        donor.report.schemas[node.schema_index].definition.fields;
+    std::vector<ModelField> fields;
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+      auto values = node.fields[i].values;
+      if (definitions[i].type == FieldType::kPointer)
+        for (auto& value : values)
+          if (auto* id = std::get_if<uint64_t>(&value);
+              id && *id > 1 && *id != 3)
+            *id += offset;
+      fields.push_back({definitions[i], std::move(values)});
+    }
+    f.Add(node.node_type, node.index + offset, std::move(fields));
+  }
+  Set(f, 2 + offset, "next", 0);
+  append("region", 2 + offset);
+  for (const char* field : {"edge", "vertex"})
+    if (const auto id = PointerValue(donor, 1, field))
+      append(field, id + offset);
+  Set(f, last(5), "next", 5 + offset);
+  return f;
+}
 // Caps are FACE 300/301, at z=0/height, with outward normals -Z/+Z.
 inline ModelFixture WithAxialBore(ModelFixture f, Vector3 center, double radius,
                                   double height, uint32_t last_face,

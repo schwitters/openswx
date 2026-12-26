@@ -101,6 +101,70 @@ TEST(OpenSwStep, ExportsClosedSolidWithSharedEdgesAndVertices) {
             std::string::npos);
   CheckReferences(result.value());
 }
+TEST(OpenSwStep, ExportsVoidsAsOrientedShells) {
+  const auto box = [](double low, double high, bool inward = false) {
+    return test::Box({low, low, low}, {high, high, high}, inward);
+  };
+  const auto sphere = test::CompleteSphere(true, true);  // radius 2 at 1, 2, 3
+  const auto count = [](const std::string& text, const std::string& part) {
+    std::size_t out = 0;
+    for (auto at = text.find(part); at != std::string::npos;
+         at = text.find(part, at + 1))
+      ++out;
+    return out;
+  };
+  const auto cases = {
+      std::pair{test::WithVoid(box(-5, 9), box(-4, -2, true)), 1u},
+      std::pair{test::WithVoid(box(-5, 9), sphere), 1u},
+      std::pair{test::WithVoid(test::WithVoid(box(-5, 9), box(-4, -2, true)),
+                               sphere, 40000),
+                2u}};
+  for (const auto& [fixture, voids] : cases) {
+    const auto result = Export(fixture);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& text = result.value().text;
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_EQ(result.value().statistics.shells, voids + 1);
+    EXPECT_EQ(count(text, "=BREP_WITH_VOIDS("), 1u);
+    EXPECT_EQ(count(text, "=MANIFOLD_SOLID_BREP("), 0u);
+    EXPECT_EQ(count(text, "=ORIENTED_CLOSED_SHELL('',*,#"), voids);
+    CheckReferences(result.value());
+  }
+}
+TEST(OpenSwStep, FindsTheOuterShellInAnyOrder) {
+  // The void is the first shell of the material region.
+  const auto result = Export(test::WithVoid(
+      test::Box({1, 1, 1}, {2, 2, 2}, true), test::Box({0, 0, 0}, {4, 4, 4})));
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  const auto& text = result.value().text;
+  std::smatch solid;
+  ASSERT_TRUE(std::regex_search(
+      text, solid,
+      std::regex(R"(=BREP_WITH_VOIDS\('[^']*',#(\d+),\(#(\d+)\)\))")));
+  std::smatch oriented;
+  ASSERT_TRUE(std::regex_search(
+      text, oriented,
+      std::regex("#" + solid[2].str() +
+                 R"(=ORIENTED_CLOSED_SHELL\('',\*,#(\d+),\.T\.\))")));
+  // The void was written after the outer shell, although it comes first.
+  EXPECT_LT(std::stoi(solid[1]), std::stoi(oriented[1]));
+}
+TEST(OpenSwStep, RejectsShellsThatDoNotFormOneSolid) {
+  const auto outer = test::Box({0, 0, 0}, {4, 4, 4});
+  // Two outer shells, only a void, and a void that is larger than the solid.
+  for (const auto& [fixture, message] :
+       {std::pair{test::WithVoid(outer, test::Box({5, 5, 5}, {6, 6, 6})),
+                  "more than one outer shell"},
+        std::pair{test::Box({0, 0, 0}, {4, 4, 4}, true), "signed volume"},
+        std::pair{
+            test::WithVoid(outer, test::Box({-1, -1, -1}, {5, 5, 5}, true)),
+            "Voids are not smaller"}}) {
+    const auto result = Export(fixture);
+    ASSERT_FALSE(result.ok()) << message;
+    EXPECT_NE(result.error().message.find(message), std::string::npos)
+        << result.error().message;
+  }
+}
 TEST(OpenSwStep, ExportsSheetAndLineWireDeterministically) {
   const auto f = test::Square();
   const auto a = Export(f), b = Export(f);

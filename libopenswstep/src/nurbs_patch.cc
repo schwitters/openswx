@@ -309,21 +309,30 @@ long double Choose(unsigned n, unsigned k) {
   return out;
 }
 Tensor Product(const Tensor& a, const Tensor& c) {
-  Tensor out(a.p + c.p, a.q + c.q);
-  const auto weight = [](unsigned p, unsigned i, unsigned q, unsigned j) {
-    // Binomials of these degrees are exact in long double.
-    return b::Div(b::Exact(Choose(p, i) * Choose(q, j)),
-                  b::Exact(Choose(p + q, i + j)));
+  // With the binomials as factors, the coefficients multiply like those of
+  // power series. Binomials of these degrees are exact in long double.
+  const auto binomial = [](const Tensor& t, unsigned i, unsigned j) {
+    return b::Exact(Choose(t.p, i) * Choose(t.q, j));
   };
+  const auto scaled = [&](const Tensor& t) {
+    Tensor out(t.p, t.q);
+    for (unsigned i = 0; i <= t.p; ++i)
+      for (unsigned j = 0; j <= t.q; ++j)
+        out.At(i, j) = b::Mul(t.At(i, j), binomial(t, i, j));
+    return out;
+  };
+  const auto x = scaled(a), y = scaled(c);
+  Tensor out(a.p + c.p, a.q + c.q);
   for (unsigned i = 0; i <= a.p; ++i)
-    for (unsigned k = 0; k <= c.p; ++k) {
-      const auto wu = weight(a.p, i, c.p, k);
+    for (unsigned k = 0; k <= c.p; ++k)
       for (unsigned j = 0; j <= a.q; ++j)
-        for (unsigned l = 0; l <= c.q; ++l)
-          out.At(i + k, j + l) = b::Add(
-              out.At(i + k, j + l), b::Mul(b::Mul(wu, weight(a.q, j, c.q, l)),
-                                           b::Mul(a.At(i, j), c.At(k, l))));
-    }
+        for (unsigned l = 0; l <= c.q; ++l) {
+          auto& sum = out.At(i + k, j + l);
+          sum = b::Add(sum, b::Mul(x.At(i, j), y.At(k, l)));
+        }
+  for (unsigned i = 0; i <= out.p; ++i)
+    for (unsigned j = 0; j <= out.q; ++j)
+      out.At(i, j) = b::Div(out.At(i, j), binomial(out, i, j));
   return out;
 }
 void Accumulate(Tensor& a, const Tensor& c, bool subtract) {
