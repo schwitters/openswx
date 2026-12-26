@@ -2890,10 +2890,10 @@ std::vector<uint8_t> AlternatePositionFixture() {
 }
 
 // Appends another bucket of the same view direction.
-void AppendUnnamedBucket(std::vector<uint8_t> &cache, double start,
-                         double end) {
+void AppendUnnamedBucket(std::vector<uint8_t> &cache, double start, double end,
+                         double scale_denominator = 10.0) {
   cache.insert(cache.end(), {0x01, 0x80});
-  for (const double value : {0.0, 0.0, 1.0, 1.0, 10.0})
+  for (const double value : {0.0, 0.0, 1.0, 1.0, scale_denominator})
     AppendF64(cache, value);
   cache.insert(cache.end(), {0, 0, 0x21, 3, 0, 0, 2, 0, 0, 0});
   for (const double value : {start, 0.0, -0.3, end, 0.0, -0.3})
@@ -3054,6 +3054,124 @@ TEST(DrawingViewGeometryTest, FindsObjectOfRenamedView) {
   EXPECT_TRUE(result.value()[2].renamed);
 }
 
+TEST(DrawingViewGeometryTest, ReadsPlacementFarBehindItsName) {
+  auto definition = PlacementFixture("V");
+  definition.insert(definition.begin() + 20, 400000u, uint8_t{0});
+  const std::vector<std::string> names = {"V"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+}
+
+TEST(DrawingViewGeometryTest, ReadsPlacementBehindThatOfNestedView) {
+  auto definition = PlacementFixture("V");
+  definition.resize(20u);
+  const auto nested = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.3);
+  definition.insert(definition.end(), nested.begin(), nested.end());
+  auto outer = PlacementFixture("V");
+  std::fill_n(outer.begin(), 20u, uint8_t{0});
+  definition.insert(definition.end(), outer.begin(), outer.end());
+  const std::vector<std::string> names = {"V", "W"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 2u);
+  EXPECT_EQ(result.value()[0].name, "W");
+  EXPECT_DOUBLE_EQ(result.value()[0].translation.x, 0.3);
+  EXPECT_EQ(result.value()[1].name, "V");
+  EXPECT_DOUBLE_EQ(result.value()[1].translation.x, 0.1);
+  EXPECT_FALSE(result.value()[1].alternate_position);
+  EXPECT_LT(result.value()[1].name_offset, result.value()[0].name_offset);
+}
+
+// A view and two sections of it that look alike.
+Result<DrawingSheetGeometry> DrawSections(std::span<const uint8_t> cache,
+                                          std::string_view more_views = {}) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"View1\"/><View Name=\"Section A\"/>"
+                         "<View Name=\"Section B\"/>" +
+                         std::string(more_views) + "</Sheet></Keywords>";
+  std::vector<uint8_t> definition;
+  AppendDrawingSheetClass(definition);
+  AppendDrawingSheetObject(definition, "A");
+  for (const auto &view :
+       {ViewObject("View1", 0.1, 0.1), ViewObject("View2", 0.3, 0.2),
+        ViewObject("View3", 0.5, 0.2)})
+    definition.insert(definition.end(), view.begin(), view.end());
+  return DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition, cache,
+                                                {}, "A");
+}
+
+TEST(DrawingViewGeometryTest, MatchesSectionsBehindTheirViewInOrder) {
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
+  AppendUnnamedBucket(cache, 0.2, 0.3, 5.0);
+  const auto result = DrawSections(cache);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"View2", "View3"}));
+  ASSERT_EQ(result.value().entities.size(), 3u);
+  const auto *first = std::get_if<Line2D>(&result.value().entities[1]);
+  const auto *second = std::get_if<Line2D>(&result.value().entities[2]);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NEAR(first->start.x, 0.32, 1e-12);
+  EXPECT_NEAR(second->start.x, 0.54, 1e-12);
+
+  // One bucket too many leaves a choice.
+  AppendUnnamedBucket(cache, 0.1, 0.3, 5.0);
+  const auto ambiguous = DrawSections(cache);
+  ASSERT_TRUE(ambiguous.ok()) << ambiguous.error();
+  EXPECT_EQ(ambiguous.value().views_without_edges,
+            (std::vector<std::string>{"View2", "View3"}));
+}
+
+TEST(DrawingViewGeometryTest, MatchesOnlyBucketWithDefaultDirection) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"W\"/>"
+                         "</Sheet></Keywords>";
+  auto definition = PlacementFixture("V");
+  auto turned = PlacementFixture("W", {1, 0, 0, 0, 0, 1, 0, -1, 0}, 0.3);
+  SetF64(turned, 179u, 0.2);
+  definition.insert(definition.end(), turned.begin(), turned.end());
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"W"}));
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->start.x, 0.32, 1e-12);
+  EXPECT_NEAR(line->start.y, 0.16, 1e-12);
+
+  // The scale still has to be that of the view.
+  auto other_scale = UnnamedBucketFixture();
+  AppendUnnamedBucket(other_scale, 0.1, 0.2, 4.0);
+  const auto rejected = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, other_scale, {}, "A");
+  ASSERT_TRUE(rejected.ok()) << rejected.error();
+  EXPECT_EQ(rejected.value().views_without_edges,
+            (std::vector<std::string>{"W"}));
+}
+
+TEST(DrawingViewGeometryTest, ReportsListedViewWithoutPlacement) {
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
+  AppendUnnamedBucket(cache, 0.2, 0.3, 5.0);
+  // The flat pattern is a view of the model, not of the sheet.
+  const auto result = DrawSections(
+      cache, "<View Name=\"View4\"/><View Name=\"Flat pattern1\"/>");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"View4"}));
+}
+
 // Appends an unnamed bucket with one edge in the plane z = 0.
 void AppendFlatBucket(std::vector<uint8_t> &cache, Vec2 start, Vec2 end) {
   cache.insert(cache.end(), {0x01, 0x80});
@@ -3110,6 +3228,17 @@ TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
   EXPECT_NEAR(left->end.x, 0.09, 1e-12);
   EXPECT_NEAR(right->start.x, 0.12, 1e-12);
   EXPECT_NEAR(right->end.y, 0.19, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, JoinsPartsThatTogetherReachOppositeSides) {
+  const auto result = DrawFlatBuckets(
+      {{{{-0.05, -0.04}, {-0.01, 0.08}}}, {{{0.02, 0.01}, {0.09, 0.02}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *right = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(right, nullptr);
+  EXPECT_NEAR(right->end.x, 0.19, 1e-12);
 }
 
 TEST(DrawingViewGeometryTest, KeepsOutlineOnClipRectangle) {

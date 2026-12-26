@@ -293,8 +293,8 @@ struct DrawingSheetGeometry {
   double height_m = 0.0;
   /// Document print widths indexed by swLineWeights_e values 0..7.
   std::array<double, 8> line_weights_m{};
-  /// Placed views whose model edges are missing from `entities`, because no
-  /// cached edges could be assigned to them.
+  /// Views whose model edges are missing from `entities`, because no cached
+  /// edges could be assigned to them or their placement was not found.
   std::vector<std::string> views_without_edges;
   /// Views with the same direction, scale and bounds as another one. Their
   /// edges were assigned in the order of the views, which is nearly always
@@ -361,6 +361,9 @@ struct DrawingViewPlacement {
   /// The requested names do not include this view. KeyWords lists a section or
   /// detail view by its title, while its object keeps the original name.
   bool renamed = false;
+  /// Offset of the view name in Contents/Definition. The view caches have this
+  /// order, while the placement of a view follows those of nested views.
+  uint64_t name_offset = 0;
 };
 
 /// A Contents/SketchBitmapN stream.

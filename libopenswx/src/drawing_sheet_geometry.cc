@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -1315,6 +1316,8 @@ struct SheetFit {
   int cut_sides = 0;
   // Sides at the distance that SolidWorks leaves around a detail view.
   int detail_sides = 0;
+  // Whether two opposite sides end at the clip rectangle.
+  bool spans = false;
 };
 
 std::optional<SheetFit> FitOnSheet(const DrawingViewPlacement &placement,
@@ -1357,6 +1360,10 @@ std::optional<SheetFit> FitOnSheet(const DrawingViewPlacement &placement,
         std::abs(margin - kDetailMargin) < kDetailTolerance)
       ++fit.detail_sides;
   }
+  fit.spans = (std::abs(margins[0]) < kCutTolerance &&
+               std::abs(margins[1]) < kCutTolerance) ||
+              (std::abs(margins[2]) < kCutTolerance &&
+               std::abs(margins[3]) < kCutTolerance);
   return fit;
 }
 
@@ -1399,6 +1406,49 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     }
     if (candidates.size() == 1u)
       matches.push_back(candidates.front());
+  }
+
+  // The parts of a broken view follow each other. Together they reach two
+  // opposite sides of the clip rectangle, which no other view can contain.
+  const auto is_matched = [&](std::size_t i) {
+    return std::any_of(matches.begin(), matches.end(),
+                       [&](const Match &match) { return match.bucket == i; });
+  };
+  const auto has_placement_name = [&](std::size_t i) {
+    return std::any_of(placements.begin(), placements.end(),
+                       [&](const DrawingViewPlacement &placement) {
+                         return placement.name == buckets[i].name;
+                       });
+  };
+  for (std::size_t begin = 0u; begin < buckets.size(); ++begin) {
+    std::size_t end = begin;
+    CachedDrawingView joined;
+    while (end < buckets.size() && IsFlat(buckets[end]) && !is_matched(end) &&
+           !has_placement_name(end) &&
+           buckets[end].scale_denominator == buckets[begin].scale_denominator) {
+      joined.source_lines.insert(joined.source_lines.end(),
+                                 buckets[end].source_lines.begin(),
+                                 buckets[end].source_lines.end());
+      ++end;
+    }
+    if (end < begin + 2u)
+      continue;
+    joined.direction = buckets[begin].direction;
+    joined.scale_denominator = buckets[begin].scale_denominator;
+    std::vector<std::size_t> views;
+    for (std::size_t j = 0u; j < placements.size(); ++j) {
+      const auto fit = FitOnSheet(placements[j], joined);
+      if (fit && fit->spans)
+        views.push_back(j);
+    }
+    if (views.size() == 1u &&
+        std::none_of(matches.begin(), matches.end(), [&](const Match &match) {
+          return match.placement == views.front();
+        })) {
+      for (std::size_t i = begin; i < end; ++i)
+        matches.push_back({i, views.front(), false, true});
+    }
+    begin = end - 1u;
   }
 
   std::vector<bool> merged(buckets.size(), false);
@@ -1643,6 +1693,84 @@ MatchViewSignatures(const std::vector<CachedDrawingView> &buckets,
   return matches;
 }
 
+// The buckets have the order of the views, apart from those of alternate
+// positions and of some broken views. If the known pairs confirm it, a bucket
+// between two of them belongs to a view between them. A view can have further
+// buckets, so a pair counts only if the order leaves no other choice.
+std::vector<ViewMatch>
+MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
+                       const std::vector<DrawingViewPlacement> &placements,
+                       const std::vector<std::optional<std::size_t>> &owners) {
+  std::vector<std::size_t> views(placements.size());
+  std::iota(views.begin(), views.end(), std::size_t{0u});
+  std::sort(views.begin(), views.end(), [&](std::size_t a, std::size_t b) {
+    return placements[a].name_offset < placements[b].name_offset;
+  });
+  std::vector<std::pair<std::size_t, std::size_t>> known;
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    if (!owners[i])
+      continue;
+    const auto position = static_cast<std::size_t>(
+        std::find(views.begin(), views.end(), *owners[i]) - views.begin());
+    if (!known.empty() && known.back().second >= position)
+      return {};
+    known.emplace_back(i, position);
+  }
+  if (known.empty() || std::any_of(placements.begin(), placements.end(),
+                                   [](const DrawingViewPlacement &view) {
+                                     return view.alternate_position;
+                                   }))
+    return {};
+  known.emplace_back(buckets.size(), placements.size());
+
+  std::vector<ViewMatch> matches;
+  std::size_t first_bucket = 0u, first_view = 0u;
+  for (const auto &[end_bucket, end_view] : known) {
+    const std::size_t view_count = end_view - first_view;
+    const auto fits = [&](std::size_t bucket, std::size_t view) {
+      return !buckets[bucket].source_lines.empty() &&
+             MatchesViewSignature(placements[views[view]], buckets[bucket]);
+    };
+    // The earliest and the latest bucket that each view can have.
+    std::vector<std::size_t> earliest, latest;
+    std::size_t bucket = first_bucket;
+    for (std::size_t view = first_view; view < end_view; ++view) {
+      while (bucket < end_bucket && !fits(bucket, view))
+        ++bucket;
+      if (bucket == end_bucket)
+        break;
+      earliest.push_back(bucket++);
+    }
+    if (view_count > 0u && earliest.size() == view_count) {
+      bucket = end_bucket;
+      for (std::size_t view = end_view; view-- > first_view;) {
+        while (!fits(--bucket, view)) {
+        }
+        latest.insert(latest.begin(), bucket);
+      }
+      for (std::size_t k = 0u; k < view_count; ++k) {
+        if (earliest[k] == latest[k])
+          matches.push_back({earliest[k], views[first_view + k], true});
+      }
+    }
+    // The buckets of some cropped views have the default direction instead of
+    // that of the view, and all edges of the model.
+    if (view_count == 1u && end_bucket == first_bucket + 1u &&
+        earliest.empty()) {
+      const CachedDrawingView &only = buckets[first_bucket];
+      const DrawingViewPlacement &view = placements[views[first_view]];
+      if (!only.source_lines.empty() && !IsFlat(only) &&
+          only.direction.z == 1.0 &&
+          std::abs(view.scale * only.scale_denominator - 1.0) < 1e-7 &&
+          !MatchesScaleAndDirection(view, only))
+        matches.push_back({first_bucket, views[first_view], true});
+    }
+    first_bucket = end_bucket + 1u;
+    first_view = end_view + 1u;
+  }
+  return matches;
+}
+
 // Returns the names of the views that were assigned only by their order.
 std::vector<std::string>
 ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
@@ -1688,6 +1816,17 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
         matches.push_back({i, j, false});
     }
   }
+  std::vector<std::optional<std::size_t>> owners(buckets.size());
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    for (std::size_t j = 0u; j < placements.size(); ++j) {
+      if (placements[j].name == buckets[i].name)
+        owners[i] = j;
+    }
+  }
+  for (const ViewMatch &match : matches)
+    owners[match.bucket] = match.view;
+  const auto between = MatchBetweenKnownViews(buckets, placements, owners);
+  matches.insert(matches.end(), between.begin(), between.end());
   std::vector<std::string> by_order;
   for (const ViewMatch &match : matches) {
     CachedDrawingView &bucket = buckets[match.bucket];
@@ -1990,15 +2129,24 @@ DrawingGeometryReader::ReadViewPlacements(
       if (IsSectionAssemblyName(listed->name) && !seen.contains(listed->name))
         owner_position = listed;
     }
+    // The placement of a view follows those of the views that it contains.
+    if (!closes_parent && seen.contains(owner_position->name)) {
+      const auto is_placed = [&](const NamedOffset &item) {
+        return item.renamed || seen.contains(item.name) ||
+               IsSectionAssemblyName(item.name);
+      };
+      while (owner_position != names.begin() && is_placed(*owner_position))
+        --owner_position;
+      if (is_placed(*owner_position))
+        continue;
+    }
     const NamedOffset &owner = *owner_position;
-    if (!closes_parent &&
-        (offset - owner.offset > 250000u || seen.contains(owner.name)))
-      continue;
 
     DrawingViewPlacement placement;
     placement.source_offset = offset;
     placement.name = owner.name;
     placement.renamed = owner.renamed;
+    placement.name_offset = owner.offset;
     if (!ReadPlacementTransform(definition, offset, placement.model_to_view,
                                 placement.translation, placement.scale)) {
       continue;
@@ -3164,6 +3312,21 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   }
   std::move(section_hatch_lines.begin(), section_hatch_lines.end(),
             std::back_inserter(sheet.entities));
+  // KeyWords also lists the model views that the drawing uses. Drawing views
+  // have the name of the placed ones, apart from the number.
+  for (const std::string &name : keyword_views->selected) {
+    const std::string_view stem = ViewNameStem(name);
+    const auto has = [&](const auto &predicate) {
+      return std::any_of(placements.begin(), placements.end(), predicate);
+    };
+    if (!stem.empty() && has([&](const DrawingViewPlacement &item) {
+          return ViewNameStem(item.name) == stem;
+        }) &&
+        !has([&](const DrawingViewPlacement &item) {
+          return item.name == name;
+        }))
+      sheet.views_without_edges.push_back(name);
+  }
 
   // The cached text on hidden layers.
   std::vector<TextAnnotation> hidden_text;
