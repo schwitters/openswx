@@ -3,6 +3,7 @@
 
 #include "drawing_area_fill.h"
 #include "drawing_hidden_line_geometry.h"
+#include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
 #include "openswx/drawing_geometry.h"
 
@@ -508,9 +509,10 @@ double ColumnDot(const std::array<double, 9> &matrix, std::size_t column,
 
 /// The display mode follows the placement after a few optional fields. It is
 /// found by the constant bytes behind it: a mode and three more 16-bit fields,
-/// then 02 00 00 00 00 00 FF FF FF FF.
-std::optional<DrawingDisplayMode>
-ReadDisplayMode(std::span<const uint8_t> data, std::size_t offset) {
+/// then 02 00 00 00 00 00 FF FF FF FF. The last field is 0 for shaded views
+/// without edges.
+void ReadDisplayMode(std::span<const uint8_t> data, std::size_t offset,
+                     DrawingViewPlacement &placement) {
   constexpr std::array<uint8_t, 10> kAfterMode = {2, 0, 0, 0, 0, 0, 0xFF, 0xFF,
                                                   0xFF, 0xFF};
   constexpr std::size_t kModeBytes = 8u;
@@ -524,9 +526,12 @@ ReadDisplayMode(std::span<const uint8_t> data, std::size_t offset) {
                     data.begin() +
                         static_cast<std::ptrdiff_t>(offset + kModeBytes)))
       continue;
-    return static_cast<DrawingDisplayMode>(mode);
+    placement.display_mode = static_cast<DrawingDisplayMode>(mode);
+    placement.shaded_without_edges =
+        placement.display_mode == DrawingDisplayMode::kShaded &&
+        ReadU16Le(data, offset + 6u) == 0u;
+    return;
   }
-  return std::nullopt;
 }
 
 bool ValidMatrix(const std::array<double, 9> &matrix) {
@@ -1765,7 +1770,7 @@ DrawingGeometryReader::ReadViewPlacements(
     placement.outer_bounds = {{values[0], values[1]}, {values[2], values[3]}};
     placement.clip_bounds = {{values[4], values[5]}, {values[6], values[7]}};
     placement.center = {values[8], values[9]};
-    placement.display_mode = ReadDisplayMode(definition, offset + 88u);
+    ReadDisplayMode(definition, offset + 88u, placement);
     if (closes_parent)
       placements.back().alternate_position = true;
     seen.insert(placement.name);
@@ -1826,7 +1831,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     std::span<const uint8_t> vb_lists, std::span<const uint8_t> tables,
     std::string_view sheet_name, std::span<const uint8_t> display_lists,
     std::span<const uint8_t> sketch_bitmap,
-    std::span<const uint8_t> printing) {
+    std::span<const uint8_t> printing,
+    std::span<const std::span<const uint8_t>> section_bodies) {
   const auto keyword_views = ParseKeywordViews(keywords, sheet_name);
   if (!keyword_views) {
     return Result<DrawingSheetGeometry>::Err(
@@ -1973,6 +1979,32 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
              (edge.source_record_type == 0x31u &&
               !(remove_hidden_edges && placement.display_mode.has_value()));
     };
+    // The cache of some shaded sections contains only the hatch. The edges are
+    // those of the cut body, which are then tested against the faces.
+    std::size_t hatch_only_lines = 0u;
+    if (display_mode == DrawingDisplayMode::kShaded && !edges_are_visible &&
+        !placement.shaded_without_edges && !view_faces.empty() &&
+        !section_bodies.empty() && !bucket->on_sheet &&
+        std::find(section_assembly_names.begin(), section_assembly_names.end(),
+                  placement.name) != section_assembly_names.end() &&
+        internal::IsHatchOnly(bucket->source_lines, bucket->direction)) {
+      std::vector<std::vector<internal::SectionEdge>> matches;
+      for (const std::span<const uint8_t> stream : section_bodies) {
+        auto edges = internal::ReadSectionEdges(stream);
+        if (edges && internal::BoundsHatch(*edges, bucket->source_lines))
+          matches.push_back(std::move(*edges));
+      }
+      if (matches.size() == 1u) {
+        hatch_only_lines = bucket->source_lines.size();
+        for (std::size_t index = 0u; index < matches.front().size(); ++index) {
+          const internal::SectionEdge &edge = matches.front()[index];
+          for (std::size_t point = 1u; point < edge.points.size(); ++point)
+            bucket->source_lines.push_back(
+                {edge.points[point - 1u], edge.points[point], index,
+                 static_cast<uint8_t>(edge.tangent ? 0x23u : 0x21u)});
+        }
+      }
+    }
     const std::size_t view_entity_begin = sheet.entities.size();
     if (placement.alternate_position) {
       // SolidWorks draws all visible edges as thin phantom lines below the view
@@ -2678,12 +2710,18 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         } else if (tangent_edge_representatives.contains(source_index)) {
           style.pattern = LinePattern::kPhantom;
           style.source_line_weight = tangent_line_weight;
+        } else if (source_index < hatch_only_lines) {
+          style.source_line_weight = hatch_line_weight;
         } else {
           style.source_line_weight = visible_line_weight;
         }
+        const bool from_body =
+            hatch_only_lines != 0u && source_index >= hatch_only_lines;
         sheet.entities.emplace_back(
             Line2D{start, end, style,
-                   "Contents/VBLists/uiViewBucket_c/" + placement.name +
+                   (from_body ? "SectionBodies/"
+                              : "Contents/VBLists/uiViewBucket_c/") +
+                       placement.name +
                        "/offset=" + std::to_string(source.source_offset) +
                        "/record=" + std::to_string(source.source_record_type) +
                        "/span=" + std::to_string(span_index)});

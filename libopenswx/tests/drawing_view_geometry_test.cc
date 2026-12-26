@@ -406,6 +406,18 @@ TEST(DrawingViewGeometryTest, ReadsDefinitionMatrixPlacementAndClipBounds) {
   ASSERT_TRUE(result.ok()) << result.error();
   EXPECT_EQ(result.value().front().display_mode,
             DrawingDisplayMode::kHiddenLinesRemoved);
+  EXPECT_FALSE(result.value().front().shaded_without_edges);
+
+  // Shaded views tell in the last field of the mode whether they have edges.
+  const std::size_t mode = data.size() - 18u;
+  data[mode] = 3u;
+  for (const bool edges : {true, false}) {
+    data[mode + 6u] = edges ? 1u : 0u;
+    result = DrawingGeometryReader::ReadViewPlacements(data, names);
+    ASSERT_TRUE(result.ok()) << result.error();
+    EXPECT_EQ(result.value().front().display_mode, DrawingDisplayMode::kShaded);
+    EXPECT_EQ(result.value().front().shaded_without_edges, !edges);
+  }
 }
 
 TEST(DrawingViewGeometryTest, ReadsDisplayListLinesOwnedBySelectedView) {

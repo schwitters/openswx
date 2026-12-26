@@ -1157,6 +1157,12 @@ int main(int argc, char* argv[]) {
       std::cerr << "Error: KeyWords, Definition or VBLists stream was not found\n";
       return 1;
     }
+    std::vector<std::span<const uint8_t>> section_bodies;
+    for (const auto& stream : inspection.value().streams) {
+      if (stream.name.starts_with("SectionBodies/") &&
+          stream.status == openswx::StreamDecodeStatus::kDecoded)
+        section_bodies.push_back(stream.decoded_data);
+    }
     auto sheet = openswx::DrawingGeometryReader::ReadCachedSheet(
         keywords->decoded_data, definition->decoded_data,
         vb_lists->decoded_data,
@@ -1170,7 +1176,8 @@ int main(int argc, char* argv[]) {
             ? std::span<const uint8_t>(sketch_bitmap->decoded_data)
             : std::span<const uint8_t>{},
         printing != nullptr ? std::span<const uint8_t>(printing->decoded_data)
-                            : std::span<const uint8_t>{});
+                            : std::span<const uint8_t>{},
+        section_bodies);
     if (!sheet.ok()) {
       std::cerr << "Error: " << sheet.error() << "\n";
       return 1;

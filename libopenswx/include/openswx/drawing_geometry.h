@@ -346,6 +346,8 @@ struct DrawingViewPlacement {
   Vec2 center;
   /// Empty when the record after the placement was not recognized.
   std::optional<DrawingDisplayMode> display_mode;
+  /// Shaded view whose edges are not shown.
+  bool shaded_without_edges = false;
   /// Alternate position view. The view that it belongs to is the next one.
   bool alternate_position = false;
   /// The requested names do not include this view. KeyWords lists a section or
@@ -583,7 +585,8 @@ class DrawingGeometryReader {
   /// Composes one sheet from KeyWords ownership, Definition placements,
   /// VBLists cached edges, optional DisplayLists annotation strokes and
   /// (when supplied) Tables XML entities. An empty sheet_name selects the
-  /// first real sheet in KeyWords.
+  /// first real sheet in KeyWords. The SectionBodies/View-N streams give the
+  /// edges of section views whose cache contains only the hatch.
   [[nodiscard]] static Result<DrawingSheetGeometry> ReadCachedSheet(
       std::span<const uint8_t> keywords,
       std::span<const uint8_t> definition,
@@ -592,7 +595,8 @@ class DrawingGeometryReader {
       std::string_view sheet_name,
       std::span<const uint8_t> display_lists = {},
       std::span<const uint8_t> sketch_bitmap = {},
-      std::span<const uint8_t> printing = {});
+      std::span<const uint8_t> printing = {},
+      std::span<const std::span<const uint8_t>> section_bodies = {});
 };
 
 }  // namespace openswx
