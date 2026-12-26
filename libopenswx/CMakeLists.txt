@@ -36,6 +36,7 @@ add_library(openswx STATIC
   src/saved_geometry_history.cc
   src/drawing_appearance.cc
   src/drawing_area_fill.cc
+  src/drawing_face_edges.cc
   src/drawing_section_edges.cc
   src/drawing_balloon_geometry.cc
   src/drawing_display_list_geometry.cc
@@ -104,6 +105,7 @@ if(BUILD_TESTING)
     tests/document_test.cc
     tests/drawing_geometry_test.cc
     tests/drawing_area_fill_test.cc
+    tests/drawing_face_edges_test.cc
     tests/drawing_section_edges_test.cc
     tests/drawing_probe_test.cc
     tests/drawing_section_hatch_test.cc

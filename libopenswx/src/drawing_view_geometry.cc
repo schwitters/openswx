@@ -319,12 +319,15 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
 
   std::vector<CachedDrawingView> views;
   views.reserve(starts.size());
+  bool all_empty = true;
   for (std::size_t index = 0; index < starts.size(); ++index) {
     const std::size_t start = starts[index];
     const std::size_t end = index + 1u < starts.size() ? starts[index + 1u] - 2u
                                                        : bucket_section_end;
-    if (end <= start + 42u)
+    if (end <= start + 42u) {
+      all_empty = false;
       continue;
+    }
 
     CachedDrawingView view;
     view.source_offset = start;
@@ -378,6 +381,25 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     };
 
     std::size_t modern_records = 0u;
+    const auto emit_record = [&](std::size_t offset, uint32_t point_count,
+                                 LineStyle style, uint8_t record_type) {
+      const auto point_at = [&](uint32_t point_index) {
+        const std::size_t coordinates =
+            offset + 8u +
+            static_cast<std::size_t>(point_index) * 3u * sizeof(double);
+        return Vec3{ReadF64Le(data, coordinates),
+                    ReadF64Le(data, coordinates + 8u),
+                    ReadF64Le(data, coordinates + 16u)};
+      };
+      Vec3 first = point_at(0u);
+      for (uint32_t point_index = 1u; point_index < point_count;
+           ++point_index) {
+        const Vec3 second = point_at(point_index);
+        emit_segment(first, second, style, offset, record_type);
+        first = second;
+      }
+    };
+    std::vector<std::pair<std::size_t, uint32_t>> suppressed_records;
     for (std::size_t offset = start + 42u; offset + 8u <= end; ++offset) {
       const auto point_count = ReadCachedPolylinePointCount(data, offset, end);
       if (!point_count)
@@ -388,6 +410,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       ++modern_records;
       if (IsSuppressedCachedPolyline(record_type)) {
         view.has_suppressed_edge_cache = true;
+        suppressed_records.emplace_back(offset, *point_count);
         offset += record_bytes - 1u;
         continue;
       }
@@ -396,21 +419,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       LineStyle style;
       if (IsHiddenCachedSegment(record_type))
         style.pattern = LinePattern::kHidden;
-      const auto point_at = [&](uint32_t point_index) {
-        const std::size_t coordinates =
-            offset + 8u +
-            static_cast<std::size_t>(point_index) * 3u * sizeof(double);
-        return Vec3{ReadF64Le(data, coordinates),
-                    ReadF64Le(data, coordinates + 8u),
-                    ReadF64Le(data, coordinates + 16u)};
-      };
-      Vec3 first = point_at(0u);
-      for (uint32_t point_index = 1u; point_index < *point_count;
-           ++point_index) {
-        const Vec3 second = point_at(point_index);
-        emit_segment(first, second, style, offset, record_type);
-        first = second;
-      }
+      emit_record(offset, *point_count, style, record_type);
       offset += record_bytes - 1u;
     }
 
@@ -451,10 +460,27 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
         }
       }
     }
-    if (!view.geometry.entities.empty())
+    if (view.source_lines.empty() && !suppressed_records.empty()) {
+      view.only_suppressed_edges = true;
+      for (const auto &[offset, point_count] : suppressed_records) {
+        // Bit 1 marks tangent edges, bit 4 those that are hidden.
+        const bool tangent = (data[offset] & 0x02u) != 0u;
+        emit_record(offset, point_count, LineStyle{}, tangent ? 0x23u : 0x21u);
+      }
+    }
+    if (!view.source_lines.empty()) {
       views.push_back(std::move(view));
+      continue;
+    }
+    // The bucket of a shaded view can be empty: its counters are all zero.
+    constexpr std::size_t kCounterBytes = 64u;
+    const auto counters =
+        data.subspan(start + 42u, std::min(kCounterBytes, end - start - 42u));
+    all_empty &= counters.size() == kCounterBytes &&
+                 std::all_of(counters.begin(), counters.end(),
+                             [](uint8_t value) { return value == 0u; });
   }
-  if (views.empty()) {
+  if (views.empty() && !all_empty) {
     return Result<std::vector<CachedDrawingView>>::Err(
         "No confirmed cached edge records found in uiViewBucket_c");
   }

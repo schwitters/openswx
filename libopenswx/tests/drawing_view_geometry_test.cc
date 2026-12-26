@@ -2220,6 +2220,23 @@ TEST(DrawingViewGeometryTest, AcceptsPlacementOnRightSideOfA1Sheet) {
   EXPECT_DOUBLE_EQ(result.value()[0].translation.x, 0.7);
 }
 
+TEST(DrawingViewGeometryTest, AcceptsPlacementWithoutInset) {
+  auto data = PlacementFixture("V");
+  const std::array<double, 4> clip{0.05, 0.05, 0.19, 0.19};
+  for (std::size_t i = 0; i < clip.size(); ++i)
+    SetF64(data, 400u + i * 8u, clip[i]);
+  const std::array<std::string, 1> names{"V"};
+  auto result = DrawingGeometryReader::ReadViewPlacements(data, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  EXPECT_DOUBLE_EQ(result.value()[0].clip_bounds.min.x, 0.05);
+
+  // An inset on one side only is not a placement.
+  SetF64(data, 400u, 0.04);
+  result = DrawingGeometryReader::ReadViewPlacements(data, names);
+  EXPECT_FALSE(result.ok() && !result.value().empty());
+}
+
 TEST(DrawingViewGeometryTest, PreservesDistinctNearbyLabelsAndRotatedText) {
   const std::string kw =
       "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
@@ -2297,6 +2314,130 @@ TEST(DrawingViewGeometryTest,
   ASSERT_NE(line, nullptr);
   EXPECT_NEAR(line->start.x, 0.12, 1e-12);
   EXPECT_NEAR(line->start.y, 0.07, 1e-12);
+}
+
+// A view with a display mode. Its clip rectangle shows the model from -0.5 to
+// 0.9 in x and y.
+std::vector<uint8_t> PlacementWithMode(uint8_t mode) {
+  auto data = PlacementFixture("V");
+  const std::array<uint8_t, 18> record{mode, 0, 0, 0, 0, 0,   1,   0,   2,
+                                       0,    0, 0, 0, 0, 255, 255, 255, 255};
+  std::copy(record.begin(), record.end(), data.begin() + 490);
+  // A sheet without any content would be an error.
+  AppendF64(data, 0.297);
+  AppendF64(data, 0.210);
+  data.resize(data.size() + 16u, 0u);
+  AppendUtf16(data, "A");
+  AppendSheetFormatNote(data, "TITLE", 0.02, 0.02, "Arial", 0.002);
+  return data;
+}
+
+// The record type is at offset 66.
+constexpr std::size_t kRecordType = 66u;
+
+std::vector<uint8_t> EmptyBucketFixture() {
+  auto data = UnnamedBucketFixture();
+  data.resize(kRecordType);
+  data.resize(data.size() + 80u, 0u);
+  return data;
+}
+
+void AppendTriangle(std::vector<uint8_t> &data, float low, float high) {
+  AppendUtf16(data, "C:\\models\\part.SLDPRT");
+  constexpr std::string_view cls = "uoTempFaceTessData_c";
+  data.insert(data.end(),
+              {255, 255, 1, 0, static_cast<uint8_t>(cls.size()), 0});
+  data.insert(data.end(), cls.begin(), cls.end());
+  AppendU32(data, 1u);
+  AppendU32(data, 1u);
+  AppendTessellationDescriptor(data, 4u, 8u, 1u);
+  AppendU32(data, 3u);
+  AppendTessellationDescriptor(data, 12u, 100u, 3u);
+  for (const float value : {low, low, 0.0F, high, low, 0.0F, low, high, 0.0F})
+    AppendF32(data, value);
+  AppendTessellationDescriptor(data, 12u, 100u, 3u);
+  for (std::size_t index = 0; index < 3u; ++index) {
+    for (const float value : {0.0F, 0.0F, 1.0F})
+      AppendF32(data, value);
+  }
+  AppendTessellationDescriptor(data, 4u, 8u, 0u);
+  AppendTessellationDescriptor(data, 4u, 8u, 1u);
+  AppendU32(data, 4u);
+  AppendTessellationDescriptor(data, 1u, 8u, 0u);
+}
+
+struct ViewContents {
+  std::size_t images = 0u;
+  std::size_t lines = 0u;
+  std::vector<std::string> missing;
+};
+
+ViewContents ReadView(uint8_t mode, std::span<const uint8_t> cache) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementWithMode(mode), cache, {}, "A");
+  EXPECT_TRUE(result.ok()) << result.error();
+  ViewContents contents;
+  if (!result.ok())
+    return contents;
+  for (const DrawingEntity &entity : result.value().entities) {
+    contents.images += std::holds_alternative<RasterImage2D>(entity) ? 1u : 0u;
+    contents.lines += std::holds_alternative<Line2D>(entity) ? 1u : 0u;
+  }
+  contents.missing = result.value().views_without_edges;
+  return contents;
+}
+
+TEST(DrawingViewGeometryTest, DrawsShadedViewWithoutEdgesFromFillingFaces) {
+  auto cache = EmptyBucketFixture();
+  AppendTriangle(cache, -0.5F, 0.9F);
+  const ViewContents shaded = ReadView(3u, cache);
+  EXPECT_EQ(shaded.images, 1u);
+  EXPECT_EQ(shaded.lines, 3u);
+  EXPECT_TRUE(shaded.missing.empty());
+
+  // Other display modes need the edges.
+  const ViewContents removed = ReadView(2u, cache);
+  EXPECT_EQ(removed.images + removed.lines, 0u);
+  EXPECT_EQ(removed.missing, std::vector<std::string>{"V"});
+}
+
+TEST(DrawingViewGeometryTest, ReportsShadedViewThatNoModelFills) {
+  auto smaller = EmptyBucketFixture();
+  AppendTriangle(smaller, -0.5F, 0.8F);
+  const ViewContents contents = ReadView(3u, smaller);
+  EXPECT_EQ(contents.images + contents.lines, 0u);
+  EXPECT_EQ(contents.missing, std::vector<std::string>{"V"});
+}
+
+TEST(DrawingViewGeometryTest, ShadesViewWhoseEdgesDoNotTellTheFaces) {
+  // The only edge is much smaller than the model, and behind its face.
+  auto cache = UnnamedBucketFixture();
+  AppendTriangle(cache, -0.5F, 0.9F);
+  const ViewContents filled = ReadView(3u, cache);
+  EXPECT_EQ(filled.images, 1u);
+  EXPECT_EQ(filled.lines, 0u);
+
+  cache = UnnamedBucketFixture();
+  AppendTriangle(cache, -0.5F, 0.8F);
+  const ViewContents smaller = ReadView(3u, cache);
+  EXPECT_EQ(smaller.images, 0u);
+  EXPECT_EQ(smaller.lines, 1u);
+}
+
+TEST(DrawingViewGeometryTest, UsesSuppressedEdgesOnlyInShadedViews) {
+  // The edge does not fill the view. Scale and direction are unique.
+  auto cache = UnnamedBucketFixture();
+  ASSERT_EQ(cache[kRecordType], 0x21u);
+  cache[kRecordType] = 0x01u;
+  const ViewContents shaded = ReadView(3u, cache);
+  EXPECT_EQ(shaded.lines, 1u);
+  EXPECT_TRUE(shaded.missing.empty());
+
+  const ViewContents removed = ReadView(2u, cache);
+  EXPECT_EQ(removed.lines, 0u);
+  EXPECT_EQ(removed.missing, std::vector<std::string>{"V"});
 }
 
 TEST(DrawingViewGeometryTest,

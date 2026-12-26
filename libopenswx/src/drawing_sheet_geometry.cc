@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 
 #include "drawing_area_fill.h"
+#include "drawing_face_edges.h"
 #include "drawing_hidden_line_geometry.h"
 #include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
@@ -490,6 +491,9 @@ bool IsPlacementRecord(std::span<const uint8_t> data, std::size_t offset,
       values[4] >= values[6] || values[5] >= values[7]) {
     return false;
   }
+  // Some views have no inset at all.
+  if (std::equal(values.begin(), values.begin() + 4, values.begin() + 4))
+    return true;
   // An annotation of a view can be anywhere on the sheet and widens the outer
   // bounds. The largest sheet is 1189 mm wide.
   constexpr double kMaximumInsetM = 1.2;
@@ -1110,19 +1114,13 @@ bool MatchesViewSignature(const DrawingViewPlacement &placement,
          0.98 * static_cast<double>(bucket.source_lines.size());
 }
 
-// Whether the bounds of the edges in the model, projected into the view, fill
-// the clip rectangle. SolidWorks sizes the view in this way.
+// Whether the bounds in the model, projected into the view, fill the clip
+// rectangle. SolidWorks sizes the view in this way.
 bool FillsClipBounds(const DrawingViewPlacement &placement,
-                     const CachedDrawingView &bucket) {
-  Vec3 low = bucket.source_lines.front().start, high = low;
-  for (const Line3D &line : bucket.source_lines) {
-    for (const Vec3 &point : {line.start, line.end}) {
-      low = {std::min(low.x, point.x), std::min(low.y, point.y),
-             std::min(low.z, point.z)};
-      high = {std::max(high.x, point.x), std::max(high.y, point.y),
-              std::max(high.z, point.z)};
-    }
-  }
+                     const Bounds3 &model, double tolerance) {
+  if (!model.valid)
+    return false;
+  const Vec3 &low = model.min, &high = model.max;
   Rect2 bounds{{1e9, 1e9}, {-1e9, -1e9}};
   for (unsigned corner = 0u; corner < 8u; ++corner) {
     const Vec3 point = {(corner & 1u) != 0u ? high.x : low.x,
@@ -1137,12 +1135,96 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
     bounds.min = {std::min(bounds.min.x, x), std::min(bounds.min.y, y)};
     bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y)};
   }
-  constexpr double kTolerance = 1e-4;
   const Rect2 &clip = placement.clip_bounds;
-  return std::abs(bounds.min.x - clip.min.x) < kTolerance &&
-         std::abs(bounds.min.y - clip.min.y) < kTolerance &&
-         std::abs(bounds.max.x - clip.max.x) < kTolerance &&
-         std::abs(bounds.max.y - clip.max.y) < kTolerance;
+  return std::abs(bounds.min.x - clip.min.x) < tolerance &&
+         std::abs(bounds.min.y - clip.min.y) < tolerance &&
+         std::abs(bounds.max.x - clip.max.x) < tolerance &&
+         std::abs(bounds.max.y - clip.max.y) < tolerance;
+}
+
+bool FillsClipBounds(const DrawingViewPlacement &placement,
+                     const CachedDrawingView &bucket) {
+  Bounds3 bounds;
+  for (const Line3D &line : bucket.source_lines) {
+    ExtendBounds(bounds, line.start);
+    ExtendBounds(bounds, line.end);
+  }
+  return FillsClipBounds(placement, bounds, 1e-4);
+}
+
+// The faces of a shaded view whose cached edges are missing or do not tell the
+// faces. The complete model must fill the clip rectangle.
+// Returns nothing if no model does, or if several different ones do.
+std::vector<FaceTessellation>
+FacesFillingView(const DrawingViewPlacement &placement,
+                 std::span<const FaceTessellation> faces,
+                 std::span<const DrawingComponent> components,
+                 std::string_view document) {
+  // The mesh is coarser than the exact edges that define the rectangle.
+  constexpr double kToleranceM = 5e-4;
+  std::vector<std::vector<FaceTessellation>> models;
+  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  for (const FaceTessellation &face : faces)
+    groups[face.source_group_offset].push_back(&face);
+  // Meshes of components are only placed by their assembly.
+  std::set<uint64_t> component_groups;
+  for (const DrawingComponent &component : components)
+    component_groups.insert(component.source_group_offset);
+  for (const auto &[offset, group] : groups) {
+    if (component_groups.contains(offset))
+      continue;
+    const std::string_view name = group.front()->referenced_document;
+    if (!name.empty() && !document.empty() && name != document)
+      continue;
+    auto &model = models.emplace_back();
+    for (const FaceTessellation *face : group)
+      model.push_back(*face);
+  }
+  if (!components.empty()) {
+    std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
+    for (const DrawingComponent &component : components) {
+      if (groups.contains(component.source_group_offset))
+        meshes[{component.referenced_document, component.configuration}] =
+            component.source_group_offset;
+    }
+    for (const AssemblyState &state : GroupComponents(components)) {
+      auto &model = models.emplace_back();
+      for (const DrawingComponent *component : state.components) {
+        const auto mesh = meshes.find(
+            {component->referenced_document, component->configuration});
+        if (mesh == meshes.end())
+          continue;
+        for (const FaceTessellation *face : groups[mesh->second])
+          model.push_back(Placed(*face, *component));
+      }
+    }
+  }
+  std::vector<FaceTessellation> found;
+  for (std::vector<FaceTessellation> &model : models) {
+    Bounds3 bounds;
+    for (const FaceTessellation &face : model) {
+      for (const Vec3 &vertex : face.vertices)
+        ExtendBounds(bounds, vertex);
+    }
+    if (!FillsClipBounds(placement, bounds, kToleranceM))
+      continue;
+    if (found.empty()) {
+      found = std::move(model);
+      continue;
+    }
+    // The same model can be stored again for another view.
+    if (!std::equal(found.begin(), found.end(), model.begin(), model.end(),
+                    [](const FaceTessellation &a, const FaceTessellation &b) {
+                      return std::equal(a.vertices.begin(), a.vertices.end(),
+                                        b.vertices.begin(), b.vertices.end(),
+                                        [](const Vec3 &p, const Vec3 &q) {
+                                          return p.x == q.x && p.y == q.y &&
+                                                 p.z == q.z;
+                                        });
+                    }))
+      return {};
+  }
+  return found;
 }
 
 // A view and its alternate position have the same direction, scale and often
@@ -1531,6 +1613,33 @@ MatchViewSignatures(const std::vector<CachedDrawingView> &buckets,
   };
   while (match_single() || match_filled() || match_order()) {
   }
+
+  // Shaded detail views without active edges store all edges of the model, not
+  // only those in the detail. They remain, and belong together if scale and
+  // direction leave no other choice. Buckets with active edges can also belong
+  // to a broken view, whose parts are not placed yet.
+  const auto is_open = [&](std::size_t bucket, std::size_t view) {
+    return std::none_of(matches.begin(), matches.end(),
+                        [&](const ViewMatch &match) {
+                          return match.bucket == bucket || match.view == view;
+                        }) &&
+           !has_alternate(view) && buckets[bucket].only_suppressed_edges &&
+           MatchesScaleAndDirection(placements[view], buckets[bucket]);
+  };
+  std::vector<ViewMatch> partial;
+  for (const std::size_t i : open_buckets) {
+    for (const std::size_t j : free_views) {
+      if (is_open(i, j) &&
+          std::count_if(free_views.begin(), free_views.end(),
+                        [&](std::size_t view) { return is_open(i, view); }) ==
+              1 &&
+          std::count_if(
+              open_buckets.begin(), open_buckets.end(),
+              [&](std::size_t bucket) { return is_open(bucket, j); }) == 1)
+        partial.push_back({i, j, false});
+    }
+  }
+  matches.insert(matches.end(), partial.begin(), partial.end());
   return matches;
 }
 
@@ -2064,26 +2173,65 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     if (!selected_placement_names.contains(placement.name) &&
         !(placement.renamed && sheet_object_range))
       continue;
-    auto bucket = std::find_if(buckets.begin(), buckets.end(),
-                               [&](const CachedDrawingView &item) {
-                                 return item.name == placement.name;
-                               });
+    const auto found_bucket = std::find_if(buckets.begin(), buckets.end(),
+                                           [&](const CachedDrawingView &item) {
+                                             return item.name == placement.name;
+                                           });
+    CachedDrawingView *bucket =
+        found_bucket == buckets.end() ? nullptr : &*found_bucket;
     // Array order is not a relationship: omitted, suppressed, or section
     // views make the placement and cache arrays diverge. Emit a bucket only
     // when its serialized reference equals the owning placement name.
-    if (bucket == buckets.end() || bucket->source_lines.empty()) {
-      sheet.views_without_edges.push_back(placement.name);
-      continue;
+    CachedDrawingView view_from_faces;
+    std::vector<FaceTessellation> model_faces;
+    const auto faces_filling_view = [&] {
+      const auto document = keyword_views->documents.find(placement.name);
+      return FacesFillingView(placement, face_tessellations, components,
+                              document != keyword_views->documents.end()
+                                  ? std::string_view(document->second)
+                                  : std::string_view());
+    };
+    if (bucket == nullptr || bucket->source_lines.empty() ||
+        (bucket->only_suppressed_edges &&
+         placement.display_mode.value_or(DrawingDisplayMode::kShaded) !=
+             DrawingDisplayMode::kShaded)) {
+      const Rect2 &clip = placement.clip_bounds;
+      if (placement.display_mode == DrawingDisplayMode::kShaded &&
+          clip.max.x > 0.0 && clip.max.y > 0.0 && clip.min.x < width &&
+          clip.min.y < height)
+        model_faces = faces_filling_view();
+      if (model_faces.empty()) {
+        sheet.views_without_edges.push_back(placement.name);
+        continue;
+      }
+      const auto &m = placement.model_to_view;
+      view_from_faces.name = placement.name;
+      view_from_faces.direction = {m[6], m[7], m[8]};
+      view_from_faces.scale_denominator = 1.0 / placement.scale;
+      if (!placement.shaded_without_edges)
+        view_from_faces.source_lines =
+            internal::FindFaceEdges(model_faces, {m[2], m[5], m[8]});
+      bucket = &view_from_faces;
     }
     if (std::find(views_by_order.begin(), views_by_order.end(),
                   placement.name) != views_by_order.end())
       sheet.views_matched_by_order.push_back(placement.name);
     std::optional<std::vector<FaceTessellation>> assembly_faces =
-        FacesForAssemblyView(face_tessellations, components, *bucket);
-    const bool is_assembly = assembly_faces.has_value();
-    const std::vector<FaceTessellation> view_faces =
-        is_assembly ? std::move(*assembly_faces)
-                    : FacesForView(face_tessellations, *bucket, buckets);
+        model_faces.empty()
+            ? FacesForAssemblyView(face_tessellations, components, *bucket)
+            : std::optional(std::move(model_faces));
+    bool faces_are_known = assembly_faces.has_value();
+    std::vector<FaceTessellation> view_faces =
+        faces_are_known ? std::move(*assembly_faces)
+                        : FacesForView(face_tessellations, *bucket, buckets);
+    // The cache can lack edges, for example of rounded ends. Its bounds are
+    // then smaller than the model.
+    if (view_faces.empty() &&
+        placement.display_mode == DrawingDisplayMode::kShaded &&
+        !bucket->on_sheet && !placement.alternate_position) {
+      view_faces = faces_filling_view();
+      faces_are_known = !view_faces.empty();
+    }
     // Without a readable display mode, a bucket containing both the suppressed
     // edge cache and owned face tessellation is taken for a shaded view.
     const DrawingDisplayMode display_mode = placement.display_mode.value_or(
@@ -2100,7 +2248,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     // Shaded views without the cache contain all edges.
     const bool edges_are_visible =
         display_mode == DrawingDisplayMode::kWireframe ||
-        (remove_hidden_edges && bucket->has_suppressed_edge_cache) ||
+        (remove_hidden_edges && bucket->has_suppressed_edge_cache &&
+         !bucket->only_suppressed_edges) ||
         placement.display_mode == DrawingDisplayMode::kHiddenLinesRemoved;
     // Record 0x31 is a hidden edge where hidden edges are shown. Where they are
     // removed, SolidWorks still draws these records: they are silhouettes.
@@ -2312,8 +2461,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       // The active edge cache still gives us the visible silhouette. Select the
       // edge cluster intersecting the projected face region and constrain
       // shaded pixels to its bounds; the Definition clip rectangle is
-      // intentionally much looser. The faces of assemblies are known exactly.
-      if (is_assembly && has_projected_face_bounds) {
+      // intentionally much looser. The faces of assemblies are known exactly,
+      // and so are those of a model that fills the view.
+      if (faces_are_known && has_projected_face_bounds) {
         shaded_bounds = projected_face_bounds;
       } else if (has_projected_face_bounds) {
         Rect2 edge_bounds;
