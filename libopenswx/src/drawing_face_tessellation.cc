@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -515,19 +516,49 @@ std::vector<DrawingComponent> DrawingGeometryReader::ReadComponents(
   const auto first = std::search(data.begin(), data.end(),
                                  kAssemblyClass.begin(), kAssemblyClass.end());
   if (first == data.end()) return {};
-  const auto start = static_cast<std::size_t>(first - data.begin());
+  const auto class_offset = static_cast<std::size_t>(first - data.begin());
+  // The record of the top assembly precedes those of its components, the first
+  // one also the class.
+  constexpr std::size_t kMaximumTopBytes = 4096u;
+  const std::size_t start =
+      class_offset > kMaximumTopBytes ? class_offset - kMaximumTopBytes : 0u;
 
   // A record is the name, the placement, sizes, an optional appearance,
   // configuration, title and path of the model.
   constexpr std::size_t kMaximumHeaderBytes = 2048u;
   const std::vector<StoredString> strings = FindStrings(data.subspan(start));
   std::vector<DrawingComponent> components;
+  std::map<std::string, std::string, std::less<>> top_configurations;
+  const auto read_top = [&](std::size_t index) {
+    // The name of a top assembly has no instance number. The placement and the
+    // configuration follow.
+    constexpr std::size_t kMaximumPlacementBytes = 256u;
+    if (index + 1u >= strings.size()) return;
+    const StoredString& top = strings[index];
+    const StoredString& next = strings[index + 1u];
+    DrawingComponent placed;
+    if (!top.value.empty() && top.value.find('@') == std::string::npos &&
+        next.offset >= top.end &&
+        next.offset - top.end <= kMaximumPlacementBytes &&
+        ReadPlacement(data, start + top.end, placed))
+      top_configurations[top.value] = next.value;
+  };
   for (std::size_t index = 0; index < strings.size(); ++index) {
     const StoredString& name = strings[index];
-    if (!IsComponentName(name.value)) continue;
+    if (!IsComponentName(name.value)) {
+      read_top(index);
+      continue;
+    }
+    if (start + name.offset < class_offset) continue;
     DrawingComponent component;
     component.source_offset = start + name.offset;
     component.name = name.value;
+    const std::string_view path = name.value;
+    const std::string_view top = path.substr(0u, path.find('/'));
+    if (const auto found =
+            top_configurations.find(top.substr(top.find('@') + 1u));
+        found != top_configurations.end())
+      component.top_configuration = found->second;
     const auto placement = ReadPlacement(data, start + name.end, component);
     if (!placement) continue;
     // Some numbers about its size precede a material of its own.

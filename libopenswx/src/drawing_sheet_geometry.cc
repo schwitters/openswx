@@ -1019,6 +1019,7 @@ struct KeywordViews {
   std::set<std::string> all;
   std::vector<std::string> selected;
   std::map<std::string, std::string> documents;
+  std::map<std::string, std::string> configurations;
 };
 
 std::optional<KeywordViews> ParseKeywordViews(std::span<const uint8_t> xml,
@@ -1055,6 +1056,10 @@ std::optional<KeywordViews> ParseKeywordViews(std::span<const uint8_t> xml,
       if (name.empty())
         continue;
       result.all.insert(name);
+      const std::string configuration =
+          view.attribute("Description").as_string();
+      if (!configuration.empty())
+        result.configurations.emplace(name, configuration);
       std::string referenced_document = view.child_value();
       const auto begin = referenced_document.find_first_not_of(" \t\r\n");
       if (begin != std::string::npos) {
@@ -1151,6 +1156,57 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
     ExtendBounds(bounds, line.end);
   }
   return FillsClipBounds(placement, bounds, 1e-4);
+}
+
+// The faces of an assembly in one configuration, for a view whose cached edges
+// do not name the components. Returns nothing if the cache has several
+// different states of the assembly in this configuration.
+std::vector<FaceTessellation>
+FacesOfConfiguration(std::span<const FaceTessellation> faces,
+                     std::span<const DrawingComponent> components,
+                     std::string_view document,
+                     std::string_view configuration) {
+  if (document.empty() || configuration.empty())
+    return {};
+  const auto same_place = [](const DrawingComponent *a,
+                             const DrawingComponent *b) {
+    return a->name == b->name && a->configuration == b->configuration &&
+           a->rotation == b->rotation && a->scale == b->scale &&
+           a->translation.x == b->translation.x &&
+           a->translation.y == b->translation.y &&
+           a->translation.z == b->translation.z;
+  };
+  std::vector<const DrawingComponent *> found;
+  for (const AssemblyState &state : GroupComponents(components)) {
+    if (state.name != document ||
+        state.components.front()->top_configuration != configuration)
+      continue;
+    if (found.empty())
+      found = state.components;
+    else if (!std::equal(found.begin(), found.end(), state.components.begin(),
+                         state.components.end(), same_place))
+      return {};
+  }
+  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  for (const FaceTessellation &face : faces)
+    groups[face.source_group_offset].push_back(&face);
+  // Later components of the same model refer to the faces of the first one.
+  std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
+  for (const DrawingComponent &component : components) {
+    if (groups.contains(component.source_group_offset))
+      meshes[{component.referenced_document, component.configuration}] =
+          component.source_group_offset;
+  }
+  std::vector<FaceTessellation> placed;
+  for (const DrawingComponent *component : found) {
+    const auto mesh =
+        meshes.find({component->referenced_document, component->configuration});
+    if (mesh == meshes.end())
+      continue;
+    for (const FaceTessellation *face : groups[mesh->second])
+      placed.push_back(Placed(*face, *component));
+  }
+  return placed;
 }
 
 // The faces of a shaded view whose cached edges are missing or do not tell the
@@ -2378,6 +2434,16 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         placement.display_mode == DrawingDisplayMode::kShaded &&
         !bucket->on_sheet && !placement.alternate_position) {
       view_faces = faces_filling_view();
+      if (view_faces.empty()) {
+        const auto value_of = [&](const auto &values) {
+          const auto item = values.find(placement.name);
+          return item == values.end() ? std::string_view()
+                                      : std::string_view(item->second);
+        };
+        view_faces = FacesOfConfiguration(
+            face_tessellations, components, value_of(keyword_views->documents),
+            value_of(keyword_views->configurations));
+      }
       faces_are_known = !view_faces.empty();
     }
     // Without a readable display mode, a bucket containing both the suppressed

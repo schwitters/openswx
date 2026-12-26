@@ -79,6 +79,8 @@ struct DrawingComponent {
   std::string name;
   std::string referenced_document;
   std::string configuration;
+  /// Configuration of the top assembly that has the component at this place.
+  std::string top_configuration;
   /// Equals FaceTessellation::source_group_offset for the faces of its own.
   uint64_t source_group_offset = 0;
   /// Place in the top assembly, also for components of subassemblies:

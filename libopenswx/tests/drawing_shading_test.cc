@@ -101,6 +101,8 @@ struct Component {
   Vec3 translation;
   double scale = 1.0;
   std::optional<Rgb> colour;
+  /// The record of the top assembly in this configuration precedes it.
+  std::string_view top_configuration = {};
 };
 
 void AppendComponent(Bytes& data, const Component& component) {
@@ -145,9 +147,19 @@ Bytes AssemblyCache(std::span<const Component> components,
     AppendString(data, name);
     data.push_back(2u);
   }
-  AppendText(data, "uoTempAssemblySHDData_c");
+  // The first class after the views ends them.
+  constexpr std::string_view kAssembly = "uoTempAssemblySHDData_c";
+  AppendRaw(data, {0xFF, 0xFF, 1, 0, kAssembly.size(), 0});
+  AppendText(data, kAssembly);
   bool first = true;
   for (const Component& component : components) {
+    if (!component.top_configuration.empty()) {
+      AppendString(data, "asm");
+      data.push_back(0u);
+      for (const double value : {0.0, 0.0, 0.0, 1.0}) Append(data, value);
+      data.resize(data.size() + 83u, 0u);
+      AppendString(data, component.top_configuration);
+    }
     AppendComponent(data, component);
     if (!first) continue;
     first = false;
@@ -226,10 +238,13 @@ constexpr std::array<double, 9> kIdentity = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
 DrawingSheetGeometry Sheet(
     const Bytes& cache, DrawingDisplayMode mode = DrawingDisplayMode::kShaded,
-    const std::array<double, 9>& matrix = kIdentity) {
+    const std::array<double, 9>& matrix = kIdentity,
+    std::string_view configuration = {}) {
   const std::string keywords =
       "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
-      "<View Name=\"View1\"/></Sheet></Keywords>";
+      "<View Name=\"View1\" Description=\"" +
+      std::string(configuration) +
+      "\">C:\\models\\asm.SLDASM</View></Sheet></Keywords>";
   auto sheet = DrawingGeometryReader::ReadCachedSheet(
       {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
       Definition(mode, matrix), cache, {}, "List1");
@@ -404,6 +419,35 @@ TEST(DrawingShadingTest, KeepsEdgesWhereSolidWorksRemovedTheHiddenOnes) {
 
   ASSERT_EQ(sheet.entities.size(), 1u);
   EXPECT_TRUE(std::holds_alternative<Line2D>(sheet.entities.front()));
+}
+
+TEST(DrawingShadingTest, ShadesViewWithoutComponentNamesByConfiguration) {
+  const auto cache = [](Vec3 third) {
+    const std::array components = {
+        Component{"part-1@asm", {}, {}, 1.0, {}, "Closed"},
+        Component{"part-2@asm", {}, {0, -0.7, 0}, 0.5, {}},
+        Component{"part-1@asm", {}, {}, 1.0, kBlue, "Open"},
+        Component{"part-1@asm", {}, third, 1.0, kBlue, "Open"}};
+    return AssemblyCache(components, {});
+  };
+  const auto components = DrawingGeometryReader::ReadComponents(cache({}));
+  ASSERT_EQ(components.size(), 4u);
+  EXPECT_EQ(components[0].top_configuration, "Closed");
+  EXPECT_EQ(components[1].top_configuration, "Closed");
+  EXPECT_EQ(components[2].top_configuration, "Open");
+
+  const auto shade = [](const Bytes& data, std::string_view configuration) {
+    return Sheet(data, DrawingDisplayMode::kShaded, kIdentity, configuration);
+  };
+  const DrawingSheetGeometry closed = shade(cache({}), "Closed");
+  EXPECT_TRUE(ColourAt(closed, 0.5, 0.5));
+  EXPECT_TRUE(ColourAt(closed, 0.25, -0.45));
+  // The same state twice is no contradiction.
+  const DrawingSheetGeometry open = shade(cache({}), "Open");
+  EXPECT_TRUE(ColourAt(open, 0.5, 0.5));
+  EXPECT_FALSE(ColourAt(open, 0.25, -0.45));
+  EXPECT_FALSE(ColourAt(shade(cache({0.5, 0, 0}), "Open"), 0.5, 0.5));
+  EXPECT_FALSE(ColourAt(shade(cache({}), "Other"), 0.5, 0.5));
 }
 
 }  // namespace
