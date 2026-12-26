@@ -2664,6 +2664,73 @@ TEST(DrawingViewGeometryTest, FindsObjectOfRenamedView) {
   EXPECT_TRUE(result.value()[2].renamed);
 }
 
+// Appends an unnamed bucket with one edge in the plane z = 0.
+void AppendFlatBucket(std::vector<uint8_t> &cache, Vec2 start, Vec2 end) {
+  cache.insert(cache.end(), {0x01, 0x80});
+  for (const double value : {0.0, 0.0, 1.0, 1.0, 10.0})
+    AppendF64(cache, value);
+  cache.insert(cache.end(), {0, 0, 0x21, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {start.x, start.y, 0.0, end.x, end.y, 0.0})
+    AppendF64(cache, value);
+}
+
+// Draws the only view of a sheet, whose clip rectangle ranges from 0.05 to
+// 0.19 in both directions around the center (0.1, 0.1).
+Result<DrawingSheetGeometry> DrawFlatBuckets(
+    std::initializer_list<std::array<Vec2, 2>> edges) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  cache.resize(24u);
+  bool first = true;
+  for (const auto &edge : edges) {
+    AppendFlatBucket(cache, edge[0], edge[1]);
+    if (first)  // The class name takes the place of the class token.
+      cache.erase(cache.begin() + 24, cache.begin() + 26);
+    first = false;
+  }
+  return DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
+}
+
+TEST(DrawingViewGeometryTest, DrawsDetailViewInScaleOfSheet) {
+  constexpr double kMargin = 0.14 / 12.0;
+  const auto result = DrawFlatBuckets(
+      {{{{-0.05 + kMargin, -0.05 + kMargin}, {0.09 - kMargin, 0.03}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities[0]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->start.x, 0.05 + kMargin, 1e-12);
+  EXPECT_NEAR(line->start.y, 0.05 + kMargin, 1e-12);
+  EXPECT_NEAR(line->end.x, 0.19 - kMargin, 1e-12);
+  EXPECT_NEAR(line->end.y, 0.13, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
+  const auto result = DrawFlatBuckets({{{{-0.05, -0.05}, {-0.01, 0.09}}},
+                                       {{{0.02, -0.05}, {0.09, 0.09}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *left = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *right = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  EXPECT_NEAR(left->end.x, 0.09, 1e-12);
+  EXPECT_NEAR(right->start.x, 0.12, 1e-12);
+  EXPECT_NEAR(right->end.y, 0.19, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, KeepsFlatModelInScaleOfModel) {
+  const auto result = DrawFlatBuckets({{{{0.0, 0.0}, {0.2, 0.2}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities[0]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->end.x, 0.12, 1e-12);
+}
+
 TEST(DrawingViewGeometryTest, AcceptsBoundsWidenedByAnnotations) {
   auto definition = PlacementFixture("V");
   SetF64(definition, 400u + 16u, 0.10 + 0.13);  // 40 mm beyond the clip bounds

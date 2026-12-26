@@ -1033,6 +1033,160 @@ MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
   return matches;
 }
 
+bool IsFlat(const CachedDrawingView &bucket) {
+  constexpr double kTolerance = 1e-9;
+  return !bucket.source_lines.empty() &&
+         std::abs(bucket.direction.z - 1.0) < kTolerance &&
+         std::all_of(bucket.source_lines.begin(), bucket.source_lines.end(),
+                     [](const Line3D &line) {
+                       return std::abs(line.start.z) < kTolerance &&
+                              std::abs(line.end.z) < kTolerance;
+                     });
+}
+
+// How edges in the plane of the sheet lie in the clip rectangle of a view.
+struct SheetFit {
+  // Sides that end at the clip rectangle, as those of a broken view do.
+  int cut_sides = 0;
+  // Sides at the distance that SolidWorks leaves around a detail view.
+  int detail_sides = 0;
+};
+
+std::optional<SheetFit> FitOnSheet(const DrawingViewPlacement &placement,
+                                   const CachedDrawingView &bucket) {
+  // The clip rectangle of a detail view is 1.2 times as large as the detail.
+  constexpr double kDetailMargin = 1.0 / 12.0;
+  constexpr double kDetailTolerance = 0.004;
+  constexpr double kCutTolerance = 0.002;
+  if (!IsFlat(bucket) ||
+      std::abs(placement.scale * bucket.scale_denominator - 1.0) >= 1e-7)
+    return std::nullopt;
+  const Vec3 first = bucket.source_lines.front().start;
+  Rect2 bounds{{first.x, first.y}, {first.x, first.y}};
+  for (const Line3D &line : bucket.source_lines) {
+    for (const Vec3 &point : {line.start, line.end}) {
+      bounds.min = {std::min(bounds.min.x, point.x),
+                    std::min(bounds.min.y, point.y)};
+      bounds.max = {std::max(bounds.max.x, point.x),
+                    std::max(bounds.max.y, point.y)};
+    }
+  }
+  const Rect2 &clip = placement.clip_bounds;
+  const double width = clip.max.x - clip.min.x;
+  const double height = clip.max.y - clip.min.y;
+  if (width <= 0.0 || height <= 0.0)
+    return std::nullopt;
+  const std::array<double, 4> margins = {
+      (placement.center.x + bounds.min.x - clip.min.x) / width,
+      (clip.max.x - placement.center.x - bounds.max.x) / width,
+      (placement.center.y + bounds.min.y - clip.min.y) / height,
+      (clip.max.y - placement.center.y - bounds.max.y) / height};
+  const double smallest = *std::min_element(margins.begin(), margins.end());
+  if (smallest < -kCutTolerance)
+    return std::nullopt;
+  SheetFit fit;
+  for (const double margin : margins) {
+    if (std::abs(margin) < kCutTolerance)
+      ++fit.cut_sides;
+    if (smallest > kDetailMargin - kDetailTolerance &&
+        std::abs(margin - kDetailMargin) < kDetailTolerance)
+      ++fit.detail_sides;
+  }
+  return fit;
+}
+
+// Finds the views whose edges are in the plane of the sheet. The bucket of a
+// detail view often has the name of another view or none, and a broken view has
+// one bucket for each of its parts.
+void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
+                         const std::vector<DrawingViewPlacement> &placements) {
+  struct Match {
+    std::size_t bucket = 0u;
+    std::size_t placement = 0u;
+    bool named = false;
+    bool part = false;
+  };
+  std::vector<Match> matches;
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    std::vector<Match> candidates;
+    for (std::size_t j = 0u; j < placements.size(); ++j) {
+      const DrawingViewPlacement &placement = placements[j];
+      const auto fit = FitOnSheet(placement, buckets[i]);
+      if (!fit)
+        continue;
+      if (placement.name == buckets[i].name) {
+        // The edges of a flat model can be in one plane as well.
+        const bool scaled = std::abs(placement.scale - 1.0) > 1e-7;
+        if (!MatchesViewSignature(placement, buckets[i]) ||
+            (scaled && fit->cut_sides + fit->detail_sides > 0)) {
+          candidates = {{i, j, true, fit->detail_sides == 0}};
+          break;
+        }
+        continue;
+      }
+      const bool has_bucket = std::any_of(
+          buckets.begin(), buckets.end(), [&](const CachedDrawingView &item) {
+            return item.name == placement.name;
+          });
+      if (fit->cut_sides >= 3 || fit->detail_sides >= 2 ||
+          (fit->detail_sides == 1 && placement.renamed && !has_bucket))
+        candidates.push_back({i, j, false, fit->detail_sides == 0});
+    }
+    if (candidates.size() == 1u)
+      matches.push_back(candidates.front());
+  }
+
+  std::vector<bool> merged(buckets.size(), false);
+  for (std::size_t j = 0u; j < placements.size(); ++j) {
+    const DrawingViewPlacement &placement = placements[j];
+    std::vector<Match> own;
+    for (const Match &match : matches) {
+      if (match.placement == j)
+        own.push_back(match);
+    }
+    if (std::any_of(own.begin(), own.end(),
+                    [](const Match &match) { return match.named; }))
+      std::erase_if(own, [](const Match &match) { return !match.named; });
+    if (own.empty() ||
+        (own.size() > 1u &&
+         std::any_of(own.begin(), own.end(),
+                     [](const Match &match) { return !match.part; })))
+      continue;
+    const auto is_own = [&](std::size_t i) {
+      return std::any_of(own.begin(), own.end(), [&](const Match &match) {
+        return match.bucket == i;
+      });
+    };
+    // Another bucket of this name belongs to the view only if it fits.
+    std::vector<std::size_t> others;
+    bool ambiguous = false;
+    for (std::size_t i = 0u; i < buckets.size(); ++i) {
+      if (merged[i] || is_own(i) || buckets[i].name != placement.name)
+        continue;
+      others.push_back(i);
+      ambiguous |= MatchesScaleAndDirection(placement, buckets[i]);
+    }
+    if (ambiguous)
+      continue;
+    for (const std::size_t i : others)
+      buckets[i].name = "view@" + std::to_string(buckets[i].source_offset);
+    CachedDrawingView &target = buckets[own.front().bucket];
+    target.name = placement.name;
+    target.geometry.name = placement.name;
+    target.on_sheet = true;
+    for (std::size_t k = 1u; k < own.size(); ++k) {
+      const auto &lines = buckets[own[k].bucket].source_lines;
+      target.source_lines.insert(target.source_lines.end(), lines.begin(),
+                                 lines.end());
+      merged[own[k].bucket] = true;
+    }
+  }
+  std::size_t index = 0u;
+  std::erase_if(buckets, [&](const CachedDrawingView &) {
+    return static_cast<bool>(merged[index++]);
+  });
+}
+
 // The bucket of a detail view has the name of the view that it enlarges. Gives
 // it the name of the detail view, which is a renamed view.
 void ResolveDetailBuckets(
@@ -1050,6 +1204,7 @@ void ResolveDetailBuckets(
                                       return item.name == buckets[i].name;
                                     });
     if (owner == placements.end() || buckets[i].source_lines.empty() ||
+        IsFlat(buckets[i]) ||
         MatchesScaleAndDirection(*owner, buckets[i]) ||
         std::none_of(buckets.begin(), buckets.end(),
                      [&](const CachedDrawingView &other) {
@@ -1083,6 +1238,7 @@ void ResolveDetailBuckets(
 void ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
                         const std::vector<DrawingViewPlacement> &placements,
                         const KeywordViews &keywords) {
+  ResolveSheetBuckets(buckets, placements);
   ResolveDetailBuckets(buckets, placements);
   const auto unresolved = [&](const CachedDrawingView &bucket) {
     // Some caches reference a component or model rather than a drawing view.
@@ -1651,6 +1807,27 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         sheet.entities.emplace_back(Line2D{to_sheet(edge.start),
                                            to_sheet(edge.end), style,
                                            "Contents/VBLists/uiViewBucket_c"});
+      }
+      continue;
+    }
+
+    if (bucket->on_sheet) {
+      for (const Line3D &edge : bucket->source_lines) {
+        const bool hidden = is_cached_hidden(edge);
+        if (hidden && remove_hidden_edges)
+          continue;
+        LineStyle style;
+        style.pattern = hidden ? LinePattern::kHidden : LinePattern::kSolid;
+        style.source_line_weight =
+            hidden ? hidden_line_weight : visible_line_weight;
+        const auto to_sheet = [&](Vec3 point) {
+          return Vec2{point.x + placement.center.x,
+                      point.y + placement.center.y};
+        };
+        sheet.entities.emplace_back(
+            Line2D{to_sheet(edge.start), to_sheet(edge.end), style,
+                   "Contents/VBLists/uiViewBucket_c/" + placement.name +
+                       "/offset=" + std::to_string(edge.source_offset)});
       }
       continue;
     }
@@ -2495,6 +2672,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                                 projected_outline_duplicate(*line);
                        }),
         sheet.entities.end());
+    if (sheet.entities.size() == view_entity_begin)
+      sheet.views_without_edges.push_back(placement.name);
   }
   std::move(section_hatch_lines.begin(), section_hatch_lines.end(),
             std::back_inserter(sheet.entities));

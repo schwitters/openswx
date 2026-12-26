@@ -266,6 +266,9 @@ struct CachedDrawingView {
   /// Compact 0x01/0x03 edge records are a suppressed hidden-edge cache. Their
   /// presence is the confirmed signature of a shaded-with-edges drawing view.
   bool has_suppressed_edge_cache = false;
+  /// Detail, broken and cropped views have their edges in the plane and scale of
+  /// the sheet, relative to the center of the placement, not in the model.
+  bool on_sheet = false;
   std::vector<Line3D> source_lines;
   DrawingSheetGeometry geometry;
 };
