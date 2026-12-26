@@ -164,6 +164,73 @@ TEST(NurbsRegion, SubtractsHolesInAnyOrder) {
     EXPECT_GE(volume6.high, exact);
   }
 }
+TEST(NurbsRegion, ReachesASideThatIsAPoint) {
+  // A half cone around Z between its apex and the plane z = kLow + kSlope * y.
+  constexpr double kLow = .01;
+  auto cone = HalfCylinder();
+  for (unsigned i = 0; i < 5; ++i)
+    cone.controls.values[8 * i + 4] = cone.controls.values[8 * i + 5] = 0;
+  const auto cut = [](double angle) {
+    const double r = kRadius * (1 - kLow / kHeight) /
+                     (1 + kRadius * kSlope * std::sin(angle) / kHeight);
+    return Vector3{r * std::cos(angle), r * std::sin(angle),
+                   kHeight * (1 - r / kRadius)};
+  };
+  NurbsCurveGeometry section;
+  section.axis.degree = 3;
+  section.controls.dimension = 3;
+  constexpr unsigned kSpans = 32;
+  constexpr double kStep = 1e-5;
+  for (unsigned k = 0; k <= kSpans; ++k) {
+    const double angle = std::lerp(kFrom, kTo, double(k) / kSpans),
+                 third = (kTo - kFrom) / kSpans / 3;
+    const auto p = cut(angle), a = cut(angle - kStep), c = cut(angle + kStep);
+    for (const double h : {-third, 0., third}) {
+      if ((k == 0 && h < 0) || (k == kSpans && h > 0)) continue;
+      const double f = h / (2 * kStep);
+      section.controls.values.insert(
+          section.controls.values.end(),
+          {p.x + f * (c.x - a.x), p.y + f * (c.y - a.y),
+           p.z + f * (c.z - a.z)});
+    }
+    section.axis.knots.push_back(angle);
+    section.axis.multiplicities.push_back(k % kSpans ? 3 : 4);
+  }
+  section.axis.control_count =
+      static_cast<uint32_t>(section.controls.values.size() / 3);
+  Loop loop;
+  const auto side = [](Vector3 p) {
+    const Vector3 d{-p.x, -p.y, kHeight - p.z};
+    const double length = std::hypot(d.x, d.y, d.z);
+    return std::pair{
+        LineGeometry{p, {d.x / length, d.y / length, d.z / length}}, length};
+  };
+  const auto last = side(cut(kTo)), first = side(cut(kFrom));
+  loop.geometry = {section, last.first, first.first};
+  loop.range = {{kFrom, kTo}, {0, last.second}, {first.second, 0}};
+  // The distance of the tangent planes from the origin times the area.
+  const double slant = std::hypot(kRadius, kHeight);
+  double area = 0;
+  constexpr unsigned kSteps = 20000;
+  for (unsigned i = 0; i < kSteps; ++i) {
+    const auto p = cut(std::lerp(kFrom, kTo, (i + .5) / kSteps));
+    area +=
+        (p.x * p.x + p.y * p.y) / 2 * slant / kRadius * (kTo - kFrom) / kSteps;
+  }
+  const double exact = 2 * kRadius * kHeight / slant * area;
+  for (const bool natural : {true, false}) {
+    uint64_t checks = 1000000000;
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        loop.Curves(!natural)};
+    const auto region = internal::ValidateNurbsRegion(loops, cone, natural, {},
+                                                      kTolerance, checks);
+    ASSERT_TRUE(region.ok()) << region.error().message;
+    const auto volume6 = region.value().patch.volume6;
+    EXPECT_LE(volume6.low, exact);
+    EXPECT_GE(volume6.high, exact);
+    EXPECT_LE(volume6.high - volume6.low, .5 * exact);
+  }
+}
 TEST(NurbsRegion, RejectsInvalidLoops) {
   const auto outer = Outer(), hole = Hole(1), near = Hole(1.3),
              outside = Hole(.45);

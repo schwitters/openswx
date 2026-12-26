@@ -826,10 +826,23 @@ Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
 }
 Result<bool> CertifyRegularNurbsSurface(const NurbsSurfaceGeometry& surface,
                                         const std::array<double, 4>& r,
-                                        uint64_t& checks) {
+                                        double tolerance, uint64_t& checks) {
   const auto part = RestrictNurbsSurface(surface, r, checks);
   if (!part.ok()) return Result<bool>::Err(part.error());
+  if (const auto side = CollapsedSide(part.value(), tolerance))
+    return SimpleUpToApex(part.value(), *side, r, tolerance, checks);
   return Injective(part.value(), r, checks);
+}
+std::optional<unsigned> CollapsedSide(const NurbsSurfaceGeometry& surface,
+                                      double tolerance) {
+  for (unsigned side = 0; side < 4; ++side) {
+    const auto points = Points(Side(surface, side), false);
+    if (std::all_of(points.begin(), points.end(), [&](const auto& p) {
+          return Length(Sub(p, points.front())) <= tolerance / 1024;
+        }))
+      return side;
+  }
+  return std::nullopt;
 }
 Result<NurbsSurfaceGeometry> PrepareNurbsSurface(
     const NurbsSurfaceGeometry& source, double tolerance) {
@@ -883,13 +896,7 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
   if (curves.size() == 4) {
     std::copy(curves.begin(), curves.end(), edges.begin());
   } else {
-    for (unsigned side = 0; side < 4 && !apex_side; ++side) {
-      const auto points = Points(Side(surface, side), false);
-      if (std::all_of(points.begin(), points.end(), [&](const auto& p) {
-            return Length(Sub(p, points.front())) <= tolerance / 1024;
-          }))
-        apex_side = side;
-    }
+    apex_side = CollapsedSide(surface, tolerance);
     if (!apex_side)
       return Return::Err(
           Failure("Spline patches with three edges need a side that is a "

@@ -123,17 +123,17 @@ TEST(BlendSurface, FitsAFilletWithinTheAllowance) {
 }
 // Two contact curves and two oblique sections. `bulge` moves the last one off
 // the blend.
-std::vector<GeometryPayload> Boundary(double bulge = 0) {
+std::vector<GeometryPayload> Boundary(double bulge = 0, double turn = 0) {
   const auto oblique = [=](double t) {
-    auto p = OnTorus(1.5 + .1 * std::sin(3 * t), 1 - t);
+    auto p = OnTorus(turn + 1.5 + .1 * std::sin(3 * t), 1 - t);
     p.z -= bulge * std::sin(kPi * t);
     return p;
   };
-  return {Spline([](double t) {
-            return OnTorus(.4 + (1.5 + .1 * std::sin(3.) - .4) * t, 0);
+  return {Spline([=](double t) {
+            return OnTorus(turn + .4 + (1.5 + .1 * std::sin(3.) - .4) * t, 0);
           }),
-          Spline([](double t) { return OnTorus(.3 + 1.2 * t, 1); }),
-          Spline([](double t) { return OnTorus(.4 - .1 * t * t, t); }),
+          Spline([=](double t) { return OnTorus(turn + .3 + 1.2 * t, 1); }),
+          Spline([=](double t) { return OnTorus(turn + .4 - .1 * t * t, t); }),
           Spline(oblique)};
 }
 std::vector<internal::PlanarCurve> Curves(
@@ -145,16 +145,18 @@ std::vector<internal::PlanarCurve> Curves(
 TEST(BlendSurface, CoversAndProvesATrimmedFace) {
   const auto model = Fillet();
   ASSERT_TRUE(model.ok()) << model.error().message;
-  for (const double bulge : {0., 2 * kTolerance}) {
+  // The second position crosses the seam of the spine circle.
+  for (const auto& [bulge, turn] :
+       {std::pair{0., 0.}, std::pair{2 * kTolerance, 0.}, std::pair{0., 2.2}}) {
     uint64_t checks = 1000000000;
-    const auto boundary = Boundary();
+    const auto boundary = Boundary(0, turn);
     const auto surface = internal::FitBlendFace(
         model.value(), kBlend, Curves(boundary), kTolerance, checks);
     ASSERT_TRUE(surface.ok()) << surface.error().message;
-    EXPECT_LE(surface.value().u.knots.front(), .3);
-    EXPECT_GE(surface.value().u.knots.back(), 1.5);
+    EXPECT_LE(surface.value().u.knots.front(), turn + .3);
+    EXPECT_GE(surface.value().u.knots.back(), turn + 1.5);
     // Contact curve 0, section 3 upwards, contact curve 1 back, section 2 down.
-    const auto edges = Boundary(bulge);
+    const auto edges = Boundary(bulge, turn);
     const std::vector<std::vector<internal::PlanarCurve>> loop{
         {{&edges[0], 0, 1},
          {&edges[3], 1, 0},

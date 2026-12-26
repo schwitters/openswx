@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <set>
@@ -75,7 +76,8 @@ Vector3 PointAt(Kind kind, double t) {
   return {kRadius * (1 - std::sin(angle)), 3 - .75 * z, z};
 }
 Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
-    Kind kind, double gap = 0, bool swap = false, bool skip = false) {
+    Kind kind, double gap = 0, bool swap = false, bool skip = false,
+    bool trimmed = false) {
   using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
   ModelFixture f;
   Patch(f, 10, 0);
@@ -129,38 +131,58 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
           {ByteValue("type", 'L', FieldType::kCharacter),
            Array("positions", FieldType::kIntersectionPoint, {p.x, p.y, p.z})});
   }
-  const auto model = ModelBuilder::Build(f.report);
+  auto model = ModelBuilder::Build(f.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-6, 1e-9};
   const auto chart = EvaluateIntersectionChart(model.value(), NodeId{40},
                                                options.chart_tolerance,
                                                options.solve_tolerance);
   // The order of the surfaces determines the direction of the chart.
-  if (!chart.ok() && !swap) return Recover(kind, gap, true, skip);
+  if (!chart.ok() && !swap) return Recover(kind, gap, true, skip, trimmed);
   if (!chart.ok()) return Return::Err(chart.error());
-  const auto& t = chart.value().parameterization.parameters;
+  auto t = chart.value().parameterization.parameters;
+  if (trimmed) {
+    // The trim ends a rounding error behind a point of the chart.
+    if (t.size() < 3) return Recover(kind, gap, swap, skip);
+    t.pop_back();
+    t.back() = std::nextafter(t.back(), 1e9);
+    std::array<Vector3, 2> ends;
+    for (const bool last : {false, true}) {
+      const auto at = EvaluateIntersectionCurve(
+          model.value(), NodeId{40}, last ? t.back() : t.front(), options);
+      if (!at.ok()) return Return::Err(at.error());
+      ends[last] = at.value().position;
+    }
+    const auto a = ends[0], c = ends[1];
+    f.Add(133, 44,
+          {Pointer("basis_curve", 40, 1008), Triple("point_1", a),
+           Triple("point_2", c), Numbers("parm_1", {t.front()}),
+           Numbers("parm_2", {t.back()}), Sense()});
+    model = ModelBuilder::Build(f.report);
+    if (!model.ok()) return Return::Err(model.error());
+  }
+  const NodeId curve{trimmed ? 44u : 40u};
   BodyGeometryBinding body;
   const NodeId other{kind == Kind::kContact ? 13u : 12u};
   FaceTrimming blend{NodeId{50}, NodeId{30}, {}, {{}}},
       face{NodeId{51}, other, {}, {{}}};
   blend.loops[0].fins.push_back(
-      {{NodeId{60}, NodeId{70}, NodeId{80}, NodeId{81}, NodeId{40}, NodeId{0},
+      {{NodeId{60}, NodeId{70}, NodeId{80}, NodeId{81}, curve, NodeId{0},
         TopologySense::kForward},
        NodeId{50},
        NodeId{30},
-       NodeId{40},
+       curve,
        t.front(),
        t.back(),
        options});
-  face.loops[0].fins.push_back(
-      {{NodeId{61}, NodeId{70}, NodeId{81}, NodeId{80}, NodeId{40}, NodeId{0},
-        TopologySense::kReverse},
-       NodeId{51},
-       other,
-       NodeId{40},
-       t.back(),
-       t.front(),
-       options});
+  face.loops[0].fins.push_back({{NodeId{61}, NodeId{70}, NodeId{81}, NodeId{80},
+                                 curve, NodeId{0}, TopologySense::kReverse},
+                                NodeId{51},
+                                other,
+                                curve,
+                                t.back(),
+                                t.front(),
+                                options});
   body.faces = {blend, face};
   uint64_t checks = 100000000;
   return internal::RecoverBlendEdges(
@@ -198,6 +220,16 @@ TEST(BlendEdge, FollowsContactLinesAndSections) {
     EXPECT_NEAR(low, kind == Kind::kContact ? -3 : 1.5, kTolerance);
     EXPECT_NEAR(high, kind == Kind::kContact ? 4 : 3, kTolerance);
   }
+}
+TEST(BlendEdge, FollowsTrimmedCurves) {
+  const auto result = Recover(Kind::kOblique, 0, false, false, true);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  ASSERT_EQ(result.value().size(), 1u);
+  // No piece has a length of the size of rounding errors.
+  const auto& knots =
+      std::get<NurbsCurveGeometry>(result.value().front().geometry).axis.knots;
+  for (std::size_t i = 1; i < knots.size(); ++i)
+    EXPECT_GT(knots[i] - knots[i - 1], 1e-6);
 }
 TEST(BlendEdge, LeavesSkippedEdgesOut) {
   const auto result = Recover(Kind::kContact, 0, false, true);

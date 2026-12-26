@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -110,6 +111,20 @@ Vector3 PointOf(const Section& a, const std::array<Row, 2>& inner,
         sum[k] += bu[i] * bv[j] * (*rows[i])[j][k];
   return {sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]};
 }
+// Whether the spine is a complete conic, whose parameter has a seam.
+bool HasPeriodicSpine(const Model& model, NodeId blend) {
+  const auto geometry = [&](NodeId id) -> const GeometryPayload* {
+    const auto* node = model.FindNode(id);
+    return node && node->geometry ? &model.geometry()[*node->geometry].payload
+                                  : nullptr;
+  };
+  const auto* surface = geometry(blend);
+  const auto* source =
+      surface ? std::get_if<BlendedEdgeGeometry>(surface) : nullptr;
+  const auto* spine = source ? geometry(source->spine) : nullptr;
+  return spine && (std::holds_alternative<CircleGeometry>(*spine) ||
+                   std::holds_alternative<EllipseGeometry>(*spine));
+}
 }  // namespace
 
 Result<NurbsSurfaceGeometry> FitBlendSurface(const Model& model, NodeId blend,
@@ -206,6 +221,9 @@ Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
     return Return::Err(Failure("Blend faces require a boundary"));
   std::array<double, 2> range{std::numeric_limits<double>::infinity(),
                               -std::numeric_limits<double>::infinity()};
+  // The boundary may cross the seam of the spine; it continues behind it.
+  const bool periodic = HasPeriodicSpine(model, blend);
+  std::optional<double> before;
   for (const auto& c : boundary) {
     if (!c.geometry || !std::isfinite(c.start) || !std::isfinite(c.end) ||
         c.start == c.end)
@@ -223,6 +241,7 @@ Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
             std::lerp(low, high, static_cast<double>(i) / kSamples));
     }
     samples.push_back(high);
+    if (c.start > c.end) std::reverse(samples.begin(), samples.end());
     std::optional<SurfaceParameterSeed> seed;
     for (std::size_t i = 0; i < samples.size(); ++i)
       for (const double t :
@@ -237,9 +256,14 @@ Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
                              : InvertSurface(model, blend, p.value().position,
                                              tolerance / 4);
         if (!uv.ok()) return Return::Err(uv.error());
-        seed = SurfaceParameterSeed{uv.value().u, uv.value().v};
-        range = {std::min(range[0], uv.value().u),
-                 std::max(range[1], uv.value().u)};
+        double u = uv.value().u;
+        if (periodic && before) {
+          constexpr double kTurn = 2 * std::numbers::pi;
+          u += kTurn * std::round((*before - u) / kTurn);
+        }
+        before = u;
+        seed = SurfaceParameterSeed{u, uv.value().v};
+        range = {std::min(range[0], u), std::max(range[1], u)};
       }
   }
   // Curves may bulge between the samples. A spine can end at the face, though.

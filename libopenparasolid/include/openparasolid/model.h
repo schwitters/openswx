@@ -527,8 +527,8 @@ struct ModelOptions {
 };
 namespace internal {
 class ModelAssembler;
-class BlendCache;
-struct BlendAccess;
+class GeometryCache;
+struct GeometryCacheAccess;
 }
 /// @brief Owned graph and typed geometry; indices survive copies and moves.
 ///
@@ -613,14 +613,14 @@ class Model {
 
  private:
   friend class internal::ModelAssembler;
-  friend struct internal::BlendAccess;
+  friend struct internal::GeometryCacheAccess;
   std::vector<ModelNode> nodes_;
   std::vector<GeometryObject> geometry_;
   std::vector<ModelIssue> issues_;
   std::unordered_map<uint32_t, std::size_t> positions_;
   ModelStatistics statistics_;
-  // Prepared once per blend; the nodes and the geometry never change.
-  std::shared_ptr<internal::BlendCache> blends_;
+  // Prepared blends and charts; the nodes and the geometry never change.
+  std::shared_ptr<internal::GeometryCache> cache_;
 };
 /// @brief Builds an owned graph from a complete decoded logical snapshot.
 ///

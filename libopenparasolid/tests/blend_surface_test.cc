@@ -501,14 +501,147 @@ TEST(ParasolidBlendSurface, EndsInAPointWhereItsSupportsTouch) {
          {v == 0 ? -kSpine : -kCylinder, v == 0 ? -kCylinder : -kSpine, 0});
   }
 }
+// A cliff edge is a blend with the radius zero around the edge curve 21.
+void CliffEdge(ModelFixture& f, uint32_t id) {
+  BlendFields edge;
+  edge.ranges[0] = edge.ranges[1] = 0;
+  edge.spine = 21;
+  Blend(f, edge, id);
+}
+TEST(ParasolidBlendSurface, RollsAlongACliffEdge) {
+  // The edge is above the plane z = 0, straight or around Z.
+  constexpr double kEdge = 5, kHeight = 1.5;
+  const double across =
+      std::sqrt(kRadius * kRadius - (kRadius - kHeight) * (kRadius - kHeight));
+  for (const bool circular : {false, true})
+    for (const bool first : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << circular << ", " << first);
+      ModelFixture f;
+      Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+      Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+      const auto circle = [&](uint32_t id, double radius, double z) {
+        f.Add(31, id,
+              {Triple("center", {0, 0, z}), Triple("normal", {0, 0, 1}),
+               Triple("x_axis", {1, 0, 0}), Numbers("radius", {radius}),
+               Sense('+')});
+      };
+      const auto line = [&](uint32_t id, double x, double z) {
+        f.Add(30, id,
+              {Triple("origin", {x, 0, z}), Triple("direction", {0, 1, 0}),
+               Sense('+')});
+      };
+      if (circular) {
+        circle(20, kEdge + across, kRadius);
+        circle(21, kEdge, kHeight);
+      } else {
+        line(20, kEdge + across, kRadius);
+        line(21, kEdge, kHeight);
+      }
+      CliffEdge(f, 40);
+      BlendFields b;
+      b.type = 'E';
+      b.surfaces[0] = first ? 40 : 10;
+      b.surfaces[1] = first ? 10 : 40;
+      Blend(f, b);
+      const auto model = ModelBuilder::Build(f.report);
+      ASSERT_TRUE(model.ok()) << model.error().message;
+      for (const double u : {-1.2, .3, 2.})
+        for (const double v : {0., .4, 1.}) {
+          CheckAt(model.value(), kBlend, u, v);
+          if (v == .4) continue;
+          const bool on_edge = first == (v == 0);
+          const double r = on_edge ? kEdge : kEdge + across,
+                       z = on_edge ? kHeight : 0;
+          const auto at = EvaluateSurface(model.value(), kBlend, u, v);
+          ASSERT_TRUE(at.ok()) << at.error().message;
+          Near(at.value().position,
+               circular ? Vector3{r * std::cos(u), r * std::sin(u), z}
+                        : Vector3{r, u, z});
+        }
+    }
+}
+TEST(ParasolidBlendSurface, TouchesATubeInsideTheBallOnItsFarSide) {
+  // A ball that is larger than the tube. Its center is 1.5 = 2 - .5 away from
+  // the center line of the tube, and the contact is on the other side of it.
+  constexpr double kTube = .5, kHeight = 1.1, kMajor = 10;
+  for (const bool ring : {false, true}) {
+    SCOPED_TRACE(ring);
+    ModelFixture f;
+    Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+    if (ring) {
+      f.Add(
+          54, 11,
+          {Triple("center", {0, 0, kHeight}), Triple("axis", {0, 0, 1}),
+           Numbers("major_radius", {kMajor}), Numbers("minor_radius", {kTube}),
+           Triple("x_axis", {1, 0, 0}), Sense('-')});
+      f.Add(31, 20,
+            {Triple("center", {0, 0, kRadius}), Triple("normal", {0, 0, 1}),
+             Triple("x_axis", {1, 0, 0}), Numbers("radius", {kMajor + 1.2}),
+             Sense('+')});
+    } else {
+      f.Add(51, 11,
+            {Triple("origin", {kMajor, 0, kHeight}), Triple("axis", {0, 1, 0}),
+             Triple("x_axis", {1, 0, 0}), Numbers("radius", {kTube}),
+             Sense('-')});
+      f.Add(30, 20,
+            {Triple("origin", {kMajor + 1.2, 0, kRadius}),
+             Triple("direction", {0, 1, 0}), Sense('+')});
+    }
+    Blend(f);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    for (const double u : {-1., .7}) {
+      for (const double v : {0., .4, 1.}) CheckAt(model.value(), kBlend, u, v);
+      const auto at = EvaluateSurface(model.value(), kBlend, u, 1);
+      ASSERT_TRUE(at.ok()) << at.error().message;
+      const double r = kMajor - .4;
+      Near(at.value().position,
+           ring ? Vector3{r * std::cos(u), r * std::sin(u), kHeight - .3}
+                : Vector3{r, u, kHeight - .3});
+    }
+  }
+}
+TEST(ParasolidBlendSurface, RejectsOtherCliffEdges) {
+  for (const unsigned kind : {0u, 1u, 2u}) {
+    SCOPED_TRACE(kind);
+    ModelFixture f;
+    Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+    Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+    SpineLine(f);
+    if (kind == 1)
+      f.Add(32, 21,
+            {Triple("center", {}), Triple("normal", {0, 0, 1}),
+             Triple("x_axis", {1, 0, 0}), Numbers("major_radius", {3}),
+             Numbers("minor_radius", {2}), Sense('+')});
+    else
+      f.Add(30, 21,
+            {Triple("origin", {0, 0, kind == 2 ? 1. : 2.}),
+             Triple("direction", {0, 1, 0}), Sense('+')});
+    CliffEdge(f, 40);
+    BlendFields b;
+    b.type = kind == 0 ? 'R' : 'E';
+    b.surfaces[1] = 40;
+    Blend(f, b);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto at = EvaluateSurface(model.value(), kBlend, 0, .5);
+    ASSERT_FALSE(at.ok());
+    EXPECT_EQ(at.error().message,
+              kind == 0 ? "Blend type does not match its number of cliff edges"
+              : kind == 1 ? "Cliff edges must be straight or circular"
+                          : "Blend center is not at its radius");
+  }
+}
 TEST(ParasolidBlendSurface, RejectsUnsupportedBlends) {
   struct Case {
     BlendFields fields;
     std::string message;
   };
-  std::vector<Case> cases(5);
+  std::vector<Case> cases(6);
   cases[0].fields.type = 'E';
-  cases[0].message = "Only rolling ball blends are supported";
+  cases[0].message = "Blend type does not match its number of cliff edges";
+  cases[5].fields.type = 'X';
+  cases[5].message = "Only rolling ball and cliff edge blends are supported";
   cases[1].fields.limit = 20;
   cases[1].message = "Blends with limits are not supported";
   cases[2].fields.ranges[1] = 3;

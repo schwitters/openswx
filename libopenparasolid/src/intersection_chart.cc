@@ -97,10 +97,10 @@ std::optional<IntersectionTerminator> FindTerminator(
   const auto outward = Dot(tangent, chord), inward = Dot(tangent, inner);
   if (!(outward > 0) || !(inward > 0)) return std::nullopt;
   const auto& parameters = chart.parameterization.parameters;
-  const auto& scales = chart.parameterization.chord_scales;
-  const long double step = length *
-                           (at_end ? scales.back() : scales.front()) * inward /
-                           outward;
+  // The format does not define this step. Stored trims that end in a terminator
+  // agree with the plain length of the chord, at a base scale of one; the
+  // scale of the last chord would be off by some 1e-3 of the step.
+  const long double step = length * curve.chart.base_scale;
   out.parameter = static_cast<double>(at_end ? parameters.back() + step
                                              : parameters.front() - step);
   if (!std::isfinite(out.parameter) ||

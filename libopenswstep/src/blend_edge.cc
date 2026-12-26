@@ -37,6 +37,18 @@ bool IsAnalytic(const Model& model, NodeId id) {
          As<ConeGeometry>(model, id) || As<SphereGeometry>(model, id) ||
          As<TorusGeometry>(model, id);
 }
+// The curve below its trims, which keep its parameters.
+const GeometryObject* Untrimmed(const Model& model, NodeId id) {
+  constexpr unsigned kMaxDepth = 64;
+  for (unsigned depth = 0; depth <= kMaxDepth; ++depth) {
+    const auto* object = Object(model, id);
+    const auto* trim =
+        object ? std::get_if<TrimmedCurveGeometry>(&object->payload) : nullptr;
+    if (!trim) return object;
+    id = trim->basis_curve;
+  }
+  return nullptr;
+}
 // A blend boundary stands for the blend beyond the edge.
 NodeId FaceSurface(const Model& model, NodeId id) {
   const auto* bound = As<BlendBoundGeometry>(model, id);
@@ -100,9 +112,11 @@ Result<IntersectionCurveRecovery> Recover(
     if (!b::Spend(checks, 128)) return Result<CurveEvaluation>::Err(Limit());
     return EvaluateIntersectionCurve(model, source.source, t, options);
   };
+  // Stored trims can differ from the ends of the chart by rounding errors.
+  const double rounding = 1e-9 * (last - first);
   std::vector<double> knots{first};
   for (const double t : chart.value().parameterization.parameters)
-    if (t > first && t < last) knots.push_back(t);
+    if (t > first + rounding && t < last - rounding) knots.push_back(t);
   knots.push_back(last);
 
   NurbsCurveGeometry out;
@@ -178,7 +192,10 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverBlendEdges(
   for (const auto& face : body.faces)
     for (const auto& loop : face.loops)
       for (const auto& fin : loop.fins) {
-        const auto* curve = As<IntersectionCurveGeometry>(model, fin.curve);
+        const auto* object = Untrimmed(model, fin.curve);
+        const auto* curve =
+            object ? std::get_if<IntersectionCurveGeometry>(&object->payload)
+                   : nullptr;
         if (curve && !skipped_edges.contains(fin.use.edge.value) &&
             IsBlendEdge(model, *curve))
           edges[fin.use.edge.value].push_back(&fin);
@@ -187,7 +204,7 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverBlendEdges(
   for (const auto& [edge, uses] : edges) {
     if (uses.size() != 2)
       return Return::Err(Failure("Blend edges require two face uses"));
-    auto recovered = Recover(model, *Object(model, uses[0]->curve),
+    auto recovered = Recover(model, *Untrimmed(model, uses[0]->curve),
                              {uses[0], uses[1]}, tolerance, remaining_checks);
     if (!recovered.ok()) {
       auto error = recovered.error();

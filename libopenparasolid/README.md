@@ -522,9 +522,16 @@ B-surfaces, other such blends and offsets of all of them. The offset of a blend
 is another blend surface around the same spine. A model prepares every blend
 once and keeps it, also for its copies; this is safe for concurrent use. A spine
 may extend past the edge of a B-surface; the surface is then continued with its
-end polynomials. A blend may end in a point where its supports touch. Variable
-radii, cliff edges, limited spines, balls that do not fit into their support and
-blends that depend on themselves return an error.
+end polynomials. A blend may end in a point where its supports touch.
+
+Cliff edge blends (type `E`) roll along an edge instead of one support. That
+support is a blend with the radius zero whose spine is the edge; the edge must be
+straight or circular. A ball may also be larger than the cylinder or tube that it
+touches; its center then lies beyond the axis, and the contact is on the far
+side.
+
+Variable radii, cliff edges along other curves, limited spines and blends that
+depend on themselves return an error.
 
 ## Intersection terminators
 
@@ -1829,8 +1836,9 @@ stored position is returned, subject to `chart_tolerance` rather than the
 interior solve tolerance. Knot derivatives use the following chord, except
 at the final endpoint. Source rounding can affect numerical C1 agreement.
 
-Chart preparation is repeated per call and retains its bounds and dependency
-checks. Parameters outside the chart and its terminators beyond the explicit
+A model prepares the chart of a curve once per pair of tolerances and keeps the
+last one, also for its copies; this is safe for concurrent use. The preparation
+retains its bounds and dependency checks. Parameters outside the chart and its terminators beyond the explicit
 endpoint tolerance are invalid options; trim wrappers and other surface kinds remain unsupported by this direct API.
 Residual tolerances are not bounds on point/derivative error near poorly
 conditioned intersections. Global branch identity, regularity, chart accuracy

@@ -351,13 +351,36 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
     // that very same vertex. Unrelated pieces still require full clearance.
     return within_joint(a) || within_joint(b) || Separate(a, b, 0);
   };
+  // Two edges can meet at an acute angle, with only short pieces between `a`
+  // and `b` at their corner. No gap of the size of the tolerance fits there. As
+  // for adjacent pieces, a strict separating axis or a corner within the
+  // tolerance is enough.
+  const auto corner_proven = [&](const Piece& a, const Piece& b) {
+    constexpr long double kCorner = 16;
+    constexpr std::size_t kMaxShortPieces = 16;
+    const auto& oa = originals[a.parent];
+    const auto corner = oa.p[oa.degree];
+    const auto near = [&](const Piece& piece, long double radius) {
+      for (unsigned i = 0; i <= piece.degree; ++i)
+        if (Length(piece.p[i] - corner) > radius) return false;
+      return true;
+    };
+    std::size_t between = (a.parent + 1) % originals.size();
+    for (std::size_t count = 0; between != b.parent; ++count) {
+      if (count == kMaxShortPieces ||
+          !near(originals[between], kCorner * tolerance))
+        return false;
+      between = (between + 1) % originals.size();
+    }
+    return near(a, tolerance) || near(b, tolerance) || Separate(a, b, 0);
+  };
   const auto proven = [&](const Piece& a, const Piece& b) {
     if (a.parent == b.parent) return Monotone(originals[a.parent]);
     if ((a.parent + 1) % originals.size() == b.parent)
       return adjacent_proven(a, b);
     if ((b.parent + 1) % originals.size() == a.parent)
       return adjacent_proven(b, a);
-    return false;
+    return corner_proven(a, b) || corner_proven(b, a);
   };
   while (true) {
     std::optional<std::size_t> refine;

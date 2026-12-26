@@ -94,7 +94,14 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
                                                     unsigned invalid = 0,
                                                     bool partial = false) {
   using Return = Result<internal::IntersectionCurveRecovery>;
-  const auto fixture = SectionFixture(torus);
+  auto fixture = SectionFixture(torus);
+  if (invalid >= 10)
+    fixture.Add(50, 22,
+                {Numbers("origin", {invalid == 10 ? .5 : .5 + 1e-6, 3, -2},
+                         FieldType::kVector),
+                 Numbers("normal", {1, 0, 0}, FieldType::kVector),
+                 Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
+                 ByteValue("sense", '+', FieldType::kCharacter)});
   const auto model = ModelBuilder::Build(fixture.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-8, 1e-10};
@@ -146,11 +153,21 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
     fins[0].intersection->solve_tolerance =
         std::numeric_limits<double>::quiet_NaN();
   if (invalid == 9) fins[1].use.fin = fins[0].use.fin;
+  // The face uses a copy of the plane.
+  if (invalid >= 10) fins[1].surface = NodeId{22};
   const std::array<const BoundFinGeometry*, 2> uses{&fins[0], &fins[1]};
   const auto& source =
       model.value().geometry()[*model.value().FindNode(NodeId{30})->geometry];
   return internal::RecoverImplicitPlaneSection(model.value(), source, uses,
                                                1e-7, checks);
+}
+TEST(ImplicitSection, AcceptsACopyOfThePlaneOnlyIfItCoincides) {
+  for (const unsigned copy : {10u, 11u}) {
+    uint64_t checks = 10000000;
+    const auto result = Recover(false, checks, copy);
+    EXPECT_EQ(result.ok(), copy == 10)
+        << (result.ok() ? "" : result.error().message);
+  }
 }
 TEST(ImplicitSection, ReconstructsTorusAndConeSectionsFromSupports) {
   for (bool torus : {false, true})

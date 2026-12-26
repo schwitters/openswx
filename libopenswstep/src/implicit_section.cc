@@ -338,6 +338,23 @@ bool Certified(const Implicit& implicit, const Cubic& p, Vector3 normal,
   }
   return true;
 }
+// Files can store the same plane twice with different origins, for the face and
+// for the intersection.
+bool SameSupport(const Model& model, NodeId face, NodeId curve,
+                 double tolerance) {
+  if (face == curve) return true;
+  const auto *f = Geometry(model, face), *c = Geometry(model, curve);
+  const auto* p = f ? std::get_if<PlaneGeometry>(&f->payload) : nullptr;
+  const auto* q = c ? std::get_if<PlaneGeometry>(&c->payload) : nullptr;
+  if (!p || !q) return false;
+  const auto &n = p->normal, &m = q->normal;
+  const Vector3 d{q->origin.x - p->origin.x, q->origin.y - p->origin.y,
+                  q->origin.z - p->origin.z};
+  constexpr double kRounding = 1e-15;
+  return std::abs(n.x - m.x) <= kRounding && std::abs(n.y - m.y) <= kRounding &&
+         std::abs(n.z - m.z) <= kRounding &&
+         std::abs(d.x * n.x + d.y * n.y + d.z * n.z) <= tolerance;
+}
 }  // namespace
 bool IsImplicitPlaneSection(const Model& model, const GeometryObject& curve) {
   const auto* intersection =
@@ -393,10 +410,11 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
   if (intersection.start.type != 'L' || intersection.end.type != 'L')
     return Return::Err(
         Unsupported("Implicit section requires an open limited chart"));
-  if (!((uses[0]->surface == intersection.surfaces[0] &&
-         uses[1]->surface == intersection.surfaces[1]) ||
-        (uses[0]->surface == intersection.surfaces[1] &&
-         uses[1]->surface == intersection.surfaces[0])))
+  const auto same = [&](unsigned use, unsigned side) {
+    return SameSupport(model, uses[use]->surface, intersection.surfaces[side],
+                       uses[0]->intersection->solve_tolerance);
+  };
+  if (!(same(0, 0) && same(1, 1)) && !(same(0, 1) && same(1, 0)))
     return Return::Err(Unsupported("Implicit section support uses disagree"));
   const auto chart = EvaluateIntersectionChart(
       model, source.source, uses[0]->intersection->chart_tolerance,

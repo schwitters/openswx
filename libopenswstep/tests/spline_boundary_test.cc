@@ -86,6 +86,28 @@ TEST(OpenSwStepSplineBoundary, CertifiesInflectedConcaveLoopsAndCollinearGaps) {
     EXPECT_LT(checks, 100000u);
   }
 }
+TEST(OpenSwStepSplineBoundary, AcceptsAcuteCornersWithAShortEdge) {
+  // Between the first and the last long edge, there is an edge of ten times the
+  // tolerance. Beside it, their gap is far below the tolerance.
+  for (const double rise : {2e-8, -2e-8}) {
+    const std::vector<Vector3> corners{
+        {0, 0, 0}, {1, 0, 0}, {1 + 1e-6, rise, 0}, {0, .01, 0}};
+    Contour contour;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+      const auto a = corners[i], c = corners[(i + 1) % corners.size()];
+      const double length = std::hypot(c.x - a.x, c.y - a.y);
+      contour.geometry.push_back(LineGeometry{
+          a, {(c.x - a.x) / length, (c.y - a.y) / length, 0}});
+      contour.ends.push_back(length);
+    }
+    uint64_t checks = 1000000;
+    const auto result = internal::ValidateSimplePlanarLoop(
+        contour.Curves(), Plane(), true, 1e-7, checks);
+    // A corner below the first edge makes the loop cross itself.
+    EXPECT_EQ(result.ok(), rise > 0)
+        << (result.ok() ? "" : result.error().message);
+  }
+}
 TEST(OpenSwStepSplineBoundary,
      RejectsWrongWindingOutOfPlaneAndCrossingControls) {
   for (int bad = 0; bad < 4; ++bad) {

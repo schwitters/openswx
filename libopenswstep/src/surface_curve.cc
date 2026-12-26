@@ -47,6 +47,7 @@ std::array<Cubic, 2> Halves(Cubic c) {
 }
 struct Sample {
   double u, v, du, dv;
+  bool collapsed;  // at a side of the surface that is a point
 };
 // Point and direction in the parameter space for a point of the curve.
 Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
@@ -70,11 +71,22 @@ Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
              &d = at.first_derivative;
   const double aa = Dot(a, a), ac = Dot(a, c), cc = Dot(c, c),
                determinant = aa * cc - ac * ac;
+  // Where a side of the surface is a point, one parameter means nothing.
+  const double size_u = std::sqrt(aa) *
+                        (surface.u.knots.back() - surface.u.knots.front()),
+               size_v = std::sqrt(cc) *
+                        (surface.v.knots.back() - surface.v.knots.front());
+  if (size_v <= tolerance / 1024 && size_u > tolerance)
+    return Return::Ok(
+        {uv.value().u, seed ? seed->v : uv.value().v, Dot(a, d) / aa, 0, true});
+  if (size_u <= tolerance / 1024 && size_v > tolerance)
+    return Return::Ok(
+        {seed ? seed->u : uv.value().u, uv.value().v, 0, Dot(c, d) / cc, true});
   if (!(determinant > 1e-12 * aa * cc))
     return Return::Err(Failure("Surface curve passes a singular point"));
   return Return::Ok({uv.value().u, uv.value().v,
                      (Dot(a, d) * cc - Dot(c, d) * ac) / determinant,
-                     (Dot(c, d) * aa - Dot(a, d) * ac) / determinant});
+                     (Dot(c, d) * aa - Dot(a, d) * ac) / determinant, false});
 }
 // The homogeneous coordinates of one span of a curve in space.
 using Space = std::array<Cubic, 4>;
@@ -299,6 +311,16 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
   if (!start.ok()) return Return::Err(start.error());
   auto left = Locate(surface, start.value(), allowance, std::nullopt);
   if (!left.ok()) return Return::Err(left.error());
+  if (left.value().collapsed) {
+    // The curve just behind the point tells the other parameter.
+    const auto next =
+        evaluate(std::lerp(axis.knots.front(), axis.knots[1], 1. / 1024));
+    if (!next.ok()) return Return::Err(next.error());
+    const auto inside = Locate(surface, next.value(), allowance, std::nullopt);
+    if (!inside.ok()) return Return::Err(inside.error());
+    left = Locate(surface, start.value(), allowance, inside.value());
+    if (!left.ok()) return Return::Err(left.error());
+  }
   values = {left.value().u, left.value().v};
   out.axis.knots = {axis.knots.front()};
   out.axis.multiplicities = {4};

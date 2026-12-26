@@ -9,8 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "blend_cache.h"
 #include "evaluate_internal.h"
+#include "geometry_cache.h"
 
 namespace openparasolid::internal {
 namespace {
@@ -54,7 +54,12 @@ struct Support {
   double base_distance = 0;  // of a B-surface or blend that is offset itself
   double sign = 1;           // of the sense normal
   bool nurbs = false;
+  // Between the parameters of the base and the parallel surface. A ball that is
+  // larger than a tube reaches the parallel surface on the opposite side.
+  SurfaceParameterSeed turn{0, 0};
   std::shared_ptr<const Blend> blend;
+  // A cliff edge instead of a surface. Its sense is part of the direction.
+  std::optional<GeometryPayload> edge;
 };
 struct Blend {
   std::array<Support, 2> support;
@@ -69,9 +74,6 @@ struct Blend {
   // The side of the spine on the parallel surface of each support.
   std::array<std::optional<std::size_t>, 2> side;
 };
-struct BlendAccess {
-  static BlendCache* Cache(const Model& model) { return model.blends_.get(); }
-};
 namespace {
 using BlendPointer = std::shared_ptr<const Blend>;
 Result<BlendPointer> PrepareBlend(const Model& model, NodeId id);
@@ -81,12 +83,46 @@ Result<SurfaceEvaluation> EvaluatePrepared(const Model& model,
 Result<SurfaceParameters> InvertPrepared(
     const Model& model, const Blend& blend, double distance, Vector3 point,
     double tolerance, std::optional<SurfaceParameterSeed> seed);
+// A cliff edge is stored as a blend of the radius zero around the edge curve.
+bool IsCliffEdge(const GeometryObject* object) {
+  const auto* blend =
+      object ? std::get_if<BlendedEdgeGeometry>(&object->payload) : nullptr;
+  return blend && blend->type == 'R' && blend->ranges[0] == 0 &&
+         blend->ranges[1] == 0;
+}
+Result<Support> ReadCliffEdge(const Model& model, NodeId curve) {
+  using Return = Result<Support>;
+  const auto* object = Object(model, curve);
+  if (!object || (!std::holds_alternative<LineGeometry>(object->payload) &&
+                  !std::holds_alternative<CircleGeometry>(object->payload)))
+    return Return::Err(Unsupported("Cliff edges must be straight or circular"));
+  Support out;
+  out.edge = object->payload;
+  return Return::Ok(std::move(out));
+}
+// Shifts a tube beyond its center line. The result is a regular tube again.
+void ShiftThroughCenter(Support& s) {
+  if (auto* cylinder = std::get_if<CylinderGeometry>(&s.parallel)) {
+    const double radius = cylinder->radius + s.distance;
+    if (!(radius < 0)) return;
+    cylinder->radius = -radius;
+    s.turn.u = std::numbers::pi;
+  } else if (auto* torus = std::get_if<TorusGeometry>(&s.parallel)) {
+    const double radius = torus->minor_radius + s.distance;
+    if (!(radius < 0) || !(-radius < torus->major_radius)) return;
+    torus->minor_radius = -radius;
+    s.turn.v = std::numbers::pi;
+  }
+}
 Result<Support> ReadSupport(const Model& model, NodeId id, double range) {
   using Return = Result<Support>;
   const auto* object = Object(model, id);
   if (!object) return Return::Err(Unsupported("Untyped blend support"));
   if (!KnownSense(object))
     return Return::Err(Unsupported("Blend support sense is unknown"));
+  if (IsCliffEdge(object))
+    return ReadCliffEdge(model,
+                         std::get<BlendedEdgeGeometry>(object->payload).spine);
   Support out;
   auto base = std::holds_alternative<OffsetSurfaceGeometry>(object->payload)
                   ? ResolveOffsetSurface(model, id, std::nullopt,
@@ -104,7 +140,8 @@ Result<Support> ReadSupport(const Model& model, NodeId id, double range) {
     out.blend = std::move(blend).value();
     return Return::Ok(std::move(out));
   }
-  if (!out.nurbs)
+  if (!out.nurbs) ShiftThroughCenter(out);
+  if (!out.nurbs && out.turn.u == 0 && out.turn.v == 0)
     if (auto error = ShiftAnalyticSurface(out.parallel, out.distance))
       return Return::Err({error->code, 0, "Blend support is not supported"});
   return Return::Ok(std::move(out));
@@ -116,7 +153,9 @@ Result<SurfaceEvaluation> OnSupport(const Model& model, const Support& s,
                             s.base_distance + (parallel ? s.distance : 0), uv.u,
                             uv.v);
   if (!s.nurbs)
-    return EvaluateSurface(parallel ? s.parallel : s.base, uv.u, uv.v);
+    return parallel
+               ? EvaluateSurface(s.parallel, uv.u + s.turn.u, uv.v + s.turn.v)
+               : EvaluateSurface(s.base, uv.u, uv.v);
   return EvaluateNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
                              s.base_distance + (parallel ? s.distance : 0),
                              uv.u, uv.v);
@@ -127,7 +166,13 @@ Result<SurfaceParameters> FootOf(const Model& model, const Support& s,
   if (s.blend)
     return InvertPrepared(model, *s.blend, s.base_distance + s.distance, center,
                           tolerance, seed);
-  if (!s.nurbs) return InvertSurface(s.parallel, center, tolerance);
+  if (!s.nurbs) {
+    const auto uv = InvertSurface(s.parallel, center, tolerance);
+    if (!uv.ok()) return uv;
+    return Result<SurfaceParameters>::Ok({uv.value().u - s.turn.u,
+                                          uv.value().v - s.turn.v,
+                                          uv.value().residual});
+  }
   return InvertNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
                            s.base_distance + s.distance, center, tolerance,
                            seed);
@@ -138,6 +183,39 @@ struct Contact {
   Vector normal;  // unit, in the direction of the surface sense
   SurfaceEvaluation base, parallel;
 };
+// The contact with a cliff edge: its point closest to the center.
+Result<Contact> OnEdge(const GeometryPayload& edge, const Vector& center,
+                       const Vector& change, double range, double tolerance) {
+  using Return = Result<Contact>;
+  Contact out{};
+  if (const auto* line = std::get_if<LineGeometry>(&edge)) {
+    const auto d = Read(line->direction), o = Read(line->origin);
+    const auto dd = Dot(d, d);
+    out.point = Sum(1, o, Dot(Sum(1, center, -1, o), d) / dd, d);
+    out.change = Sum(Dot(change, d) / dd, d, 0, d);
+  } else {
+    // The radial direction turns with the part of the change along the circle.
+    const auto& circle = std::get<CircleGeometry>(edge);
+    const auto o = Read(circle.center), n = Read(circle.normal);
+    const auto d = Sum(1, center, -1, o);
+    const auto flat = Sum(1, d, -Dot(d, n) / Dot(n, n), n);
+    const auto size = Length(flat);
+    if (!(size > 1e-9 * circle.radius))
+      return Return::Err(Invalid("Blend center lies on the axis of its edge"));
+    const auto radial = Sum(1 / size, flat, 0, n);
+    auto along = Cross(n, radial);
+    along = Sum(1 / Length(along), along, 0, n);
+    out.point = Sum(1, o, circle.radius, radial);
+    out.change = Sum(circle.radius * Dot(change, along) / size, along, 0, n);
+  }
+  out.normal = Sum(1 / static_cast<long double>(range), center,
+                   -1 / static_cast<long double>(range), out.point);
+  const auto length = Length(out.normal);
+  if (!(std::abs(length - 1) * std::abs(range) <= tolerance))
+    return Return::Err(Invalid("Blend center is not at its radius"));
+  out.normal = Sum(1 / length, out.normal, 0, out.normal);
+  return Return::Ok(out);
+}
 struct Ball {
   Vector center, change;
   std::array<Contact, 2> contact;
@@ -170,8 +248,9 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
   const auto* source =
       object ? std::get_if<BlendedEdgeGeometry>(&object->payload) : nullptr;
   if (!source) return Return::Err(Invalid("Blend target is not a blend"));
-  if (source->type != 'R')
-    return Return::Err(Unsupported("Only rolling ball blends are supported"));
+  if (source->type != 'R' && source->type != 'E')
+    return Return::Err(
+        Unsupported("Only rolling ball and cliff edge blends are supported"));
   if (source->limits[0].value || source->limits[1].value)
     return Return::Err(Unsupported("Blends with limits are not supported"));
   Blend out;
@@ -191,6 +270,10 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
     if (!support.ok()) return Return::Err(support.error());
     out.support[i] = std::move(support).value();
   }
+  if ((out.support[0].edge.has_value() != out.support[1].edge.has_value()) !=
+      (source->type == 'E'))
+    return Return::Err(
+        Unsupported("Blend type does not match its number of cliff edges"));
   // The payload functions take no options. Stored charts are far more accurate
   // than this fraction of the radius; the solution is limited by rounding.
   out.options.chart_tolerance = 1e-4 * out.radius;
@@ -225,9 +308,10 @@ constexpr std::size_t kMaxBlendDepth = 16;
 thread_local std::vector<Pending> pending;
 Result<BlendPointer> PrepareBlend(const Model& model, NodeId id) {
   using Return = Result<BlendPointer>;
-  auto* cache = BlendAccess::Cache(model);
+  auto* cache = GeometryCacheAccess::Of(model);
   if (cache)
-    if (auto found = cache->Find(id.value)) return Return::Ok(std::move(found));
+    if (auto found = cache->FindBlend(id.value))
+      return Return::Ok(std::move(found));
   for (const auto& p : pending)
     if (p.model == &model && p.id == id)
       return Return::Err(Invalid("Blend depends on itself"));
@@ -239,7 +323,7 @@ Result<BlendPointer> PrepareBlend(const Model& model, NodeId id) {
   pending.pop_back();
   if (!blend.ok()) return Return::Err(blend.error());
   auto out = std::make_shared<const Blend>(std::move(blend).value());
-  if (cache) cache->Insert(id.value, out);
+  if (cache) cache->InsertBlend(id.value, out);
   return Return::Ok(std::move(out));
 }
 Result<Ball> At(const Model& model, const Blend& blend, double u) {
@@ -258,6 +342,13 @@ Result<Ball> At(const Model& model, const Blend& blend, double u) {
   for (unsigned i = 0; i < 2; ++i) {
     const auto& support = blend.support[i];
     auto& contact = out.contact[i];
+    if (support.edge) {
+      auto on =
+          OnEdge(*support.edge, out.center, out.change, blend.range[i], near);
+      if (!on.ok()) return Return::Err(on.error());
+      contact = on.value();
+      continue;
+    }
     const auto uv = FootOf(model, support, spine.value().position, near,
                            FootSeed(blend, i, u));
     if (!uv.ok()) return Return::Err(uv.error());

@@ -137,6 +137,22 @@ struct FaceComponent {
   bool closed = true;
 };
 
+// The only material region of a solid, or null if it has none.
+Result<const RegionBoundary*> MaterialRegion(const BodyGeometryBinding& body) {
+  using Return = Result<const RegionBoundary*>;
+  const RegionBoundary* material = nullptr;
+  for (const auto& region : body.topology.boundary.regions) {
+    if (region.kind != RegionKind::kSolid) continue;
+    if (material || region.shells.size() != 1)
+      return Return::Err(
+          {ErrorCode::kUnsupportedFormat, 0,
+           "STEP node " + std::to_string(region.region.value) +
+               ": Solid export requires one material region with one shell; "
+               "voids are not yet supported"});
+    material = &region;
+  }
+  return Return::Ok(material);
+}
 class BodyWriter {
  public:
   BodyWriter(const Model& model, const BodyGeometryBinding& body,
@@ -1641,16 +1657,9 @@ Result<bool> BodyWriter::OrientFaces() {
     }
   }
   if (solid_) {
-    const RegionBoundary* material = nullptr;
-    for (const auto& region : body_.topology.boundary.regions) {
-      if (region.kind != RegionKind::kSolid) continue;
-      if (material || region.shells.size() != 1)
-        return Result<bool>::Err(
-            Error(region.region, ErrorCode::kUnsupportedFormat,
-                  "Solid export requires one material region with one shell; "
-                  "voids are not yet supported"));
-      material = &region;
-    }
+    const auto region = MaterialRegion(body_);
+    if (!region.ok()) return Result<bool>::Err(region.error());
+    const auto* material = region.value();
     if (!material || material->shells.front().faces.size() != faces_.size() ||
         material->shells.front().face_uses.size() != faces_.size())
       return Result<bool>::Err(Error(
@@ -2194,6 +2203,11 @@ Result<BodyShape> BodyWriter::Build() {
 Result<BodyShape> BuildBody(const Model& model,
                             const BodyGeometryBinding& body,
                             const ExportOptions& options) {
+  // Known before the expensive certificates of all edges and faces.
+  if (body.topology.boundary.kind == BodyKind::kSolid) {
+    const auto material = MaterialRegion(body);
+    if (!material.ok()) return Result<BodyShape>::Err(material.error());
+  }
   uint64_t remaining = options.max_polygon_checks;
   const auto splines =
       RecoverTolerantSplines(model, body, options.tolerance, remaining);

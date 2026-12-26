@@ -3,6 +3,7 @@
 #ifndef OPENSWSTEP_SRC_NURBS_PATCH_H_
 #define OPENSWSTEP_SRC_NURBS_PATCH_H_
 #include <array>
+#include <optional>
 #include <span>
 
 #include "convex_boundary.h"
@@ -56,7 +57,10 @@ struct SurfaceBounds {
 // parameter rectangle.
 [[nodiscard]] openparasolid::Result<bool> CertifyRegularNurbsSurface(
     const openparasolid::NurbsSurfaceGeometry& surface,
-    const std::array<double, 4>& rectangle, uint64_t& checks);
+    const std::array<double, 4>& rectangle, double tolerance, uint64_t& checks);
+// The side of the surface that is a point: V low, U high, V high or U low.
+[[nodiscard]] std::optional<unsigned> CollapsedSide(
+    const openparasolid::NurbsSurfaceGeometry& surface, double tolerance);
 // Checks that a source surface is clamped and has a supported size, and removes
 // the knot spans in which it stops.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>

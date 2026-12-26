@@ -3,9 +3,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1407,6 +1409,9 @@ TEST(ParasolidIntersectionEvaluate, ReachesASingularPointBeyondTheChart) {
     const auto& t = chart.value().parameterization.parameters;
     const double from = at_end ? t.back() : t.front(), to = limit->parameter;
     EXPECT_EQ(to > from, at_end);
+    // The base scale times the chord.
+    EXPECT_NEAR(std::abs(to - from),
+                3 * std::hypot(1 - branch.x, branch.y, branch.z), 1e-12);
     for (const double s : {0., .001, .3, .8, 1.}) {
       SCOPED_TRACE(s);
       const double u = std::lerp(from, to, s);
@@ -1436,6 +1441,33 @@ TEST(ParasolidIntersectionEvaluate, ReachesASingularPointBeyondTheChart) {
     EXPECT_FALSE(EvaluateIntersectionCurve(model.value(), NodeId{1},
                                            to + (to - from) * .1, options)
                      .ok());
+  }
+}
+TEST(ParasolidIntersectionEvaluate, KeepsChartsPerPairOfTolerances) {
+  const Vector3 branch{std::cos(.05), std::sin(.05), std::sin(.05)};
+  const auto model = ModelBuilder::Build(CrossingCylinders(true, branch).report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto copy = model.value();
+  // A chart from a loose tolerance must not satisfy an impossible one.
+  const IntersectionEvaluationOptions loose{1e-9, 1e-12}, tight{0, 1e-300};
+  const auto first =
+      EvaluateIntersectionCurve(model.value(), NodeId{1}, -1.9, loose);
+  ASSERT_TRUE(first.ok()) << first.error().message;
+  EXPECT_FALSE(
+      EvaluateIntersectionCurve(copy, NodeId{1}, -1.9, tight).ok());
+  std::array<Vector3, 8> points{};
+  std::vector<std::thread> threads;
+  for (std::size_t i = 0; i < points.size(); ++i)
+    threads.emplace_back([&, i] {
+      const auto at = EvaluateIntersectionCurve(
+          i % 2 ? copy : model.value(), NodeId{1}, -1.9,
+          {i % 4 < 2 ? 1e-9 : 1e-8, 1e-12});
+      if (at.ok()) points[i] = at.value().position;
+    });
+  for (auto& thread : threads) thread.join();
+  for (const auto& p : points) {
+    EXPECT_NEAR(p.x, first.value().position.x, 1e-12);
+    EXPECT_NEAR(p.y, first.value().position.y, 1e-12);
   }
 }
 TEST(ParasolidIntersectionEvaluate, KeepsToTheChartIfTheLimitIsElsewhere) {

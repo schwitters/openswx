@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "evaluate_internal.h"
+#include "geometry_cache.h"
 
 namespace openparasolid {
 namespace {
@@ -341,12 +342,23 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
          "Intersection parameter must be finite"});
   if (auto error = internal::ValidateIntersectionOptions(options))
     return Result<IntersectionCurveEvaluation>::Err(std::move(*error));
-  const auto prepared = EvaluateIntersectionChart(
-      model, curve, options.chart_tolerance, options.solve_tolerance);
-  if (!prepared.ok())
-    return Result<IntersectionCurveEvaluation>::Err(prepared.error());
-  return internal::EvaluatePreparedIntersection(model, curve, prepared.value(),
-                                                parameter, options);
+  auto* cache = internal::GeometryCacheAccess::Of(model);
+  auto chart = cache ? cache->FindChart(curve.value, options.chart_tolerance,
+                                        options.solve_tolerance)
+                     : nullptr;
+  if (!chart) {
+    auto prepared = EvaluateIntersectionChart(
+        model, curve, options.chart_tolerance, options.solve_tolerance);
+    if (!prepared.ok())
+      return Result<IntersectionCurveEvaluation>::Err(prepared.error());
+    chart = std::make_shared<const IntersectionChartEvaluation>(
+        std::move(prepared).value());
+    if (cache)
+      cache->InsertChart(curve.value, options.chart_tolerance,
+                         options.solve_tolerance, chart);
+  }
+  return internal::EvaluatePreparedIntersection(model, curve, *chart, parameter,
+                                                options);
 }
 
 Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(

@@ -257,6 +257,48 @@ Result<NurbsRegion> ValidateNurbsRegion(
       curves.back().push_back({std::move(uv).value(), edge.value().reversed});
     }
   }
+  // Edges that meet in a collapsed side have different parameters there. The
+  // side itself connects them.
+  if (const auto side = CollapsedSide(surface, tolerance)) {
+    const auto& u = surface.u.knots;
+    const auto& v = surface.v.knots;
+    const GeometryPayload payload{surface};
+    const auto apex = EvaluateSurface(
+        payload, *side == 1 || *side == 2 ? u.back() : u.front(),
+        *side == 2 || *side == 3 ? v.back() : v.front());
+    if (!apex.ok()) return Return::Err(apex.error());
+    const auto reaches = [&](const std::array<double, 2>& uv) {
+      const auto at = EvaluateSurface(payload, uv[0], uv[1]);
+      if (!at.ok()) return false;
+      const auto &p = at.value().position, &q = apex.value().position;
+      return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) <= tolerance;
+    };
+    const auto end = [](const Curve& c, bool last) {
+      const auto& values = c.uv.controls.values;
+      return last != c.reversed
+                 ? std::array<double, 2>{values[values.size() - 2],
+                                         values[values.size() - 1]}
+                 : std::array<double, 2>{values[0], values[1]};
+    };
+    for (auto& loop : curves)
+      for (std::size_t i = 0; i < loop.size(); ++i) {
+        const auto a = end(loop[i], true),
+                   c = end(loop[(i + 1) % loop.size()], false);
+        if (a == c || !reaches(a) || !reaches(c)) continue;
+        Curve line{{}, false};
+        line.uv.axis.degree = 3;
+        line.uv.axis.control_count = 4;
+        line.uv.axis.knots = {0, 1};
+        line.uv.axis.multiplicities = {4, 4};
+        line.uv.controls.dimension = 2;
+        for (const double t : {0., 1. / 3, 2. / 3, 1.})
+          for (unsigned k = 0; k < 2; ++k)
+            line.uv.controls.values.push_back(std::lerp(a[k], c[k], t));
+        ++i;
+        loop.insert(loop.begin() + static_cast<std::ptrdiff_t>(i),
+                    std::move(line));
+      }
+  }
   const std::array<double, 4> domain{
       surface.u.knots.front(), surface.u.knots.back(), surface.v.knots.front(),
       surface.v.knots.back()};
@@ -301,7 +343,8 @@ Result<NurbsRegion> ValidateNurbsRegion(
   const auto region = ValidateSimplePlanarRegion(
       boundary, uv_plane, natural_sense, 4 * tolerance, checks);
   if (!region.ok()) return Return::Err(region.error());
-  const auto regular = CertifyRegularNurbsSurface(surface, r, checks);
+  const auto regular =
+      CertifyRegularNurbsSurface(surface, r, tolerance, checks);
   if (!regular.ok()) return Return::Err(regular.error());
   auto flux = Flux::Prepare(surface, r, volume_origin, checks);
   if (!flux.ok()) return Return::Err(flux.error());
