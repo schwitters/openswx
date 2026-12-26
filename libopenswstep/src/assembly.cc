@@ -16,6 +16,7 @@
 #include "openswx/container.h"
 #include "openswx/document.h"
 #include "openswx/saved_geometry.h"
+#include "part_colour.h"
 #include "step_writer.h"
 
 namespace openswstep {
@@ -85,6 +86,7 @@ struct Source {
   openswx::DocumentType type = openswx::DocumentType::kPart;
   std::optional<openswx::Document> document;
   std::optional<openswx::ContainerInspection> container;
+  std::map<std::string, openparasolid::Colour> colours;  // by "Config-N"
   std::string error;
   bool is_virtual = false;
 };
@@ -217,7 +219,20 @@ class ModelExporter {
       configuration.preview_bmp = {};
     }
     source.container = std::move(container).value();
+    if (source.type == openswx::DocumentType::kPart) ReadColours(source);
     KeepNeededStreams(*source.container);
+  }
+  static void ReadColours(Source& source) {
+    for (const auto& stream : source.container->streams) {
+      std::string_view name = stream.name;
+      if (name.starts_with("Contents/")) name.remove_prefix(9);
+      if (!name.starts_with("Config-") || !stream.selected_as_primary ||
+          name.find_first_not_of("0123456789", 7) != name.npos ||
+          stream.status != openswx::StreamDecodeStatus::kDecoded)
+        continue;
+      if (const auto colour = internal::ReadPartColour(stream.decoded_data))
+        source.colours.emplace(name, *colour);
+    }
   }
   // An assembly can have thousands of files. Keep only the bodies, the streams
   // that select them, and virtual components.
@@ -332,7 +347,7 @@ class ModelExporter {
       product = Assembly(source, *found, component, depth, changes);
       active_.erase(document_key);
     } else {
-      product = Part(source, configuration, component, key, changes);
+      product = Part(source, *found, component, key, changes);
     }
     products_by_key_.emplace(key, product);
     return product;
@@ -559,10 +574,11 @@ class ModelExporter {
         }));
   }
   std::optional<std::size_t> Part(Source& source,
-                                  const std::string& configuration,
+                                  const openswx::Configuration& stored,
                                   const std::string& component,
                                   const std::string& key,
                                   const Changes& changes) {
+    const auto& configuration = stored.name;
     const auto file = Utf8(source.path);
     const auto report = [&](Kind kind, std::string message, bool omitted) {
       Report(kind, component, file, configuration, std::move(message), key,
@@ -636,6 +652,11 @@ class ModelExporter {
     Product product;
     product.name = source.name;
     product.configuration = configuration;
+    const auto found =
+        source.colours.find("Config-" + std::to_string(stored.index));
+    const auto colour = found == source.colours.end()
+                            ? std::nullopt
+                            : std::optional(found->second);
     for (const auto& shape : shapes) {
       auto kind = std::find_if(
           product.shapes.begin(), product.shapes.end(), [&](const auto& value) {
@@ -643,7 +664,7 @@ class ModelExporter {
           });
       if (kind == product.shapes.end())
         kind = product.shapes.insert(kind, {shape.representation, {}});
-      const auto items = writer_.Append(shape);
+      const auto items = writer_.Append(shape, colour);
       kind->items.insert(kind->items.end(), items.begin(), items.end());
     }
     result_.statistics.bodies += shapes.size();
@@ -739,6 +760,7 @@ class ModelExporter {
       if (!products->empty())
         w.Add(std::string("PRODUCT_RELATED_PRODUCT_CATEGORY('") + name +
               "',$," + References(*products) + ')');
+    w.Styles(context);
     auto document = w.Document("Exact source B-rep", {});
     if (!document.ok()) return Result<ModelDocument>::Err(document.error());
     auto step = std::move(document).value();

@@ -6,12 +6,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "openswstep/export.h"
 
 namespace openswstep::internal {
 using Id = uint64_t;
+using openparasolid::Colour;
 using openparasolid::ErrorCode;
 using openparasolid::ParseError;
 using openparasolid::Result;
@@ -26,6 +28,9 @@ struct BodyShape {
   std::vector<Id> items;
   ExportStatistics statistics;
   std::vector<Vector3> vertices;  // in the units of the model
+  std::optional<Colour> colour;   // of the body itself
+  // All faces with their own colours, if they have any.
+  std::vector<std::pair<Id, std::optional<Colour>>> faces;
 };
 [[nodiscard]] Result<bool> ValidateOptions(const ExportOptions& options);
 // Binds and converts one body of the model.
@@ -62,10 +67,14 @@ class StepWriter {
   [[nodiscard]] Result<BodyShape> Shape(std::string_view representation,
                                         std::span<const Id> items,
                                         ExportStatistics statistics);
-  // Adds the entities of a body with new numbers and returns its items.
-  std::vector<Id> Append(const BodyShape& shape);
+  // Adds the entities of a body with new numbers and returns its items. Faces
+  // without a colour get that of the body, otherwise the given one, if any.
+  std::vector<Id> Append(const BodyShape& shape,
+                         std::optional<Colour> colour = std::nullopt);
   // Adds the length, angle and tolerance context of representations.
   Id Context();
+  // Adds the colours of all bodies appended so far.
+  void Styles(Id context);
   // Adds product data for one body and returns the complete document.
   [[nodiscard]] Result<StepDocument> Finish(std::string_view representation,
                                             std::span<const Id> items,
@@ -79,6 +88,7 @@ class StepWriter {
   std::string entities_;
   uint64_t count_ = 0;
   double uncertainty_;
+  std::vector<std::pair<Id, Colour>> colours_;  // solids, surfaces and faces
   std::optional<ParseError> error_;
 };
 }  // namespace openswstep::internal

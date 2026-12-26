@@ -227,6 +227,7 @@ class BodyWriter {
   const ExportOptions& options_;
   StepWriter writer_;
   ExportStatistics statistics_;
+  std::vector<std::pair<Id, std::optional<Colour>>> written_faces_;
   std::map<uint32_t, Vector3> points_;
   std::map<uint32_t, Id> vertices_;
   std::set<uint32_t> singular_vertices_;
@@ -2128,6 +2129,8 @@ Result<Id> BodyWriter::Face(std::size_t index) {
       "ADVANCED_FACE(''," + References(bounds) + "," + Reference(surface) +
       ',' + Logical(face.natural_sense != reversed_[index]) + ')');
   ++statistics_.faces;
+  const auto* node = model_.FindNode(face.source->face);
+  written_faces_.emplace_back(result, node ? node->colour : std::nullopt);
   return Result<Id>::Ok(result);
 }
 Result<BodyShape> BodyWriter::Faces() {
@@ -2262,7 +2265,11 @@ Result<BodyShape> BodyWriter::Build() {
       break;
     }
   }
-  return body_.faces.empty() ? Wires() : Faces();
+  auto shape = body_.faces.empty() ? Wires() : Faces();
+  if (!shape.ok()) return shape;
+  auto value = std::move(shape).value();
+  value.faces = std::move(written_faces_);
+  return Result<BodyShape>::Ok(std::move(value));
 }
 }  // namespace
 Result<BodyShape> BuildBody(const Model& model,

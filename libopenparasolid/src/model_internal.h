@@ -56,6 +56,7 @@ class ModelAssembler {
  private:
   std::optional<ParseError> ValidateAndIndex();
   void LinkReferences();
+  void ReadColours();
   std::optional<ParseError> BuildGeometry();
   void Issue(ModelIssueCode code, const DecodedNode& node, std::string field,
              std::string message, uint64_t offset);

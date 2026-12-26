@@ -32,6 +32,7 @@ Result<BodyShape> ExportShape(const openparasolid::Model& model,
     auto shape = BuildBody(model, bound_body, writer_options);
     if (!shape.ok()) return shape;
     auto value = std::move(shape).value();
+    if (const auto* node = model.FindNode(body)) value.colour = node->colour;
     for (const auto& vertex : bound_body.vertices)
       value.vertices.push_back(vertex.position);
     return Result<BodyShape>::Ok(std::move(value));

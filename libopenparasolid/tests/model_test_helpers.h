@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #pragma once
 #include <initializer_list>
+#include <string>
 
 #include "openparasolid/model.h"
 
@@ -80,6 +81,20 @@ class ModelFixture {
         {std::move(definition), SchemaSource::kFull, 0, 0, {}});
     report.nodes.push_back(std::move(node));
     Finish();
+  }
+  // A colour attribute of a face, an edge or a body (SDL/TYSA_COLOUR_2). Uses
+  // the four node numbers from id.
+  void Colour(uint32_t id, uint32_t owner, const std::string& name,
+              std::initializer_list<double> rgb) {
+    std::vector<ScalarValue> text, values;
+    for (const char ch : name) text.emplace_back(uint64_t(uint8_t(ch)));
+    for (const double value : rgb) values.emplace_back(value);
+    Add(79, id, {Array("string", FieldType::kCharacter, std::move(text))});
+    Add(80, id + 1, {Pointer("identifier", id, 79)});
+    Add(83, id + 2, {Array("values", FieldType::kDouble, std::move(values))});
+    Add(81, id + 3,
+        {Pointer("definition", id + 1, 80), Pointer("owner", owner, 1015),
+         Array("fields", FieldType::kPointer, {uint64_t{id + 2}})});
   }
   void Point(uint32_t id) {
     Add(29, id, {Numbers("position", {1., -2., 3.}, FieldType::kVector)});

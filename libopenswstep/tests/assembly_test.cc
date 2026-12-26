@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,10 @@ Bytes Partition(const test::ModelFixture& fixture) {
     test::U16(out, node.node_type);
     if (!defined[node.node_type]) out.push_back(255);
     defined[node.node_type] = true;
+    const bool variable =
+        !definition->fields.empty() && definition->fields.back().elements == 1;
+    const auto length = variable ? node.fields.back().values.size() : 0;
+    if (variable) test::U32(out, static_cast<uint32_t>(length));
     test::CompactIndex(out, node.index);
     const auto& names =
         fixture.report.schemas[node.schema_index].definition.fields;
@@ -64,8 +69,10 @@ Bytes Partition(const test::ModelFixture& fixture) {
       const openparasolid::DecodedField* found = nullptr;
       for (std::size_t i = 0; i < names.size(); ++i)
         if (names[i].name == field.name) found = &node.fields[i];
-      const std::size_t count = std::max<uint32_t>(field.elements, 1) *
-                                openparasolid::ComponentCount(field.type);
+      const std::size_t count =
+          field.elements == 1 ? length
+                              : std::max<uint32_t>(field.elements, 1) *
+                                    openparasolid::ComponentCount(field.type);
       for (std::size_t i = 0; i < count; ++i) {
         const auto* value =
             found && i < found->values.size() ? &found->values[i] : nullptr;
@@ -366,6 +373,106 @@ TEST_F(AssemblyTest, ExportsPart) {
   ASSERT_TRUE(written.ok());
   EXPECT_EQ(written.value(), document.text.size());
   EXPECT_FALSE(WriteStepFile(ModelDocument{}, root / "empty.step").ok());
+}
+// The stream "Contents/Config-N" of a part up to the units.
+Bytes PartHeader(uint32_t colour, bool complete = true) {
+  Bytes out;
+  const auto name = [&](std::string_view text) {
+    AppendU16(out, 0xffff);
+    AppendU16(out, 1);
+    AppendU16(out, text.size());
+    AppendAll(out, Text(text));
+  };
+  name("moPart_c");
+  AppendAll(out, Bytes(20));
+  if (complete) name("moVisualProperties_c");
+  AppendU32(out, colour);
+  AppendAll(out, Bytes(12));
+  name("moUnitsTable_c");
+  name("moVisualProperties_c");  // of a feature
+  AppendU32(out, 0x0000ff);
+  return out;
+}
+// The colour of each styled item, by the name of its entity.
+std::multiset<std::string> Styles(const std::string& text) {
+  const auto entity = [&](const std::string& id) {
+    const auto at = text.find("\n" + id + "=") + id.size() + 2;
+    return text.substr(at, text.find(';', at) - at);
+  };
+  std::multiset<std::string> result;
+  for (auto at = text.find("=STYLED_ITEM("); at != text.npos;
+       at = text.find("=STYLED_ITEM(", at + 1)) {
+    const auto item = text.substr(at, text.find(';', at) - at);
+    const auto second = item.rfind('#');
+    const auto kind = entity(item.substr(second, item.size() - second - 1));
+    auto style = item.substr(0, second);
+    while (!style.starts_with("COLOUR_RGB")) {
+      const auto first = style.find('#');
+      if (first == style.npos) return {};
+      style = entity(style.substr(
+          first, style.find_first_not_of("0123456789", first + 1) - first));
+    }
+    result.insert(kind.substr(0, kind.find('(')) + style.substr(14));
+  }
+  return result;
+}
+using StyleSet = std::multiset<std::string>;
+TEST_F(AssemblyTest, ExportsColours) {
+  const auto styles = [&](const test::ModelFixture& body, const Bytes& header) {
+    auto streams = PartStreams(body);
+    if (!header.empty()) streams.push_back({"Contents/Config-0", header});
+    Write("box.sldprt", streams);
+    const auto document = Export("box.sldprt");
+    EXPECT_TRUE(document.complete());
+    return Styles(document.text);
+  };
+  const auto blue = PartHeader(0xff0000);
+  // Nothing is assumed without a colour or without its known place.
+  EXPECT_EQ(styles(Box(), {}), StyleSet{});
+  EXPECT_EQ(styles(Box(), PartHeader(0xff0000, false)), StyleSet{});
+  EXPECT_EQ(styles(Box(), PartHeader(0x01ff0000)), StyleSet{});
+  EXPECT_EQ(styles(Box(), blue), StyleSet{"MANIFOLD_SOLID_BREP0.,0.,1.)"});
+
+  std::vector<uint32_t> faces;
+  uint32_t solid = 0;
+  for (const auto& node : Box().report.nodes) {
+    if (node.node_type == 14) faces.push_back(node.index);
+    if (node.node_type == 12) solid = node.index;
+  }
+  ASSERT_EQ(faces.size(), 6u);
+  auto body = Box();
+  body.Colour(20000, solid, "SDL/TYSA_COLOUR_2", {0, 1, 0});
+  EXPECT_EQ(styles(body, blue), StyleSet{"MANIFOLD_SOLID_BREP0.,1.,0.)"});
+  auto face = body;
+  face.Colour(20010, faces[0], "SDL/TYSA_COLOUR", {1, 0, 0});
+  face.Colour(20020, faces[1], "SDL/TYSA_COLOUR", {0, 1, 0});
+  EXPECT_EQ(styles(face, blue), (StyleSet{"ADVANCED_FACE1.,0.,0.)",
+                                          "MANIFOLD_SOLID_BREP0.,1.,0.)"}));
+  auto single = Box();
+  single.Colour(20000, faces[2], "SDL/TYSA_COLOUR", {1, 0, 0});
+  EXPECT_EQ(styles(single, {}), StyleSet{"ADVANCED_FACE1.,0.,0.)"});
+  auto all = body;
+  for (uint32_t i = 0; i < 6; ++i)
+    all.Colour(20100 + 10 * i, faces[i], "SDL/TYSA_COLOUR", {1, 0, 0});
+  EXPECT_EQ(styles(all, blue), StyleSet{"MANIFOLD_SOLID_BREP1.,0.,0.)"});
+}
+TEST_F(AssemblyTest, KeepsTheColoursOfEachPart) {
+  auto red = PartStreams(Box());
+  red.push_back({"Contents/Config-0", PartHeader(0x0000ff)});
+  auto blue = PartStreams(Box());
+  blue.push_back({"Contents/Config-0", PartHeader(0xff0000)});
+  Write("red.sldprt", red);
+  Write("blue.sldprt", blue);
+  Write("top.sldasm", AssemblyStreams({{"red-1", "D:\\red.sldprt"},
+                                       {"blue-1", "D:\\blue.sldprt"},
+                                       {"blue-2", "D:\\blue.sldprt"}}));
+  const auto document = Export();
+  EXPECT_TRUE(document.complete());
+  EXPECT_EQ(Styles(document.text), (StyleSet{"MANIFOLD_SOLID_BREP0.,0.,1.)",
+                                             "MANIFOLD_SOLID_BREP1.,0.,0.)"}));
+  EXPECT_EQ(Count(document.text,
+                  "=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION("),
+            1u);
 }
 TEST_F(AssemblyTest, RepeatsThinBodiesWithTheFallbackTolerance) {
   auto disk = test::Cylinder();

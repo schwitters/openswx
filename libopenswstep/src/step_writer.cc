@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <utility>
 
 #include "openswstep/version.h"
@@ -151,12 +152,18 @@ Result<BodyShape> StepWriter::Shape(std::string_view representation,
                                     std::span<const Id> items,
                                     ExportStatistics statistics) {
   if (error_) return Result<BodyShape>::Err(*error_);
-  return Result<BodyShape>::Ok({std::move(entities_), count_, uncertainty_,
+  return Result<BodyShape>::Ok({std::move(entities_),
+                                count_,
+                                uncertainty_,
                                 std::string(representation),
                                 {items.begin(), items.end()},
-                                statistics, {}});
+                                statistics,
+                                {},
+                                {},
+                                {}});
 }
-std::vector<Id> StepWriter::Append(const BodyShape& shape) {
+std::vector<Id> StepWriter::Append(const BodyShape& shape,
+                                   std::optional<Colour> colour) {
   if (error_) return {};
   if (shape.count > options_.max_entities - count_) {
     error_ =
@@ -189,9 +196,55 @@ std::vector<Id> StepWriter::Append(const BodyShape& shape) {
   entities_ += text;
   std::vector<Id> items;
   for (const auto id : shape.items) items.push_back(id + count_);
+  if (!shape.faces.empty()) {
+    if (shape.colour) colour = shape.colour;
+    const auto effective = [&](const auto& face) {
+      return face.second ? face.second : colour;
+    };
+    const auto first = effective(shape.faces.front());
+    if (std::all_of(
+            shape.faces.begin(), shape.faces.end(),
+            [&](const auto& face) { return effective(face) == first; })) {
+      colour = first;
+    } else {
+      // Like SolidWorks: the body has its own colour, and faces override it.
+      for (const auto& face : shape.faces)
+        if (face.second && face.second != colour)
+          colours_.emplace_back(face.first + count_, *face.second);
+    }
+    if (colour)
+      for (const auto id : items) colours_.emplace_back(id, *colour);
+  }
   count_ += shape.count;
   IncludeSourceTolerance(shape.uncertainty);
   return items;
+}
+void StepWriter::Styles(Id context) {
+  if (colours_.empty()) return;
+  std::map<Colour, Id> styles;
+  std::vector<Id> items;
+  for (const auto& [item, colour] : colours_) {
+    auto& style = styles[colour];
+    if (style == 0) {
+      const auto rgb =
+          Add("COLOUR_RGB(''," + Number(colour.red) + ',' +
+              Number(colour.green) + ',' + Number(colour.blue) + ')');
+      const auto fill =
+          Add("FILL_AREA_STYLE_COLOUR(''," + Reference(rgb) + ')');
+      const auto area = Add("FILL_AREA_STYLE('',(" + Reference(fill) + "))");
+      const auto surface =
+          Add("SURFACE_STYLE_FILL_AREA(" + Reference(area) + ')');
+      const auto side =
+          Add("SURFACE_SIDE_STYLE('',(" + Reference(surface) + "))");
+      const auto usage =
+          Add("SURFACE_STYLE_USAGE(.BOTH.," + Reference(side) + ')');
+      style = Add("PRESENTATION_STYLE_ASSIGNMENT((" + Reference(usage) + "))");
+    }
+    items.push_back(Add("STYLED_ITEM('',(" + Reference(style) + ")," +
+                        Reference(item) + ')'));
+  }
+  Add("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION(''," +
+      References(items) + ',' + Reference(context) + ')');
 }
 Result<StepDocument> StepWriter::Finish(std::string_view representation,
                                         std::span<const Id> items,
@@ -222,6 +275,7 @@ Result<StepDocument> StepWriter::Finish(std::string_view representation,
           ',' + References(items) + ',' + Reference(context) + ')');
   Add("SHAPE_DEFINITION_REPRESENTATION(" + Reference(shape) + ',' +
       Reference(representation_id) + ')');
+  Styles(context);
   return Document("Exact source B-rep", statistics);
 }
 Result<StepDocument> StepWriter::Document(std::string_view description,

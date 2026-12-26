@@ -799,6 +799,14 @@ swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
   files of SolidWorks 2025. In files of 2005 and 2006 it has another layout; other
   versions are untested. If it cannot be read, the parts are exported unchanged
   and `unsupported_assembly_feature` is reported.
+- **Colours:** the body gets its own colour or otherwise that of the part in the
+  exported configuration; faces with another colour get their own. SolidWorks
+  stores the colours of faces and features, and in newer files of bodies, as
+  Parasolid attributes. Without a stored colour nothing is written. Colours that
+  an assembly assigns to a component are not exported; native STEP files do not
+  keep them for each component either. Transparency and textures are missing as
+  well. A body of an imported feature gets the colour of the part if only the
+  body has a colour of its own, because that colour is stored elsewhere.
 - **Visibility:** suppressed components are left out. Hidden ones are exported,
   except with `include_hidden = false` or `--no-hidden`.
 
@@ -811,7 +819,7 @@ to date. `swx2step` prints the same list and returns 0 for a complete document,
 1 for an error, 2 for wrong arguments and 3 if something is missing.
 
 Not supported are mirrored or scaled placements (none in 91 sample assemblies),
-wire bodies, colours and mates.
+wire bodies and mates.
 
 ### Explicit intersection settings
 

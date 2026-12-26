@@ -426,6 +426,13 @@ struct ModelReference {
   /// Target-resolution and class-verification outcome.
   ModelReferenceStatus status = ModelReferenceStatus::kNull;
 };
+/// @brief Colour of a face, edge or body; each component is from 0 to 1.
+struct Colour {
+  double red = 0;
+  double green = 0;
+  double blue = 0;
+  friend auto operator<=>(const Colour&, const Colour&) = default;
+};
 /// @brief Owned graph node with references and optional typed geometry index.
 ///
 /// @see @ref xt_schema "XT 2.1.1: Schema (p. 12)", @ref xt_attachment
@@ -454,6 +461,10 @@ struct ModelNode {
   /// geometry. Consumers must check finiteness and positivity before using it.
   /// @see @ref xt_edgeschema "XT 5.3.11: Edge (p. 98)"
   std::optional<double> edge_tolerance;
+  /// Colour from the system attributes SDL/TYSA_COLOUR (FACE and EDGE) and
+  /// SDL/TYSA_COLOUR_2 (BODY). Absent if there is none, if its values are
+  /// invalid, or if several attributes contradict each other.
+  std::optional<Colour> colour = std::nullopt;
 };
 /// @brief Library semantic findings recorded while building the model.
 ///

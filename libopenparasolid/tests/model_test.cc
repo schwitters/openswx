@@ -267,5 +267,45 @@ TEST(ParasolidModel, BuildsAnalyticFamiliesAndPreservesCoefficients) {
     EXPECT_EQ(result.value().geometry()[0].sense, '-');
   }
 }
+TEST(ParasolidModel, ReadsColourAttributes) {
+  ModelFixture f;
+  f.Add(14, 1, {ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(14, 2, {ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(16, 3, {});
+  f.Add(12, 4, {ByteValue("body_type", 1)});
+  f.Colour(100, 1, "SDL/TYSA_COLOUR", {1, 0.5, 0});
+  f.Colour(110, 3, "SDL/TYSA_COLOUR", {0, 0, 1});
+  f.Colour(120, 4, "SDL/TYSA_COLOUR_2", {0.25, 0.25, 0.25});
+  f.Colour(130, 2, "SDL/TYSA_TRANSLUCENCY", {1, 1, 1});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto colour = [&](uint32_t id) {
+    return model.value().FindNode(NodeId{id})->colour;
+  };
+  EXPECT_EQ(colour(1), (Colour{1, 0.5, 0}));
+  EXPECT_EQ(colour(2), std::nullopt);
+  EXPECT_EQ(colour(3), (Colour{0, 0, 1}));
+  EXPECT_EQ(colour(4), (Colour{0.25, 0.25, 0.25}));
+}
+TEST(ParasolidModel, IgnoresDoubtfulColourAttributes) {
+  ModelFixture f;
+  for (uint32_t id = 1; id <= 6; ++id)
+    f.Add(14, id, {ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Colour(100, 1, "SDL/TYSA_COLOUR", {1.5, 0, 0});
+  f.Colour(110, 2, "SDL/TYSA_COLOUR", {1, 0});
+  f.Colour(120, 3, "SDL/TYSA_COLOUR_2", {1, 0, 0});
+  f.Colour(130, 4, "SDL/TYSA_COLOUR", {1, 0, 0});
+  f.Colour(140, 4, "SDL/TYSA_COLOUR", {0, 1, 0});
+  f.Colour(150, 5, "SDL/TYSA_COLOUR",
+           {std::numeric_limits<double>::quiet_NaN(), 0, 0});
+  f.Colour(160, 6, "SDL/TYSA_COLOUR", {1, 0, 0});
+  f.Colour(170, 6, "SDL/TYSA_COLOUR", {1, 0, 0});
+  f.Colour(180, 9999, "SDL/TYSA_COLOUR", {1, 0, 0});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  for (uint32_t id = 1; id <= 5; ++id)
+    EXPECT_EQ(model.value().FindNode(NodeId{id})->colour, std::nullopt) << id;
+  EXPECT_EQ(model.value().FindNode(NodeId{6})->colour, (Colour{1, 0, 0}));
+}
 }  // namespace
 }  // namespace openparasolid

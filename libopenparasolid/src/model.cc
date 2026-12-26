@@ -8,7 +8,9 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "geometry_cache.h"
@@ -519,7 +521,8 @@ std::optional<ParseError> ModelAssembler::ValidateAndIndex() {
          node.node_type == 12
              ? TopologyByte(node, schema, "body_type", FieldType::kByte)
              : std::nullopt,
-         node.node_type == 16 ? EdgeTolerance(node, schema) : std::nullopt});
+         node.node_type == 16 ? EdgeTolerance(node, schema) : std::nullopt,
+         std::nullopt});
   }
   return std::nullopt;
 }
@@ -585,6 +588,73 @@ void ModelAssembler::LinkReferences() {
     }
   }
 }
+void ModelAssembler::ReadColours() {
+  constexpr uint16_t kBody = 12, kFace = 14, kEdge = 16;
+  constexpr uint16_t kIdentifier = 79, kDefinition = 80, kAttribute = 81,
+                     kRealValues = 83;
+  const GeometryContext context{report_, model_.positions_, 0};
+  // Colour attribute definitions, with whether they are for bodies.
+  std::unordered_map<uint32_t, bool> definitions;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kDefinition) continue;
+    NodeId id;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("identifier", id)) continue;
+    const auto* identifier = context.Resolve(id, kIdentifier);
+    if (!identifier) continue;
+    const auto text_fields = context.Fields(*identifier);
+    const auto* text = text_fields.Find("string", FieldType::kCharacter);
+    if (!text) continue;
+    std::string name;
+    for (const auto& value : text->values)
+      if (const auto* byte = std::get_if<uint64_t>(&value))
+        name += static_cast<char>(*byte);
+    if (name == "SDL/TYSA_COLOUR" || name == "SDL/TYSA_COLOUR_2")
+      definitions.emplace(node.index, name.back() == '2');
+  }
+  if (definitions.empty()) return;
+  std::unordered_set<uint32_t> contradictory;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kAttribute) continue;
+    NodeId definition, owner;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("definition", definition) ||
+        !fields.Reference("owner", owner))
+      continue;
+    const auto kind = definitions.find(definition.value);
+    const auto position = model_.positions_.find(owner.value);
+    if (kind == definitions.end() || position == model_.positions_.end())
+      continue;
+    auto& target = model_.nodes_[position->second];
+    if (kind->second ? target.node_type != kBody
+                     : target.node_type != kFace && target.node_type != kEdge)
+      continue;
+    const auto* values = fields.Find("fields", FieldType::kPointer);
+    if (!values || values->values.size() != 1) continue;
+    const auto* reals = context.Resolve(
+        NodeId{
+            static_cast<uint32_t>(*std::get_if<uint64_t>(&values->values[0]))},
+        kRealValues);
+    if (!reals) continue;
+    const auto real_fields = context.Fields(*reals);
+    const auto* rgb = real_fields.Find("values", FieldType::kDouble);
+    if (!rgb || rgb->values.size() != 3) continue;
+    std::array<double, 3> parts{};
+    bool valid = true;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      const auto* part = std::get_if<double>(&rgb->values[i]);
+      valid = valid && part && *part >= 0 && *part <= 1;
+      if (valid) parts[i] = *part;
+    }
+    if (!valid) continue;
+    const Colour colour{parts[0], parts[1], parts[2]};
+    if (target.colour && *target.colour != colour)
+      contradictory.insert(owner.value);
+    target.colour = colour;
+  }
+  for (const auto id : contradictory)
+    model_.nodes_[model_.positions_.at(id)].colour.reset();
+}
 std::optional<ParseError> ModelAssembler::BuildGeometry() {
   uint64_t copied_values = 0;
   for (std::size_t i = 0; i < report_.nodes.size(); ++i) {
@@ -640,6 +710,7 @@ Result<Model> ModelAssembler::Build() {
   if (auto error = ValidateAndIndex())
     return Result<Model>::Err(std::move(*error));
   LinkReferences();
+  ReadColours();
   if (auto error = BuildGeometry())
     return Result<Model>::Err(std::move(*error));
   return Result<Model>::Ok(std::move(model_));
