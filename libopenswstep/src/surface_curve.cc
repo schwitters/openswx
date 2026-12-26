@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -29,9 +29,9 @@ ParseError Limit() {
           "Surface curve certificate work budget exhausted"};
 }
 double Dot(Vector3 a, Vector3 c) { return a.x * c.x + a.y * c.y + a.z * c.z; }
-I Range(const Cubic& c, unsigned count = 4) {
+I Range(const Cubic& c) {
   I out = c[0];
-  for (unsigned i = 1; i < count; ++i)
+  for (unsigned i = 1; i < 4; ++i)
     out = {std::min(out.low, c[i].low), std::max(out.high, c[i].high)};
   return out;
 }
@@ -44,12 +44,6 @@ std::array<Cubic, 2> Halves(Cubic c) {
       c[i] = b::Mul(b::Add(c[i], c[i + 1]), b::Exact(.5));
   }
   return out;
-}
-// Bounds of the derivative, for an interval of the given length.
-I Slope(const Cubic& c, I length) {
-  Cubic d{};
-  for (unsigned i = 0; i < 3; ++i) d[i] = b::Sub(c[i + 1], c[i]);
-  return b::Div(b::Mul(b::Exact(3), Range(d, 3)), length);
 }
 struct Sample {
   double u, v, du, dv;
@@ -86,97 +80,177 @@ Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
 struct Part {
   std::array<Cubic, 3> curve;
   std::array<Cubic, 2> uv;
-  double low, high;
   unsigned depth;
 };
 double Middle(I x) { return static_cast<double>(std::midpoint(x.low, x.high)); }
-// A rectangle around a part in the parameter space, inside the domain. Returns
-// nothing if the part leaves the domain.
-std::optional<std::array<double, 4>> Box(const Part& part,
-                                         const std::array<double, 4>& domain) {
-  std::array<double, 4> box{};
-  for (unsigned k = 0; k < 2; ++k) {
-    const auto range = Range(part.uv[k]);
-    const double low = domain[2 * k], high = domain[2 * k + 1],
-                 size = high - low;
-    if (range.low < low - 1e-14 * size || range.high > high + 1e-14 * size)
-      return std::nullopt;
-    box[2 * k] = std::max(low, static_cast<double>(range.low) - 1e-9 * size);
-    box[2 * k + 1] =
-        std::min(high, static_cast<double>(range.high) + 1e-9 * size);
-  }
-  return box;
-}
 std::array<double, 4> Domain(const NurbsSurfaceGeometry& s) {
   return {s.u.knots.front(), s.u.knots.back(), s.v.knots.front(),
           s.v.knots.back()};
 }
-// With D = S(q) - C, |D| <= |D(middle)| + half the length * max |D'|. Returns
-// false if the bound does not hold even for short parts.
-Result<bool> Certified(const NurbsSurfaceGeometry& complete, const Part& whole,
-                       double allowance, uint64_t& checks) {
+// --- Composition ----------------------------------------------------------
+// Bernstein coefficients of a polynomial of any degree.
+using Polynomial = std::vector<I>;
+long double Choose(std::size_t n, std::size_t k) {
+  long double out = 1;
+  for (std::size_t i = 1; i <= k; ++i)
+    out =
+        out * static_cast<long double>(n + 1 - i) / static_cast<long double>(i);
+  return std::round(out);
+}
+Polynomial Product(const Polynomial& a, const Polynomial& c) {
+  const auto p = a.size() - 1, q = c.size() - 1;
+  Polynomial out(p + q + 1);
+  // Binomials of these degrees are exact in long double.
+  for (std::size_t i = 0; i <= p; ++i)
+    for (std::size_t j = 0; j <= q; ++j)
+      out[i + j] = b::Add(
+          out[i + j],
+          b::Mul(b::Exact(Choose(p, i) * Choose(q, j)), b::Mul(a[i], c[j])));
+  for (std::size_t i = 0; i <= p + q; ++i)
+    out[i] = b::Div(out[i], b::Exact(Choose(p + q, i)));
+  return out;
+}
+Polynomial Sum(const Polynomial& a, const Polynomial& c) {
+  Polynomial out(a.size());
+  for (std::size_t i = 0; i < a.size(); ++i) out[i] = b::Add(a[i], c[i]);
+  return out;
+}
+// The de Casteljau algorithm with polynomials instead of numbers: the value of
+// a Bezier curve with the controls `p` at the parameter x, where y = 1 - x.
+Polynomial Insert(std::vector<Polynomial> p, const Polynomial& x,
+                  const Polynomial& y) {
+  for (std::size_t level = p.size(); level > 1; --level)
+    for (std::size_t i = 0; i + 1 < level; ++i)
+      p[i] = Sum(Product(y, p[i]), Product(x, p[i + 1]));
+  return p.front();
+}
+// The Bezier patches between the knots, extracted when needed.
+class Patches {
+ public:
+  explicit Patches(const NurbsSurfaceGeometry& surface) : surface_(surface) {}
+  Result<const NurbsSurfaceGeometry*> At(std::size_t i, std::size_t j,
+                                         uint64_t& checks) {
+    using Return = Result<const NurbsSurfaceGeometry*>;
+    const std::pair key{i, j};
+    auto found = patches_.find(key);
+    if (found == patches_.end()) {
+      const auto &u = surface_.u.knots, &v = surface_.v.knots;
+      auto patch = RestrictNurbsSurface(
+          surface_, {u[i], u[i + 1], v[j], v[j + 1]}, checks);
+      if (!patch.ok()) return Return::Err(patch.error());
+      found = patches_.emplace(key, std::move(patch).value()).first;
+    }
+    return Return::Ok(&found->second);
+  }
+
+ private:
+  const NurbsSurfaceGeometry& surface_;
+  std::map<std::pair<std::size_t, std::size_t>, NurbsSurfaceGeometry> patches_;
+};
+// Bounds the distance between a part and the image of its parameter curve under
+// the polynomials of one patch, also where the curve is beyond that patch.
+long double Bound(const NurbsSurfaceGeometry& patch, const Part& part) {
+  const auto local = [](const Cubic& c, const SplineAxis& axis) {
+    const auto low = b::Exact(axis.knots.front()),
+               size = b::Sub(b::Exact(axis.knots.back()), low);
+    std::array<Polynomial, 2> out;  // x and 1 - x
+    for (const auto value : c) {
+      out[0].push_back(b::Div(b::Sub(value, low), size));
+      out[1].push_back(b::Sub(b::Exact(1), out[0].back()));
+    }
+    return out;
+  };
+  const auto x = local(part.uv[0], patch.u), y = local(part.uv[1], patch.v);
+  const std::size_t p = patch.u.degree, q = patch.v.degree,
+                    dimension = patch.controls.dimension;
+  // Coordinates relative to the start of the part lose less precision.
+  std::array<I, 3> origin{};
+  for (unsigned k = 0; k < 3; ++k)
+    origin[k] =
+        b::Exact(std::midpoint(part.curve[k][0].low, part.curve[k][0].high));
+  std::array<Polynomial, 4> image;
+  for (unsigned k = 0; k < 4; ++k) {
+    if (k == 3 && !patch.controls.rational) {
+      image[3].assign(3 * (p + q) + 1, b::Exact(1));
+      continue;
+    }
+    std::vector<Polynomial> rows;
+    for (std::size_t i = 0; i <= p; ++i) {
+      std::vector<Polynomial> row;
+      for (std::size_t j = 0; j <= q; ++j) {
+        const auto* at = &patch.controls.values[(i * (q + 1) + j) * dimension];
+        const auto w = b::Exact(patch.controls.rational ? at[3] : 1);
+        row.push_back(
+            {k == 3 ? w : b::Sub(b::Exact(at[k]), b::Mul(origin[k], w))});
+      }
+      rows.push_back(Insert(std::move(row), y[0], y[1]));
+    }
+    image[k] = Insert(std::move(rows), x[0], x[1]);
+  }
+  long double weight = b::kInfinity;
+  for (const auto w : image[3]) weight = std::min(weight, w.low);
+  if (!(weight > 0)) return b::kInfinity;
+  b::Vector gap{};
+  for (unsigned k = 0; k < 3; ++k) {
+    Polynomial curve;
+    for (const auto c : part.curve[k]) curve.push_back(b::Sub(c, origin[k]));
+    const auto target = Product(curve, image[3]);
+    // Raises the image to the same degree.
+    const auto raised = Product(image[k], Polynomial(4, b::Exact(1)));
+    gap[k] = {b::kInfinity, -b::kInfinity};
+    for (std::size_t i = 0; i < target.size(); ++i) {
+      const auto d = b::Sub(raised[i], target[i]);
+      if (!b::Valid(d)) return b::kInfinity;
+      gap[k] = {std::min(gap[k].low, d.low), std::max(gap[k].high, d.high)};
+    }
+  }
+  return b::Div(b::Exact(b::Length(gap)), b::Exact(weight)).high;
+}
+// Every point of the parameter curve lies on one of the patches that its box
+// touches. Returns false if the bound does not hold even for short parts.
+Result<bool> Certified(const NurbsSurfaceGeometry& surface, Patches& patches,
+                       const Part& whole, double allowance, uint64_t& checks) {
   using Return = Result<bool>;
-  const auto domain = Domain(complete);
-  const auto around = Box(whole, domain);
-  if (!around) return Return::Ok(false);
-  // Only the surroundings matter; large nets would dominate the work.
-  auto near = RestrictNurbsSurface(complete, *around, checks);
-  if (!near.ok()) return Return::Err(near.error());
-  const GeometryPayload payload{std::move(near).value()};
-  const auto& surface = std::get<NurbsSurfaceGeometry>(payload);
+  // First and last knot span of an axis that a range touches.
+  const auto spans = [](const SplineAxis& axis, I range) {
+    std::array<std::size_t, 2> out{0, axis.knots.size() - 2};
+    while (out[0] < out[1] && axis.knots[out[0] + 1] < range.low) ++out[0];
+    while (out[1] > out[0] && axis.knots[out[1]] > range.high) --out[1];
+    return out;
+  };
+  const GeometryPayload payload{surface};
+  const auto domain = Domain(surface);
   std::vector<Part> pending{whole};
   while (!pending.empty()) {
     const auto part = pending.back();
     pending.pop_back();
-    if (!b::Spend(checks, 64)) return Return::Err(Limit());
-    const auto inside = Box(part, domain);
-    if (!inside) return Return::Ok(false);
-    auto box = *inside;
-    for (unsigned k = 0; k < 2; ++k) {
-      box[2 * k] = std::max(box[2 * k], (*around)[2 * k]);
-      box[2 * k + 1] = std::min(box[2 * k + 1], (*around)[2 * k + 1]);
-    }
-    const auto bounds = EncloseNurbsSurface(surface, box, {}, checks);
-    if (!bounds.ok()) return Return::Err(bounds.error());
-    const auto length = b::Sub(b::Exact(part.high), b::Exact(part.low));
-    const auto du = Slope(part.uv[0], length), dv = Slope(part.uv[1], length);
-    b::Vector change{};
-    for (unsigned k = 0; k < 3; ++k)
-      change[k] = b::Sub(b::Add(b::Mul(bounds.value().u[k], du),
-                                b::Mul(bounds.value().v[k], dv)),
-                         Slope(part.curve[k], length));
+    const auto u = spans(surface.u, Range(part.uv[0])),
+               v = spans(surface.v, Range(part.uv[1]));
+    constexpr std::size_t kMaxPatches = 16;
+    bool close = (u[1] - u[0] + 1) * (v[1] - v[0] + 1) <= kMaxPatches;
+    for (auto i = u[0]; i <= u[1] && close; ++i)
+      for (auto j = v[0]; j <= v[1] && close; ++j) {
+        if (!b::Spend(checks, 4096)) return Return::Err(Limit());
+        const auto patch = patches.At(i, j, checks);
+        if (!patch.ok()) return Return::Err(patch.error());
+        close = Bound(*patch.value(), part) <= allowance;
+      }
+    if (close) continue;
     std::array<std::array<Cubic, 2>, 3> curve;
     for (unsigned k = 0; k < 3; ++k) curve[k] = Halves(part.curve[k]);
-    const auto u = Halves(part.uv[0]), v = Halves(part.uv[1]);
+    const auto hu = Halves(part.uv[0]), hv = Halves(part.uv[1]);
     const auto middle = EvaluateSurface(
-        payload, std::clamp(Middle(u[1][0]), (*around)[0], (*around)[1]),
-        std::clamp(Middle(v[1][0]), (*around)[2], (*around)[3]));
+        payload, std::clamp(Middle(hu[1][0]), domain[0], domain[1]),
+        std::clamp(Middle(hv[1][0]), domain[2], domain[3]));
     if (!middle.ok()) return Return::Err(middle.error());
     const auto& p = middle.value().position;
-    const std::array<double, 3> point{p.x, p.y, p.z};
-    b::Vector gap{};
-    double size = 0;
-    for (unsigned k = 0; k < 3; ++k) {
-      gap[k] = b::Sub(b::Exact(point[k]), curve[k][1][0]);
-      size = std::max(size, std::abs(point[k]));
-    }
-    // The evaluation of the middle point is not an interval computation.
-    const auto rounding = 256 * std::numeric_limits<double>::epsilon() * size;
-    const auto at_middle = b::Length(gap) + rounding;
-    const auto distance = b::Add(
-        b::Exact(at_middle),
-        b::Mul(b::Mul(b::Exact(.5), length), b::Exact(b::Length(change))));
-    if (b::Valid(distance) && distance.high <= allowance) continue;
+    const double gap =
+        std::hypot(p.x - Middle(curve[0][1][0]), p.y - Middle(curve[1][1][0]),
+                   p.z - Middle(curve[2][1][0]));
     constexpr unsigned kMaxDepth = 14;
-    if (at_middle > allowance || part.depth >= kMaxDepth)
-      return Return::Ok(false);
-    const double mid = std::midpoint(part.low, part.high);
-    for (unsigned half : {0u, 1u}) {
-      Part next{{},
-                {u[half], v[half]},
-                half ? mid : part.low,
-                half ? part.high : mid,
-                part.depth + 1};
+    if (gap > allowance || part.depth >= kMaxDepth) return Return::Ok(false);
+    for (const unsigned half : {0u, 1u}) {
+      Part next{{}, {hu[half], hv[half]}, part.depth + 1};
       for (unsigned k = 0; k < 3; ++k) next.curve[k] = curve[k][half];
       pending.push_back(next);
     }
@@ -201,6 +275,8 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
   out.axis.degree = 3;
   out.controls.dimension = 2;
   auto& values = out.controls.values;
+  const auto domain = Domain(surface);
+  Patches patches(surface);
   const auto evaluate = [&](double t) {
     return EvaluateCurve(GeometryPayload{curve}, t);
   };
@@ -238,13 +314,20 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
       if (!right.ok()) return Return::Err(right.error());
       const double h = (piece.high - piece.low) / 3;
       const auto &l = left.value(), &r = right.value();
-      const std::array<std::array<double, 4>, 2> q{
+      std::array<std::array<double, 4>, 2> q{
           {{l.u, l.u + h * l.du, r.u - h * r.du, r.u},
            {l.v, l.v + h * l.dv, r.v - h * r.dv, r.v}}};
-      Part part{piece.curve, {}, piece.low, piece.high, 0};
+      Part part{piece.curve, {}, 0};
+      // Edges along a side of the surface may leave it by rounding errors. The
+      // certificate judges the moved controls.
+      for (unsigned j = 0; j < 4; ++j) {
+        q[0][j] = std::clamp(q[0][j], domain[0], domain[1]);
+        q[1][j] = std::clamp(q[1][j], domain[2], domain[3]);
+      }
       for (unsigned k = 0; k < 2; ++k)
         for (unsigned j = 0; j < 4; ++j) part.uv[k][j] = b::Exact(q[k][j]);
-      const auto certified = Certified(surface, part, allowance, checks);
+      const auto certified =
+          Certified(surface, patches, part, allowance, checks);
       if (!certified.ok()) return Return::Err(certified.error());
       if (certified.value()) {
         for (unsigned j = 1; j < 4; ++j)

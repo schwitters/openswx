@@ -732,16 +732,6 @@ Result<NurbsSurfaceGeometry> RestrictNurbsSurface(
   const auto strip = cut(surface, u_first);
   return strip.ok() ? cut(strip.value(), !u_first) : strip;
 }
-Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
-                                          const std::array<double, 4>& r,
-                                          Vector3 origin, uint64_t& checks) {
-  using Return = Result<SurfaceBounds>;
-  const auto part = RestrictNurbsSurface(surface, r, checks);
-  if (!part.ok()) return Return::Err(part.error());
-  const auto jet = Enclose(part.value(), origin, checks);
-  if (!jet.ok()) return Return::Err(jet.error());
-  return Return::Ok({jet.value().p, jet.value().u, jet.value().v});
-}
 Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
                                       const NurbsSurfaceGeometry& source,
                                       bool natural_sense, Vector3 volume_origin,

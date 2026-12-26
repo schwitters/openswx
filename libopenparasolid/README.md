@@ -519,7 +519,7 @@ blends (type `R`) with one constant radius between analytic surfaces,
 B-surfaces and their offsets. A spine may extend past the edge of a B-surface;
 the surface is then continued with its end polynomials. Variable radii, cliff
 edges, limited spines and blends on other blends return an error. STEP export
-of blended faces is not supported yet.
+is limited to blend faces with four edges along the parameter lines.
 
 ## Analytic offset surfaces
 

@@ -15,6 +15,7 @@
 #include "analytic_patch.h"
 #include "annular_boundary.h"
 #include "blend_edge.h"
+#include "blend_surface.h"
 #include "cone_patch.h"
 #include "conic_boundary.h"
 #include "convex_boundary.h"
@@ -181,6 +182,7 @@ class BodyWriter {
   Result<bool> PrepareSplineSweepFace(FaceData& face);
   Result<bool> PrepareNurbsPatchFace(FaceData& face,
                                      const NurbsSurfaceGeometry& surface);
+  Result<bool> PrepareBlendFace(FaceData& face);
   Result<bool> PrepareConicFace(FaceData& face);
   Result<bool> PrepareConeApexFace(FaceData& face);
   Result<bool> PrepareCurvedPlanarFace(FaceData& face);
@@ -1215,6 +1217,24 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
   }
   return Result<bool>::Ok(true);
 }
+Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
+  std::vector<PlanarCurve> curves;
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins) {
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+    }
+  const auto blend =
+      BuildBlendFace(model_, face.source->surface, curves, options_.tolerance,
+                     polygon_checks_remaining_);
+  if (!blend.ok())
+    return Result<bool>::Err(Error(face.source->face, blend.error().code,
+                                   blend.error().message.c_str()));
+  // The natural normal of a blend is opposite to dP/du x dP/dv.
+  face.natural_sense = !face.natural_sense;
+  return PrepareNurbsPatchFace(face, blend.value().surface);
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
     const auto surface = Geometry(source.surface);
@@ -1229,6 +1249,8 @@ Result<bool> BodyWriter::PrepareFaces() {
         std::get_if<SweptSurfaceGeometry>(&surface.value()->payload);
     const auto* nurbs =
         std::get_if<NurbsSurfaceGeometry>(&surface.value()->payload);
+    const bool blend =
+        std::holds_alternative<BlendedEdgeGeometry>(surface.value()->payload);
     std::optional<SpunTorus> spun_torus;
     std::optional<SpunSphere> spun_sphere;
     std::optional<EllipticRing> ring;
@@ -1272,7 +1294,7 @@ Result<bool> BodyWriter::PrepareFaces() {
       }
     }
     if (!plane && !cylinder && !cone && !torus && !sphere && !spun_torus &&
-        !spun_sphere && !ring && !swept && !nurbs)
+        !spun_sphere && !ring && !swept && !nurbs && !blend)
       return Result<bool>::Err(Error(
           source.face, ErrorCode::kUnsupportedFormat,
           "Face export requires PLANE/CYLINDER/CONE/SPHERE, ring TORUS or "
@@ -1340,6 +1362,12 @@ Result<bool> BodyWriter::PrepareFaces() {
     }
     if (nurbs) {
       const auto prepared = PrepareNurbsPatchFace(face, *nurbs);
+      if (!prepared.ok()) return prepared;
+      faces_.push_back(std::move(face));
+      continue;
+    }
+    if (blend) {
+      const auto prepared = PrepareBlendFace(face);
       if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;

@@ -223,7 +223,7 @@ are never emitted as additional edges. Rational spline bounds, polynomial
 degrees above three and additional hole loops inside spline outer contours
 remain unsupported.
 B-surfaces trimmed by other curves than their parameter lines, tolerant edges
-between them and curved surfaces other than cylinders, and blended edges remain
+between them and curved surfaces other than cylinders, and trimmed blends remain
 open.
 
 Each Bezier piece consumes one plane check per control; each cubic additionally

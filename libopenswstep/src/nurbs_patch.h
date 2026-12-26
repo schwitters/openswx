@@ -43,15 +43,6 @@ ParameterLine(const openparasolid::NurbsSurfaceGeometry& surface, bool along_u,
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 RestrictNurbsSurface(const openparasolid::NurbsSurfaceGeometry& surface,
                      const std::array<double, 4>& rectangle, uint64_t& checks);
-// Bounds of the position relative to the origin and of both derivatives.
-struct SurfaceBounds {
-  sweep_bounds::Vector position, u, v;
-};
-// Encloses an open B-surface over the parameter rectangle {u0, u1, v0, v1}.
-[[nodiscard]] openparasolid::Result<SurfaceBounds> EncloseNurbsSurface(
-    const openparasolid::NurbsSurfaceGeometry& surface,
-    const std::array<double, 4>& rectangle, openparasolid::Vector3 origin,
-    uint64_t& checks);
 Id WriteNurbsSurface(StepWriter& writer,
                      const openparasolid::NurbsSurfaceGeometry& surface);
 }  // namespace openswstep::internal
