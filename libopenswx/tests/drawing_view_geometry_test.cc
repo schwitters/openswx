@@ -2331,5 +2331,67 @@ TEST(DrawingViewGeometryTest, RejectsDamagedLegacyViewBucketEdges) {
   EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(changed).ok());
 }
 
+TEST(DrawingViewGeometryTest, ReadsIdentityViewPlacementTransform) {
+  std::vector<uint8_t> def;
+  AppendUtf16(def, "Zeichenansicht1");
+  def.resize(def.size() + 32u, 0u);
+  def.insert(def.end(), {0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  for (int t = 0; t < 3; ++t) {
+    def.push_back(0x00);
+    AppendF64(def, t == 0 ? 0.0343 : 0.0);
+    AppendF64(def, t == 0 ? 0.1941 : 0.0);
+    AppendF64(def, 0.0);
+    AppendF64(def, t == 0 ? 0.5 : 1.0);
+    def.push_back(0x00);
+  }
+  for (double v : {0.0301, 0.1899, 0.1385, 0.2583, 0.0343, 0.1941, 0.1343,
+                   0.2541, 0.0843, 0.2241, 0.0}) {
+    AppendF64(def, v);
+  }
+  const std::vector<std::string> names = {"Zeichenansicht1"};
+  auto result = DrawingGeometryReader::ReadViewPlacements(def, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  EXPECT_EQ(result.value()[0].name, "Zeichenansicht1");
+  EXPECT_DOUBLE_EQ(result.value()[0].scale, 0.5);
+  EXPECT_DOUBLE_EQ(result.value()[0].translation.x, 0.0343);
+  EXPECT_DOUBLE_EQ(result.value()[0].translation.y, 0.1941);
+  EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[0], 1.0);
+  EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[4], 1.0);
+  EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[8], 1.0);
+}
+
+TEST(DrawingViewGeometryTest, ReadsMixedRotatedAndIdentityViewPlacementTransform) {
+  std::vector<uint8_t> def;
+  AppendUtf16(def, "Zeichenansicht1");
+  def.resize(def.size() + 32u, 0u);
+  def.insert(def.end(), {0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  const std::array<double, 9> rot = {0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+  for (int t = 0; t < 3; ++t) {
+    const bool has_rot = t < 2;
+    def.push_back(has_rot ? 0x01 : 0x00);
+    if (has_rot) {
+      for (double v : rot) AppendF64(def, v);
+    }
+    AppendF64(def, t == 0 ? 0.3158 : 0.0);
+    AppendF64(def, t == 0 ? 0.2272 : 0.0);
+    AppendF64(def, 0.0);
+    AppendF64(def, 1.0);
+    def.push_back(0x00);
+  }
+  for (double v : {0.26, 0.17, 0.37, 0.28, 0.265, 0.175, 0.365, 0.275,
+                   0.315, 0.225, 0.0}) {
+    AppendF64(def, v);
+  }
+  const std::vector<std::string> names = {"Zeichenansicht1"};
+  auto result = DrawingGeometryReader::ReadViewPlacements(def, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  EXPECT_DOUBLE_EQ(result.value()[0].scale, 1.0);
+  EXPECT_DOUBLE_EQ(result.value()[0].translation.x, 0.3158);
+  EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[1], 1.0);
+  EXPECT_DOUBLE_EQ(result.value()[0].model_to_view[3], -1.0);
+}
+
 } // namespace
 } // namespace openswx

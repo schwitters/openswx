@@ -1080,6 +1080,109 @@ DrawingGeometryReader::ClipTriangleToRect(const std::array<Vec2, 3> &triangle,
   return result;
 }
 
+bool ReadPlacementTransform(std::span<const uint8_t> definition,
+                            std::size_t placement_offset,
+                            std::array<double, 9> &model_to_view,
+                            Vec3 &translation, double &scale) {
+  if (placement_offset >= kMatrixBeforePlacement) {
+    const std::size_t matrix_offset = placement_offset - kMatrixBeforePlacement;
+    std::array<double, 9> candidate{};
+    for (std::size_t index = 0; index < candidate.size(); ++index) {
+      candidate[index] = ReadF64Le(definition, matrix_offset + index * 8u);
+    }
+    const double candidate_scale = ReadF64Le(definition, matrix_offset + 96u);
+    if (ValidMatrix(candidate) && std::isfinite(candidate_scale) &&
+        candidate_scale > 0.0 && candidate_scale <= 1000.0) {
+      model_to_view = candidate;
+      translation = {ReadF64Le(definition, matrix_offset + 72u),
+                     ReadF64Le(definition, matrix_offset + 80u),
+                     ReadF64Le(definition, matrix_offset + 88u)};
+      scale = candidate_scale;
+      return true;
+    }
+  }
+
+  // SolidWorks serializes three consecutive transforms before the placement
+  // bounds, preceded by a 10-byte header. Each transform starts with a flag
+  // byte: 0x00 omits the 72-byte 3x3 rotation matrix (identity), 0x01 stores
+  // all 9 doubles, followed by 3 translation doubles, 1 scale double, and a
+  // trailing 0x00 byte.
+  constexpr std::array<uint8_t, 10> kTransformPrefix = {
+      0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  for (std::size_t rotated_count = 0u; rotated_count <= 3u; ++rotated_count) {
+    const std::size_t block_bytes = 102u + rotated_count * 72u;
+    if (placement_offset < block_bytes + kTransformPrefix.size())
+      continue;
+    const std::size_t prefix_offset =
+        placement_offset - block_bytes - kTransformPrefix.size();
+    if (!std::equal(kTransformPrefix.begin(), kTransformPrefix.end(),
+                    definition.begin() +
+                        static_cast<std::ptrdiff_t>(prefix_offset))) {
+      continue;
+    }
+    std::size_t pos = placement_offset - block_bytes;
+    std::array<double, 9> first_matrix = {1.0, 0.0, 0.0, 0.0, 1.0,
+                                          0.0, 0.0, 0.0, 1.0};
+    Vec3 first_translation{};
+    double first_scale = 0.0;
+    bool ok = true;
+    for (int t = 0; t < 3; ++t) {
+      if (pos >= placement_offset) {
+        ok = false;
+        break;
+      }
+      const uint8_t has_rotation = definition[pos++];
+      if (has_rotation != 0u && has_rotation != 1u) {
+        ok = false;
+        break;
+      }
+      std::array<double, 9> mat = {1.0, 0.0, 0.0, 0.0, 1.0,
+                                   0.0, 0.0, 0.0, 1.0};
+      if (has_rotation == 1u) {
+        if (pos + 72u > placement_offset) {
+          ok = false;
+          break;
+        }
+        for (std::size_t index = 0; index < mat.size(); ++index) {
+          mat[index] = ReadF64Le(definition, pos + index * 8u);
+        }
+        if (!ValidMatrix(mat)) {
+          ok = false;
+          break;
+        }
+        pos += 72u;
+      }
+      if (pos + 33u > placement_offset) {
+        ok = false;
+        break;
+      }
+      const Vec3 tr{ReadF64Le(definition, pos),
+                    ReadF64Le(definition, pos + 8u),
+                    ReadF64Le(definition, pos + 16u)};
+      const double sc = ReadF64Le(definition, pos + 24u);
+      if (!std::isfinite(tr.x) || !std::isfinite(tr.y) ||
+          !std::isfinite(tr.z) || !std::isfinite(sc) || sc <= 0.0 ||
+          sc > 1000.0 || definition[pos + 32u] != 0u) {
+        ok = false;
+        break;
+      }
+      if (t == 0) {
+        first_matrix = mat;
+        first_translation = tr;
+        first_scale = sc;
+      }
+      pos += 33u;
+    }
+    if (ok && pos == placement_offset) {
+      model_to_view = first_matrix;
+      translation = first_translation;
+      scale = first_scale;
+      return true;
+    }
+  }
+  return false;
+}
+
 Result<std::vector<DrawingViewPlacement>>
 DrawingGeometryReader::ReadViewPlacements(
     std::span<const uint8_t> definition,
@@ -1094,8 +1197,7 @@ DrawingGeometryReader::ReadViewPlacements(
 
   std::vector<DrawingViewPlacement> placements;
   std::set<std::string> seen;
-  for (std::size_t offset = kMatrixBeforePlacement;
-       offset + 88u <= definition.size(); ++offset) {
+  for (std::size_t offset = 112u; offset + 88u <= definition.size(); ++offset) {
     std::array<double, 11> values{};
     if (!IsPlacementRecord(definition, offset, values))
       continue;
@@ -1110,22 +1212,11 @@ DrawingGeometryReader::ReadViewPlacements(
     if (offset - owner.offset > 100000u || seen.contains(owner.name))
       continue;
 
-    const std::size_t matrix_offset = offset - kMatrixBeforePlacement;
     DrawingViewPlacement placement;
     placement.source_offset = offset;
     placement.name = owner.name;
-    for (std::size_t index = 0; index < placement.model_to_view.size();
-         ++index) {
-      placement.model_to_view[index] =
-          ReadF64Le(definition, matrix_offset + index * 8u);
-    }
-    placement.translation = {ReadF64Le(definition, matrix_offset + 72u),
-                             ReadF64Le(definition, matrix_offset + 80u),
-                             ReadF64Le(definition, matrix_offset + 88u)};
-    placement.scale = ReadF64Le(definition, matrix_offset + 96u);
-    if (!ValidMatrix(placement.model_to_view) ||
-        !std::isfinite(placement.scale) || placement.scale <= 0.0 ||
-        placement.scale > 1000.0) {
+    if (!ReadPlacementTransform(definition, offset, placement.model_to_view,
+                                placement.translation, placement.scale)) {
       continue;
     }
     placement.outer_bounds = {{values[0], values[1]}, {values[2], values[3]}};
