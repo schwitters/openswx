@@ -483,6 +483,8 @@ struct IntersectionEvaluationOptions {
 /// options. Within that explicit parameter tolerance, an outside query returns
 /// the nearest outer chart endpoint and its natural derivative (not the zero
 /// derivative of a clamped extension). Inside queries are unchanged.
+/// Closed charts, whose ends share one help point, continue behind their last
+/// parameter for one more period; edges across the help point end there.
 /// No terminator extension, trim unwrapping, global branch certification or
 /// inversion of other surface kinds is provided. EvaluateCurve without options
 /// retains its unsupported result for intersections.

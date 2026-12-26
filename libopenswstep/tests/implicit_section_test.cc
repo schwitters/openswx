@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 #include "../../libopenparasolid/tests/model_test_helpers.h"
@@ -444,7 +445,8 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
 }
 Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
                                                         uint64_t& checks,
-                                                        bool swap = false) {
+                                                        bool swap = false,
+                                                        double turn = 0) {
   using Return = Result<internal::IntersectionCurveRecovery>;
   const auto fixture = Intersection(pair, ring, swap);
   const auto model = ModelBuilder::Build(fixture.f.report);
@@ -454,11 +456,18 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
                                                options.chart_tolerance,
                                                options.solve_tolerance);
   // The order of the supports determines the direction of the chart.
-  if (!chart.ok() && !swap) return RecoverPair(pair, ring, checks, true);
+  if (!chart.ok() && !swap) return RecoverPair(pair, ring, checks, true, turn);
   if (!chart.ok()) return Return::Err(chart.error());
-  const double first = chart.value().parameterization.parameters.front(),
-               last = chart.value().parameterization.parameters.back();
-  const NodeId a{ring ? 0u : 60u}, b{ring ? 0u : 61u};
+  double first = chart.value().parameterization.parameters.front(),
+         last = chart.value().parameterization.parameters.back();
+  const bool complete = ring && turn == 0;
+  if (turn != 0) {
+    // A part of the ring from its last quarter on, `turn` periods long.
+    const double period = last - first;
+    first += .75 * period;
+    last = first + turn * period;
+  }
+  const NodeId a{complete ? 0u : 60u}, b{complete ? 0u : 61u};
   std::array<BoundFinGeometry, 2> fins{
       BoundFinGeometry{{NodeId{50}, NodeId{40}, a, b, NodeId{30}, {},
                         TopologySense::kForward},
@@ -496,6 +505,35 @@ TEST(ImplicitIntersection, StaysWithinTheToleranceOfBothSupports) {
           std::equal(c.begin(), c.begin() + 3, c.end() - 3, c.end());
       EXPECT_EQ(closed, ring);
     }
+}
+TEST(ImplicitIntersection, ContinuesRingsAcrossTheirHelpPoint) {
+  for (const auto pair : {Pair::kCylinders, Pair::kSphere, Pair::kTorus}) {
+    uint64_t checks = 100000000;
+    const auto result = RecoverPair(pair, true, checks, false, .5);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& curve =
+        std::get<NurbsCurveGeometry>(result.value().geometry);
+    const double low = curve.axis.knots.front(), high = curve.axis.knots.back();
+    EXPECT_TRUE(
+        std::is_sorted(curve.axis.knots.begin(), curve.axis.knots.end()));
+    double length = 0;
+    std::optional<Vector3> before;
+    for (unsigned i = 0; i <= 1000; ++i) {
+      const auto p = EvaluateCurve(result.value().geometry,
+                                   std::lerp(low, high, i / 1000.));
+      ASSERT_TRUE(p.ok()) << p.error().message;
+      const auto at = p.value().position;
+      EXPECT_LT(Residual(pair, at), 1e-7);
+      if (before)
+        length += std::hypot(at.x - before->x, at.y - before->y,
+                             at.z - before->z);
+      before = at;
+    }
+    // Half of the ring, neither its other half nor the complete ring.
+    EXPECT_NEAR(length, (high - low), .05 * length);
+    EXPECT_FALSE(RecoverPair(pair, true, checks, false, 1.2).ok());
+    EXPECT_FALSE(RecoverPair(pair, false, checks, false, .5).ok());
+  }
 }
 TEST(ImplicitIntersection, RejectsSingularCurvesAndSmallBudgets) {
   uint64_t checks = 10000000;

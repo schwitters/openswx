@@ -248,6 +248,19 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
   if (!prepared.ok())
     return Result<IntersectionCurveEvaluation>::Err(prepared.error());
   const auto& parameters = prepared.value().parameterization.parameters;
+  // Closed curves continue behind their help point for one more period.
+  const double period = parameters.back() - parameters.front();
+  if (parameter > parameters.back() + options.chart_parameter_tolerance &&
+      parameter <= parameters.back() + period) {
+    const auto& closed = std::get<IntersectionCurveGeometry>(
+        model.geometry()[*model.FindNode(curve)->geometry].payload);
+    const auto& positions = closed.chart.positions;
+    const auto &a = positions.front(), &b = positions.back();
+    if (closed.start.type == 'H' && closed.end.type == 'H' &&
+        closed.start.source == closed.end.source && positions.size() >= 4 &&
+        std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= options.chart_tolerance)
+      parameter -= period;
+  }
   if (parameter < parameters.front() || parameter > parameters.back()) {
     const double endpoint = parameter < parameters.front() ? parameters.front()
                                                            : parameters.back();

@@ -169,7 +169,7 @@ Result<CircleGeometry> Circle(const Model& model, const GeometryObject& source,
 }  // namespace
 Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
-    uint64_t& remaining_checks) {
+    uint64_t& remaining_checks, const std::set<uint32_t>& skipped_edges) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
   // A sphere cut by a plane in one complete ring stays an exact circle.
   const auto is_general = [&](const GeometryObject& curve, bool ring) {
@@ -194,6 +194,7 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
   for (const auto& face : body.faces)
     for (const auto& loop : face.loops)
       for (const auto& fin : loop.fins) {
+        if (skipped_edges.contains(fin.use.edge.value)) continue;
         const auto geometry = Geometry(model, fin.curve);
         if (!geometry.ok()) return Return::Err(geometry.error());
         if (!std::holds_alternative<IntersectionCurveGeometry>(

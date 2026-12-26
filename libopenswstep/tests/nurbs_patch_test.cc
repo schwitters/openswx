@@ -340,6 +340,65 @@ TEST(NurbsPatch, ToleratesKnotsBesideTheirExactValue) {
   ASSERT_TRUE(patch.ok()) << patch.error().message;
   ExpectFlux(patch.value(), Flux(kTop, 0, kPi, {}));
 }
+// A plane rectangle of 20 x 10 mm. Its U axis is written in different ways.
+TEST(NurbsPatch, AcceptsAxesThatRestOrStop) {
+  constexpr double kLength = .02, kWidth = .01;
+  Loop loop;
+  const std::array<Vector3, 4> corner{
+      {{0, 0, 0}, {kLength, 0, 0}, {kLength, kWidth, 0}, {0, kWidth, 0}}};
+  for (unsigned i = 0; i < 4; ++i) {
+    const auto a = corner[i], b = corner[(i + 1) % 4];
+    const double length = i % 2 ? kWidth : kLength;
+    loop.geometry.push_back(
+        LineGeometry{a, {(b.x - a.x) / length, (b.y - a.y) / length, 0}});
+    loop.range.push_back({0, length});
+  }
+  const auto sheet = [](SplineAxis u, const std::vector<double>& x) {
+    NurbsSurfaceGeometry s;
+    s.u = std::move(u);
+    s.v = Axis(1, 2, {0, 1}, {2, 2});
+    s.controls.dimension = 3;
+    for (const double at : x)
+      for (const double y : {0., kWidth})
+        s.controls.values.insert(s.controls.values.end(), {at, y, 0});
+    return s;
+  };
+  const Vector3 origin{0, 0, -.01};
+  const double expected = 2 * kLength * kWidth * .01;
+  const auto accepts = [&](const NurbsSurfaceGeometry& surface) {
+    for (const auto& s : {surface, Transposed(surface)}) {
+      const bool natural = s.u.degree == surface.u.degree &&
+                           s.u.control_count == surface.u.control_count &&
+                           s.u.knots == surface.u.knots;
+      const auto patch = Validate(loop.Curves(), s, natural, origin);
+      if (!patch.ok()) return false;
+      const double sign = natural ? 1 : -1;
+      EXPECT_NEAR(static_cast<double>(patch.value().volume6.low),
+                  sign * expected, 1e-12);
+      EXPECT_NEAR(static_cast<double>(patch.value().volume6.high),
+                  sign * expected, 1e-12);
+    }
+    return true;
+  };
+  EXPECT_TRUE(accepts(sheet(Axis(1, 3, {0, .5, 1}, {2, 1, 2}),
+                            {0, kLength / 2, kLength})));
+  // Double control points at both ends.
+  EXPECT_TRUE(accepts(
+      sheet(Axis(3, 4, {0, 1}, {4, 4}), {0, 0, kLength, kLength})));
+  EXPECT_TRUE(accepts(
+      sheet(Axis(3, 4, {0, 1}, {4, 4}), {0, 2e-11, kLength, kLength})));
+  // Knot spans that are rounding errors.
+  EXPECT_TRUE(accepts(sheet(
+      Axis(1, 4, {-2.5e-26, 0, 1, std::nextafter(1., 2.)}, {2, 1, 1, 2}),
+      {0, 0, kLength, kLength})));
+  // Here the surface really stops; its points must not move.
+  uint64_t checks = 1000000;
+  const auto stopped = sheet(Axis(1, 3, {0, .5, 1}, {2, 1, 2}),
+                             {0, 0, kLength});
+  const auto line = internal::ParameterLine(stopped, true, 0, checks);
+  ASSERT_TRUE(line.ok()) << line.error().message;
+  EXPECT_EQ(internal::WithoutStops(line.value(), 1e-10).axis.control_count, 3u);
+}
 TEST(NurbsPatch, FollowsCurvesUpToTheTolerance) {
   // Two concentric half circles.
   uint64_t checks = 100000000;

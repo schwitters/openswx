@@ -413,13 +413,23 @@ Result<FinParameterInterval> ChartInterval(
     return Result<FinParameterInterval>::Err(
         Error("Intersection endpoints have a collapsed parameter interval", 0,
               ErrorCode::kUnsupportedFormat));
-  const FinParameterInterval interval{use.fin, first_parameter.value(),
-                                      last_parameter.value()};
+  FinParameterInterval interval{use.fin, first_parameter.value(),
+                                last_parameter.value()};
   if (!use.fin_curve.value &&
       ((interval.end > interval.start) !=
-       ((*curve.sense == '+') == (use.sense == TopologySense::kForward))))
-    return Result<FinParameterInterval>::Err(
-        Error("Chart endpoint order contradicts edge/curve sense"));
+       ((*curve.sense == '+') == (use.sense == TopologySense::kForward)))) {
+    // An edge on a closed curve may run across the help point, where the chart
+    // starts and ends. It then continues in the next period.
+    auto complete = use;
+    complete.start_vertex = complete.end_vertex = {};
+    const auto period =
+        ClosedChartInterval(model, curve, complete, tolerance, *intersection);
+    if (!period.ok())
+      return Result<FinParameterInterval>::Err(
+          Error("Chart endpoint order contradicts edge/curve sense"));
+    auto& low = interval.end > interval.start ? interval.start : interval.end;
+    low += std::abs(period.value().end - period.value().start);
+  }
   return Result<FinParameterInterval>::Ok(interval);
 }
 Result<FinParameterInterval> SplineInterval(const Model& model,

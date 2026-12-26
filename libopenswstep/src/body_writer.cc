@@ -33,6 +33,7 @@
 #include "step_writer.h"
 #include "strip_pcurve.h"
 #include "tolerant_circle.h"
+#include "spline_intersection.h"
 #include "tolerant_spline.h"
 #include "torus_boundary.h"
 #include "torus_meridian.h"
@@ -2145,12 +2146,20 @@ Result<BodyShape> BuildBody(const Model& model,
       model, body, options.tolerance, options.use_source_edge_tolerances,
       remaining, spline_edges);
   if (!recovered.ok()) return Result<BodyShape>::Err(recovered.error());
-  auto intersections =
-      RecoverIntersectionCurves(model, body, options.tolerance, remaining);
+  const auto knot_lines =
+      RecoverSplineIntersections(model, body, options.tolerance, remaining);
+  if (!knot_lines.ok()) return Result<BodyShape>::Err(knot_lines.error());
+  std::set<uint32_t> knot_edges;
+  for (const auto& edge : knot_lines.value())
+    knot_edges.insert(edge.edge.value);
+  auto intersections = RecoverIntersectionCurves(
+      model, body, options.tolerance, remaining, knot_edges);
   if (!intersections.ok())
     return Result<BodyShape>::Err(intersections.error());
   auto curves = std::move(intersections).value();
   curves.insert(curves.end(), splines.value().begin(), splines.value().end());
+  curves.insert(curves.end(), knot_lines.value().begin(),
+                knot_lines.value().end());
   if (recovered.value().empty() && curves.empty())
     return BodyWriter(model, body, options, {}, remaining).Build();
   auto normalized = body;

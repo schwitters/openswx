@@ -109,6 +109,50 @@ NurbsCurveGeometry Side(const NurbsSurfaceGeometry& s, unsigned side) {
   return out;
 }
 
+// Removes the first or last knot span of a linear axis if the surface stops
+// there: such spans are rounding errors of a file. Every point moves by less
+// than `allowance`.
+NurbsSurfaceGeometry WithoutStops(NurbsSurfaceGeometry s, bool along_u,
+                                  double allowance) {
+  auto& axis = along_u ? s.u : s.v;
+  auto& values = s.controls.values;
+  for (const bool lower : {true, false}) {
+    const std::size_t count = axis.control_count,
+                      lines = along_u ? s.v.control_count : s.u.control_count;
+    if (axis.degree != 1 || count < 3 || axis.knots.size() != count ||
+        s.controls.rational)
+      return s;
+    const auto index = [&](std::size_t line, std::size_t i) {
+      return 3 * (along_u ? i * lines + line : line * count + i);
+    };
+    const auto at = [&](std::size_t line, std::size_t i) {
+      const auto* p = &values[index(line, i)];
+      return Vector3{p[0], p[1], p[2]};
+    };
+    const std::size_t end = lower ? 0 : count - 1, near = lower ? 1 : count - 2,
+                      far = lower ? 2 : count - 3;
+    const double share = (axis.knots[near] - axis.knots[end]) /
+                         (axis.knots[far] - axis.knots[end]);
+    bool stops = true;
+    for (std::size_t line = 0; line < lines && stops; ++line)
+      stops = Length(Sub(at(line, near), at(line, end))) +
+                  share * Length(Sub(at(line, far), at(line, end))) <=
+              allowance;
+    if (!stops) continue;
+    std::vector<double> kept;
+    for (std::size_t k = 0; k < values.size(); k += 3) {
+      const auto i = along_u ? k / 3 / lines : k / 3 % count;
+      if (i != near)
+        kept.insert(kept.end(), {values[k], values[k + 1], values[k + 2]});
+    }
+    values = std::move(kept);
+    axis.knots.erase(axis.knots.begin() + static_cast<std::ptrdiff_t>(near));
+    axis.multiplicities.erase(axis.multiplicities.begin() +
+                              static_cast<std::ptrdiff_t>(near));
+    --axis.control_count;
+  }
+  return s;
+}
 // --- Edges along parameter lines ------------------------------------------
 std::vector<Vector3> Points(const NurbsCurveGeometry& c, bool reverse) {
   std::vector<Vector3> out;
@@ -677,7 +721,7 @@ Result<I> Flux(const NurbsSurfaceGeometry& s, Vector3 origin,
 }  // namespace
 
 Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
-                                      const NurbsSurfaceGeometry& surface,
+                                      const NurbsSurfaceGeometry& source,
                                       bool natural_sense, Vector3 volume_origin,
                                       double tolerance, uint64_t& checks) {
   using Return = Result<NurbsPatch>;
@@ -695,18 +739,20 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
            axis.multiplicities.back() == axis.degree + 1;
   };
   constexpr unsigned kMaxDegree = 7;
-  if (!clamped(surface.u) || !clamped(surface.v) || !surface.u.degree ||
-      !surface.v.degree || surface.u.degree > kMaxDegree ||
-      surface.v.degree > kMaxDegree ||
-      surface.controls.dimension != (surface.controls.rational ? 4 : 3))
+  if (!clamped(source.u) || !clamped(source.v) || !source.u.degree ||
+      !source.v.degree || source.u.degree > kMaxDegree ||
+      source.v.degree > kMaxDegree ||
+      source.controls.dimension != (source.controls.rational ? 4 : 3))
     return Return::Err(
         Failure("Spline patches require clamped 3D surfaces up to degree 7"));
-  const Rectangle domain{surface.u.knots.front(), surface.u.knots.back(),
-                         surface.v.knots.front(), surface.v.knots.back()};
+  const Rectangle domain{source.u.knots.front(), source.u.knots.back(),
+                         source.v.knots.front(), source.v.knots.back()};
   // Validates sizes, knots, weights and scalars before any direct access.
   const auto valid =
-      EvaluateSurface(GeometryPayload{surface}, domain[0], domain[2]);
+      EvaluateSurface(GeometryPayload{source}, domain[0], domain[2]);
   if (!valid.ok()) return Return::Err(valid.error());
+  const auto surface = WithoutStops(
+      WithoutStops(source, true, tolerance / 1024), false, tolerance / 1024);
   std::array<std::array<double, 2>, 4> middle{};
   std::array<Vector3, 4> corner{};
   std::array<PlanarCurve, 4> edges{};
@@ -841,6 +887,18 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
                                  : Failure("Spline patch edges do not bound a "
                                            "parameter rectangle in the "
                                            "direction of the face"));
+}
+NurbsCurveGeometry WithoutStops(NurbsCurveGeometry curve, double allowance) {
+  if (curve.controls.dimension != 3) return curve;
+  // A curve is a surface with one line.
+  NurbsSurfaceGeometry strip;
+  strip.u = std::move(curve.axis);
+  strip.v.control_count = 1;
+  strip.controls = std::move(curve.controls);
+  strip = WithoutStops(std::move(strip), true, allowance);
+  curve.axis = std::move(strip.u);
+  curve.controls = std::move(strip.controls);
+  return curve;
 }
 Result<NurbsCurveGeometry> ParameterLine(const NurbsSurfaceGeometry& surface,
                                          bool along_u, double at,

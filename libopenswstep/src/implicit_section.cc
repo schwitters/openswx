@@ -640,10 +640,15 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
   const double first = std::min(uses[0]->start, uses[0]->end),
                last = std::max(uses[0]->start, uses[0]->end);
   const bool ring = uses[0]->use.start_vertex == uses[0]->use.end_vertex;
+  // Edges on closed curves may continue behind the help point.
+  const double period = intersection.start.type == 'H'
+                            ? parameters.back() - parameters.front()
+                            : 0;
   if (!(first < last) || first < parameters.front() ||
-      last > parameters.back() ||
-      (ring && (intersection.start.type != 'H' ||
-                first != parameters.front() || last != parameters.back())))
+      last > parameters.back() + period ||
+      (period > 0 && last - first > period) ||
+      (ring && (intersection.start.type != 'H' || first != parameters.front() ||
+                last != parameters.back())))
     return Return::Err(
         Unsupported("Surface intersection trim leaves its chart"));
   const auto sample = [&](double parameter) -> Result<CurveEvaluation> {
@@ -661,6 +666,10 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
   std::vector<double> knots{first};
   for (double t : parameters)
     if (t > first && t < last) knots.push_back(t);
+  if (last > parameters.back())
+    for (std::size_t i = 1; i < parameters.size(); ++i)
+      if (parameters[i] + period < last)
+        knots.push_back(parameters[i] + period);
   knots.push_back(last);
   NurbsCurveGeometry curve;
   curve.axis.degree = 3;

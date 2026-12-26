@@ -24,6 +24,10 @@ struct NurbsPatch {
     std::span<const PlanarCurve> curves,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+// Linear splines lose a first or last knot span in which they stop. Such spans
+// are rounding errors of a file. Every point moves by at most `allowance`.
+[[nodiscard]] openparasolid::NurbsCurveGeometry WithoutStops(
+    openparasolid::NurbsCurveGeometry curve, double allowance);
 // The parameter line of a B-surface at V=`at` (along U) or U=`at` as a clamped
 // spline over the complete domain.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsCurveGeometry>

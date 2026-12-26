@@ -437,6 +437,91 @@ TEST(ParasolidChartFinIntervals, BindsPartialEdgesEndingAtProvenHelpSeams) {
         }
       }
 }
+// An edge between -90 and 90 degrees on the circle whose chart starts at 0.
+ModelFixture EdgeAcrossHelpSeam(bool negative, bool reverse) {
+  auto f = HelpClosedIntersectionFace(false, negative, reverse);
+  Set(f, 10, "forward", 11);
+  Set(f, 10, "backward", 11);
+  Set(f, 11, "loop", 20);
+  Set(f, 11, "forward", 10);
+  Set(f, 11, "backward", 10);
+  // The fin along the chart starts below the seam. Fins name their end vertex.
+  const bool along = negative == reverse;
+  Set(f, 10, "vertex", 100);
+  Set(f, 11, "vertex", 101);
+  for (auto& n : f.report.nodes) {
+    if (n.index == 200) n.fields[0].values = {0., along ? 1. : -1., 0.};
+    if (n.index == 201) n.fields[0].values = {0., along ? -1. : 1., 0.};
+  }
+  return f;
+}
+TEST(ParasolidChartFinIntervals, ContinuesClosedChartsAcrossTheHelpPoint) {
+  const double turn = 16 * 2 * std::sin(std::numbers::pi / 16) * 2.4;
+  for (const bool negative : {false, true})
+    for (const bool reverse : {false, true}) {
+      const auto f = EdgeAcrossHelpSeam(negative, reverse);
+      const auto model = ModelBuilder::Build(f.report);
+      ASSERT_TRUE(model.ok()) << model.error().message;
+      const IntersectionEvaluationOptions options{1e-12, 1e-12};
+      const auto result =
+          BindFaceTrimming(model.value(), NodeId{30}, 1e-12, {}, options);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      const auto& fins = result.value().loops.front().fins;
+      ASSERT_EQ(fins.size(), 2u);
+      for (const auto& fin : fins) {
+        const auto [low, high] = std::minmax(fin.start, fin.end);
+        EXPECT_NEAR(low, 5.25 + .75 * turn, 1e-10);
+        EXPECT_NEAR(high, 5.25 + 1.25 * turn, 1e-10);
+        const double sign = fin.end > fin.start ? 1 : -1;
+        for (const double fraction : {0., .25, .5, .75, 1.}) {
+          const auto sample =
+              EvaluateBoundFin(model.value(), fin, fraction, 1e-12);
+          ASSERT_TRUE(sample.ok()) << sample.error().message;
+          const double angle = sign * std::numbers::pi * (fraction - .5);
+          EXPECT_NEAR(sample.value().curve.position.x, std::cos(angle), 1e-11);
+          EXPECT_NEAR(sample.value().curve.position.y, std::sin(angle), 1e-11);
+        }
+      }
+      // One more period is the end.
+      const auto beyond = EvaluateIntersectionCurve(
+          model.value(), NodeId{401}, 5.25 + 2.01 * turn, options);
+      ASSERT_FALSE(beyond.ok());
+      EXPECT_EQ(beyond.error().code, ErrorCode::kInvalidOptions);
+    }
+}
+TEST(ParasolidChartFinIntervals, KeepsOpenChartsWithinTheirEnds) {
+  for (const int mode : {0, 1, 2}) {
+    auto f = EdgeAcrossHelpSeam(false, false);
+    if (mode == 0) {
+      Set(f, 401, "end", 404);
+      Set(f, 404, "type", 'H');
+    }
+    if (mode == 1) Set(f, 403, "type", 'L');
+    if (mode == 2)
+      for (auto& node : f.report.nodes) {
+        if (node.index != 402) continue;
+        const auto& fields =
+            f.report.schemas[node.schema_index].definition.fields;
+        for (std::size_t i = 0; i < fields.size(); ++i)
+          if (fields[i].name == "positions") {
+            auto& values = node.fields[i].values;
+            values[values.size() - 3] = std::cos(.01);
+            values[values.size() - 2] = -std::sin(.01);
+          }
+      }
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const IntersectionEvaluationOptions options{1e-12, 1e-12};
+    EXPECT_FALSE(
+        BindFaceTrimming(model.value(), NodeId{30}, 1e-12, {}, options).ok())
+        << mode;
+    const double turn = 16 * 2 * std::sin(std::numbers::pi / 16) * 2.4;
+    EXPECT_FALSE(EvaluateIntersectionCurve(model.value(), NodeId{401},
+                                           5.25 + 1.1 * turn, options)
+                     .ok())
+        << mode;
+  }
+}
 TEST(ParasolidChartFinIntervals, RejectsUnprovenClosedChartPeriods) {
   for (int mode = 0; mode < 7; ++mode) {
     auto fixture = HelpClosedIntersectionFace(true, false, false);
