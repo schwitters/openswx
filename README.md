@@ -53,6 +53,7 @@ Extracted data per document:
 - **Typed custom properties** per file, configuration and cut-list item: value type, stored text and formula (`typed_properties`)
 - **Document preview** PNG thumbnail
 - Per **configuration**: name, custom properties, mass properties (CoG, volume, surface area, mass, inertia tensor), preview PNG, cut-list items (weldments), assembly component references
+- **Mates** of assemblies per configuration: type, components, suppression, alignment and dimension
 - Per **drawing sheet**: name, preview PNG, view references
 
 ### libopenswstep
@@ -434,6 +435,28 @@ Example output (truncated):
 `doc_type` values: `1` = part, `2` = assembly, `3` = drawing.
 All mass/geometry values are in SI units (kg, m, m², m³).
 
+`swx_dump --mates assembly.SLDASM` lists the mates of every configuration:
+
+```json
+{
+  "id": 41,
+  "name": "Distance1",
+  "type": "distance",
+  "class": "moMateDistanceDim_c",
+  "components": [["block-1"], ["bracket-1", "pin-2"]],
+  "suppressed": false,
+  "alignment": "aligned",
+  "value": 0.025
+}
+```
+
+Distances are in metres and angles in radians. Details that are not stored at a
+known place are left out, and the type is `unknown` if the file does not show it
+unambiguously (about 4 % of the mates in 676 sample lists). The limits of limit
+mates, the mated faces and the options of width, slot and path mates are not
+read. Component names are stored from model version 12000 on. Files of version
+4400 and earlier and configurations that were never active have no list of mates.
+
 ---
 
 ### 2. Run the asmbox web server
@@ -592,6 +615,19 @@ auto result = openswx::SwxDocument::Parse(bytes, openswx::DocumentType::kPart);
 ```
 
 `openswx::InspectContainer` accepts bytes as well.
+
+Read the mates of an assembly:
+
+```cpp
+#include "openswx/mates.h"
+
+auto inspection = openswx::InspectContainer("assembly.SLDASM");
+if (!inspection.ok()) return 1;
+auto mates = openswx::ReadMates(inspection.value(), 0);  // configuration index
+if (!mates.ok()) return 1;
+for (const auto& mate : mates.value())
+  std::cout << mate.name << ": " << openswx::ToString(mate.type) << "\n";
+```
 
 Replace, add or remove streams in modern files with the container editor:
 

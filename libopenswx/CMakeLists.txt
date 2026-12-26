@@ -31,6 +31,7 @@ add_library(openswx STATIC
   src/property_editor.cc
   src/reference_editor.cc
   src/third_party_editor.cc
+  src/mates.cc
   src/saved_geometry.cc
   src/saved_geometry_history.cc
   src/drawing_appearance.cc
@@ -103,6 +104,7 @@ if(BUILD_TESTING)
     tests/drawing_probe_test.cc
     tests/drawing_section_hatch_test.cc
     tests/drawing_view_geometry_test.cc
+    tests/mates_test.cc
     tests/modern_parser_test.cc
     tests/ole2_parser_test.cc
     tests/oleps_reader_test.cc

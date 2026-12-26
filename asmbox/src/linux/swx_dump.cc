@@ -35,6 +35,7 @@
 #include "openswx/document.h"
 #include "openswx/drawing_geometry.h"
 #include "openswx/drawing_probe.h"
+#include "openswx/mates.h"
 #include "openswx/saved_geometry.h"
 #include "openswx/svg_writer.h"
 
@@ -892,6 +893,65 @@ openswx::Result<openswx::ContainerInspection> InspectModernContainer(
   return inspection;
 }
 
+json SerializeMate(const openswx::Mate& mate) {
+  json out{{"id", mate.id},
+           {"name", mate.name},
+           {"type", openswx::ToString(mate.type)},
+           {"class", mate.class_name},
+           {"components", mate.components}};
+  if (mate.has_limits) out["has_limits"] = true;
+  if (mate.suppressed) out["suppressed"] = *mate.suppressed;
+  if (mate.alignment) {
+    switch (*mate.alignment) {
+      case openswx::MateAlignment::kNone:
+        out["alignment"] = "none";
+        break;
+      case openswx::MateAlignment::kAligned:
+        out["alignment"] = "aligned";
+        break;
+      case openswx::MateAlignment::kAntiAligned:
+        out["alignment"] = "anti_aligned";
+        break;
+    }
+  }
+  if (mate.value) out["value"] = *mate.value;
+  return out;
+}
+
+// Prints the mates of every configuration. SolidWorks does not store them for
+// configurations that were never active. Fails if there are none at all.
+bool PrintMates(const std::filesystem::path& path) {
+  const auto document = openswx::SwxDocument::Open(path);
+  if (!document.ok()) {
+    std::cerr << "Error: " << document.error() << "\n";
+    return false;
+  }
+  const auto inspection = openswx::InspectContainer(path);
+  if (!inspection.ok()) {
+    std::cerr << "Error: " << inspection.error() << "\n";
+    return false;
+  }
+  json out{{"source_file", path.string()}, {"configurations", json::array()}};
+  bool found = false;
+  for (const auto& configuration : document.value().configurations()) {
+    json entry{{"name", configuration.name}, {"index", configuration.index}};
+    const auto mates =
+        openswx::ReadMates(inspection.value(), configuration.index);
+    if (mates.ok()) {
+      entry["mates"] = json::array();
+      for (const auto& mate : mates.value())
+        entry["mates"].push_back(SerializeMate(mate));
+      found = true;
+    } else {
+      entry["error"] = mates.error();
+    }
+    out["configurations"].push_back(std::move(entry));
+  }
+  std::cout << out.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
+  if (!found) std::cerr << "Error: no list of mates could be read\n";
+  return found;
+}
+
 struct Options {
   std::filesystem::path input;
   bool list_streams = false;
@@ -906,6 +966,7 @@ struct Options {
   std::optional<std::string> sheet;
   std::optional<std::string> view;
   bool probe_drawing_geometry = false;
+  bool mates = false;
 };
 
 std::optional<Options> ParseOptions(int argc, char* argv[]) {
@@ -944,6 +1005,8 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
       options.export_sheet_svg = std::filesystem::path(argv[i]);
     } else if (argument == "--probe-drawing-geometry") {
       options.probe_drawing_geometry = true;
+    } else if (argument == "--mates") {
+      options.mates = true;
     } else if (argument == "--sheet") {
       if (++i >= argc) return std::nullopt;
       options.sheet = argv[i];
@@ -965,7 +1028,8 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
                                 (options.export_view_svg ? 1 : 0) +
                                 (options.export_sheet_svg ? 1 : 0) +
                                 (options.export_sheet_preview_png ? 1 : 0) +
-                                (options.probe_drawing_geometry ? 1 : 0);
+                                (options.probe_drawing_geometry ? 1 : 0) +
+                                (options.mates ? 1 : 0);
   if (exclusive_actions > 1) return std::nullopt;
   if (options.sheet && !options.export_tables_svg &&
       !options.export_sheet_preview_png && !options.export_sheet_svg) {
@@ -991,7 +1055,7 @@ int main(int argc, char* argv[]) {
                  "[--sheet NAME]] [--export-view-svg FILE [--view NAME]] "
                  "[--export-sheet-svg FILE [--sheet NAME]] "
                  "[--export-sheet-preview-png FILE "
-                 "[--sheet NAME]] [--probe-drawing-geometry] "
+                 "[--sheet NAME]] [--probe-drawing-geometry] [--mates] "
                  "<SolidWorks file>\n";
     return 1;
   }
@@ -1008,6 +1072,8 @@ int main(int argc, char* argv[]) {
     std::cout << report.dump(2) << "\n";
     return 0;
   }
+
+  if (options->mates) return PrintMates(options->input) ? 0 : 1;
 
   if (options->extract_parasolid) {
     auto inspection = openswx::InspectContainer(options->input);

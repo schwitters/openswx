@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswx/mates.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <bit>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "modern_file_builder.h"
+
+namespace openswx {
+namespace {
+using test::AppendAll;
+using test::AppendU16;
+using test::AppendU32;
+using test::Bytes;
+using Names = std::vector<std::vector<std::string>>;
+
+// The three layouts of a mate.
+enum class Layout { k2005, k2010, k2020 };
+
+struct Class {
+  std::string declared;  // or else
+  uint32_t number = 0;
+};
+
+void AppendZeros(Bytes& out, std::size_t count) {
+  out.insert(out.end(), count, uint8_t{0});
+}
+void AppendDeclaration(Bytes& out, std::string_view name) {
+  AppendU32(out, 0x0001ffff);
+  AppendU16(out, name.size());
+  out.insert(out.end(), name.begin(), name.end());
+}
+void AppendClass(Bytes& out, const Class& value) {
+  if (value.declared.empty())
+    AppendU16(out, 0x8000 | value.number);
+  else
+    AppendDeclaration(out, value.declared);
+}
+void AppendText(Bytes& out, std::string_view text) {
+  AppendAll(out, {0xff, 0xfe, 0xff, static_cast<uint8_t>(text.size())});
+  for (const char ch : text) AppendU16(out, static_cast<uint8_t>(ch));
+}
+
+struct MateData {
+  Class type;
+  std::string name;
+  uint32_t id = 0;
+  bool suppressed = false;
+  uint32_t alignment = 1;
+  std::vector<std::string> components;
+  std::optional<double> value;
+  Class name_class{"", 5};
+  uint32_t operands = 2;
+};
+
+void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
+  AppendClass(out, mate.type);
+  AppendClass(out, mate.name_class);
+  AppendText(out, mate.name);
+  const auto start = out.size();
+  const auto fill = [&](std::size_t offset) {
+    AppendZeros(out, start + offset - out.size());
+  };
+  AppendAll(out, {0, 1, 0, 0, 0, 0, 0, 0x40});
+  AppendU32(out, mate.id);
+  std::size_t flag = 24, head = 139;
+  if (layout == Layout::k2010) flag = 28, head = 143;
+  if (layout == Layout::k2020) {
+    flag = 32, head = 163;
+    fill(16);
+    AppendAll(out, {0xff, 0xfe, 0xff, 0});
+  }
+  fill(flag);
+  AppendU32(out, mate.suppressed ? 1 : 0);
+  fill(flag + 8);
+  AppendU32(out, 101);
+  fill(head);
+  AppendU16(out, mate.alignment);
+  out.push_back(1);
+  AppendZeros(out, layout == Layout::k2020 ? 2 : 4);
+  AppendU32(out, mate.operands);
+  if (layout == Layout::k2020) AppendZeros(out, 4);
+  AppendU16(out, 0x8009);
+  AppendZeros(out, 20);
+  for (const auto& component : mate.components) {
+    AppendText(out, component);
+    AppendZeros(out, 9);
+  }
+  if (mate.value) {
+    AppendU16(out, 0x800b);
+    AppendU16(out, 0x8005);
+    AppendText(out, "D1");
+    AppendAll(out, {0, 0, 0, 0, 0, 0, 0, 0x40});
+    AppendU32(out, 0xffffffff);
+    AppendZeros(out, layout == Layout::k2005 ? 2 : layout == Layout::k2010 ? 6
+                                                                           : 4);
+    if (layout == Layout::k2020) {
+      AppendAll(out, {0xff, 0xfe, 0xff, 0});
+      AppendZeros(out, 2);
+    }
+    const auto bits = std::bit_cast<uint64_t>(*mate.value);
+    AppendU32(out, static_cast<uint32_t>(bits));
+    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+  }
+  AppendZeros(out, 30);
+}
+
+Bytes MakeList(const std::vector<MateData>& mates, Layout layout,
+               uint32_t first_class = 3000) {
+  Bytes out;
+  if (layout == Layout::k2020) AppendU32(out, first_class);
+  AppendU16(out, mates.size());
+  for (const auto& mate : mates) AppendMate(out, mate, layout);
+  return out;
+}
+
+std::vector<Mate> Parse(const Bytes& data) {
+  const auto result = ParseMates(data);
+  EXPECT_TRUE(result.ok()) << result.error();
+  return result.ok() ? result.value() : std::vector<Mate>{};
+}
+
+TEST(MatesTest, ReadsEveryLayout) {
+  for (const auto layout : {Layout::k2005, Layout::k2010, Layout::k2020}) {
+    SCOPED_TRACE(static_cast<int>(layout));
+    const auto mates = Parse(MakeList(
+        {{{"moMateCoincident"}, "Coincident1", 20, false, 2, {}, {}},
+         {{"moMateDistanceDim_c"}, "Distance1", 21, true, 1, {}, 0.025},
+         {{"", 3000}, "Coincident2", 22, true, 0, {}, {}}},
+        layout));
+    ASSERT_EQ(mates.size(), 3u);
+    EXPECT_EQ(mates[0].id, 20u);
+    EXPECT_EQ(mates[0].name, "Coincident1");
+    EXPECT_EQ(mates[0].type, MateType::kCoincident);
+    EXPECT_EQ(mates[0].class_name, "moMateCoincident");
+    EXPECT_EQ(mates[0].suppressed, false);
+    EXPECT_EQ(mates[0].alignment, MateAlignment::kAntiAligned);
+    EXPECT_FALSE(mates[0].value);
+    EXPECT_EQ(mates[1].type, MateType::kDistance);
+    EXPECT_FALSE(mates[1].has_limits);
+    EXPECT_EQ(mates[1].suppressed, true);
+    EXPECT_EQ(mates[1].alignment, MateAlignment::kAligned);
+    EXPECT_EQ(mates[1].value, 0.025);
+    EXPECT_EQ(mates[2].type, MateType::kCoincident);
+    EXPECT_EQ(mates[2].alignment, MateAlignment::kNone);
+  }
+}
+
+TEST(MatesTest, ReadsComponentPaths) {
+  const auto mates = Parse(MakeList(
+      {{{"moMateConcentric"},
+        "Concentric1",
+        7,
+        false,
+        1,
+        {"block-1@top", "Front Plane@block-1@top", "sub-2@top/pin-1-3@sub",
+         "Origin", "no-number@top"},
+        {}}},
+      Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_EQ(mates[0].components, (Names{{"block-1"}, {"sub-2", "pin-1-3"}}));
+}
+
+TEST(MatesTest, MarksLimits) {
+  const auto mates = Parse(MakeList(
+      {{{"moMateLimitPlanarAngleDim_c"}, "Angle1", 7, false, 1, {}, 0.5}},
+      Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_EQ(mates[0].type, MateType::kAngle);
+  EXPECT_TRUE(mates[0].has_limits);
+  EXPECT_EQ(mates[0].value, 0.5);
+}
+
+TEST(MatesTest, LeavesAmbiguousClassUnknown) {
+  // The number can belong to the second or to the third class.
+  const auto mates = Parse(MakeList({{{"moMateCoincident"}, "A", 1},
+                                     {{"moMateConcentric"}, "B", 2},
+                                     {{"moMateParallel"}, "C", 3},
+                                     {{"", 3050}, "D", 4},
+                                     {{"", 3000}, "E", 5}},
+                                    Layout::k2020));
+  ASSERT_EQ(mates.size(), 5u);
+  EXPECT_EQ(mates[3].type, MateType::kUnknown);
+  EXPECT_EQ(mates[3].class_name, "");
+  EXPECT_EQ(mates[4].type, MateType::kCoincident);
+}
+
+TEST(MatesTest, UsesDimensionToFindClass) {
+  // As above, but only one of the classes has a dimension.
+  const auto mates = Parse(
+      MakeList({{{"moMateCoincident"}, "A", 1},
+                {{"moMateDistanceDim_c"}, "B", 2, false, 1, {}, 0.1},
+                {{"moMateParallel"}, "C", 3},
+                {{"", 3050}, "D", 4, false, 1, {}, 0.2}},
+               Layout::k2020));
+  ASSERT_EQ(mates.size(), 4u);
+  EXPECT_EQ(mates[3].type, MateType::kDistance);
+}
+
+TEST(MatesTest, KeepsUnknownClassName) {
+  const auto mates =
+      Parse(MakeList({{{"moMateGearDim_c"}, "Gear1", 1}}, Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_EQ(mates[0].type, MateType::kUnknown);
+  EXPECT_EQ(mates[0].class_name, "moMateGearDim_c");
+}
+
+TEST(MatesTest, OmitsPartsOfInPlaceMate) {
+  auto data = MakeList({{{"moMateInPlace"}, "InPlace1", 13},
+                        {{"moMateCoincident"}, "A", 10},
+                        {{"", 3002}, "B", 11},
+                        {{"", 3002}, "C", 12},
+                        {{"moMateParallel"}, "Parallel1", 14}},
+                       Layout::k2020);
+  data[4] = 2;  // the parts are not counted
+  const auto mates = Parse(data);
+  ASSERT_EQ(mates.size(), 2u);
+  EXPECT_EQ(mates[0].type, MateType::kInPlace);
+  EXPECT_EQ(mates[1].name, "Parallel1");
+}
+
+TEST(MatesTest, OmitsValuesAtUnknownPlaces) {
+  MateData mate{{"moMateDistanceDim_c"}, "Distance1", 7, false, 1, {}, 0.1};
+  mate.operands = 100;
+  auto mates = Parse(MakeList({mate}, Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_FALSE(mates[0].alignment);
+  EXPECT_EQ(mates[0].value, 0.1);
+
+  // Without the word that confirms the layout.
+  auto data = MakeList({mate}, Layout::k2010);
+  const auto word = std::find(data.begin(), data.end(), uint8_t{101});
+  ASSERT_NE(word, data.end());
+  // The first 101 can be a letter of the class name.
+  for (auto it = word; it != data.end(); ++it)
+    if (*it == 101 && it - data.begin() > 60) *it = 0;
+  mates = Parse(data);
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_FALSE(mates[0].suppressed);
+  EXPECT_FALSE(mates[0].value);
+}
+
+TEST(MatesTest, ReadsEmptyLists) {
+  EXPECT_TRUE(Parse({0, 0}).empty());
+  EXPECT_TRUE(Parse({1, 2, 0, 0, 0, 0}).empty());
+}
+
+TEST(MatesTest, RejectsIncompleteLists) {
+  EXPECT_FALSE(ParseMates(Bytes{}).ok());
+  EXPECT_FALSE(ParseMates(Bytes{1, 0, 0}).ok());
+  auto data = MakeList({{{"moMateCoincident"}, "A", 1}}, Layout::k2020);
+  data[4] = 2;
+  const auto result = ParseMates(data);
+  ASSERT_FALSE(result.ok());
+  EXPECT_NE(result.error().find("2 entries"), std::string::npos);
+}
+
+TEST(MatesTest, SurvivesDamagedLists) {
+  const auto data = MakeList(
+      {{{"moMateCoincident"}, "A", 1, false, 1, {"a-1@t", "b-1@t"}},
+       {{"moMateDistanceDim_c"}, "B", 2, false, 1, {"a-1@t"}, 0.1},
+       {{"", 3000}, "C", 3}},
+      Layout::k2020);
+  for (std::size_t size = 0; size < data.size(); ++size)
+    (void)ParseMates(std::span(data).first(size));
+  for (std::size_t at = 0; at < data.size(); ++at)
+    for (const uint8_t value : {0x00, 0x7f, 0x80, 0xff}) {
+      auto damaged = data;
+      damaged[at] = value;
+      (void)ParseMates(damaged);
+    }
+}
+
+TEST(MatesTest, ReadsListOfConfiguration) {
+  const auto file = test::MakeModernFile(
+      {{"Contents/Config-0-MatesList",
+        MakeList({{{"moMateParallel"}, "A", 1}}, Layout::k2020)},
+       {"Contents/Config-3-MatesList",
+        MakeList({{{"moMateTangent"}, "B", 2}}, Layout::k2020)}});
+  const auto inspection = InspectContainer(std::span<const uint8_t>(file));
+  ASSERT_TRUE(inspection.ok()) << inspection.error();
+  const auto mates = ReadMates(inspection.value(), 3);
+  ASSERT_TRUE(mates.ok()) << mates.error();
+  ASSERT_EQ(mates.value().size(), 1u);
+  EXPECT_EQ(mates.value()[0].type, MateType::kTangent);
+  EXPECT_STREQ(ToString(mates.value()[0].type), "tangent");
+  EXPECT_FALSE(ReadMates(inspection.value(), 1).ok());
+}
+}  // namespace
+}  // namespace openswx
