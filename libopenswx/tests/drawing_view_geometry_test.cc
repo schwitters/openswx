@@ -3201,6 +3201,83 @@ Result<DrawingSheetGeometry> DrawFlatBuckets(
       XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
 }
 
+// The object of view V. Without its break from x = 0.05 to 0.16, it ranges from
+// 0 to 0.24 on the sheet.
+std::vector<uint8_t> BrokenViewFixture() {
+  auto data = PlacementFixture("V");
+  data.resize(700u, 0u);
+  const std::array<double, 4> whole{0.0, 0.05, 0.24, 0.19};
+  for (std::size_t i = 0; i < whole.size(); ++i)
+    SetF64(data, 520u + i * 8u, whole[i]);
+  SetF64(data, 553u, -1.0);
+  SetF64(data, 580u, 0.01);
+  std::vector<uint8_t> view_break;
+  for (const double value : {-0.05, 0.0, 0.0, 0.06, 0.0, 0.0})
+    AppendF64(view_break, value);
+  view_break.push_back(1u);
+  for (const double value : {-0.05, 0.01, 0.0, -0.05, -0.01, 0.0, //
+                             0.06, 0.01, 0.0, 0.06, -0.01, 0.0})
+    AppendF64(view_break, value);
+  view_break.insert(view_break.end(), 4u, uint8_t{0});
+  view_break.insert(view_break.end(), 8u, uint8_t{0xFF});
+  data.insert(data.begin() + 20, view_break.begin(), view_break.end());
+  return data;
+}
+
+// Draws the broken view from edges on the sheet and one edge of the model
+// from corner to corner.
+Result<DrawingSheetGeometry>
+DrawBrokenView(std::initializer_list<std::array<Vec2, 2>> edges) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  const std::array<double, 6> model{-1.0, -0.5, -0.3, 1.4, 0.9, -0.3};
+  for (std::size_t i = 0; i < model.size(); ++i)
+    SetF64(cache, cache.size() - 48u + i * 8u, model[i]);
+  for (const auto &edge : edges)
+    AppendFlatBucket(cache, edge[0], edge[1]);
+  return DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), BrokenViewFixture(), cache, {}, "A");
+}
+
+void ExpectPiecesOfModel(const Result<DrawingSheetGeometry> &result) {
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *left = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *right = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  constexpr double kSlope = 0.14 / 0.24;
+  EXPECT_NEAR(left->start.x, 0.05, 1e-7);
+  EXPECT_NEAR(left->start.y, 0.05, 1e-7);
+  EXPECT_NEAR(left->end.x, 0.10, 1e-7);
+  EXPECT_NEAR(left->end.y, 0.05 + 0.05 * kSlope, 1e-7);
+  EXPECT_NEAR(right->start.x, 0.11, 1e-7);
+  EXPECT_NEAR(right->start.y, 0.05 + 0.16 * kSlope, 1e-7);
+  EXPECT_NEAR(right->end.x, 0.19, 1e-7);
+  EXPECT_NEAR(right->end.y, 0.19, 1e-7);
+}
+
+TEST(DrawingViewGeometryTest, BreaksViewWithEdgesOfWholeModel) {
+  ExpectPiecesOfModel(DrawBrokenView({}));
+}
+
+TEST(DrawingViewGeometryTest, BreaksWholeModelIfPieceIsMissing) {
+  ExpectPiecesOfModel(DrawBrokenView({{{{-0.05, -0.05}, {0.0, 0.09}}}}));
+}
+
+TEST(DrawingViewGeometryTest, PrefersAllPiecesOnSheetToWholeModel) {
+  const auto result = DrawBrokenView(
+      {{{{-0.05, -0.05}, {0.0, 0.09}}}, {{{0.01, -0.05}, {0.09, 0.09}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *left = std::get_if<Line2D>(&result.value().entities[0]);
+  ASSERT_NE(left, nullptr);
+  EXPECT_NEAR(left->end.x, 0.10, 1e-12);
+  EXPECT_NEAR(left->end.y, 0.19, 1e-12);
+}
+
 TEST(DrawingViewGeometryTest, DrawsDetailViewInScaleOfSheet) {
   constexpr double kMargin = 0.14 / 12.0;
   const auto result = DrawFlatBuckets(

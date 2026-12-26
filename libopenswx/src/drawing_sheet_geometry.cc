@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 
 #include "drawing_area_fill.h"
+#include "drawing_broken_view.h"
 #include "drawing_detail_outline.h"
 #include "drawing_face_edges.h"
 #include "drawing_hidden_line_geometry.h"
@@ -1944,6 +1945,78 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
   return by_order;
 }
 
+bool HasUsableEdges(const DrawingViewPlacement &placement,
+                    const CachedDrawingView &bucket) {
+  return !bucket.source_lines.empty() &&
+         (!bucket.only_suppressed_edges ||
+          placement.display_mode.value_or(DrawingDisplayMode::kShaded) ==
+              DrawingDisplayMode::kShaded);
+}
+
+// The cache has the pieces of a broken view on the sheet, the edges of the
+// whole model or both. Prefers the pieces if none is missing. Returns whether
+// the view has to be broken here.
+bool PrepareBrokenView(std::vector<CachedDrawingView> &buckets,
+                       std::span<const DrawingViewPlacement> placements,
+                       DrawingViewPlacement &placement,
+                       const internal::BrokenView &broken) {
+  constexpr double kToleranceM = 1e-4;
+  Rect2 pieces{{1e9, 1e9}, {-1e9, -1e9}};
+  bool has_edges = false;
+  for (const CachedDrawingView &bucket : buckets) {
+    if (bucket.name != placement.name || !HasUsableEdges(placement, bucket))
+      continue;
+    has_edges = true;
+    if (!bucket.on_sheet)
+      continue;
+    for (const Line3D &line : bucket.source_lines) {
+      for (const Vec3 &point : {line.start, line.end}) {
+        pieces.min.x = std::min(pieces.min.x, point.x + placement.center.x);
+        pieces.min.y = std::min(pieces.min.y, point.y + placement.center.y);
+        pieces.max.x = std::max(pieces.max.x, point.x + placement.center.x);
+        pieces.max.y = std::max(pieces.max.y, point.y + placement.center.y);
+      }
+    }
+  }
+  const Rect2 &clip = placement.clip_bounds;
+  if (pieces.min.x < clip.min.x + kToleranceM &&
+      pieces.min.y < clip.min.y + kToleranceM &&
+      pieces.max.x > clip.max.x - kToleranceM &&
+      pieces.max.y > clip.max.y - kToleranceM)
+    return false;
+
+  DrawingViewPlacement whole = placement;
+  whole.clip_bounds = whole.outer_bounds = broken.whole;
+  CachedDrawingView *model = nullptr;
+  std::size_t models = 0u;
+  for (CachedDrawingView &bucket : buckets) {
+    const bool belongs_to_other = std::any_of(
+        placements.begin(), placements.end(),
+        [&](const DrawingViewPlacement &other) {
+          return other.name == bucket.name && other.name != placement.name;
+        });
+    if (belongs_to_other || bucket.on_sheet || IsFlat(bucket) ||
+        !HasUsableEdges(placement, bucket) ||
+        !MatchesScaleAndDirection(whole, bucket) ||
+        !FillsClipBounds(whole, bucket))
+      continue;
+    model = &bucket;
+    ++models;
+  }
+  if (models != 1u && has_edges)
+    return false;
+  for (CachedDrawingView &bucket : buckets) {
+    if (bucket.name == placement.name && &bucket != model)
+      bucket.name = "view@" + std::to_string(bucket.source_offset);
+  }
+  if (models == 1u) {
+    model->name = placement.name;
+    model->geometry.name = placement.name;
+  }
+  placement = std::move(whole);
+  return true;
+}
+
 std::pair<double, double>
 FindStandardSheetSize(std::span<const uint8_t> definition,
                       std::span<const std::string> sheet_names,
@@ -2333,6 +2406,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<DrawingViewPlacement> placements;
   std::vector<CachedDrawingView> buckets;
   std::vector<std::string> views_by_order;
+  std::map<std::string, internal::BrokenView> broken_views;
   std::vector<FaceTessellation> face_tessellations;
   std::vector<DrawingComponent> components;
   std::optional<DrawingMaterial> model_material;
@@ -2363,6 +2437,15 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     placements = std::move(parsed_placements).value();
     views_by_order = ResolveViewBuckets(buckets, placements, *keyword_views);
+    for (DrawingViewPlacement &placement : placements) {
+      auto broken = internal::ReadBrokenView(definition, placement);
+      if (broken && PrepareBrokenView(buckets, placements, placement, *broken))
+        broken_views.emplace(placement.name, std::move(*broken));
+    }
+    if (!broken_views.empty()) {
+      const auto more = ResolveViewBuckets(buckets, placements, *keyword_views);
+      views_by_order.insert(views_by_order.end(), more.begin(), more.end());
+    }
     const auto outlines = internal::ReadDetailOutlines(definition);
     for (DrawingViewPlacement &placement : placements)
       internal::ClipToOutline(outlines, placement);
@@ -2417,7 +2500,31 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   if (parsed_object_ids.ok()) {
     display_object_ids = std::move(parsed_object_ids).value();
   }
-  for (const DrawingViewPlacement &placement : placements) {
+  struct PlacedView {
+    /// A piece of a broken view, otherwise the same as `whole`.
+    DrawingViewPlacement placement;
+    const DrawingViewPlacement *whole;
+  };
+  std::vector<PlacedView> placed_views;
+  for (const DrawingViewPlacement &whole : placements) {
+    const auto broken = broken_views.find(whole.name);
+    if (broken == broken_views.end()) {
+      placed_views.push_back({whole, &whole});
+      continue;
+    }
+    for (const internal::ViewPiece &piece : broken->second.pieces) {
+      PlacedView &view = placed_views.emplace_back(PlacedView{whole, &whole});
+      view.placement.clip_bounds = view.placement.outer_bounds = piece.bounds;
+      view.placement.translation.x += piece.shift.x;
+      view.placement.translation.y += piece.shift.y;
+    }
+  }
+  const auto report = [](std::vector<std::string> &views,
+                         const std::string &name) {
+    if (std::find(views.begin(), views.end(), name) == views.end())
+      views.push_back(name);
+  };
+  for (const auto &[placement, whole] : placed_views) {
     if (sheet_object_range &&
         (placement.source_offset < sheet_object_range->first ||
          placement.source_offset >= sheet_object_range->second)) {
@@ -2436,25 +2543,28 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     // views make the placement and cache arrays diverge. Emit a bucket only
     // when its serialized reference equals the owning placement name.
     CachedDrawingView view_from_faces;
+    // The code below adds edges to the bucket, but every piece needs its own.
+    if (bucket != nullptr && broken_views.contains(placement.name)) {
+      view_from_faces = *bucket;
+      bucket = &view_from_faces;
+    }
+    const DrawingViewPlacement *const whole_view = whole;
     std::vector<FaceTessellation> model_faces;
     const auto faces_filling_view = [&] {
       const auto document = keyword_views->documents.find(placement.name);
-      return FacesFillingView(placement, face_tessellations, components,
+      return FacesFillingView(*whole_view, face_tessellations, components,
                               document != keyword_views->documents.end()
                                   ? std::string_view(document->second)
                                   : std::string_view());
     };
-    if (bucket == nullptr || bucket->source_lines.empty() ||
-        (bucket->only_suppressed_edges &&
-         placement.display_mode.value_or(DrawingDisplayMode::kShaded) !=
-             DrawingDisplayMode::kShaded)) {
+    if (bucket == nullptr || !HasUsableEdges(placement, *bucket)) {
       const Rect2 &clip = placement.clip_bounds;
       if (placement.display_mode == DrawingDisplayMode::kShaded &&
           clip.max.x > 0.0 && clip.max.y > 0.0 && clip.min.x < width &&
           clip.min.y < height)
         model_faces = faces_filling_view();
       if (model_faces.empty()) {
-        sheet.views_without_edges.push_back(placement.name);
+        report(sheet.views_without_edges, placement.name);
         continue;
       }
       const auto &m = placement.model_to_view;
@@ -2468,7 +2578,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     if (std::find(views_by_order.begin(), views_by_order.end(),
                   placement.name) != views_by_order.end())
-      sheet.views_matched_by_order.push_back(placement.name);
+      report(sheet.views_matched_by_order, placement.name);
     std::optional<std::vector<FaceTessellation>> assembly_faces =
         model_faces.empty()
             ? FacesForAssemblyView(face_tessellations, components, *bucket)

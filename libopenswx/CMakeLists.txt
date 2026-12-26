@@ -37,6 +37,7 @@ add_library(openswx STATIC
   src/drawing_appearance.cc
   src/drawing_area_fill.cc
   src/drawing_face_edges.cc
+  src/drawing_broken_view.cc
   src/drawing_detail_outline.cc
   src/drawing_section_edges.cc
   src/drawing_balloon_geometry.cc
@@ -107,6 +108,7 @@ if(BUILD_TESTING)
     tests/drawing_geometry_test.cc
     tests/drawing_area_fill_test.cc
     tests/drawing_face_edges_test.cc
+    tests/drawing_broken_view_test.cc
     tests/drawing_detail_outline_test.cc
     tests/drawing_section_edges_test.cc
     tests/drawing_probe_test.cc
