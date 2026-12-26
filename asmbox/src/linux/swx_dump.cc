@@ -1107,6 +1107,9 @@ int main(int argc, char* argv[]) {
       std::cerr << "Error: " << sheet.error() << "\n";
       return 1;
     }
+    for (const std::string& view : sheet.value().views_without_edges) {
+      std::cerr << "Warning: No cached edges found for view " << view << "\n";
+    }
     auto svg = openswx::SvgWriter::WriteSheet(sheet.value());
     if (!svg.ok()) {
       std::cerr << "Error: " << svg.error() << "\n";

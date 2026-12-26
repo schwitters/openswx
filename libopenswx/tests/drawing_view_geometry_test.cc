@@ -1129,6 +1129,7 @@ TEST(DrawingViewGeometryTest, ComposesSectionAssemblyBucketOnOwningSheet) {
   const auto *hidden = std::get_if<Line2D>(&result.value().entities[1]);
   ASSERT_NE(hidden, nullptr);
   EXPECT_EQ(hidden->style.pattern, LinePattern::kHidden);
+  EXPECT_TRUE(result.value().views_without_edges.empty());
 
   auto wrong_sheet = DrawingGeometryReader::ReadCachedSheet(
       bytes(keywords), definition, vb_lists, {}, "List4");
@@ -2096,6 +2097,9 @@ TEST(DrawingViewGeometryTest, DoesNotGuessBetweenPlacementsWithSameSignature) {
   ASSERT_NE(line, nullptr);
   EXPECT_DOUBLE_EQ(line->start.x, 0.01);
   EXPECT_DOUBLE_EQ(line->start.y, 0.02);
+  // The sheet names the views it could not draw.
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"V", "W"}));
 }
 
 TEST(DrawingViewGeometryTest, DoesNotTruncateBucketAtUnframedClassMarker) {
@@ -2193,6 +2197,138 @@ TEST(DrawingViewGeometryTest, ReadsBalloonAfterLongFirstClassHeader) {
   EXPECT_EQ(result.value().front().text, "3");
   EXPECT_DOUBLE_EQ(result.value().front().leader_anchor.x, 0.08);
   EXPECT_DOUBLE_EQ(result.value().front().text_height_m, 0.003);
+}
+
+std::vector<uint8_t> LegacyViewBucket(double scale) {
+  std::vector<uint8_t> vb = {0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+                             0x01, 0x00, 0x0E, 0x00};
+  constexpr std::string_view cls = "uiViewBucket_c";
+  vb.insert(vb.end(), cls.begin(), cls.end());
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 0.0);
+  AppendF64(vb, 1.0);
+  AppendU64(vb, 0u);
+  AppendF64(vb, scale);
+  vb.insert(vb.end(), {0x19, 0x00});
+  return vb;
+}
+
+void AppendLegacyEdge(std::vector<uint8_t> &vb, bool float32,
+                      uint32_t component, uint32_t tangent,
+                      const std::vector<Vec3> &points, uint32_t curve_type,
+                      uint32_t value_count, uint32_t style) {
+  AppendU32(vb, component);
+  AppendU32(vb, tangent);
+  AppendU32(vb, static_cast<uint32_t>(points.size()));
+  for (const Vec3 &point : points)
+    for (const double value : {point.x, point.y, point.z}) {
+      if (float32)
+        AppendF32(vb, static_cast<float>(value));
+      else
+        AppendF64(vb, value);
+    }
+  vb.push_back(0u);
+  AppendU32(vb, curve_type);
+  AppendU32(vb, value_count);
+  for (uint32_t index = 0; index < value_count; ++index)
+    AppendF64(vb, 0.25);
+  if (value_count != 0u)
+    AppendU32(vb, 0u);
+  AppendU32(vb, style);
+  AppendU32(vb, 0u);
+  AppendU32(vb, 0xFFFFFFFFu);
+}
+
+TEST(DrawingViewGeometryTest, ReadsAllLegacyViewBucketEdges) {
+  for (const bool float32 : {false, true}) {
+    auto vb = LegacyViewBucket(2.0);
+    // A line, a circle of a later component and a tangent ellipse without style.
+    AppendLegacyEdge(vb, float32, 1u, 0u, {{0, 0, 0}, {0.5, 0, 0}}, 0u, 0u,
+                     0x166u);
+    vb.insert(vb.end(), 8u, 0u);
+    AppendLegacyEdge(vb, float32, 55u, 0u,
+                     {{0, 0, 0}, {0, 0.25, 0}, {0, 0.5, 0.125}}, 1u, 12u,
+                     0x66u);
+    vb.insert(vb.end(), 5u, 0u);
+    AppendLegacyEdge(vb, float32, 2u, 1u, {{0, 0, 0}, {-0.5, 0.25, 0}}, 2u,
+                     17u, 0u);
+    AppendUtf16(vb, "part@Zeichenansicht1");
+
+    const auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+    ASSERT_TRUE(views.ok()) << views.error();
+    ASSERT_EQ(views.value().size(), 1u);
+    const auto &view = views.value()[0];
+    EXPECT_EQ(view.name, "Zeichenansicht1");
+    ASSERT_EQ(view.source_lines.size(), 4u);
+    ASSERT_EQ(view.geometry.entities.size(), 4u);
+    EXPECT_EQ(view.source_lines[0].end.x, 0.5);
+    EXPECT_EQ(view.source_lines[2].end.y, 0.5);
+    EXPECT_EQ(view.source_lines[2].end.z, 0.125);
+    EXPECT_EQ(view.source_lines[3].end.x, -0.5);
+    EXPECT_EQ(view.source_lines[0].source_record_type, 0x21u);
+    EXPECT_EQ(view.source_lines[2].source_record_type, 0x21u);
+    EXPECT_EQ(view.source_lines[3].source_record_type, 0x23u);
+    const auto *line = std::get_if<Line2D>(&view.geometry.entities[0]);
+    ASSERT_NE(line, nullptr);
+    EXPECT_DOUBLE_EQ(std::abs(line->end.x - line->start.x), 0.25);
+    EXPECT_EQ(line->style.pattern, LinePattern::kSolid);
+  }
+}
+
+TEST(DrawingViewGeometryTest, ReadsLongLegacyPolyline) {
+  auto vb = LegacyViewBucket(1.0);
+  std::vector<Vec3> points;
+  for (int index = 0; index <= 300; ++index)
+    points.push_back({index / 1024.0, 0.0, 0.0});
+  AppendLegacyEdge(vb, false, 1u, 0u, points, 0u, 0u, 0x66u);
+  const auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+  ASSERT_TRUE(views.ok()) << views.error();
+  EXPECT_EQ(views.value().at(0).source_lines.size(), 300u);
+}
+
+void AppendCurrentEdge(std::vector<uint8_t> &vb, uint8_t type, double x) {
+  vb.insert(vb.end(), {type, 0x03, 0x00, 0x00});
+  AppendU32(vb, 2u);
+  for (const double value : {0.0, 0.0, 0.0, x, 0.5, 0.0})
+    AppendF64(vb, value);
+}
+
+TEST(DrawingViewGeometryTest, UsesTheViewBucketFormatWithMoreEdges) {
+  // Bytes in an old bucket that look like one current edge do not hide it.
+  auto old = LegacyViewBucket(1.0);
+  AppendCurrentEdge(old, 0x33u, 3.0);
+  AppendLegacyEdge(old, false, 1u, 0u, {{0, 0, 0}, {0.5, 0, 0}}, 0u, 0u, 1u);
+  AppendLegacyEdge(old, false, 1u, 0u, {{0, 0, 0}, {0.25, 0, 0}}, 0u, 0u, 1u);
+  const auto first = DrawingGeometryReader::ReadViewBuckets(old);
+  ASSERT_TRUE(first.ok()) << first.error();
+  ASSERT_EQ(first.value().at(0).source_lines.size(), 2u);
+  EXPECT_EQ(first.value()[0].source_lines[0].end.x, 0.5);
+
+  // A small current view keeps its edges.
+  auto current = LegacyViewBucket(1.0);
+  AppendCurrentEdge(current, 0x21u, 0.5);
+  AppendCurrentEdge(current, 0x31u, 0.25);
+  const auto second = DrawingGeometryReader::ReadViewBuckets(current);
+  ASSERT_TRUE(second.ok()) << second.error();
+  ASSERT_EQ(second.value().at(0).source_lines.size(), 2u);
+  EXPECT_EQ(second.value()[0].source_lines[1].source_record_type, 0x31u);
+}
+
+TEST(DrawingViewGeometryTest, RejectsDamagedLegacyViewBucketEdges) {
+  auto vb = LegacyViewBucket(1.0);
+  const std::size_t start = vb.size();
+  AppendLegacyEdge(vb, false, 1u, 0u, {{0, 0, 0}, {0.5, 0, 0}}, 1u, 12u, 1u);
+  ASSERT_TRUE(DrawingGeometryReader::ReadViewBuckets(vb).ok());
+  for (std::size_t size = start; size < vb.size(); ++size) {
+    const std::span<const uint8_t> part(vb.data(), size);
+    EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(part).ok()) << size;
+  }
+  auto changed = vb;
+  changed.back() = 0u;
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(changed).ok());
+  changed = vb;
+  changed[start + 4u] = 2u;
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(changed).ok());
 }
 
 } // namespace

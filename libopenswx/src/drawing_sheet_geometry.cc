@@ -1295,8 +1295,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     // Array order is not a relationship: omitted, suppressed, or section
     // views make the placement and cache arrays diverge. Emit a bucket only
     // when its serialized reference equals the owning placement name.
-    if (bucket == buckets.end() || bucket->source_lines.empty())
+    if (bucket == buckets.end() || bucket->source_lines.empty()) {
+      sheet.views_without_edges.push_back(placement.name);
       continue;
+    }
     const std::vector<FaceTessellation> view_faces =
         FacesForView(face_tessellations, *bucket, buckets);
     // A bucket containing both the suppressed edge cache and owned face

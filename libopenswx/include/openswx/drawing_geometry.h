@@ -228,6 +228,9 @@ struct DrawingSheetGeometry {
   double height_m = 0.0;
   /// Document print widths indexed by swLineWeights_e values 0..7.
   std::array<double, 8> line_weights_m{};
+  /// Placed views whose model edges are missing from `entities`, because no
+  /// cached edges could be assigned to them.
+  std::vector<std::string> views_without_edges;
 };
 
 struct DrawingGeometry {
