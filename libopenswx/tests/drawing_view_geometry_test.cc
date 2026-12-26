@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "openswx/drawing_geometry.h"
+#include "openswx/svg_writer.h"
 
 namespace openswx {
 namespace {
@@ -94,7 +95,7 @@ void AppendDisplayLine(std::vector<uint8_t> &data, Vec3 start, Vec3 end) {
 
 void AppendDisplayStrokeStyle(std::vector<uint8_t> &data,
                               std::string_view pattern, uint32_t weight) {
-  AppendU32(data, 78u);
+  AppendU32(data, static_cast<uint32_t>(58u + 2u * pattern.size()));
   AppendU32(data, 12u);
   AppendU32(data, 0x00C0C0C0u);
   AppendU32(data, weight);
@@ -516,6 +517,23 @@ TEST(DrawingViewGeometryTest, ReadsLinePatternAndFlatSheetEndOwnership) {
             "Contents/DisplayLists/line/sheet=List2");
 }
 
+TEST(DrawingViewGeometryTest, AssignsCommandsWithoutObjectIdToOnlySheet) {
+  std::vector<uint8_t> display;
+  AppendDisplayLine(display, {0.01, 0.02, 0.0}, {0.11, 0.02, 0.0});
+  AppendUtf16(display, "Sheet1-Active");
+  AppendDisplayLine(display, {0.20, 0.03, 0.0}, {0.30, 0.03, 0.0});
+  const auto count = [&](std::vector<std::string> sheets) {
+    const auto result = DrawingGeometryReader::ReadDisplayListLines(
+        display, {}, {}, 0.420, 0.297, {}, sheets, "Sheet1");
+    return result.ok() ? result.value().size() : 0u;
+  };
+  EXPECT_EQ(count({"Sheet1"}), 2u);
+  // The second line can belong to the other sheet.
+  EXPECT_EQ(count({"Sheet1", "Sheet2"}), 1u);
+  AppendDisplayObjectReference(display, 42u);
+  EXPECT_EQ(count({"Sheet1"}), 1u);
+}
+
 TEST(DrawingViewGeometryTest, ReadsExtendedTextOpcodeOwnedBySheetEnd) {
   std::vector<uint8_t> display_lists;
   AppendInlinePointTextStyle(display_lists, 13u);
@@ -683,7 +701,7 @@ TEST(DrawingViewGeometryTest, OwnsCuttingPlaneByResultingSectionView) {
   std::vector<uint8_t> display_lists;
   AppendDisplayObjectReference(display_lists, 100u);
   AppendUtf16(display_lists, "Display State-1");
-  AppendUtf16(display_lists, "CHAIN_THICK");
+  AppendDisplayStrokeStyle(display_lists, "CHAIN_THICK", 0u);
   AppendDisplayLine(display_lists, {0.01, 0.10, 0.0}, {0.30, 0.10, 0.0});
   AppendDisplayText(display_lists, 156u, "D", {0.01, 0.11, 0.0}, 0.0);
   AppendDisplayText(display_lists, 156u, "D", {0.30, 0.11, 0.0}, 0.0);
@@ -987,146 +1005,130 @@ TEST(DrawingViewGeometryTest, ComposesTableOnEmptyDrawingSheet) {
   EXPECT_NE(std::get_if<Line2D>(&result.value().entities.front()), nullptr);
 }
 
-TEST(DrawingViewGeometryTest, KeepsLeaderNumbersAboveTheirOwnLanding) {
-  // Item 8497/List2 stores the baseline of "27" 0.597 mm below its
-  // horizontal landing. Include rotated labels and unrelated annotation
-  // types so the correction cannot become a global shift of drawing text.
-  for (const double rotation : {0.0, 1.5707963267948966}) {
-    for (const int scenario : {0, 1, 2, 3, 4, 5}) {
-      SCOPED_TRACE(::testing::Message() << rotation << "/" << scenario);
-      const std::string keywords =
-          "<Keywords><Sheet Name=\"List2\" Type=\"Sheet\"/></Keywords>";
-      std::vector<uint8_t> definition(32u, 0);
-      SetF64(definition, 0u, 0.420);
-      SetF64(definition, 8u, 0.297);
-      AppendUtf16(definition, "List2");
-      AppendDefinitionObjectId(definition, 42u);
-      AppendDefinitionObjectId(definition, 43u);
-      const auto point = [&](double x, double y) {
-        return Vec3{0.15 + x * std::cos(rotation) - y * std::sin(rotation),
-                    0.15 + x * std::sin(rotation) + y * std::cos(rotation),
-                    0.0};
-      };
-      std::vector<uint8_t> display_lists;
-      AppendUtf16(display_lists, "<objID=42>");
-      AppendDisplayTextStyle(display_lists, 0.004);
-      const auto origin =
-          point(-0.0040055555, scenario == 3 ? 0.002 : -0.000597);
-      AppendDisplayText(display_lists, 166u, scenario == 1 ? "Note" : "27",
-                        origin, rotation);
-      if (scenario == 5) {
-        AppendDisplayText(display_lists, 156u, "1", point(0.0, 0.003),
-                          rotation);
-      }
-      AppendDisplayLine(display_lists, point(0.0026443435, 0.0),
-                        point(0.02, -0.03));
-      AppendDisplayLine(display_lists, point(0.02, -0.03),
-                        point(0.01969, -0.0275));
-      AppendDisplayLine(display_lists, point(0.02031, -0.0275),
-                        point(0.02, -0.03));
-      if (scenario == 2) {
-        AppendDisplayLine(display_lists, point(-0.02, -0.03),
-                          point(-0.02031, -0.0275));
-        AppendDisplayLine(display_lists, point(-0.01969, -0.0275),
-                          point(-0.02, -0.03));
-      }
-      if (scenario == 4)
-        AppendUtf16(display_lists, "<objID=43>");
-      // Reversed endpoints must give the same centre and upward clearance.
-      AppendDisplayLine(display_lists, point(0.0026443435, 0.0),
-                        point(-0.0026443435, 0.0));
-      const auto bytes = [](const std::string &value) {
-        return std::span<const uint8_t>(
-            reinterpret_cast<const uint8_t *>(value.data()), value.size());
-      };
-      auto result = DrawingGeometryReader::ReadCachedSheet(
-          bytes(keywords), definition, {}, {}, "List2", display_lists);
-      ASSERT_TRUE(result.ok()) << result.error();
-      const TextAnnotation *label = nullptr;
-      for (const auto &entity : result.value().entities) {
-        const auto *text = std::get_if<TextAnnotation>(&entity);
-        if (text && text->text == (scenario == 1 ? "Note" : "27"))
-          label = text;
-      }
-      ASSERT_NE(label, nullptr);
-      const auto expected = scenario == 0 ? point(0.0, 0.0008) : origin;
-      EXPECT_NEAR(label->origin.x, expected.x, 1e-12);
-      EXPECT_NEAR(label->origin.y, expected.y, 1e-12);
-      EXPECT_EQ(label->anchor,
-                scenario == 0 ? TextAnchor::kMiddle : TextAnchor::kStart);
-    }
+TEST(DrawingViewGeometryTest, MovesTextFromCellBottomToBaseline) {
+  const std::string keywords =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
+  std::vector<uint8_t> definition(32u, 0u);
+  SetF64(definition, 0u, 0.420);
+  SetF64(definition, 8u, 0.297);
+  AppendUtf16(definition, "A");
+  AppendDefinitionObjectId(definition, 42u);
+  definition.resize(definition.size() + 32u);
+  // An em is 4 mm at this height. The descent is 0.2234 em.
+  constexpr double kDescent = 0.004 * 0.2234;
+  for (const double rotation : {0.0, 0.4, 1.5707963267948966}) {
+    std::vector<uint8_t> display;
+    AppendDisplayObjectReference(display, 42u);
+    AppendDisplayTextStyle(display, 0.003);
+    AppendDisplayText(display, 166u, "27", {0.15, 0.10, 0.0}, rotation);
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t *>(keywords.data()), keywords.size()},
+        definition, {}, {}, "A", display);
+    ASSERT_TRUE(result.ok()) << result.error();
+    ASSERT_EQ(result.value().entities.size(), 1u);
+    const auto *text =
+        std::get_if<TextAnnotation>(&result.value().entities.front());
+    ASSERT_NE(text, nullptr);
+    EXPECT_NEAR(text->origin.x, 0.15 - kDescent * std::sin(rotation), 1e-12);
+    EXPECT_NEAR(text->origin.y, 0.10 + kDescent * std::cos(rotation), 1e-12);
+    EXPECT_EQ(text->anchor, TextAnchor::kStart);
   }
 }
 
-TEST(DrawingViewGeometryTest, ClearsAngularTextFromBothSidesOfRotatedArc) {
-  for (const double side : {-1.0, 1.0}) {
-    for (const int scenario : {0, 1, 2}) {
-      SCOPED_TRACE(::testing::Message() << side << "/" << scenario);
-      const std::string keywords =
-          "<Keywords><Sheet Name=\"List4\" Type=\"Sheet\"/></Keywords>";
-      std::vector<uint8_t> definition(32u, 0);
-      SetF64(definition, 0u, 0.420);
-      SetF64(definition, 8u, 0.297);
-      AppendUtf16(definition, "List4");
-      AppendDefinitionObjectId(definition, 42u);
-      const double rotation = 0.4;
-      const Vec2 normal{-std::sin(rotation), std::cos(rotation)};
-      const auto point = [&](double x, double y) {
-        return Vec3{0.15 + x * std::cos(rotation) + y * normal.x,
-                    0.15 + x * std::sin(rotation) + y * normal.y, 0.0};
-      };
-      std::vector<uint8_t> display_lists;
-      AppendUtf16(display_lists, "<objID=42>");
-      AppendDisplayTextStyle(display_lists, 0.003);
-      const auto origin = point(-0.003, side * 0.02 - 0.0005);
-      AppendDisplayText(display_lists, 176u, scenario == 1 ? "60" : "60~",
-                        origin, rotation);
-      if (scenario != 1) {
-        // AppendDisplayText's ASCII helper: replace the final UTF-16 unit
-        // with U+00B0 rather than encoding the two UTF-8 bytes separately.
-        display_lists[display_lists.size() - 2u] = 0xB0;
-      }
-      AppendDisplayArc(display_lists, point(-0.012, side * 0.016),
-                       point(0.012, side * 0.016), point(0.0, 0.0));
-      for (const double x : {-0.012, 0.012}) {
-        AppendDisplayLine(display_lists, point(x, side * 0.016),
-                          point(x - 0.00031, side * 0.016 + 0.0025));
-        AppendDisplayLine(display_lists,
-                          point(x + 0.00031, side * 0.016 + 0.0025),
-                          point(x, side * 0.016));
-      }
-      if (scenario == 2) {
-        AppendDisplayArc(display_lists, point(-0.01, -0.015),
-                         point(0.01, -0.015), point(0.0, -0.005));
-      }
-      const auto bytes = [](const std::string &value) {
-        return std::span<const uint8_t>(
-            reinterpret_cast<const uint8_t *>(value.data()), value.size());
-      };
-      auto result = DrawingGeometryReader::ReadCachedSheet(
-          bytes(keywords), definition, {}, {}, "List4", display_lists);
-      ASSERT_TRUE(result.ok()) << result.error();
-      const TextAnnotation *label = nullptr;
-      for (const auto &entity : result.value().entities) {
-        if (const auto *text = std::get_if<TextAnnotation>(&entity))
-          label = text;
-      }
-      ASSERT_NE(label, nullptr);
-      if (scenario == 0) {
-        EXPECT_EQ(label->anchor, TextAnchor::kMiddle);
-        const double clearance = (label->origin.x - 0.15) * normal.x +
-                                 (label->origin.y - 0.15) * normal.y -
-                                 side * 0.02;
-        EXPECT_GE(clearance, 0.0006 - 1e-12);
-        EXPECT_LT(clearance, 0.0015);
-        EXPECT_DOUBLE_EQ(label->rotation_radians, rotation);
-      } else {
-        EXPECT_EQ(label->anchor, TextAnchor::kStart);
-        EXPECT_DOUBLE_EQ(label->origin.x, origin.x);
-        EXPECT_DOUBLE_EQ(label->origin.y, origin.y);
-      }
+// The opcode depends on the release that wrote the drawing.
+class DisplayTriangleTest : public testing::TestWithParam<uint32_t> {};
+INSTANTIATE_TEST_SUITE_P(DrawingViewGeometryTest, DisplayTriangleTest,
+                         testing::Values(92u, 104u, 120u));
+
+TEST_P(DisplayTriangleTest, ReadsArrowheads) {
+  const auto append = [&](std::vector<uint8_t> &data, uint32_t count,
+                          double x) {
+    for (const uint32_t value : {GetParam(), 6u, 1u, count})
+      AppendU32(data, value);
+    for (const Vec3 point : {Vec3{x, 0.10, 0.02}, Vec3{x + 0.002, 0.101, 0.02},
+                             Vec3{x + 0.002, 0.099, 0.02}}) {
+      AppendF64(data, point.x);
+      AppendF64(data, point.y);
+      AppendF64(data, point.z);
     }
+  };
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayStrokeStyle(display, "CONTINUOUS", 2u);
+  append(display, 3u, 0.05);
+  append(display, 3u, 0.05);  // A repetition
+  append(display, 4u, 0.07);  // Not a triangle
+  append(display, 3u, 0.50);  // Outside of the sheet
+  AppendDisplayObjectReference(display, 43u);
+  append(display, 3u, 0.09);  // Of another sheet
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListTriangles(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  EXPECT_DOUBLE_EQ(result.value()[0].points[0].x, 0.05);
+  EXPECT_DOUBLE_EQ(result.value()[0].points[1].y, 0.101);
+  EXPECT_EQ(result.value()[0].rgb, 0xC0C0C0u);
+}
+
+TEST(DrawingViewGeometryTest, ReadsCircleOfDiameterSign) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  const std::size_t start = display.size();
+  AppendDisplayArc(display, {0.11, 0.1, 0.0}, {0.11, 0.1, 0.0},
+                   {0.10, 0.1, 0.0});
+  display[start + 4u] = 101u;
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListArcs(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().size(), 1u);
+}
+
+TEST(DrawingViewGeometryTest, AppliesLineStyleUntilNextOne) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayStrokeStyle(display, "CENTER", 1u);
+  AppendDisplayLine(display, {0.1, 0.1, 0.0}, {0.2, 0.1, 0.0});
+  AppendDisplayLine(display, {0.1, 0.2, 0.0}, {0.2, 0.2, 0.0});
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListLines(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 2u);
+  for (const Line2D &line : result.value()) {
+    EXPECT_EQ(line.style.pattern, LinePattern::kCenter);
+    EXPECT_EQ(line.style.source_line_weight, 1);
+    EXPECT_EQ(line.style.rgb, 0xC0C0C0u);
   }
+}
+
+TEST(DrawingViewGeometryTest, WritesTextStyleAndOuterBlanks) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
+  const std::size_t style = display.size();
+  AppendDisplayTextStyle(display, 0.003);
+  display[style + 36u] = 3u;
+  AppendDisplayText(display, 176u, "47 ", {0.1, 0.2, 0.0}, 0.0);
+  const std::array<uint32_t, 1> ids{42u};
+  auto result = DrawingGeometryReader::ReadDisplayListText(display, {}, {},
+                                                           0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  const TextAnnotation &text = result.value().front();
+  EXPECT_TRUE(text.italic);
+  EXPECT_TRUE(text.underline);
+  EXPECT_FALSE(text.bold);
+  EXPECT_EQ(text.rgb, 0xC0C0C0u);
+  DrawingSheetGeometry sheet;
+  sheet.entities.emplace_back(text);
+  const auto svg = SvgWriter::WriteSheet(sheet);
+  ASSERT_TRUE(svg.ok()) << svg.error();
+  for (const char *part :
+       {"font-style=\"italic\"", "text-decoration=\"underline\"",
+        "xml:space=\"preserve\"", "fill=\"#c0c0c0\"", ">47 </text>"})
+    EXPECT_NE(svg.value().find(part), std::string::npos) << part;
 }
 
 TEST(DrawingViewGeometryTest, ComposesSectionAssemblyBucketOnOwningSheet) {
@@ -2205,7 +2207,7 @@ TEST(DrawingViewGeometryTest, PreservesNativeBalloonFrameAndTextBaseline) {
       ++texts;
       EXPECT_EQ(text->text, "2");
       EXPECT_DOUBLE_EQ(text->origin.x, .299);
-      EXPECT_DOUBLE_EQ(text->origin.y, .196);
+      EXPECT_NEAR(text->origin.y, .196 + .004 * .2234, 1e-12);
     }
     if (std::holds_alternative<Arc2D>(entity))
       ++frames;
@@ -2483,11 +2485,162 @@ TEST(DrawingViewGeometryTest, RejectsDamagedLegacyViewBucketEdges) {
   EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(changed).ok());
 }
 
-TEST(DrawingViewGeometryTest, ReadsIdentityViewPlacementTransform) {
+TEST(DrawingViewGeometryTest, PrefersStoredPaperOrientation) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
+  std::vector<uint8_t> definition;
+  AppendUtf16(definition, "A");
+  // The default format in portrait, then the sheet in landscape. Both store the
+  // height before the width.
+  for (const auto &[height, width] :
+       {std::pair{0.420, 0.297}, std::pair{0.297, 0.420}}) {
+    AppendF64(definition, 1.0);
+    AppendF64(definition, 5.0);
+    definition.insert(definition.end(), {0x0C, 0x0C});
+    AppendF64(definition, height);
+    AppendF64(definition, width);
+    definition.push_back(1u);
+  }
+  AppendSheetFormatNote(definition, "TITLE", 0.02, 0.02, "Arial", 0.002);
+  auto result = DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
+                                                       {}, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_DOUBLE_EQ(result.value().width_m, 0.420);
+  EXPECT_DOUBLE_EQ(result.value().height_m, 0.297);
+}
+
+// A view with an alternate position: its name, the alternate position with its
+// placement and then the placement of the view.
+std::vector<uint8_t> AlternatePositionFixture() {
+  auto definition = PlacementFixture("V");
+  definition.resize(20u);
+  constexpr std::string_view kClass = "moOverlayView";
+  definition.insert(definition.end(),
+                    {0xFF, 0xFF, 1, 0, static_cast<uint8_t>(kClass.size()), 0});
+  definition.insert(definition.end(), kClass.begin(), kClass.end());
+  const auto overlay = PlacementFixture("O");
+  definition.insert(definition.end(), overlay.begin(), overlay.end());
+  auto view = PlacementFixture("V");
+  std::fill_n(view.begin(), 20u, uint8_t{0});
+  definition.insert(definition.end(), view.begin(), view.end());
+  return definition;
+}
+// Appends another bucket of the same view direction.
+void AppendUnnamedBucket(std::vector<uint8_t> &cache, double start,
+                         double end) {
+  cache.insert(cache.end(), {0x01, 0x80});
+  for (const double value : {0.0, 0.0, 1.0, 1.0, 10.0})
+    AppendF64(cache, value);
+  cache.insert(cache.end(), {0, 0, 0x21, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {start, 0.0, -0.3, end, 0.0, -0.3})
+    AppendF64(cache, value);
+}
+
+TEST(DrawingViewGeometryTest, ReadsPlacementOfViewWithAlternatePosition) {
+  const std::vector<std::string> names = {"V", "O"};
+  const auto result = DrawingGeometryReader::ReadViewPlacements(
+      AlternatePositionFixture(), names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 2u);
+  EXPECT_EQ(result.value()[0].name, "O");
+  EXPECT_TRUE(result.value()[0].alternate_position);
+  EXPECT_EQ(result.value()[1].name, "V");
+  EXPECT_FALSE(result.value()[1].alternate_position);
+}
+
+TEST(DrawingViewGeometryTest, DrawsAlternatePositionBelowItsView) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+      "<View Name=\"V\"/><View Name=\"O\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.5, 0.6);
+  auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), AlternatePositionFixture(), cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *overlay = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *view = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(overlay, nullptr);
+  ASSERT_NE(view, nullptr);
+  EXPECT_EQ(overlay->style.pattern, LinePattern::kPhantom);
+  EXPECT_NEAR(overlay->start.x, 0.15, 1e-12);
+  EXPECT_NEAR(overlay->end.x, 0.16, 1e-12);
+  EXPECT_EQ(view->style.pattern, LinePattern::kSolid);
+  EXPECT_NEAR(view->start.x, 0.12, 1e-12);
+  EXPECT_NEAR(view->end.x, 0.14, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, DoesNotGuessBetweenViewAndAlternatePosition) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+      "<View Name=\"V\"/><View Name=\"O\"/></Sheet></Keywords>";
+  const std::string tables =
+      "<Tables><Table SheetName=\"A\"><GridLines><Line>"
+      "<StartPt X=\"0.01\" Y=\"0.02\"/><EndPt X=\"0.03\" Y=\"0.04\"/>"
+      "</Line></GridLines></Table></Tables>";
+  auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), AlternatePositionFixture(), UnnamedBucketFixture(),
+      XmlBytes(tables), "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"O", "V"}));
+}
+
+// A view object of a current file. Its class token precedes the name.
+std::vector<uint8_t> ViewObject(std::string_view name, double x,
+                                double scale) {
+  auto data = PlacementFixture(name, {1, 0, 0, 0, 1, 0, 0, 0, 1}, x);
+  data[0] = 0x2C;
+  data[1] = 0x82;
+  SetF64(data, 179u, scale);
+  return data;
+}
+
+TEST(DrawingViewGeometryTest, FindsObjectOfRenamedView) {
+  auto definition = ViewObject("View1", 0.1, 0.1);
+  // A reference to a view within the object of another one.
+  auto reference = ViewObject("View2", 0.1, 0.1);
+  reference.resize(20u);
+  definition.insert(definition.begin() + 20, reference.begin(),
+                    reference.end());
+  definition.erase(definition.begin() + 40, definition.begin() + 60);
+  for (const auto &view :
+       {ViewObject("View2", 0.2, 0.1), ViewObject("View3", 0.3, 0.2)})
+    definition.insert(definition.end(), view.begin(), view.end());
+  const std::vector<std::string> names = {"View1", "View2", "Detail X"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 3u);
+  EXPECT_EQ(result.value()[0].name, "View1");
+  EXPECT_DOUBLE_EQ(result.value()[0].translation.x, 0.1);
+  EXPECT_EQ(result.value()[1].name, "View2");
+  EXPECT_FALSE(result.value()[1].renamed);
+  EXPECT_EQ(result.value()[2].name, "View3");
+  EXPECT_TRUE(result.value()[2].renamed);
+}
+
+TEST(DrawingViewGeometryTest, AcceptsBoundsWidenedByAnnotations) {
+  auto definition = PlacementFixture("V");
+  SetF64(definition, 400u + 16u, 0.10 + 0.13);  // 40 mm beyond the clip bounds
+  const std::vector<std::string> names = {"V"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_DOUBLE_EQ(result.value().front().outer_bounds.max.x, 0.23);
+}
+
+// The header before the transforms starts with 4 or 5.
+class IdentityPlacementTest : public testing::TestWithParam<uint8_t> {};
+INSTANTIATE_TEST_SUITE_P(DrawingViewGeometryTest, IdentityPlacementTest,
+                         testing::Values(uint8_t{4}, uint8_t{5}));
+
+TEST_P(IdentityPlacementTest, ReadsIdentityViewPlacementTransform) {
   std::vector<uint8_t> def;
   AppendUtf16(def, "Zeichenansicht1");
   def.resize(def.size() + 32u, 0u);
-  def.insert(def.end(), {0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  def.insert(def.end(), {GetParam(), 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
   for (int t = 0; t < 3; ++t) {
     def.push_back(0x00);
     AppendF64(def, t == 0 ? 0.0343 : 0.0);

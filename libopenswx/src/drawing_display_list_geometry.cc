@@ -23,13 +23,26 @@ constexpr uint32_t kTwoPointPayload = 4u;
 constexpr std::size_t kLinePayloadBytes = 56u;
 constexpr uint32_t kArcOpcode = 128u;
 constexpr uint32_t kArcPayload = 2u;
+// The circle of a symbol in a text, such as the diameter sign.
+constexpr uint32_t kSymbolArcPayload = 101u;
 constexpr std::size_t kArcPayloadBytes = 104u;
+// A filled triangle. The opcode depends on the release that wrote the drawing.
+constexpr std::array<uint32_t, 3> kTriangleOpcodes = {92u, 104u, 120u};
+constexpr uint32_t kTrianglePayload = 6u;
+constexpr std::size_t kTrianglePayloadBytes = 88u;
 constexpr uint32_t kTextPayload = 18u;
 constexpr std::size_t kTextPrefixBytes = 52u;
 // A text style starts with its own size: 98 bytes plus the UTF-16 font name.
 constexpr uint32_t kTextStyleFixedBytes = 98u;
 constexpr uint32_t kTextStylePayload = 10u;
 constexpr std::size_t kTextStylePrefixBytes = 54u;
+// A line style also starts with its own size: 58 bytes plus the pattern name.
+constexpr uint32_t kLineStyleFixedBytes = 58u;
+constexpr uint32_t kLineStylePayload = 12u;
+constexpr std::size_t kLineStylePrefixBytes = 26u;
+constexpr uint32_t kItalicFlag = 1u;
+constexpr uint32_t kUnderlineFlag = 2u;
+constexpr uint32_t kBoldFlag = 8u;
 constexpr std::size_t kMaximumOwnerDistance = 100000u;
 constexpr std::size_t kMaximumTextStyleDistance = 2000u;
 constexpr double kDefaultDimensionTextHeightM = 0.0025;
@@ -130,7 +143,12 @@ struct TextStyleReference {
   std::size_t offset = 0;
   double height_m = 0.0;
   std::string font_family;
-  bool bold = false;
+  uint32_t flags = 0;
+};
+
+struct LineStyleReference {
+  std::size_t offset = 0;
+  LineStyle style;
 };
 
 struct SectionCalloutOwnership {
@@ -207,61 +225,59 @@ FindSheetEndOwner(const std::vector<ViewReference> &references,
   return owner == references.end() ? nullptr : &*owner;
 }
 
-LinePattern ReadLinePattern(std::span<const uint8_t> data,
-                            std::size_t line_offset) {
-  const std::size_t start = line_offset > 80u ? line_offset - 80u : 0u;
-  for (std::size_t offset = start; offset + 4u <= line_offset; ++offset) {
-    const auto field = ReadUtf16Field(data, offset);
-    if (!field || data[offset + 3u] == 0xFFu)
-      continue;
-    const std::size_t encoded_size = 4u + field->size() * 2u;
-    if (offset + encoded_size != line_offset)
-      continue;
-    if (*field == "HIDDEN")
-      return LinePattern::kHidden;
-    if (*field == "CENTER") {
-      return LinePattern::kCenter;
-    }
-    if (*field == "CHAIN") {
-      return LinePattern::kChain;
-    }
-    if (*field == "CHAIN_THICK" || *field == "CHAIN_THICK2")
-      return LinePattern::kChainThick;
-    if (*field == "PHANTOM")
-      return LinePattern::kPhantom;
-    if (*field == "STITCH")
-      return LinePattern::kStitch;
-    return LinePattern::kSolid;
-  }
+LinePattern LinePatternNamed(std::string_view name) {
+  if (name == "HIDDEN")
+    return LinePattern::kHidden;
+  if (name == "CENTER")
+    return LinePattern::kCenter;
+  if (name == "CHAIN")
+    return LinePattern::kChain;
+  if (name == "CHAIN_THICK" || name == "CHAIN_THICK2")
+    return LinePattern::kChainThick;
+  if (name == "PHANTOM")
+    return LinePattern::kPhantom;
+  if (name == "STITCH")
+    return LinePattern::kStitch;
   return LinePattern::kSolid;
 }
 
-int ReadLineWeight(std::span<const uint8_t> data, std::size_t line_offset) {
-  const std::size_t start = line_offset > 80u ? line_offset - 80u : 0u;
-  for (std::size_t offset = start; offset + 4u <= line_offset; ++offset) {
-    const auto field = ReadUtf16Field(data, offset);
-    if (!field || data[offset + 3u] == 0xFFu)
+// Reads the colour and line styles. Each applies to all commands up to the
+// next one.
+std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
+  std::vector<LineStyleReference> styles;
+  for (std::size_t offset = 0;
+       offset + kLineStylePrefixBytes + 4u <= data.size(); ++offset) {
+    if (ReadU32Le(data, offset + 4u) != kLineStylePayload ||
+        ReadU32Le(data, offset) !=
+            kLineStyleFixedBytes +
+                2u * data[offset + kLineStylePrefixBytes + 3u]) {
       continue;
-    const std::size_t encoded_size = 4u + field->size() * 2u;
-    if (offset + encoded_size != line_offset)
+    }
+    const auto name = ReadUtf16Field(data, offset + kLineStylePrefixBytes);
+    if (!name)
       continue;
-    // Every confirmed line/arc command with inline style is preceded by a
-    // 12-byte style payload. Its middle u32 is swLineWeights_e; ten trailing
-    // bytes separate the payload from the framed UTF-16 pattern name.
-    if (offset < 22u || ReadU32Le(data, offset - 22u) != 12u)
-      return 0;
-    const uint32_t weight = ReadU32Le(data, offset - 14u);
-    return weight <= 10u ? static_cast<int>(weight) : 0;
+    LineStyle style;
+    style.rgb = static_cast<uint32_t>(data[offset + 8u]) << 16u |
+                static_cast<uint32_t>(data[offset + 9u]) << 8u |
+                static_cast<uint32_t>(data[offset + 10u]);
+    style.pattern = LinePatternNamed(*name);
+    // This is swLineWeights_e.
+    const uint32_t weight = ReadU32Le(data, offset + 12u);
+    style.source_line_weight = weight <= 10u ? static_cast<int>(weight) : 0;
+    styles.push_back({offset, style});
+    offset += kLineStylePrefixBytes - 1u;
   }
-  return 0;
+  return styles;
 }
 
-LineStyle ReadLineStyle(std::span<const uint8_t> data,
-                        std::size_t command_offset) {
-  LineStyle style;
-  style.pattern = ReadLinePattern(data, command_offset);
-  style.source_line_weight = ReadLineWeight(data, command_offset);
-  return style;
+LineStyle FindLineStyle(const std::vector<LineStyleReference> &styles,
+                        std::size_t offset) {
+  const auto next = std::upper_bound(
+      styles.begin(), styles.end(), offset,
+      [](std::size_t value, const LineStyleReference &reference) {
+        return value < reference.offset;
+      });
+  return next == styles.begin() ? LineStyle{} : std::prev(next)->style;
 }
 
 std::vector<ObjectReference>
@@ -310,7 +326,7 @@ std::vector<TextStyleReference> FindTextStyles(std::span<const uint8_t> data) {
       continue;
     }
     styles.push_back({offset, height, *style_name,
-                      (ReadU32Le(data, offset + 36u) & 8u) != 0u});
+                      ReadU32Le(data, offset + 36u)});
     offset += kTextStylePrefixBytes - 1u;
   }
   return styles;
@@ -496,6 +512,71 @@ SelectOwnerLabel(std::size_t offset,
   return view->name;
 }
 
+// Finds the selected view, object or sheet that owns a display-list command.
+class OwnerFinder {
+public:
+  // Returns nothing if no command can belong to the selection.
+  static std::optional<OwnerFinder>
+  Create(std::span<const uint8_t> display_lists,
+         std::span<const std::string> all_view_names,
+         std::span<const std::string> selected_view_names,
+         std::span<const uint32_t> selected_object_ids,
+         std::span<const std::string> all_sheet_names,
+         std::string_view selected_sheet_name) {
+    const std::set<std::string> known(all_view_names.begin(),
+                                      all_view_names.end());
+    OwnerFinder finder;
+    finder.selected_views_.insert(selected_view_names.begin(),
+                                  selected_view_names.end());
+    finder.selected_objects_.insert(selected_object_ids.begin(),
+                                    selected_object_ids.end());
+    if (!all_sheet_names.empty())
+      finder.selected_sheet_ = selected_sheet_name;
+    finder.only_sheet_ = all_sheet_names.size() == 1u &&
+                         all_sheet_names.front() == selected_sheet_name;
+    if ((known.empty() || finder.selected_views_.empty()) &&
+        finder.selected_objects_.empty() && finder.selected_sheet_.empty()) {
+      return std::nullopt;
+    }
+    finder.views_ = FindViewReferences(display_lists, known);
+    finder.objects_ = FindObjectReferences(display_lists);
+    finder.section_callouts_ =
+        FindSectionCalloutOwnership(display_lists, finder.objects_);
+    finder.sheet_ends_ = FindSheetEndReferences(display_lists, all_sheet_names);
+    if (finder.views_.empty() && finder.objects_.empty() &&
+        finder.sheet_ends_.empty()) {
+      return std::nullopt;
+    }
+    return finder;
+  }
+
+  std::optional<std::string> Label(std::size_t offset) const {
+    auto label = SelectOwnerLabel(offset, objects_, selected_objects_, views_,
+                                  selected_views_, section_callouts_);
+    if (!label && !selected_sheet_.empty()) {
+      const ViewReference *sheet = FindSheetEndOwner(sheet_ends_, offset);
+      if (sheet != nullptr && sheet->name == selected_sheet_)
+        label = "sheet=" + sheet->name;
+      // Older releases write no object IDs. The annotations of the views then
+      // follow the name of the sheet, which is certain for a single sheet.
+      if (sheet == nullptr && only_sheet_ && objects_.empty() &&
+          !sheet_ends_.empty())
+        label = "sheet=" + selected_sheet_;
+    }
+    return label;
+  }
+
+private:
+  std::set<std::string> selected_views_;
+  std::set<uint32_t> selected_objects_;
+  std::string selected_sheet_;
+  bool only_sheet_ = false;
+  std::vector<ViewReference> views_;
+  std::vector<ObjectReference> objects_;
+  std::vector<SectionCalloutOwnership> section_callouts_;
+  std::vector<ViewReference> sheet_ends_;
+};
+
 // Each object keeps the schema version of the release that created it. A
 // drawing therefore mixes versions, and a missing one drops its annotations as
 // soon as any other object of the sheet is recognized.
@@ -521,33 +602,14 @@ Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
     return Result<std::vector<Line2D>>::Err(
         "DisplayLists line reader requires a physical sheet size");
   }
-  const std::set<std::string> known(all_view_names.begin(),
-                                    all_view_names.end());
-  const std::set<std::string> selected(selected_view_names.begin(),
-                                       selected_view_names.end());
-  const std::set<uint32_t> selected_objects(selected_object_ids.begin(),
-                                            selected_object_ids.end());
-  const bool has_view_selection = !known.empty() && !selected.empty();
-  const bool has_sheet_selection =
-      !all_sheet_names.empty() && !selected_sheet_name.empty();
-  if ((!has_view_selection && selected_objects.empty() &&
-       !has_sheet_selection) ||
-      display_lists.size() < kLinePayloadBytes) {
+  const auto owners =
+      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
+                          selected_object_ids, all_sheet_names,
+                          selected_sheet_name);
+  if (!owners)
     return Result<std::vector<Line2D>>::Ok({});
-  }
-  const std::vector<ViewReference> references =
-      FindViewReferences(display_lists, known);
-  const std::vector<ObjectReference> object_references =
-      FindObjectReferences(display_lists);
-  const auto section_callouts =
-      FindSectionCalloutOwnership(display_lists, object_references);
-  const std::vector<ViewReference> sheet_end_references =
-      FindSheetEndReferences(display_lists, all_sheet_names);
-  if (references.empty() && object_references.empty() &&
-      sheet_end_references.empty()) {
-    return Result<std::vector<Line2D>>::Ok({});
-  }
 
+  const auto line_styles = FindLineStyles(display_lists);
   std::vector<Line2D> lines;
   std::set<std::tuple<double, double, double, double>> seen;
   for (std::size_t offset = 0;
@@ -556,16 +618,7 @@ Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
         ReadU32Le(display_lists, offset + 4u) != kTwoPointPayload) {
       continue;
     }
-    auto owner_label =
-        SelectOwnerLabel(offset, object_references, selected_objects,
-                         references, selected, section_callouts);
-    if (!owner_label && has_sheet_selection) {
-      const ViewReference *sheet_owner =
-          FindSheetEndOwner(sheet_end_references, offset);
-      if (sheet_owner != nullptr && sheet_owner->name == selected_sheet_name) {
-        owner_label = "sheet=" + sheet_owner->name;
-      }
-    }
+    const auto owner_label = owners->Label(offset);
     if (!owner_label)
       continue;
 
@@ -595,7 +648,7 @@ Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
     if (seen.contains(key) || seen.contains(reverse))
       continue;
     seen.insert(key);
-    const LineStyle style = ReadLineStyle(display_lists, offset);
+    const LineStyle style = FindLineStyle(line_styles, offset);
     lines.push_back(Line2D{start, end, style,
                            "Contents/DisplayLists/line/" + *owner_label});
     offset += kLinePayloadBytes - 1u;
@@ -615,47 +668,24 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
     return Result<std::vector<Arc2D>>::Err(
         "DisplayLists arc reader requires a physical sheet size");
   }
-  const std::set<std::string> known(all_view_names.begin(),
-                                    all_view_names.end());
-  const std::set<std::string> selected(selected_view_names.begin(),
-                                       selected_view_names.end());
-  const std::set<uint32_t> selected_objects(selected_object_ids.begin(),
-                                            selected_object_ids.end());
-  const bool has_view_selection = !known.empty() && !selected.empty();
-  const bool has_sheet_selection =
-      !all_sheet_names.empty() && !selected_sheet_name.empty();
-  if ((!has_view_selection && selected_objects.empty() &&
-       !has_sheet_selection) ||
-      display_lists.size() < kArcPayloadBytes) {
+  const auto owners =
+      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
+                          selected_object_ids, all_sheet_names,
+                          selected_sheet_name);
+  if (!owners)
     return Result<std::vector<Arc2D>>::Ok({});
-  }
-  const std::vector<ViewReference> references =
-      FindViewReferences(display_lists, known);
-  const std::vector<ObjectReference> object_references =
-      FindObjectReferences(display_lists);
-  const auto section_callouts =
-      FindSectionCalloutOwnership(display_lists, object_references);
-  const std::vector<ViewReference> sheet_end_references =
-      FindSheetEndReferences(display_lists, all_sheet_names);
 
+  const auto line_styles = FindLineStyles(display_lists);
   std::vector<Arc2D> arcs;
   std::set<std::tuple<double, double, double, double, double, double>> seen;
   for (std::size_t offset = 0;
        offset + kArcPayloadBytes <= display_lists.size(); ++offset) {
     if (ReadU32Le(display_lists, offset) != kArcOpcode ||
-        ReadU32Le(display_lists, offset + 4u) != kArcPayload) {
+        (ReadU32Le(display_lists, offset + 4u) != kArcPayload &&
+         ReadU32Le(display_lists, offset + 4u) != kSymbolArcPayload)) {
       continue;
     }
-    auto owner_label =
-        SelectOwnerLabel(offset, object_references, selected_objects,
-                         references, selected, section_callouts);
-    if (!owner_label && has_sheet_selection) {
-      const ViewReference *sheet_owner =
-          FindSheetEndOwner(sheet_end_references, offset);
-      if (sheet_owner != nullptr && sheet_owner->name == selected_sheet_name) {
-        owner_label = "sheet=" + sheet_owner->name;
-      }
-    }
+    const auto owner_label = owners->Label(offset);
     if (!owner_label)
       continue;
 
@@ -699,12 +729,72 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
         std::make_tuple(start.x, start.y, end.x, end.y, center.x, center.y);
     if (!seen.insert(key).second)
       continue;
-    const LineStyle style = ReadLineStyle(display_lists, offset);
+    const LineStyle style = FindLineStyle(line_styles, offset);
     arcs.push_back(Arc2D{start, end, center, normal_z, style,
                          "Contents/DisplayLists/arc/" + *owner_label});
     offset += kArcPayloadBytes - 1u;
   }
   return Result<std::vector<Arc2D>>::Ok(std::move(arcs));
+}
+
+Result<std::vector<FilledTriangle2D>>
+DrawingGeometryReader::ReadDisplayListTriangles(
+    std::span<const uint8_t> display_lists,
+    std::span<const std::string> all_view_names,
+    std::span<const std::string> selected_view_names, double sheet_width_m,
+    double sheet_height_m, std::span<const uint32_t> selected_object_ids,
+    std::span<const std::string> all_sheet_names,
+    std::string_view selected_sheet_name) {
+  if (!std::isfinite(sheet_width_m) || !std::isfinite(sheet_height_m) ||
+      sheet_width_m <= 0.0 || sheet_height_m <= 0.0) {
+    return Result<std::vector<FilledTriangle2D>>::Err(
+        "DisplayLists triangle reader requires a physical sheet size");
+  }
+  const auto owners =
+      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
+                          selected_object_ids, all_sheet_names,
+                          selected_sheet_name);
+  if (!owners)
+    return Result<std::vector<FilledTriangle2D>>::Ok({});
+
+  const auto line_styles = FindLineStyles(display_lists);
+  std::vector<FilledTriangle2D> triangles;
+  std::set<std::array<double, 6>> seen;
+  for (std::size_t offset = 0;
+       offset + kTrianglePayloadBytes <= display_lists.size(); ++offset) {
+    if (ReadU32Le(display_lists, offset + 4u) != kTrianglePayload ||
+        ReadU32Le(display_lists, offset + 8u) != 1u ||
+        ReadU32Le(display_lists, offset + 12u) != 3u ||
+        std::find(kTriangleOpcodes.begin(), kTriangleOpcodes.end(),
+                  ReadU32Le(display_lists, offset)) == kTriangleOpcodes.end()) {
+      continue;
+    }
+    std::array<Vec2, 3> points;
+    bool valid = true;
+    for (std::size_t index = 0; index < points.size(); ++index) {
+      const std::size_t point = offset + 16u + index * 24u;
+      points[index] = {ReadF64Le(display_lists, point),
+                       ReadF64Le(display_lists, point + 8u)};
+      const double z = ReadF64Le(display_lists, point + 16u);
+      valid = valid && IsSheetCoordinate(points[index].x, sheet_width_m) &&
+              IsSheetCoordinate(points[index].y, sheet_height_m) &&
+              std::isfinite(z) && std::abs(z) <= 1000.0;
+    }
+    if (!valid)
+      continue;
+    const auto owner_label = owners->Label(offset);
+    if (!owner_label)
+      continue;
+    if (!seen.insert({points[0].x, points[0].y, points[1].x, points[1].y,
+                      points[2].x, points[2].y})
+             .second)
+      continue;
+    triangles.push_back(FilledTriangle2D{
+        points, FindLineStyle(line_styles, offset).rgb, 1.0,
+        "Contents/DisplayLists/triangle/" + *owner_label});
+    offset += kTrianglePayloadBytes - 1u;
+  }
+  return Result<std::vector<FilledTriangle2D>>::Ok(std::move(triangles));
 }
 
 Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
@@ -719,35 +809,16 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
     return Result<std::vector<TextAnnotation>>::Err(
         "DisplayLists text reader requires a physical sheet size");
   }
-  const std::set<std::string> known(all_view_names.begin(),
-                                    all_view_names.end());
-  const std::set<std::string> selected(selected_view_names.begin(),
-                                       selected_view_names.end());
-  const std::set<uint32_t> selected_objects(selected_object_ids.begin(),
-                                            selected_object_ids.end());
-  const bool has_view_selection = !known.empty() && !selected.empty();
-  const bool has_sheet_selection =
-      !all_sheet_names.empty() && !selected_sheet_name.empty();
-  if ((!has_view_selection && selected_objects.empty() &&
-       !has_sheet_selection) ||
-      display_lists.size() < kTextPrefixBytes) {
+  const auto owners =
+      OwnerFinder::Create(display_lists, all_view_names, selected_view_names,
+                          selected_object_ids, all_sheet_names,
+                          selected_sheet_name);
+  if (!owners)
     return Result<std::vector<TextAnnotation>>::Ok({});
-  }
   const std::vector<TextStyleReference> text_styles =
       FindTextStyles(display_lists);
-  const std::vector<ViewReference> references =
-      FindViewReferences(display_lists, known);
-  const std::vector<ObjectReference> object_references =
-      FindObjectReferences(display_lists);
-  const auto section_callouts =
-      FindSectionCalloutOwnership(display_lists, object_references);
-  const std::vector<ViewReference> sheet_end_references =
-      FindSheetEndReferences(display_lists, all_sheet_names);
-  if (references.empty() && object_references.empty() &&
-      sheet_end_references.empty()) {
-    return Result<std::vector<TextAnnotation>>::Ok({});
-  }
 
+  const auto line_styles = FindLineStyles(display_lists);
   std::vector<TextAnnotation> annotations;
   std::set<std::tuple<std::string, double, double, double, std::string>> seen;
   for (std::size_t offset = 0;
@@ -757,16 +828,7 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
         ReadU32Le(display_lists, offset + 4u) != kTextPayload) {
       continue;
     }
-    auto owner_label =
-        SelectOwnerLabel(offset, object_references, selected_objects,
-                         references, selected, section_callouts);
-    if (!owner_label && has_sheet_selection) {
-      const ViewReference *sheet_owner =
-          FindSheetEndOwner(sheet_end_references, offset);
-      if (sheet_owner != nullptr && sheet_owner->name == selected_sheet_name) {
-        owner_label = "sheet=" + sheet_owner->name;
-      }
-    }
+    const auto owner_label = owners->Label(offset);
     if (!owner_label)
       continue;
 
@@ -802,7 +864,11 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
                               TextAnchor::kStart};
     annotation.rendered_width =
         ReadTextRenderedWidth(display_lists, offset + 48u).value_or(0.0);
-    annotation.bold = style && style->bold;
+    const uint32_t flags = style ? style->flags : 0u;
+    annotation.bold = (flags & kBoldFlag) != 0u;
+    annotation.italic = (flags & kItalicFlag) != 0u;
+    annotation.underline = (flags & kUnderlineFlag) != 0u;
+    annotation.rgb = FindLineStyle(line_styles, offset).rgb;
     annotations.push_back(std::move(annotation));
   }
   return Result<std::vector<TextAnnotation>>::Ok(std::move(annotations));

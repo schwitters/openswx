@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include "drawing_hidden_line_geometry.h"
 #include "drawing_section_hatch.h"
 #include "openswx/drawing_geometry.h"
 
@@ -31,121 +32,25 @@ std::string_view DisplayObjectId(std::string_view source_table) {
   return source_table.substr(begin, end - begin);
 }
 
-void AlignLeaderLabel(TextAnnotation &text,
-                      std::span<const DrawingEntity> entities) {
-  if (text.text.empty() || text.text.size() > 6u || text.height <= 0.0 ||
-      !std::all_of(text.text.begin(), text.text.end(), [](char character) {
-        return character >= '0' && character <= '9';
-      })) {
-    return;
-  }
-  const std::string_view owner = DisplayObjectId(text.source_table);
-  const Vec2 tangent{std::cos(text.rotation_radians),
-                     std::sin(text.rotation_radians)};
-  const Vec2 normal{-tangent.y, tangent.x};
-  std::optional<Vec2> landing;
-  for (const DrawingEntity &entity : entities) {
-    const auto *line = std::get_if<Line2D>(&entity);
-    if (line == nullptr ||
-        !line->source_table.starts_with("Contents/DisplayLists/line/") ||
-        DisplayObjectId(line->source_table) != owner) {
-      continue;
-    }
-    const Vec2 delta{line->end.x - line->start.x, line->end.y - line->start.y};
-    const double length = std::hypot(delta.x, delta.y);
-    if (length < text.height || length > 3.0 * text.height ||
-        std::abs(delta.x * normal.x + delta.y * normal.y) > 1e-8) {
-      continue;
-    }
-    const Vec2 middle{(line->start.x + line->end.x) * 0.5,
-                      (line->start.y + line->end.y) * 0.5};
-    const Vec2 offset{text.origin.x - middle.x, text.origin.y - middle.y};
-    if (std::abs(offset.x * tangent.x + offset.y * tangent.y) >
-            length * 0.5 + text.height ||
-        std::abs(offset.x * normal.x + offset.y * normal.y) > text.height) {
-      continue;
-    }
-    // Only an unambiguous nearby landing belonging to this label is usable.
-    if (landing)
-      return;
-    landing = middle;
-  }
-  if (!landing)
-    return;
-  const double clearance = (text.origin.x - landing->x) * normal.x +
-                           (text.origin.y - landing->y) * normal.y;
-  const double gap = text.height * 0.2;
-  if (clearance >= gap)
-    return;
-  // Cached BOM labels can place their text origin below the landing (item
-  // 8497/List2: 0.597 mm for a 4 mm font). Treating it as an SVG baseline
-  // strikes through the digits. Lay out the numeric label above its own
-  // landing, independently of the substituted font's advance widths.
-  text.origin = {landing->x + normal.x * gap, landing->y + normal.y * gap};
-  text.anchor = TextAnchor::kMiddle;
+bool SameText(const TextAnnotation &left, const TextAnnotation &right) {
+  return left.text == right.text &&
+         std::hypot(left.origin.x - right.origin.x,
+                    left.origin.y - right.origin.y) < 1e-7 &&
+         std::abs(std::remainder(left.rotation_radians -
+                                     right.rotation_radians,
+                                 2.0 * std::acos(-1.0))) < 1e-8;
 }
 
-void AlignAngularDimensionLabel(TextAnnotation &text,
-                                std::span<const DrawingEntity> entities) {
-  constexpr std::string_view degree = "\xC2\xB0";
-  if (!text.text.ends_with(degree) || text.text.size() <= degree.size() ||
-      text.height <= 0.0) {
-    return;
-  }
-  const std::string_view number(text.text.data(),
-                                text.text.size() - degree.size());
-  if (!std::all_of(number.begin(), number.end(), [](char character) {
-        return (character >= '0' && character <= '9') || character == '.' ||
-               character == ',';
-      })) {
-    return;
-  }
-  const auto owner = DisplayObjectId(text.source_table);
-  const Arc2D *circle = nullptr;
-  double radius = 0.0;
-  for (const auto &entity : entities) {
-    const auto *arc = std::get_if<Arc2D>(&entity);
-    if (!arc || !arc->source_table.starts_with("Contents/DisplayLists/arc/") ||
-        DisplayObjectId(arc->source_table) != owner) {
-      continue;
-    }
-    const double candidate_radius =
-        std::hypot(arc->start.x - arc->center.x, arc->start.y - arc->center.y);
-    // A dimension may split its arc at the arrows; all pieces must describe
-    // the same circle before using it to lay out the label.
-    if (circle && (std::hypot(circle->center.x - arc->center.x,
-                              circle->center.y - arc->center.y) > 1e-8 ||
-                   std::abs(radius - candidate_radius) > 1e-8)) {
-      return;
-    }
-    circle = arc;
-    radius = candidate_radius;
-  }
-  if (!circle || radius <= text.height)
-    return;
-  const Vec2 normal{-std::sin(text.rotation_radians),
-                    std::cos(text.rotation_radians)};
-  const Vec2 offset{text.origin.x - circle->center.x,
-                    text.origin.y - circle->center.y};
-  if (std::abs(std::hypot(offset.x, offset.y) - radius) > 3.0 * text.height) {
-    return;
-  }
-  const double side =
-      offset.x * normal.x + offset.y * normal.y >= 0.0 ? 1.0 : -1.0;
-  // On the inside of an arc, its ends rise towards the glyphs. Allow for
-  // that curvature as well as the baseline gap. Width is a conservative
-  // fallback for the substituted technical font, not a decoded font metric.
-  const double half_width =
-      text.height * 0.35 * static_cast<double>(number.size() + 1u);
-  if (half_width >= radius)
-    return;
-  const double curvature =
-      side < 0.0 ? radius - std::sqrt(radius * radius - half_width * half_width)
-                 : 0.0;
-  const double distance = side * radius + text.height * 0.2 + curvature;
-  text.origin = {circle->center.x + normal.x * distance,
-                 circle->center.y + normal.y * distance};
-  text.anchor = TextAnchor::kMiddle;
+// SolidWorks positions a text by the bottom of its character cell. Moves the
+// origin up to the baseline, which is where SVG expects it.
+void MoveOriginToBaseline(TextAnnotation &text) {
+  // The descent of Arial, measured in PDF files that SolidWorks exported.
+  constexpr double kDescentToEm = 0.2234;
+  constexpr double kCapHeightToEm = 4.0 / 3.0;
+  const double descent = text.height * kDescentToEm *
+                         (text.height_is_cap_height ? kCapHeightToEm : 1.0);
+  text.origin.x -= std::sin(text.rotation_radians) * descent;
+  text.origin.y += std::cos(text.rotation_radians) * descent;
 }
 
 std::vector<FilledTriangle2D>
@@ -352,6 +257,9 @@ std::optional<int> FindConfiguredLineWeight(std::span<const uint8_t> definition,
 struct NamedOffset {
   std::size_t offset = 0;
   std::string name;
+  // A view object whose name is not in the list, because the list has the title
+  // that the user sees.
+  bool renamed = false;
 };
 
 std::vector<NamedOffset>
@@ -383,6 +291,89 @@ FindKnownViewNames(std::span<const uint8_t> data,
   // ownership from a confirmed object name.
   auto result = scan(kObjectNameMarker);
   return result.empty() ? scan(kUtf16Marker) : result;
+}
+
+bool IsSectionAssemblyName(std::string_view name) {
+  constexpr std::string_view kMarker = "-SectionAssembly-";
+  const std::size_t marker = name.rfind(kMarker);
+  return marker != std::string_view::npos &&
+         marker + kMarker.size() < name.size() &&
+         std::all_of(
+             name.begin() +
+                 static_cast<std::ptrdiff_t>(marker + kMarker.size()),
+             name.end(),
+             [](char character) {
+               return character >= '0' && character <= '9';
+             });
+}
+
+// The name of a view object without its number, such as "Drawing View".
+std::string_view ViewNameStem(std::string_view name) {
+  const std::size_t end = name.find_last_not_of("0123456789");
+  return end == std::string_view::npos || end + 1u == name.size()
+             ? std::string_view{}
+             : name.substr(0u, end + 1u);
+}
+
+// Finds the objects of the known views. Leaves out mere references to a view
+// and adds the views that the list has under another name, such as the title of
+// a section view.
+std::vector<NamedOffset>
+FindViewObjects(std::span<const uint8_t> data,
+                const std::set<std::string> &known_names) {
+  std::vector<NamedOffset> names = FindKnownViewNames(data, known_names);
+  // The class token before the name tells an object from most references.
+  const auto token = [&](std::size_t name_offset) {
+    return name_offset < 2u ? uint16_t{0} : ReadU16Le(data, name_offset - 2u);
+  };
+  const auto marker = [&](const NamedOffset &item) {
+    return data[item.offset] == kObjectNameMarker[0] ? item.offset + 2u
+                                                     : item.offset;
+  };
+  std::map<std::string, std::size_t, std::less<>> last;
+  for (const NamedOffset &item : names) {
+    if (!ViewNameStem(item.name).empty() && !IsSectionAssemblyName(item.name))
+      last[item.name] = marker(item);
+  }
+  std::map<uint16_t, std::size_t> tokens;
+  std::set<std::string, std::less<>> stems;
+  for (const auto &[name, offset] : last) {
+    ++tokens[token(offset)];
+    stems.emplace(ViewNameStem(name));
+  }
+  const auto common = std::max_element(
+      tokens.begin(), tokens.end(), [](const auto &left, const auto &right) {
+        return left.second < right.second;
+      });
+  if (common == tokens.end() || (common->first & 0x8000u) == 0u)
+    return names;
+  const uint16_t view_token = common->first;
+
+  for (std::size_t offset = 2u;
+       offset + kUtf16Marker.size() + 1u <= data.size(); ++offset) {
+    if (token(offset) != view_token ||
+        !std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
+                    data.begin() + static_cast<std::ptrdiff_t>(offset)))
+      continue;
+    auto name = ReadUtf16Name(data, offset, kUtf16Marker.size());
+    if (!name || IsSectionAssemblyName(*name) ||
+        !stems.contains(ViewNameStem(*name)))
+      continue;
+    last[*name] = offset;
+    if (!known_names.contains(*name))
+      names.push_back({offset, std::move(*name), true});
+  }
+  // The object of a view follows all references with the same token.
+  std::erase_if(names, [&](const NamedOffset &item) {
+    const auto object = last.find(item.name);
+    return object != last.end() && token(object->second) == view_token &&
+           marker(item) != object->second;
+  });
+  std::sort(names.begin(), names.end(),
+            [](const NamedOffset &left, const NamedOffset &right) {
+              return left.offset < right.offset;
+            });
+  return names;
 }
 
 std::vector<NamedOffset>
@@ -452,20 +443,6 @@ FindDrawingSheetRange(std::span<const uint8_t> definition,
                                          : following->offset};
 }
 
-bool IsSectionAssemblyName(std::string_view name) {
-  constexpr std::string_view kMarker = "-SectionAssembly-";
-  const std::size_t marker = name.rfind(kMarker);
-  return marker != std::string_view::npos &&
-         marker + kMarker.size() < name.size() &&
-         std::all_of(
-             name.begin() +
-                 static_cast<std::ptrdiff_t>(marker + kMarker.size()),
-             name.end(),
-             [](char character) {
-               return character >= '0' && character <= '9';
-             });
-}
-
 std::vector<std::string>
 FindSectionAssemblyNames(std::span<const uint8_t> definition,
                          std::span<const std::string> sheet_names,
@@ -511,11 +488,13 @@ bool IsPlacementRecord(std::span<const uint8_t> data, std::size_t offset,
       values[4] >= values[6] || values[5] >= values[7]) {
     return false;
   }
+  // Annotations of a view can widen its outer bounds by several centimetres.
+  constexpr double kMaximumInsetM = 0.1;
   const std::array<double, 4> insets = {
       values[4] - values[0], values[5] - values[1], values[2] - values[6],
       values[3] - values[7]};
   return std::all_of(insets.begin(), insets.end(), [](double value) {
-    return value >= 0.0001 && value <= 0.02;
+    return value >= 0.0001 && value <= kMaximumInsetM;
   });
 }
 
@@ -913,12 +892,17 @@ bool MatchesViewDirection(const DrawingViewPlacement &placement,
                     normal.z - bucket.direction.z) < 1e-7;
 }
 
+bool MatchesScaleAndDirection(const DrawingViewPlacement &placement,
+                              const CachedDrawingView &bucket) {
+  return !bucket.source_lines.empty() &&
+         std::abs(placement.scale * bucket.scale_denominator - 1.0) < 1e-7 &&
+         (MatchesViewDirection(placement, bucket, false) ||
+          MatchesViewDirection(placement, bucket, true));
+}
+
 bool MatchesViewSignature(const DrawingViewPlacement &placement,
                           const CachedDrawingView &bucket) {
-  if (bucket.source_lines.empty() ||
-      std::abs(placement.scale * bucket.scale_denominator - 1.0) >= 1e-7 ||
-      (!MatchesViewDirection(placement, bucket, false) &&
-       !MatchesViewDirection(placement, bucket, true)))
+  if (!MatchesScaleAndDirection(placement, bucket))
     return false;
   const auto inside = [&](Vec3 point) {
     const double x =
@@ -942,9 +926,164 @@ bool MatchesViewSignature(const DrawingViewPlacement &placement,
          0.98 * static_cast<double>(bucket.source_lines.size());
 }
 
+// Whether the bounds of the edges in the model, projected into the view, fill
+// the clip rectangle. SolidWorks sizes the view in this way.
+bool FillsClipBounds(const DrawingViewPlacement &placement,
+                     const CachedDrawingView &bucket) {
+  Vec3 low = bucket.source_lines.front().start, high = low;
+  for (const Line3D &line : bucket.source_lines) {
+    for (const Vec3 &point : {line.start, line.end}) {
+      low = {std::min(low.x, point.x), std::min(low.y, point.y),
+             std::min(low.z, point.z)};
+      high = {std::max(high.x, point.x), std::max(high.y, point.y),
+              std::max(high.z, point.z)};
+    }
+  }
+  Rect2 bounds{{1e9, 1e9}, {-1e9, -1e9}};
+  for (unsigned corner = 0u; corner < 8u; ++corner) {
+    const Vec3 point = {(corner & 1u) != 0u ? high.x : low.x,
+                        (corner & 2u) != 0u ? high.y : low.y,
+                        (corner & 4u) != 0u ? high.z : low.z};
+    const double x =
+        placement.scale * ColumnDot(placement.model_to_view, 0u, point) +
+        placement.translation.x;
+    const double y =
+        placement.scale * ColumnDot(placement.model_to_view, 1u, point) +
+        placement.translation.y;
+    bounds.min = {std::min(bounds.min.x, x), std::min(bounds.min.y, y)};
+    bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y)};
+  }
+  constexpr double kTolerance = 1e-4;
+  const Rect2 &clip = placement.clip_bounds;
+  return std::abs(bounds.min.x - clip.min.x) < kTolerance &&
+         std::abs(bounds.min.y - clip.min.y) < kTolerance &&
+         std::abs(bounds.max.x - clip.max.x) < kTolerance &&
+         std::abs(bounds.max.y - clip.max.y) < kTolerance;
+}
+
+// A view and its alternate position have the same direction, scale and often
+// the same bounds. Their buckets have the order of the views, and the bucket of
+// a view precedes the one of its alternate position. Views can lack a bucket.
+template <typename Unresolved>
+std::vector<std::pair<std::size_t, std::size_t>>
+MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
+                        const std::vector<DrawingViewPlacement> &placements,
+                        const Unresolved &unresolved) {
+  std::vector<std::size_t> views;
+  bool has_alternate_position = false;
+  for (std::size_t i = 0u; i < placements.size(); ++i) {
+    if (placements[i].alternate_position && i + 1u < placements.size()) {
+      has_alternate_position = true;
+      views.push_back(i + 1u);
+      views.push_back(i);
+      ++i;
+    } else {
+      views.push_back(i);
+    }
+  }
+  std::vector<std::size_t> open;
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    if (unresolved(buckets[i]))
+      open.push_back(i);
+  }
+  if (!has_alternate_position || open.size() != buckets.size() ||
+      open.size() > views.size())
+    return {};
+  const auto fits = [&](std::size_t bucket, std::size_t view) {
+    return MatchesViewSignature(placements[views[view]], buckets[bucket]);
+  };
+  // The first and the last view that each bucket can have in this order.
+  std::vector<std::size_t> first(open.size()), last(open.size());
+  std::size_t view = 0u;
+  for (std::size_t i = 0u; i < open.size(); ++i, ++view) {
+    while (view < views.size() && !fits(i, view))
+      ++view;
+    if (view >= views.size())
+      return {};
+    first[i] = view;
+  }
+  view = views.size();
+  for (std::size_t i = open.size(); i-- > 0u;) {
+    do {
+      if (view == 0u)
+        return {};
+      --view;
+    } while (!fits(i, view));
+    last[i] = view;
+  }
+  std::vector<std::pair<std::size_t, std::size_t>> matches;
+  for (std::size_t i = 0u; i < open.size(); ++i) {
+    std::optional<std::size_t> found;
+    if (first[i] == last[i]) {
+      found = first[i];
+    } else {
+      std::size_t count = 0u;
+      for (std::size_t j = first[i]; j <= last[i]; ++j) {
+        if (fits(i, j) && FillsClipBounds(placements[views[j]], buckets[i])) {
+          found = j;
+          ++count;
+        }
+      }
+      if (count != 1u)
+        found.reset();
+    }
+    if (found)
+      matches.emplace_back(i, views[*found]);
+  }
+  return matches;
+}
+
+// The bucket of a detail view has the name of the view that it enlarges. Gives
+// it the name of the detail view, which is a renamed view.
+void ResolveDetailBuckets(
+    std::vector<CachedDrawingView> &buckets,
+    const std::vector<DrawingViewPlacement> &placements) {
+  const auto has_name = [&](const std::string &name) {
+    return std::any_of(
+        buckets.begin(), buckets.end(),
+        [&](const CachedDrawingView &item) { return item.name == name; });
+  };
+  std::vector<std::pair<std::size_t, std::size_t>> matches;
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    const auto owner = std::find_if(placements.begin(), placements.end(),
+                                    [&](const DrawingViewPlacement &item) {
+                                      return item.name == buckets[i].name;
+                                    });
+    if (owner == placements.end() || buckets[i].source_lines.empty() ||
+        MatchesScaleAndDirection(*owner, buckets[i]) ||
+        std::none_of(buckets.begin(), buckets.end(),
+                     [&](const CachedDrawingView &other) {
+                       return &other != &buckets[i] &&
+                              other.name == buckets[i].name &&
+                              MatchesScaleAndDirection(*owner, other);
+                     }))
+      continue;
+    std::optional<std::size_t> match;
+    std::size_t count = 0u;
+    for (std::size_t j = 0u; j < placements.size(); ++j) {
+      if (placements[j].renamed && !has_name(placements[j].name) &&
+          MatchesScaleAndDirection(placements[j], buckets[i])) {
+        match = j;
+        ++count;
+      }
+    }
+    if (count == 1u)
+      matches.emplace_back(i, *match);
+  }
+  for (const auto &[i, j] : matches) {
+    if (std::count_if(matches.begin(), matches.end(), [&](const auto &other) {
+          return other.second == j;
+        }) != 1)
+      continue;
+    buckets[i].name = placements[j].name;
+    buckets[i].geometry.name = placements[j].name;
+  }
+}
+
 void ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
                         const std::vector<DrawingViewPlacement> &placements,
                         const KeywordViews &keywords) {
+  ResolveDetailBuckets(buckets, placements);
   const auto unresolved = [&](const CachedDrawingView &bucket) {
     // Some caches reference a component or model rather than a drawing view.
     // Only a name present in the placement table establishes ownership.
@@ -984,6 +1123,8 @@ void ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
     if (competitors == 1)
       matches.emplace_back(i, *candidate);
   }
+  if (matches.empty())
+    matches = MatchAlternatePositions(buckets, placements, unresolved);
   for (const auto &[i, j] : matches) {
     buckets[i].name = placements[j].name;
     buckets[i].geometry.name = placements[j].name;
@@ -1008,6 +1149,11 @@ FindStandardSheetSize(std::span<const uint8_t> definition,
   const auto range = FindDrawingSheetRange(definition, sheet_names, sheet_name);
   const std::size_t range_begin = range ? range->first : 0u;
   const std::size_t range_end = range ? range->second : definition.size();
+  // The sheet record stores the scale as two numbers, two bytes, the height, the
+  // width and a byte 1. The last record belongs to the sheet itself, an earlier
+  // one to its default format.
+  constexpr std::size_t kScaleBytes = 18u;
+  std::optional<std::pair<double, double>> stored;
   std::vector<std::pair<double, double>> candidates;
   for (std::size_t offset = range_begin; offset + 16u <= range_end; ++offset) {
     const double first = ReadF64Le(definition, offset);
@@ -1019,6 +1165,15 @@ FindStandardSheetSize(std::span<const uint8_t> definition,
            std::abs(second - height) < 1e-9) ||
           (std::abs(first - height) < 1e-9 &&
            std::abs(second - width) < 1e-9)) {
+        if (offset >= range_begin + kScaleBytes && offset + 17u <= range_end &&
+            definition[offset + 16u] == 1u) {
+          const double numerator = ReadF64Le(definition, offset - kScaleBytes);
+          const double denominator =
+              ReadF64Le(definition, offset - kScaleBytes + 8u);
+          if (numerator >= 1e-3 && numerator <= 1e4 && denominator >= 1e-3 &&
+              denominator <= 1e4)
+            stored = std::pair{second, first};
+        }
         for (const auto &size :
              {std::pair{first, second}, std::pair{second, first}}) {
           if (std::find(candidates.begin(), candidates.end(), size) ==
@@ -1028,6 +1183,8 @@ FindStandardSheetSize(std::span<const uint8_t> definition,
       }
     }
   }
+  if (stored)
+    return *stored;
   if (candidates.empty())
     return {0.0, 0.0};
   auto selected = candidates.front();
@@ -1066,21 +1223,23 @@ bool ReadPlacementTransform(std::span<const uint8_t> definition,
   }
 
   // SolidWorks serializes three consecutive transforms before the placement
-  // bounds, preceded by a 10-byte header. Each transform starts with a flag
+  // bounds, preceded by a 10-byte header that starts with 4 or 5. Each transform starts with a flag
   // byte: 0x00 omits the 72-byte 3x3 rotation matrix (identity), 0x01 stores
   // all 9 doubles, followed by 3 translation doubles, 1 scale double, and a
   // trailing 0x00 byte.
-  constexpr std::array<uint8_t, 10> kTransformPrefix = {
-      0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  constexpr std::array<uint8_t, 9> kTransformPrefix = {
+      0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   for (std::size_t rotated_count = 0u; rotated_count <= 3u; ++rotated_count) {
     const std::size_t block_bytes = 102u + rotated_count * 72u;
-    if (placement_offset < block_bytes + kTransformPrefix.size())
+    if (placement_offset <= block_bytes + kTransformPrefix.size())
       continue;
     const std::size_t prefix_offset =
         placement_offset - block_bytes - kTransformPrefix.size();
     if (!std::equal(kTransformPrefix.begin(), kTransformPrefix.end(),
                     definition.begin() +
-                        static_cast<std::ptrdiff_t>(prefix_offset))) {
+                        static_cast<std::ptrdiff_t>(prefix_offset)) ||
+        (definition[prefix_offset - 1u] != 0x04u &&
+         definition[prefix_offset - 1u] != 0x05u)) {
       continue;
     }
     std::size_t pos = placement_offset - block_bytes;
@@ -1214,11 +1373,18 @@ DrawingGeometryReader::ReadViewPlacements(
     std::span<const std::string> view_names) {
   const std::set<std::string> known_names(view_names.begin(), view_names.end());
   const std::vector<NamedOffset> names =
-      FindKnownViewNames(definition, known_names);
+      FindViewObjects(definition, known_names);
   if (names.empty()) {
     return Result<std::vector<DrawingViewPlacement>>::Err(
         "No requested drawing view object names found in Definition");
   }
+
+  // An alternate position is an object within the view that it belongs to. The
+  // placement of that view follows the one of the alternate position.
+  constexpr std::string_view kOverlayClass = "moOverlayView";
+  const bool has_overlays =
+      std::search(definition.begin(), definition.end(), kOverlayClass.begin(),
+                  kOverlayClass.end()) != definition.end();
 
   std::vector<DrawingViewPlacement> placements;
   std::set<std::string> seen;
@@ -1233,13 +1399,33 @@ DrawingGeometryReader::ReadViewPlacements(
                          });
     if (name == names.begin())
       continue;
-    const NamedOffset &owner = *std::prev(name);
-    if (offset - owner.offset > 250000u || seen.contains(owner.name))
+    auto owner_position = std::prev(name);
+    const bool closes_parent =
+        has_overlays && !placements.empty() &&
+        placements.back().name == owner_position->name &&
+        placements.back().source_offset > owner_position->offset &&
+        owner_position != names.begin() &&
+        !seen.contains(std::prev(owner_position)->name);
+    if (closes_parent)
+      --owner_position;
+    if (owner_position->renamed) {
+      // A section view is known by the name of its section assembly, which
+      // precedes it.
+      auto listed = owner_position;
+      while (listed != names.begin() && listed->renamed)
+        --listed;
+      if (IsSectionAssemblyName(listed->name) && !seen.contains(listed->name))
+        owner_position = listed;
+    }
+    const NamedOffset &owner = *owner_position;
+    if (!closes_parent &&
+        (offset - owner.offset > 250000u || seen.contains(owner.name)))
       continue;
 
     DrawingViewPlacement placement;
     placement.source_offset = offset;
     placement.name = owner.name;
+    placement.renamed = owner.renamed;
     if (!ReadPlacementTransform(definition, offset, placement.model_to_view,
                                 placement.translation, placement.scale)) {
       continue;
@@ -1248,6 +1434,8 @@ DrawingGeometryReader::ReadViewPlacements(
     placement.clip_bounds = {{values[4], values[5]}, {values[6], values[7]}};
     placement.center = {values[8], values[9]};
     placement.display_mode = ReadDisplayMode(definition, offset + 88u);
+    if (closes_parent)
+      placements.back().alternate_position = true;
     seen.insert(placement.name);
     placements.push_back(std::move(placement));
     offset += 87u;
@@ -1406,7 +1594,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
          placement.source_offset >= sheet_object_range->second)) {
       continue;
     }
-    if (!selected_placement_names.contains(placement.name))
+    if (!selected_placement_names.contains(placement.name) &&
+        !(placement.renamed && sheet_object_range))
       continue;
     auto bucket = std::find_if(buckets.begin(), buckets.end(),
                                [&](const CachedDrawingView &item) {
@@ -1444,6 +1633,27 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               !(remove_hidden_edges && placement.display_mode.has_value()));
     };
     const std::size_t view_entity_begin = sheet.entities.size();
+    if (placement.alternate_position) {
+      // SolidWorks draws all visible edges as thin phantom lines below the view
+      // that it belongs to.
+      for (const Line3D &edge : bucket->source_lines) {
+        if (is_cached_hidden(edge))
+          continue;
+        const auto to_sheet = [&](Vec3 point) {
+          return Vec2{
+              placement.scale * ColumnDot(placement.model_to_view, 0u, point) +
+                  placement.translation.x,
+              placement.scale * ColumnDot(placement.model_to_view, 1u, point) +
+                  placement.translation.y};
+        };
+        LineStyle style;
+        style.pattern = LinePattern::kPhantom;
+        sheet.entities.emplace_back(Line2D{to_sheet(edge.start),
+                                           to_sheet(edge.end), style,
+                                           "Contents/VBLists/uiViewBucket_c"});
+      }
+      continue;
+    }
 
     // Definition stores the sheet-space translation of the projected model
     // origin. Do not recenter the cached-edge bounding box: asymmetric views
@@ -1966,14 +2176,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     std::vector<bool> fully_hidden_active_edge(bucket->source_lines.size(),
                                                false);
     std::vector<std::size_t> fully_hidden_active_indices;
+    FaceOccluder occluder(edges_are_visible
+                              ? std::span<const FaceTessellation>{}
+                              : std::span<const FaceTessellation>(view_faces),
+                          placement.model_to_view);
     for (std::size_t source_index = 0u;
          source_index < bucket->source_lines.size(); ++source_index) {
       const Line3D &source = bucket->source_lines[source_index];
       const bool cached_hidden = is_cached_hidden(source);
       visibility_spans[source_index] = {{0.0, 1.0, cached_hidden}};
       if (!view_faces.empty() && !edges_are_visible) {
-        visibility_spans[source_index] = SplitLineByTessellation(
-            source, view_faces, placement.model_to_view);
+        visibility_spans[source_index] = occluder.Split(source);
       }
       fully_hidden_active_edge[source_index] =
           (source.source_record_type == 0x21u ||
@@ -2306,6 +2519,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         sheet.entities.emplace_back(std::move(line));
       }
     }
+    auto display_triangles = ReadDisplayListTriangles(
+        display_lists, all_names, keyword_views->selected, sheet.width_m,
+        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        keyword_views->sheet_name);
+    if (display_triangles.ok()) {
+      for (FilledTriangle2D &triangle : std::move(display_triangles).value())
+        sheet.entities.emplace_back(std::move(triangle));
+    }
     auto display_arcs = ReadDisplayListArcs(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
         sheet.height_m, display_object_ids, keyword_views->sheet_names,
@@ -2556,40 +2777,31 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                      kDisplayListBalloonLabelToleranceM;
         });
   });
-  std::multiset<std::string> display_text_object_ids;
-  for (const TextAnnotation &annotation : display_text) {
-    display_text_object_ids.emplace(DisplayObjectId(annotation.source_table));
-  }
+  // The cache repeats table cells, but with the style of each cell.
+  std::erase_if(sheet.entities, [&](const DrawingEntity &entity) {
+    const auto *cell = std::get_if<TextAnnotation>(&entity);
+    return cell != nullptr && !cell->height_is_cap_height &&
+           std::any_of(display_text.begin(), display_text.end(),
+                       [&](const TextAnnotation &cached) {
+                         return SameText(*cell, cached);
+                       });
+  });
   for (TextAnnotation &annotation : display_text) {
     // A cached dimension owns a pair of arrowheads under the same DisplayLists
     // objID as its text. BOM balloons have only one arrowhead and therefore
     // keep their drawing/template font. This also covers linear dimensions,
     // which do not have the circular arc used by angular dimensions.
     const std::string_view object_id = DisplayObjectId(annotation.source_table);
-    if (native_balloon_ids.contains(std::string(object_id))) {
-      // Native text already has the exact baseline inside its frame.
-    } else if (!object_id.empty() && display_arrowhead_object_ids.count(
-                                         std::string(object_id)) >= 2u) {
+    if (!native_balloon_ids.contains(std::string(object_id)) &&
+        !object_id.empty() &&
+        display_arrowhead_object_ids.count(std::string(object_id)) >= 2u) {
       annotation.font_family = "osifont";
-      if (display_text_object_ids.count(std::string(object_id)) == 1u) {
-        AlignAngularDimensionLabel(annotation, sheet.entities);
-      }
-    } else if (!object_id.empty() &&
-               display_arrowhead_object_ids.count(std::string(object_id)) ==
-                   1u &&
-               display_text_object_ids.count(std::string(object_id)) == 1u) {
-      AlignLeaderLabel(annotation, sheet.entities);
     }
     const bool duplicate = std::any_of(
         sheet.entities.begin(), sheet.entities.end(),
         [&](const DrawingEntity &entity) {
           const TextAnnotation *existing = std::get_if<TextAnnotation>(&entity);
-          return existing != nullptr && existing->text == annotation.text &&
-                 std::hypot(existing->origin.x - annotation.origin.x,
-                            existing->origin.y - annotation.origin.y) < 1e-7 &&
-                 std::abs(std::remainder(existing->rotation_radians -
-                                             annotation.rotation_radians,
-                                         2.0 * std::acos(-1.0))) < 1e-8;
+          return existing != nullptr && SameText(*existing, annotation);
         });
     if (duplicate)
       continue;
@@ -2597,6 +2809,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   }
   for (BomBalloon &balloon : parsed_balloons) {
     sheet.entities.emplace_back(std::move(balloon));
+  }
+  for (DrawingEntity &entity : sheet.entities) {
+    if (auto *text = std::get_if<TextAnnotation>(&entity))
+      MoveOriginToBaseline(*text);
   }
   if (sheet.entities.empty()) {
     return Result<DrawingSheetGeometry>::Err(

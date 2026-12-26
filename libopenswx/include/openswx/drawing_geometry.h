@@ -168,6 +168,9 @@ struct TextAnnotation {
   /// Binary drawing caches store cap heights; Tables XML uses an em size.
   bool height_is_cap_height = true;
   bool bold = false;
+  bool italic = false;
+  bool underline = false;
+  uint32_t rgb = 0;
 };
 
 /// An RGBA sketch bitmap placed in sheet-space. The serialized placement is
@@ -276,6 +279,11 @@ struct DrawingViewPlacement {
   Vec2 center;
   /// Empty when the record after the placement was not recognized.
   std::optional<DrawingDisplayMode> display_mode;
+  /// Alternate position view. The view that it belongs to is the next one.
+  bool alternate_position = false;
+  /// The requested names do not include this view. KeyWords lists a section or
+  /// detail view by its title, while its object keeps the original name.
+  bool renamed = false;
 };
 
 /// Reads the XML stored in the modern swXmlContents/Tables stream.
@@ -347,7 +355,8 @@ class DrawingGeometryReader {
       std::span<const std::string> all_sheet_names = {},
       std::string_view selected_sheet_name = {});
 
-  /// Reads opcode-128/payload-2 circular arcs. The payload stores sheet-space
+  /// Reads opcode-128 circular arcs with payload type 2, or 101 for the circle
+  /// of a symbol such as the diameter sign. The payload stores sheet-space
   /// start, end and center points followed by the plane normal.
   [[nodiscard]] static Result<std::vector<Arc2D>> ReadDisplayListArcs(
       std::span<const uint8_t> display_lists,
@@ -358,6 +367,19 @@ class DrawingGeometryReader {
       std::span<const uint32_t> selected_object_ids = {},
       std::span<const std::string> all_sheet_names = {},
       std::string_view selected_sheet_name = {});
+
+  /// Reads the filled triangles of Contents/DisplayLists, which are the
+  /// arrowheads of dimensions, leaders and section lines. The first point is
+  /// the tip.
+  [[nodiscard]] static Result<std::vector<FilledTriangle2D>>
+  ReadDisplayListTriangles(std::span<const uint8_t> display_lists,
+                           std::span<const std::string> all_view_names,
+                           std::span<const std::string> selected_view_names,
+                           double sheet_width_m,
+                           double sheet_height_m,
+                           std::span<const uint32_t> selected_object_ids = {},
+                           std::span<const std::string> all_sheet_names = {},
+                           std::string_view selected_sheet_name = {});
 
   /// Reads confirmed sheet-space text commands from Contents/DisplayLists.
   /// SolidWorks 19000 uses opcode variants ending in decimal 6 with payload

@@ -515,8 +515,13 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
             const double x = item.origin.x * kMetresToMillimetres;
             const double y = -item.origin.y * kMetresToMillimetres;
             svg << "    <text x=\"" << x << "\" y=\"" << y
-                << "\" fill=\"#000000\" stroke=\"none\" font-size=\""
-                << font_size << "\"";
+                << "\" fill=\"" << ColorHex(item.rgb)
+                << "\" stroke=\"none\" font-size=\"" << font_size << "\"";
+            // Otherwise SVG drops outer blanks, which textLength includes, and
+            // collapses the blanks that separate columns.
+            if (item.text.starts_with(' ') || item.text.ends_with(' ') ||
+                item.text.find("  ") != std::string::npos)
+              svg << " xml:space=\"preserve\"";
             if (!item.font_family.empty()) {
               svg << " font-family=\"" << EscapeXml(item.font_family);
               if (item.font_family.find("sans-serif") == std::string::npos)
@@ -530,6 +535,10 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
             }
             if (item.bold)
               svg << " font-weight=\"bold\"";
+            if (item.italic)
+              svg << " font-style=\"italic\"";
+            if (item.underline)
+              svg << " text-decoration=\"underline\"";
             if (item.anchor == TextAnchor::kMiddle) {
               svg << " text-anchor=\"middle\"";
             } else if (item.anchor == TextAnchor::kEnd) {
