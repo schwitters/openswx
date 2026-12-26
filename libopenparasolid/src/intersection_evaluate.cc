@@ -247,7 +247,15 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
       model, curve, options.chart_tolerance, options.solve_tolerance);
   if (!prepared.ok())
     return Result<IntersectionCurveEvaluation>::Err(prepared.error());
-  const auto& parameters = prepared.value().parameterization.parameters;
+  return internal::EvaluatePreparedIntersection(model, curve, prepared.value(),
+                                                parameter, options);
+}
+
+Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
+    const Model& model, NodeId curve,
+    const IntersectionChartEvaluation& prepared, double parameter,
+    const IntersectionEvaluationOptions& options) {
+  const auto& parameters = prepared.parameterization.parameters;
   // Closed curves continue behind their help point for one more period.
   const double period = parameters.back() - parameters.front();
   if (parameter > parameters.back() + options.chart_parameter_tolerance &&
@@ -296,7 +304,7 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
     const auto knot = parameter == parameters[index] ? index : index + 1;
     Parameters uv{};
     for (std::size_t side = 0; side < 2; ++side) {
-      const auto& pair = prepared.value().surface_parameters[knot][side];
+      const auto& pair = prepared.surface_parameters[knot][side];
       uv[2 * side] = pair.u;
       uv[2 * side + 1] = pair.v;
     }
@@ -313,8 +321,8 @@ Result<IntersectionCurveEvaluation> EvaluateIntersectionCurveWithDiagnostics(
   for (std::size_t side = 0; side < 2; ++side) {
     const auto* node = model.FindNode(intersection.surfaces[side]);
     const auto& stored_surface = model.geometry()[*node->geometry].payload;
-    const auto& a = prepared.value().surface_parameters[index][side];
-    const auto& b = prepared.value().surface_parameters[index + 1][side];
+    const auto& a = prepared.surface_parameters[index][side];
+    const auto& b = prepared.surface_parameters[index + 1][side];
     std::optional<GeometryPayload> resolved_offset;
     if (std::holds_alternative<OffsetSurfaceGeometry>(stored_surface)) {
       double distance = 0;

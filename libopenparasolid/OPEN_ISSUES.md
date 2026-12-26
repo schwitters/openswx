@@ -312,7 +312,9 @@ inverting its surface parameters and binding it to a face. Analytic geometry,
 NURBS and supported trim, SP, intersection, offset, swept and spun geometry
 already have substantial implementations; these are not wholly missing areas.
 
-General blend reconstruction and remaining procedural, foreign, mesh and
+Rolling ball blends with a constant radius are evaluated and inverted. Variable
+radii, cliff edges, limited spines, blends on blends and the STEP export of all
+blends are open. General blend reconstruction and remaining procedural, foreign, mesh and
 polyline geometry candidates still lack complete typed/evaluation support.
 Raw fields may be available even when a typed geometry adapter is absent.
 Further adapters need source-defined domains and senses, bounded evaluation,

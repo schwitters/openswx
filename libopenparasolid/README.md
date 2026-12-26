@@ -511,6 +511,16 @@ without an inferred interval remains unsupported. Tests cover source coordinates
 period lifting and one-sided bounds, preferred seeds and fallback, accepted
 frame residuals, off-surface points, invalid requests and unsupported profiles.
 
+## Rolling ball blends
+
+`BLENDED_EDGE` and `BLEND_BOUND` are evaluated and inverted from their
+supporting surfaces and spine; nothing is fitted. Supported are rolling ball
+blends (type `R`) with one constant radius between analytic surfaces,
+B-surfaces and their offsets. A spine may extend past the edge of a B-surface;
+the surface is then continued with its end polynomials. Variable radii, cliff
+edges, limited spines and blends on other blends return an error. STEP export
+of blended faces is not supported yet.
+
 ## Analytic offset surfaces
 
 `OFFSET_SURF` is now typed as `OffsetSurfaceGeometry{surface, distance}`;
@@ -521,8 +531,8 @@ planes, cylinders, cones, spheres and regular ring tori. Parameterisation is
 preserved, including inherited basis domains, nested offsets and basis sense.
 Offset dependency chains
 are iterative, with cycle detection and a 64-layer bound. Singular radius or
-torus transitions and unsupported bases produce explicit errors; general
-NURBS/blend offsets are not approximated. Tests compare offsets to oriented
+torus transitions and unsupported bases produce explicit errors; blend
+offsets are not approximated. B-surface offsets are evaluated exactly. Tests compare offsets to oriented
 basis normals, derivatives to finite differences, and forward/inverse UVs.
 The library remains MIT and STL-only.
 
@@ -533,7 +543,7 @@ parameters remain linear. Resolution for interpolation does not replace model
 sampling; Newton samples and oriented normals still use the referenced offset
 surface. Basis sense controls signed displacement and each offset surface's
 own sense controls its oriented normal. Existing validity, cycle and 64-layer
-limits remain in force; offsets of NURBS, spun or swept bases remain unsupported.
+limits remain in force; offsets of spun or swept bases remain unsupported.
 
 Synthetic intersection tests cover all five basis types, signed basis senses,
 reversed offset senses, azimuth and torus meridian seams, nested plane offsets,

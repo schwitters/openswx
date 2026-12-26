@@ -127,8 +127,14 @@ struct SurfaceEvaluation {
 /// Resolves a surface by ID, including SPUN_SURF or SWEPT_SURF with an
 /// analytic or 3D NURBS generator, and supported analytic OFFSET_SURF chains.
 /// Offset bases may be planes, cylinders, cones, spheres or regular ring tori;
-/// basis sense affects signed offsets, with a 64-layer/cycle bound. General
-/// NURBS/blend offsets and singular offset transitions remain unsupported.
+/// basis sense affects signed offsets, with a 64-layer/cycle bound.
+/// B-surface offsets are supported too; blend offsets and singular offset
+/// transitions remain unsupported.
+/// Rolling ball BLENDED_EDGE surfaces need one constant radius, no limits, and
+/// analytic, B-surface or offset supports. u is the spine parameter; v runs
+/// from 0 on the first support to 1 on the second one, or back if the spine has
+/// sense '-'. The natural normal of a blend is opposite to dP/du x dP/dv. A
+/// BLEND_BOUND has the same u; v is the distance from the boundary curve.
 /// u is the original curve parameter. For a
 /// spun surface v is an unbounded angle in radians about the stored unit axis;
 /// for a swept surface v is signed displacement along its stored unit sweep.

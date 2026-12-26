@@ -11,6 +11,11 @@
 namespace openparasolid::internal {
 [[nodiscard]] std::optional<ParseError> ValidateIntersectionOptions(
     const IntersectionEvaluationOptions& options);
+// Evaluates with a chart that EvaluateIntersectionChart returned for the same
+// curve and options. The caller has validated the parameter and the options.
+[[nodiscard]] Result<IntersectionCurveEvaluation> EvaluatePreparedIntersection(
+    const Model& model, NodeId curve, const IntersectionChartEvaluation& chart,
+    double parameter, const IntersectionEvaluationOptions& options);
 // Validates axis/controls and reads the actual expanded-knot domain.
 [[nodiscard]] Result<std::array<double, 2>> NurbsCurveDomain(
     const NurbsCurveGeometry& curve);

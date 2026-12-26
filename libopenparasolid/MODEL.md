@@ -121,6 +121,8 @@ The first typed alternatives are:
 - Spun surface (`SPUN_SURF`), retaining its profile ID, axis/base and nullable
   parameter bounds and auxiliary metadata.
 - Offset surface (`OFFSET_SURF`), retaining its basis surface and signed distance.
+- Blended edge (`BLENDED_EDGE`) and its boundary surface (`BLEND_BOUND`), retaining
+  the supporting surfaces, spine, signed ranges and limits.
 - Swept surface (`SWEPT_SURF`), retaining its section ID, sweep direction and
   nullable internal scale.
 - Intersection curve (`INTERSECTION`), retaining its surface IDs, chart,

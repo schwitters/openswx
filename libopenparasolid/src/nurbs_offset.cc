@@ -140,10 +140,10 @@ Result<SurfaceParameters> InvertNurbsOffset(
     const auto found = solve(seed->u, seed->v);
     if (found && found->residual <= tolerance) return Return::Ok(*found);
   }
-  // A start next to the closest grid point of every knot span.
-  const auto samples = [](const SplineAxis& axis, double low, double high) {
+  // Starts next to the closest points of a grid on the knot spans.
+  const auto samples = [](const SplineAxis& axis, double low, double high,
+                          unsigned parts) {
     std::vector<double> out;
-    const unsigned parts = axis.degree + 2;
     for (std::size_t i = 0; i + 1 < axis.knots.size(); ++i) {
       const double a = std::max(axis.knots[i], low),
                    b = std::min(axis.knots[i + 1], high);
@@ -153,35 +153,41 @@ Result<SurfaceParameters> InvertNurbsOffset(
     }
     return out;
   };
-  const auto us = samples(surface.u, r[0], r[1]),
-             vs = samples(surface.v, r[2], r[3]);
-  constexpr std::size_t kMaxSamples = 20000;
-  if (us.size() * vs.size() > kMaxSamples)
-    return Return::Err({ErrorCode::kResourceLimit, 0,
-                        "Offset inversion exceeds its sample limit"});
   struct Start {
     double distance, u, v;
   };
-  std::vector<Start> starts;
-  for (const double u : us)
-    for (const double v : vs) {
-      const auto sample = EvaluateNurbsOffset(surface, distance, u, v);
-      if (!sample.ok()) {
-        failure = sample.error();
-        continue;
-      }
-      starts.push_back({Distance(sample.value().position, point), u, v});
-    }
-  std::sort(starts.begin(), starts.end(), [](const Start& a, const Start& b) {
-    return a.distance < b.distance;
-  });
   double closest = std::numeric_limits<double>::infinity();
-  constexpr std::size_t kMaxStarts = 8;
-  for (std::size_t i = 0; i < std::min(starts.size(), kMaxStarts); ++i) {
-    const auto found = solve(starts[i].u, starts[i].v);
-    if (!found) continue;
-    if (found->residual <= tolerance) return Return::Ok(*found);
-    closest = std::min(closest, found->residual);
+  // The middles of the spans nearly always suffice; the fine grid costs much
+  // more.
+  for (const bool fine : {false, true}) {
+    const auto us = samples(surface.u, r[0], r[1],
+                            fine ? surface.u.degree + 2 : 1),
+               vs = samples(surface.v, r[2], r[3],
+                            fine ? surface.v.degree + 2 : 1);
+    constexpr std::size_t kMaxSamples = 20000;
+    if (us.size() * vs.size() > kMaxSamples)
+      return Return::Err({ErrorCode::kResourceLimit, 0,
+                          "Offset inversion exceeds its sample limit"});
+    std::vector<Start> starts;
+    for (const double u : us)
+      for (const double v : vs) {
+        const auto sample = EvaluateNurbsOffset(surface, distance, u, v);
+        if (!sample.ok()) {
+          failure = sample.error();
+          continue;
+        }
+        starts.push_back({Distance(sample.value().position, point), u, v});
+      }
+    std::sort(starts.begin(), starts.end(), [](const Start& a, const Start& b) {
+      return a.distance < b.distance;
+    });
+    const std::size_t tries = fine ? 8 : 3;
+    for (std::size_t i = 0; i < std::min(starts.size(), tries); ++i) {
+      const auto found = solve(starts[i].u, starts[i].v);
+      if (!found) continue;
+      if (found->residual <= tolerance) return Return::Ok(*found);
+      closest = std::min(closest, found->residual);
+    }
   }
   if (!std::isfinite(closest) && failure) return Return::Err(*failure);
   return Return::Err(Invalid("Point is not on the offset B-surface"));

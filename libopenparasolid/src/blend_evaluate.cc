@@ -83,11 +83,12 @@ Result<SurfaceEvaluation> OnSupport(const Support& s, bool parallel,
                              uv.u, uv.v);
 }
 Result<SurfaceParameters> FootOf(const Support& s, Vector3 center,
-                                 double tolerance) {
+                                 double tolerance,
+                                 std::optional<SurfaceParameterSeed> seed) {
   if (!s.nurbs) return InvertSurface(s.parallel, center, tolerance);
   return InvertNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
                            s.base_distance + s.distance, center, tolerance,
-                           std::nullopt);
+                           seed);
 }
 // The ball at one spine parameter. `change` is the derivative by it.
 struct Contact {
@@ -107,7 +108,33 @@ struct Blend {
   bool swapped = false;  // V runs from the second surface to the first one
   IntersectionEvaluationOptions options;
   double tolerance = 0;
+  // Of a spine that is an intersection; one evaluation needs it many times.
+  std::optional<IntersectionChartEvaluation> chart;
+  // The side of the spine on the parallel surface of each support.
+  std::array<std::optional<std::size_t>, 2> side;
 };
+Result<CurveEvaluation> SpineAt(const Model& model, const Blend& blend,
+                                double u) {
+  if (!blend.chart) return EvaluateCurve(model, blend.spine, u, blend.options);
+  auto at = EvaluatePreparedIntersection(model, blend.spine, *blend.chart, u,
+                                         blend.options);
+  if (!at.ok()) return Result<CurveEvaluation>::Err(at.error());
+  return Result<CurveEvaluation>::Ok(at.value().curve);
+}
+// The parameters of the center on a parallel surface at the closest chart
+// point. Offsets share the parameters of their basis.
+std::optional<SurfaceParameterSeed> FootSeed(const Blend& blend,
+                                             unsigned support, double u) {
+  if (!blend.chart || !blend.side[support]) return std::nullopt;
+  const auto& parameters = blend.chart->parameterization.parameters;
+  auto next = std::lower_bound(parameters.begin(), parameters.end(), u);
+  if (next == parameters.end() ||
+      (next != parameters.begin() && u - *(next - 1) < *next - u))
+    --next;
+  const auto index = static_cast<std::size_t>(next - parameters.begin());
+  const auto& uv = blend.chart->surface_parameters[index][*blend.side[support]];
+  return SurfaceParameterSeed{uv.u, uv.v};
+}
 Result<Blend> ReadBlend(const Model& model, NodeId id) {
   using Return = Result<Blend>;
   const auto* object = Object(model, id);
@@ -142,11 +169,28 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
   out.options.solve_tolerance = 1e-10 * out.radius;
   out.options.chart_parameter_tolerance = 1e-6 * out.radius;
   out.tolerance = 1e-7 * out.radius;
+  if (const auto* curve =
+          std::get_if<IntersectionCurveGeometry>(&spine->payload)) {
+    auto chart =
+        EvaluateIntersectionChart(model, out.spine, out.options.chart_tolerance,
+                                  out.options.solve_tolerance);
+    if (!chart.ok()) return Return::Err(chart.error());
+    out.chart = std::move(chart).value();
+    for (unsigned i = 0; i < 2; ++i)
+      for (std::size_t side = 0; side < 2; ++side) {
+        const auto target = curve->surfaces[side];
+        const auto* offset =
+            std::get_if<OffsetSurfaceGeometry>(&Object(model, target)->payload);
+        if (target == source->surfaces[i] ||
+            (offset && offset->surface == source->surfaces[i]))
+          out.side[i] = side;
+      }
+  }
   return Return::Ok(std::move(out));
 }
 Result<Ball> At(const Model& model, const Blend& blend, double u) {
   using Return = Result<Ball>;
-  const auto spine = EvaluateCurve(model, blend.spine, u, blend.options);
+  const auto spine = SpineAt(model, blend, u);
   if (!spine.ok()) return Return::Err(spine.error());
   Ball out;
   out.center = Read(spine.value().position);
@@ -154,7 +198,8 @@ Result<Ball> At(const Model& model, const Blend& blend, double u) {
   for (unsigned i = 0; i < 2; ++i) {
     const auto& support = blend.support[i];
     auto& contact = out.contact[i];
-    const auto uv = FootOf(support, spine.value().position, blend.tolerance);
+    const auto uv = FootOf(support, spine.value().position, blend.tolerance,
+                           FootSeed(blend, i, u));
     if (!uv.ok()) return Return::Err(uv.error());
     const SurfaceParameterSeed at{uv.value().u, uv.value().v};
     const auto base = OnSupport(support, false, at),
@@ -245,8 +290,10 @@ Result<SpineRange> ReadSpine(const Model& model, const Blend& blend,
     }
     if (std::holds_alternative<IntersectionCurveGeometry>(object->payload)) {
       const auto chart =
-          EvaluateIntersectionChart(model, id, blend.options.chart_tolerance,
-                                    blend.options.solve_tolerance);
+          blend.chart ? Result<IntersectionChartEvaluation>::Ok(*blend.chart)
+                      : EvaluateIntersectionChart(
+                            model, id, blend.options.chart_tolerance,
+                            blend.options.solve_tolerance);
       if (!chart.ok()) return Return::Err(chart.error());
       const auto& parameters = chart.value().parameterization.parameters;
       if (!out.range) out.range = {parameters.front(), parameters.back()};
@@ -286,9 +333,7 @@ Result<double> SpineParameter(const Model& model, const Blend& blend,
     const auto& range = spine.value().range;
     return range ? std::clamp(u, (*range)[0], (*range)[1]) : u;
   };
-  const auto sample = [&](double u) {
-    return EvaluateCurve(model, blend.spine, u, blend.options);
-  };
+  const auto sample = [&](double u) { return SpineAt(model, blend, u); };
   double u = 0;
   if (seed) {
     u = clamp(*seed);
