@@ -2747,6 +2747,7 @@ std::vector<uint8_t> AlternatePositionFixture() {
   definition.insert(definition.end(), view.begin(), view.end());
   return definition;
 }
+
 // Appends another bucket of the same view direction.
 void AppendUnnamedBucket(std::vector<uint8_t> &cache, double start,
                          double end) {
@@ -2807,6 +2808,75 @@ TEST(DrawingViewGeometryTest, DoesNotGuessBetweenViewAndAlternatePosition) {
   ASSERT_TRUE(result.ok()) << result.error();
   EXPECT_EQ(result.value().views_without_edges,
             (std::vector<std::string>{"O", "V"}));
+}
+
+constexpr std::string_view kTwoViews =
+    "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+    "<View Name=\"V\"/><View Name=\"W\"/></Sheet></Keywords>";
+
+TEST(DrawingViewGeometryTest, MatchesRemainingBucketToRemainingView) {
+  auto definition = PlacementFixture("V", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.1);
+  SetF64(definition, 416u, 0.15);
+  SetF64(definition, 448u, 0.14);
+  const auto wide = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.5);
+  definition.insert(definition.end(), wide.begin(), wide.end());
+  // The first bucket fits both views, the second one only the wide view.
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.7, 0.9);
+  auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_TRUE(result.value().views_matched_by_order.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *first = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *second = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NEAR(first->start.x, 0.12, 1e-12);
+  EXPECT_NEAR(second->start.x, 0.57, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, MatchesEqualViewsInTheirOrderAndReportsThem) {
+  auto definition = PlacementFixture("V", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.1);
+  const auto other = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.5);
+  definition.insert(definition.end(), other.begin(), other.end());
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.5, 0.6);
+  auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"V", "W"}));
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *first = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *second = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NEAR(first->start.x, 0.12, 1e-12);
+  EXPECT_NEAR(second->start.x, 0.55, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, ReadsTwoAlternatePositionsOfOneView) {
+  auto definition = AlternatePositionFixture();
+  // The object of the second one is between the first one and the placement of
+  // the view.
+  const auto second = PlacementFixture("P");
+  definition.insert(definition.end() - static_cast<std::ptrdiff_t>(
+                                           PlacementFixture("V").size()),
+                    second.begin(), second.end());
+  const std::vector<std::string> names = {"V", "O", "P"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 3u);
+  EXPECT_EQ(result.value()[0].name, "O");
+  EXPECT_TRUE(result.value()[0].alternate_position);
+  EXPECT_EQ(result.value()[1].name, "P");
+  EXPECT_TRUE(result.value()[1].alternate_position);
+  EXPECT_EQ(result.value()[2].name, "V");
+  EXPECT_FALSE(result.value()[2].alternate_position);
 }
 
 // A view object of a current file. Its class token precedes the name.

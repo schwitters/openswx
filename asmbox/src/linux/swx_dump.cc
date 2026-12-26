@@ -1199,6 +1199,10 @@ int main(int argc, char* argv[]) {
     for (const std::string& view : geometry.views_without_edges) {
       std::cerr << "Warning: No cached edges found for view " << view << "\n";
     }
+    for (const std::string& view : geometry.views_matched_by_order) {
+      std::cerr << "Warning: Cached edges of view " << view
+                << " were assigned by order only\n";
+    }
     for (const std::string& symbol : geometry.unknown_symbols) {
       std::cerr << "Warning: Unknown shape of symbol " << symbol << "\n";
     }

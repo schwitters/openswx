@@ -296,6 +296,10 @@ struct DrawingSheetGeometry {
   /// Placed views whose model edges are missing from `entities`, because no
   /// cached edges could be assigned to them.
   std::vector<std::string> views_without_edges;
+  /// Views with the same direction, scale and bounds as another one. Their
+  /// edges were assigned in the order of the views, which is nearly always
+  /// right, but the file does not confirm it.
+  std::vector<std::string> views_matched_by_order;
   /// Names of the symbols in texts that are missing from `entities`, because
   /// their shape is not known.
   std::vector<std::string> unknown_symbols;
@@ -348,7 +352,8 @@ struct DrawingViewPlacement {
   std::optional<DrawingDisplayMode> display_mode;
   /// Shaded view whose edges are not shown.
   bool shaded_without_edges = false;
-  /// Alternate position view. The view that it belongs to is the next one.
+  /// Alternate position view. The view that it belongs to is the next one
+  /// that is not an alternate position itself.
   bool alternate_position = false;
   /// The requested names do not include this view. KeyWords lists a section or
   /// detail view by its title, while its object keeps the original name.
