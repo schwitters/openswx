@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #ifndef OPENSWSTEP_SRC_NURBS_PATCH_H_
 #define OPENSWSTEP_SRC_NURBS_PATCH_H_
+#include <array>
 #include <span>
 
 #include "convex_boundary.h"
@@ -43,6 +44,24 @@ ParameterLine(const openparasolid::NurbsSurfaceGeometry& surface, bool along_u,
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 RestrictNurbsSurface(const openparasolid::NurbsSurfaceGeometry& surface,
                      const std::array<double, 4>& rectangle, uint64_t& checks);
+// Bounds of the position relative to the origin and of both derivatives.
+struct SurfaceBounds {
+  sweep_bounds::Vector position, u, v;
+};
+[[nodiscard]] openparasolid::Result<SurfaceBounds> EncloseNurbsSurface(
+    const openparasolid::NurbsSurfaceGeometry& surface,
+    const std::array<double, 4>& rectangle, openparasolid::Vector3 origin,
+    uint64_t& checks);
+// Proves that the surface is regular and does not intersect itself over a
+// parameter rectangle.
+[[nodiscard]] openparasolid::Result<bool> CertifyRegularNurbsSurface(
+    const openparasolid::NurbsSurfaceGeometry& surface,
+    const std::array<double, 4>& rectangle, uint64_t& checks);
+// Checks that a source surface is clamped and has a supported size, and removes
+// the knot spans in which it stops.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+PrepareNurbsSurface(const openparasolid::NurbsSurfaceGeometry& source,
+                    double tolerance);
 Id WriteNurbsSurface(StepWriter& writer,
                      const openparasolid::NurbsSurfaceGeometry& surface);
 }  // namespace openswstep::internal

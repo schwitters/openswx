@@ -24,6 +24,7 @@
 #include "cylinder_patch.h"
 #include "intersection_circle.h"
 #include "nurbs_patch.h"
+#include "nurbs_region.h"
 #include "nurbs_wire.h"
 #include "planar_boundary.h"
 #include "simple_boundary.h"
@@ -814,6 +815,9 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     if (!boundary.ok() && boundary.error().message ==
                               "Annular sector arc winding or spans disagree")
       return PrepareSimplePlanarFace(face);
+    if (!boundary.ok() && spline &&
+        boundary.error().code == ErrorCode::kUnsupportedFormat)
+      return PrepareSimplePlanarFace(face);
     if (!boundary.ok())
       return Result<bool>::Err(Error(face.source->face, boundary.error().code,
                                      boundary.error().message.c_str()));
@@ -1186,35 +1190,58 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
 }
 Result<bool> BodyWriter::PrepareNurbsPatchFace(
     FaceData& face, const NurbsSurfaceGeometry& surface) {
-  if (face.source->loops.size() != 1 ||
-      face.source->loops.front().isolated_vertex)
-    return Result<bool>::Err(
-        Error(face.source->face, ErrorCode::kUnsupportedFormat,
-              "Spline surface faces require one non-isolated loop"));
-  std::vector<PlanarCurve> curves;
-  for (const auto& fin : face.source->loops.front().fins) {
-    if (fin.use.fin_curve.value || !fin.use.start_vertex.value ||
-        !fin.use.end_vertex.value)
+  std::vector<std::vector<PlanarCurve>> loops;
+  for (const auto& loop : face.source->loops) {
+    if (loop.isolated_vertex)
       return Result<bool>::Err(
-          Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
-                "Spline surface faces need accurate edges with vertices"));
-    const auto basis = Basis(fin.curve);
-    if (!basis.ok()) return Result<bool>::Err(basis.error());
-    curves.push_back({&basis.value()->payload, fin.start, fin.end});
+          Error(face.source->face, ErrorCode::kUnsupportedFormat,
+                "Spline surface faces require non-isolated loops"));
+    auto& curves = loops.emplace_back();
+    for (const auto& fin : loop.fins) {
+      if (fin.use.fin_curve.value || !fin.use.start_vertex.value ||
+          !fin.use.end_vertex.value)
+        return Result<bool>::Err(
+            Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                  "Spline surface faces need accurate edges with vertices"));
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+    }
   }
-  auto patch = ValidateNurbsPatch(curves, surface, face.natural_sense,
-                                  volume_origin_, options_.tolerance,
-                                  polygon_checks_remaining_);
-  if (!patch.ok())
-    return Result<bool>::Err(Error(face.source->face, patch.error().code,
-                                   patch.error().message.c_str()));
-  face.nurbs_patch = std::move(patch).value();
+  auto patch = Result<NurbsPatch>::Err(
+      {ErrorCode::kUnsupportedFormat, 0, "Spline patches have one loop"});
+  if (loops.size() == 1)
+    patch = ValidateNurbsPatch(loops.front(), surface, face.natural_sense,
+                               volume_origin_, options_.tolerance,
+                               polygon_checks_remaining_);
+  if (patch.ok()) {
+    face.nurbs_patch = std::move(patch).value();
+  } else {
+    auto error = patch.error();
+    if (error.code != ErrorCode::kResourceLimit) {
+      // Other edges than parameter lines need the general proof.
+      auto region = ValidateNurbsRegion(loops, surface, face.natural_sense,
+                                        volume_origin_, options_.tolerance,
+                                        polygon_checks_remaining_);
+      if (region.ok()) {
+        face.outer_loop = region.value().outer_loop;
+        face.nurbs_patch = std::move(region).value().patch;
+      } else {
+        error.code = region.error().code;
+        error.message += "; general region: " + region.error().message;
+      }
+    }
+    if (!face.nurbs_patch)
+      return Result<bool>::Err(
+          Error(face.source->face, error.code, error.message.c_str()));
+  }
   face.reference_point = volume_origin_;
-  for (const auto& fin : face.source->loops.front().fins) {
-    uses_[fin.use.edge.value].push_back(
-        {faces_.size(), fin.use.sense == TopologySense::kForward});
-    analytic_boundary_edges_.insert(fin.use.edge.value);
-  }
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins) {
+      uses_[fin.use.edge.value].push_back(
+          {faces_.size(), fin.use.sense == TopologySense::kForward});
+      analytic_boundary_edges_.insert(fin.use.edge.value);
+    }
   return Result<bool>::Ok(true);
 }
 Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
@@ -1226,14 +1253,14 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
       curves.push_back({&basis.value()->payload, fin.start, fin.end});
     }
   const auto blend =
-      BuildBlendFace(model_, face.source->surface, curves, options_.tolerance,
+      FitBlendFace(model_, face.source->surface, curves, options_.tolerance,
                      polygon_checks_remaining_);
   if (!blend.ok())
     return Result<bool>::Err(Error(face.source->face, blend.error().code,
                                    blend.error().message.c_str()));
   // The natural normal of a blend is opposite to dP/du x dP/dv.
   face.natural_sense = !face.natural_sense;
-  return PrepareNurbsPatchFace(face, blend.value().surface);
+  return PrepareNurbsPatchFace(face, blend.value());
 }
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {

@@ -732,18 +732,29 @@ Result<NurbsSurfaceGeometry> RestrictNurbsSurface(
   const auto strip = cut(surface, u_first);
   return strip.ok() ? cut(strip.value(), !u_first) : strip;
 }
-Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
-                                      const NurbsSurfaceGeometry& source,
-                                      bool natural_sense, Vector3 volume_origin,
-                                      double tolerance, uint64_t& checks) {
-  using Return = Result<NurbsPatch>;
+Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
+                                          const std::array<double, 4>& r,
+                                          Vector3 origin, uint64_t& checks) {
+  using Return = Result<SurfaceBounds>;
+  const auto part = RestrictNurbsSurface(surface, r, checks);
+  if (!part.ok()) return Return::Err(part.error());
+  const auto jet = Enclose(part.value(), origin, checks);
+  if (!jet.ok()) return Return::Err(jet.error());
+  return Return::Ok({jet.value().p, jet.value().u, jet.value().v});
+}
+Result<bool> CertifyRegularNurbsSurface(const NurbsSurfaceGeometry& surface,
+                                        const std::array<double, 4>& r,
+                                        uint64_t& checks) {
+  const auto part = RestrictNurbsSurface(surface, r, checks);
+  if (!part.ok()) return Result<bool>::Err(part.error());
+  return Injective(part.value(), r, checks);
+}
+Result<NurbsSurfaceGeometry> PrepareNurbsSurface(
+    const NurbsSurfaceGeometry& source, double tolerance) {
+  using Return = Result<NurbsSurfaceGeometry>;
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err(
-        Failure("Spline patch needs a finite positive tolerance"));
-  if (curves.size() != 4 && curves.size() != 3)
-    return Return::Err(
-        Failure("Spline patches require four edges along parameter lines, or "
-                "three and a side that is a point"));
+        Failure("Spline surface needs a finite positive tolerance"));
   const auto clamped = [](const SplineAxis& axis) {
     return !axis.knots.empty() &&
            axis.knots.size() == axis.multiplicities.size() &&
@@ -763,8 +774,26 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
   const auto valid =
       EvaluateSurface(GeometryPayload{source}, domain[0], domain[2]);
   if (!valid.ok()) return Return::Err(valid.error());
-  const auto surface = WithoutStops(
-      WithoutStops(source, true, tolerance / 1024), false, tolerance / 1024);
+  return Return::Ok(WithoutStops(WithoutStops(source, true, tolerance / 1024),
+                                 false, tolerance / 1024));
+}
+Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
+                                      const NurbsSurfaceGeometry& source,
+                                      bool natural_sense, Vector3 volume_origin,
+                                      double tolerance, uint64_t& checks) {
+  using Return = Result<NurbsPatch>;
+  if (!std::isfinite(tolerance) || tolerance <= 0)
+    return Return::Err(
+        Failure("Spline patch needs a finite positive tolerance"));
+  if (curves.size() != 4 && curves.size() != 3)
+    return Return::Err(
+        Failure("Spline patches require four edges along parameter lines, or "
+                "three and a side that is a point"));
+  const auto prepared = PrepareNurbsSurface(source, tolerance);
+  if (!prepared.ok()) return Return::Err(prepared.error());
+  const auto& surface = prepared.value();
+  const Rectangle domain{source.u.knots.front(), source.u.knots.back(),
+                         source.v.knots.front(), source.v.knots.back()};
   std::array<std::array<double, 2>, 4> middle{};
   std::array<Vector3, 4> corner{};
   std::array<PlanarCurve, 4> edges{};

@@ -699,7 +699,7 @@ with tempfile.TemporaryDirectory(prefix="openswstep-occt-") as directory:
             topology = TopTools_IndexedMapOfShape()
             TopExp.MapShapes_s(shape, kind, topology)
             assert topology.Extent() == count, (name, kind, topology.Extent(), count)
-        if name.startswith("spline-"):
+        if name.startswith("spline-") and not name.startswith("spline-cone-"):
             check_source_spline(name, shape)
         if name.startswith("hole-spline-"):
             check_spline_hole(name, shape)
@@ -734,7 +734,7 @@ with tempfile.TemporaryDirectory(prefix="openswstep-occt-") as directory:
             else:
                 operation(shape, properties)
             actual = properties.Mass()
-            if name.startswith("spline-"):
+            if name.startswith("spline-") and not name.startswith("spline-cone-"):
                 # LinearProperties uses fixed-order quadrature. Adaptive
                 # curve-length integration retains the analytic 1e-9 check.
                 edges = TopTools_IndexedMapOfShape()

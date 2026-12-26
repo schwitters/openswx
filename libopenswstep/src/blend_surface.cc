@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "openparasolid/evaluate.h"
-#include "surface_curve.h"
 #include "sweep_bounds.h"
 
 namespace openswstep::internal {
@@ -198,10 +197,10 @@ Result<NurbsSurfaceGeometry> FitBlendSurface(const Model& model, NodeId blend,
       static_cast<uint32_t>(out.controls.values.size() / (4 * 3));
   return Return::Ok(std::move(out));
 }
-Result<BlendFace> BuildBlendFace(const Model& model, NodeId blend,
-                                 std::span<const PlanarCurve> boundary,
-                                 double tolerance, uint64_t& checks) {
-  using Return = Result<BlendFace>;
+Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
+                                          std::span<const PlanarCurve> boundary,
+                                          double tolerance, uint64_t& checks) {
+  using Return = Result<NurbsSurfaceGeometry>;
   if (boundary.empty())
     return Return::Err(Failure("Blend faces require a boundary"));
   std::array<double, 2> range{std::numeric_limits<double>::infinity(),
@@ -252,19 +251,6 @@ Result<BlendFace> BuildBlendFace(const Model& model, NodeId blend,
       range[end] = u;
       break;
     }
-  auto surface = FitBlendSurface(model, blend, range, tolerance / 4, checks);
-  if (!surface.ok()) return Return::Err(surface.error());
-  BlendFace out{std::move(surface).value(), {}};
-  for (const auto& c : boundary) {
-    const auto* spline = std::get_if<NurbsCurveGeometry>(c.geometry);
-    if (!spline || spline->axis.degree != 3 || spline->controls.rational) {
-      out.pcurves.emplace_back();
-      continue;
-    }
-    auto pcurve = FitSurfaceCurve(out.surface, *spline, tolerance / 4, checks);
-    if (!pcurve.ok()) return Return::Err(pcurve.error());
-    out.pcurves.push_back(std::move(pcurve).value());
-  }
-  return Return::Ok(std::move(out));
+  return FitBlendSurface(model, blend, range, tolerance / 4, checks);
 }
 }  // namespace openswstep::internal

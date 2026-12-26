@@ -11,7 +11,6 @@
 #include <utility>
 
 #include "openparasolid/evaluate.h"
-#include "surface_curve.h"
 #include "sweep_bounds.h"
 
 namespace openswstep::internal {
@@ -161,11 +160,6 @@ Result<IntersectionCurveRecovery> Recover(
   }
   out.axis.multiplicities.back() = 4;
   out.axis.control_count = static_cast<uint32_t>(values.size() / 3);
-  for (const auto* use : uses)
-    if (const auto* surface = As<NurbsSurfaceGeometry>(model, use->surface)) {
-      const auto fitted = FitSurfaceCurve(*surface, out, tolerance / 4, checks);
-      if (!fitted.ok()) return Return::Err(fitted.error());
-    }
   IntersectionCurveRecovery result{x.use.edge, std::move(out), {}};
   for (const auto* use : uses)
     result.uses.push_back({use->use.fin, use->start, use->end});

@@ -3,9 +3,7 @@
 #ifndef OPENSWSTEP_SRC_BLEND_SURFACE_H_
 #define OPENSWSTEP_SRC_BLEND_SURFACE_H_
 #include <array>
-#include <optional>
 #include <span>
-#include <vector>
 
 #include "convex_boundary.h"
 
@@ -20,17 +18,11 @@ namespace openswstep::internal {
 FitBlendSurface(const openparasolid::Model& model, openparasolid::NodeId blend,
                 std::array<double, 2> range, double allowance,
                 uint64_t& checks);
-struct BlendFace {
-  openparasolid::NurbsSurfaceGeometry surface;
-  // Plane splines with the parameters of the boundary curves, only for those
-  // that are cubic polynomial splines.
-  std::vector<std::optional<openparasolid::NurbsCurveGeometry>> pcurves;
-};
-// The B-surface of a blend face with the given boundary curves. The curves with
-// a parameter curve are proven to stay within a quarter of the tolerance of the
-// surface; the others are only sampled.
-[[nodiscard]] openparasolid::Result<BlendFace> BuildBlendFace(
-    const openparasolid::Model& model, openparasolid::NodeId blend,
-    std::span<const PlanarCurve> boundary, double tolerance, uint64_t& checks);
+// The B-surface of a blend that covers a face with the given boundary curves.
+// They only have to be near the blend; the check of the face proves the rest.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+FitBlendFace(const openparasolid::Model& model, openparasolid::NodeId blend,
+             std::span<const PlanarCurve> boundary, double tolerance,
+             uint64_t& checks);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_BLEND_SURFACE_H_

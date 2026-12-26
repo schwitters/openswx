@@ -76,9 +76,20 @@ Result<Sample> Locate(const NurbsSurfaceGeometry& surface,
                      (Dot(a, d) * cc - Dot(c, d) * ac) / determinant,
                      (Dot(c, d) * aa - Dot(a, d) * ac) / determinant});
 }
+// The homogeneous coordinates of one span of a curve in space.
+using Space = std::array<Cubic, 4>;
+std::array<Space, 2> Halves(const Space& c) {
+  std::array<Space, 2> out;
+  for (unsigned k = 0; k < 4; ++k) {
+    const auto halves = Halves(c[k]);
+    out[0][k] = halves[0];
+    out[1][k] = halves[1];
+  }
+  return out;
+}
 // One part of both curves over the same parameter interval.
 struct Part {
-  std::array<Cubic, 3> curve;
+  Space curve;
   std::array<Cubic, 2> uv;
   unsigned depth;
 };
@@ -166,8 +177,7 @@ long double Bound(const NurbsSurfaceGeometry& patch, const Part& part) {
   // Coordinates relative to the start of the part lose less precision.
   std::array<I, 3> origin{};
   for (unsigned k = 0; k < 3; ++k)
-    origin[k] =
-        b::Exact(std::midpoint(part.curve[k][0].low, part.curve[k][0].high));
+    origin[k] = b::Exact(Middle(b::Div(part.curve[k][0], part.curve[3][0])));
   std::array<Polynomial, 4> image;
   for (unsigned k = 0; k < 4; ++k) {
     if (k == 3 && !patch.controls.rational) {
@@ -187,16 +197,21 @@ long double Bound(const NurbsSurfaceGeometry& patch, const Part& part) {
     }
     image[k] = Insert(std::move(rows), x[0], x[1]);
   }
-  long double weight = b::kInfinity;
+  // The distance is the largest coefficient of S W - C w over w W, with the
+  // weights w of the surface and W of the curve.
+  const Polynomial curve_weight(part.curve[3].begin(), part.curve[3].end());
+  long double weight = b::kInfinity, other = b::kInfinity;
   for (const auto w : image[3]) weight = std::min(weight, w.low);
-  if (!(weight > 0)) return b::kInfinity;
+  for (const auto w : curve_weight) other = std::min(other, w.low);
+  if (!(weight > 0) || !(other > 0)) return b::kInfinity;
   b::Vector gap{};
   for (unsigned k = 0; k < 3; ++k) {
     Polynomial curve;
-    for (const auto c : part.curve[k]) curve.push_back(b::Sub(c, origin[k]));
-    const auto target = Product(curve, image[3]);
-    // Raises the image to the same degree.
-    const auto raised = Product(image[k], Polynomial(4, b::Exact(1)));
+    for (unsigned i = 0; i < 4; ++i)
+      curve.push_back(
+          b::Sub(part.curve[k][i], b::Mul(origin[k], part.curve[3][i])));
+    const auto target = Product(curve, image[3]),
+               raised = Product(image[k], curve_weight);
     gap[k] = {b::kInfinity, -b::kInfinity};
     for (std::size_t i = 0; i < target.size(); ++i) {
       const auto d = b::Sub(raised[i], target[i]);
@@ -204,7 +219,9 @@ long double Bound(const NurbsSurfaceGeometry& patch, const Part& part) {
       gap[k] = {std::min(gap[k].low, d.low), std::max(gap[k].high, d.high)};
     }
   }
-  return b::Div(b::Exact(b::Length(gap)), b::Exact(weight)).high;
+  return b::Div(b::Exact(b::Length(gap)),
+                b::Enclose(weight * other, weight * other))
+      .high;
 }
 // Every point of the parameter curve lies on one of the patches that its box
 // touches. Returns false if the bound does not hold even for short parts.
@@ -236,24 +253,21 @@ Result<bool> Certified(const NurbsSurfaceGeometry& surface, Patches& patches,
         close = Bound(*patch.value(), part) <= allowance;
       }
     if (close) continue;
-    std::array<std::array<Cubic, 2>, 3> curve;
-    for (unsigned k = 0; k < 3; ++k) curve[k] = Halves(part.curve[k]);
+    const auto curve = Halves(part.curve);
     const auto hu = Halves(part.uv[0]), hv = Halves(part.uv[1]);
     const auto middle = EvaluateSurface(
         payload, std::clamp(Middle(hu[1][0]), domain[0], domain[1]),
         std::clamp(Middle(hv[1][0]), domain[2], domain[3]));
     if (!middle.ok()) return Return::Err(middle.error());
     const auto& p = middle.value().position;
-    const double gap =
-        std::hypot(p.x - Middle(curve[0][1][0]), p.y - Middle(curve[1][1][0]),
-                   p.z - Middle(curve[2][1][0]));
+    const auto at = [&](unsigned k) {
+      return Middle(b::Div(curve[1][k][0], curve[1][3][0]));
+    };
+    const double gap = std::hypot(p.x - at(0), p.y - at(1), p.z - at(2));
     constexpr unsigned kMaxDepth = 14;
     if (gap > allowance || part.depth >= kMaxDepth) return Return::Ok(false);
-    for (const unsigned half : {0u, 1u}) {
-      Part next{{}, {hu[half], hv[half]}, part.depth + 1};
-      for (unsigned k = 0; k < 3; ++k) next.curve[k] = curve[k][half];
-      pending.push_back(next);
-    }
+    for (const unsigned half : {0u, 1u})
+      pending.push_back({curve[half], {hu[half], hv[half]}, part.depth + 1});
   }
   return Return::Ok(true);
 }
@@ -264,12 +278,13 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
                                            double allowance, uint64_t& checks) {
   using Return = Result<NurbsCurveGeometry>;
   const auto& axis = curve.axis;
-  if (!std::isfinite(allowance) || allowance <= 0 || axis.degree != 3 ||
-      curve.controls.rational || curve.controls.dimension != 3 ||
+  if (!std::isfinite(allowance) || allowance <= 0 || axis.degree < 1 ||
+      axis.degree > 3 ||
+      curve.controls.dimension != (curve.controls.rational ? 4 : 3) ||
       axis.periodic || surface.u.periodic || surface.v.periodic ||
       surface.u.knots.size() < 2 || surface.v.knots.size() < 2)
     return Return::Err(
-        Failure("Surface curves require a cubic polynomial spline on an open "
+        Failure("Surface curves require a spline up to degree three on an open "
                 "B-surface"));
   NurbsCurveGeometry out;
   out.axis.degree = 3;
@@ -291,18 +306,32 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
     const auto span =
         RestrictNurbsWire(curve, axis.knots[i], axis.knots[i + 1], checks);
     if (!span.ok()) return Return::Err(span.error());
-    const auto& net = span.value().controls.values;
-    if (net.size() != 12)
-      return Return::Err(Failure("Surface curve span is not cubic"));
+    const auto& net = span.value().controls;
+    if (net.values.size() != std::size_t{axis.degree + 1} * net.dimension)
+      return Return::Err(Failure("Surface curve span is not a single piece"));
     struct Piece {
-      std::array<Cubic, 3> curve;
+      Space curve;
       double low, high;
       unsigned depth;
     };
     Piece first{{}, axis.knots[i], axis.knots[i + 1], 0};
-    for (unsigned j = 0; j < 4; ++j)
-      for (unsigned k = 0; k < 3; ++k)
-        first.curve[k][j] = b::Exact(net[3 * j + k]);
+    for (unsigned k = 0; k < 4; ++k) {
+      Cubic c{};
+      for (unsigned j = 0; j <= axis.degree; ++j)
+        c[j] =
+            b::Exact(k < net.dimension ? net.values[j * net.dimension + k] : 1);
+      // Raises the degree of the homogeneous coordinates to three.
+      for (unsigned d = axis.degree; d < 3; ++d) {
+        auto raised = c;
+        for (unsigned j = 1; j <= d; ++j)
+          raised[j] = b::Div(b::Add(b::Mul(b::Exact(j), c[j - 1]),
+                                    b::Mul(b::Exact(d + 1 - j), c[j])),
+                             b::Exact(d + 1));
+        raised[d + 1] = c[d];
+        c = raised;
+      }
+      first.curve[k] = c;
+    }
     std::vector<Piece> pending{first};
     while (!pending.empty()) {
       const auto piece = pending.back();
@@ -342,13 +371,9 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
       if (piece.depth >= kMaxDepth || mid == piece.low || mid == piece.high)
         return Return::Err(
             Failure("Edge does not follow its B-surface within the tolerance"));
-      Piece near{{}, piece.low, mid, piece.depth + 1},
-          far{{}, mid, piece.high, piece.depth + 1};
-      for (unsigned k = 0; k < 3; ++k) {
-        const auto halves = Halves(piece.curve[k]);
-        near.curve[k] = halves[0];
-        far.curve[k] = halves[1];
-      }
+      const auto halves = Halves(piece.curve);
+      const Piece near{halves[0], piece.low, mid, piece.depth + 1},
+          far{halves[1], mid, piece.high, piece.depth + 1};
       pending.push_back(far);
       pending.push_back(near);
     }

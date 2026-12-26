@@ -149,6 +149,29 @@ TEST(SurfaceCurve, RejectsCurvesBeyondTheDomain) {
       internal::FitSurfaceCurve(surface, Spline(above, 40), kAllowance, checks)
           .ok());
 }
+TEST(SurfaceCurve, FollowsAnExactRationalArc) {
+  const auto surface = HalfCylinder();
+  // An arc around the axis, moved out by `outside`.
+  for (const double outside : {0., 2 * kAllowance}) {
+    const double from = .3, to = 1.4, half = (to - from) / 2,
+                 r = kRadius + outside, w = std::cos(half);
+    NurbsCurveGeometry arc;
+    arc.axis.degree = 2;
+    arc.axis.control_count = 3;
+    arc.axis.knots = {0, 1};
+    arc.axis.multiplicities = {3, 3};
+    arc.controls.dimension = 4;
+    arc.controls.rational = true;
+    arc.controls.values = {
+        r * std::cos(from),        r * std::sin(from),        .01,     1,
+        r * std::cos(from + half), r * std::sin(from + half), w * .01, w,
+        r * std::cos(to),          r * std::sin(to),          .01,     1};
+    uint64_t checks = 100000000;
+    const auto q = internal::FitSurfaceCurve(surface, arc, kAllowance, checks);
+    EXPECT_EQ(q.ok(), outside == 0);
+    if (q.ok()) EXPECT_LE(LargestDistance(surface, arc, q.value()), kAllowance);
+  }
+}
 TEST(SurfaceCurve, StopsAtTheWorkLimit) {
   uint64_t checks = 1000;
   const auto q = internal::FitSurfaceCurve(HalfCylinder(), Spline(Wave(), 40),

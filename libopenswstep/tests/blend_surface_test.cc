@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "../src/nurbs_region.h"
 #include "fixtures.h"
 #include "openparasolid/evaluate.h"
 #include "openswstep/export.h"
@@ -141,34 +142,29 @@ std::vector<internal::PlanarCurve> Curves(
   for (const auto& g : geometry) out.push_back({&g, 0, 1});
   return out;
 }
-TEST(BlendSurface, ProvesItsBoundary) {
+TEST(BlendSurface, CoversAndProvesATrimmedFace) {
   const auto model = Fillet();
   ASSERT_TRUE(model.ok()) << model.error().message;
-  uint64_t checks = 1000000000;
-  const auto boundary = Boundary();
-  const auto face = internal::BuildBlendFace(
-      model.value(), kBlend, Curves(boundary), kTolerance, checks);
-  ASSERT_TRUE(face.ok()) << face.error().message;
-  ASSERT_EQ(face.value().pcurves.size(), 4u);
-  // Contact curves run along the sides V = 0 and V = 1.
-  for (const unsigned side : {0u, 1u}) {
-    ASSERT_TRUE(face.value().pcurves[side].has_value());
-    const auto& values = face.value().pcurves[side]->controls.values;
-    for (std::size_t i = 1; i < values.size(); i += 2)
-      EXPECT_NEAR(values[i], side, 1e-4);
+  for (const double bulge : {0., 2 * kTolerance}) {
+    uint64_t checks = 1000000000;
+    const auto boundary = Boundary();
+    const auto surface = internal::FitBlendFace(
+        model.value(), kBlend, Curves(boundary), kTolerance, checks);
+    ASSERT_TRUE(surface.ok()) << surface.error().message;
+    EXPECT_LE(surface.value().u.knots.front(), .3);
+    EXPECT_GE(surface.value().u.knots.back(), 1.5);
+    // Contact curve 0, section 3 upwards, contact curve 1 back, section 2 down.
+    const auto edges = Boundary(bulge);
+    const std::vector<std::vector<internal::PlanarCurve>> loop{
+        {{&edges[0], 0, 1},
+         {&edges[3], 1, 0},
+         {&edges[1], 1, 0},
+         {&edges[2], 1, 0}}};
+    const auto region = internal::ValidateNurbsRegion(
+        loop, surface.value(), true, {}, kTolerance, checks);
+    EXPECT_EQ(region.ok(), bulge == 0)
+        << (region.ok() ? "" : region.error().message);
   }
-  // The faces next to the contact curves need them exactly at the corners.
-  EXPECT_LE(face.value().surface.u.knots.front(), .3);
-  EXPECT_GE(face.value().surface.u.knots.back(), 1.5);
-}
-TEST(BlendSurface, RejectsABoundaryBesideTheBlend) {
-  const auto model = Fillet();
-  ASSERT_TRUE(model.ok()) << model.error().message;
-  uint64_t checks = 1000000000;
-  const auto boundary = Boundary(2 * kTolerance);
-  EXPECT_FALSE(internal::BuildBlendFace(model.value(), kBlend, Curves(boundary),
-                                        kTolerance, checks)
-                   .ok());
 }
 TEST(BlendSurface, RejectsOtherSurfacesAndRanges) {
   const auto model = Fillet();

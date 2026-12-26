@@ -2447,6 +2447,42 @@ TEST(OpenSwStep, RejectsInvertedToroidalSolidsUsingAnalyticVolume) {
     ASSERT_TRUE(sheet.ok()) << sheet.error().message;
   }
 }
+TEST(OpenSwStep, ExportsRingSectorsWithASplineSide) {
+  // The side from (0, 3) to (0, 1) bends into the sector, or beyond its outer
+  // arc.
+  for (const double bend : {.4, 6.}) {
+    auto f = test::AnnularSector();
+    uint32_t curve = 0;
+    for (const auto& node : f.report.nodes) {
+      if (node.node_type != 16) continue;
+      const auto fin = test::PointerValue(f, node.index, "halfedge"),
+                 other = test::PointerValue(f, fin, "other");
+      if (test::PointerValue(f, other, "vertex") == 201 &&
+          test::PointerValue(f, fin, "vertex") == 202)
+        curve = test::PointerValue(f, node.index, "curve");
+    }
+    ASSERT_NE(curve, 0u);
+    test::RemoveNode(f, curve);
+    const auto donor = test::QuadraticSplineFace();
+    for (const auto& node : donor.report.nodes)
+      if (node.index == 4001 || (node.index >= 8000 && node.index <= 8003)) {
+        auto fields = std::vector<test::ModelField>{};
+        const auto& names =
+            donor.report.schemas[node.schema_index].definition.fields;
+        for (std::size_t i = 0; i < names.size(); ++i)
+          fields.push_back({names[i], node.fields[i].values});
+        if (node.index == 8001)
+          fields[0].values = {0., 3., 0., bend, 2., 0., 0., 1., 0.};
+        f.Add(node.node_type, node.index == 4001 ? curve : node.index,
+              std::move(fields));
+      }
+    const auto result = Export(f);
+    EXPECT_EQ(result.ok(), bend < 1)
+        << (result.ok() ? "" : result.error().message);
+    if (result.ok())
+      EXPECT_NE(result.value().text.find("B_SPLINE_CURVE"), std::string::npos);
+  }
+}
 TEST(OpenSwStep, ExportsExactAnnularSectorsAndClosedRingSectors) {
   for (const double span :
        {std::numbers::pi / 2, std::numbers::pi, 1.5 * std::numbers::pi})

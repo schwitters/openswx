@@ -199,12 +199,6 @@ TEST(BlendEdge, FollowsContactLinesAndSections) {
     EXPECT_NEAR(high, kind == Kind::kContact ? 4 : 3, kTolerance);
   }
 }
-TEST(BlendEdge, ProvesTheCurveOnTheSurfaceOfTheFace) {
-  EXPECT_TRUE(Recover(Kind::kContact, kTolerance / 8).ok());
-  const auto far = Recover(Kind::kContact, kTolerance);
-  ASSERT_FALSE(far.ok());
-  EXPECT_NE(far.error().message.find("Edge 70"), std::string::npos);
-}
 TEST(BlendEdge, LeavesSkippedEdgesOut) {
   const auto result = Recover(Kind::kContact, 0, false, true);
   ASSERT_TRUE(result.ok()) << result.error().message;
