@@ -815,6 +815,10 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
         const auto simple = PrepareSimplePlanarFace(face);
         if (simple.ok() || simple.error().code != ErrorCode::kUnsupportedFormat)
           return simple;
+        auto error = Error(face.source->face, region.error().code,
+                           region.error().message.c_str());
+        error.message += "; actual loops: " + simple.error().message;
+        return Result<bool>::Err(std::move(error));
       }
       return Result<bool>::Err(Error(face.source->face, region.error().code,
                                      region.error().message.c_str()));
