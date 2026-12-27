@@ -2714,13 +2714,22 @@ inline ModelFixture SplitToroidalBand() {
 // Independent synthetic polynomial circle approximation. The 3D master is
 // supplied by the exact constant-profile rotational use, not fitted to
 // controls.
-inline ModelFixture TolerantToroidalBand(
-    double edge_tolerance = .001, bool reverse_profile = false,
-    bool reverse_axis = false, bool rings = false, bool named_seams = false,
-    bool exterior_knots = false, double seam_phase = 0) {
-  auto f = SpunToroidalBand(
-      rings ? ToroidalBand(true, named_seams) : SplitToroidalBand(),
-      reverse_profile, reverse_axis);
+struct TolerantEdgeOptions {
+  double edge_tolerance = .001;
+  bool reverse_profile = false, reverse_axis = false, rings = false;
+  bool exterior_knots = false;
+  double seam_phase = 0;
+  // Curves on planes or on the other faces that run against their fin.
+  bool against_planes = false, against_others = false;
+  // Stores the trims of these curves one period lower, from 0 to -1.
+  bool shifted = false;
+};
+// Replaces the circular edges by one curve for each adjacent face.
+inline ModelFixture TolerantEdges(ModelFixture f,
+                                  const TolerantEdgeOptions& options) {
+  const auto [edge_tolerance, reverse_profile, reverse_axis, rings,
+              exterior_knots, seam_phase, against_planes, against_others,
+              shifted] = options;
   const auto model = ModelBuilder::Build(f.report);
   const auto bound = BindBodyGeometry(model.value(), NodeId{1}, 1e-7);
   for (const auto& face : bound.value().faces) {
@@ -2730,6 +2739,9 @@ inline ModelFixture TolerantToroidalBand(
     for (const auto& loop : face.loops)
       for (const auto& fin : loop.fins) {
         const auto id = 10000 + 10 * fin.use.fin.value;
+        const bool against = plane ? against_planes : against_others;
+        const double first = against ? fin.end : fin.start;
+        const double last = against ? fin.start : fin.end;
         std::vector<ScalarValue> controls, knots, multiplicities;
         unsigned degree = 1, count = 2;
         if (plane) {
@@ -2751,12 +2763,11 @@ inline ModelFixture TolerantToroidalBand(
                                   p.z * plane->x_axis.z);
             controls.emplace_back(p.x * y.x + p.y * y.y + p.z * y.z);
           };
-          const auto delta = (fin.end - fin.start) / kPieces;
-          add(fin.start + seam_phase, 1);
+          const auto delta = (last - first) / kPieces;
+          add(first + seam_phase, 1);
           for (unsigned i = 0; i < kPieces; ++i) {
-            add(fin.start + seam_phase + (i + .5) * delta,
-                1 / std::cos(delta / 2));
-            add(fin.start + seam_phase + (i + 1) * delta, 1);
+            add(first + seam_phase + (i + .5) * delta, 1 / std::cos(delta / 2));
+            add(first + seam_phase + (i + 1) * delta, 1);
           }
           if (rings && exterior_knots) {
             knots.emplace_back(-1. / kPieces);
@@ -2781,8 +2792,12 @@ inline ModelFixture TolerantToroidalBand(
                                                  : (reverse_profile ? 1 : -1) *
                                                        std::numbers::pi / 2;
           const double orientation = reverse_axis ? -1 : 1;
-          controls = {u, orientation * (fin.start + seam_phase), u,
-                      orientation * (fin.end + seam_phase)};
+          if (std::holds_alternative<CylinderGeometry>(payload))
+            controls = {first + seam_phase, circle->center.z, last + seam_phase,
+                        circle->center.z};
+          else
+            controls = {u, orientation * (first + seam_phase), u,
+                        orientation * (last + seam_phase)};
           knots = {0., 1.};
           multiplicities = {int64_t{2}, int64_t{2}};
         }
@@ -2811,7 +2826,7 @@ inline ModelFixture TolerantToroidalBand(
         f.Add(137, id + 6,
               {Pointer("surface", face.surface.value, 1006),
                Pointer("b_curve", id + 1, 134),
-               ByteValue("sense", '+', FieldType::kCharacter)});
+               ByteValue("sense", against ? '-' : '+', FieldType::kCharacter)});
         const auto a =
             EvaluateCurve(model.value(), fin.curve, fin.start + seam_phase)
                 .value()
@@ -2824,7 +2839,10 @@ inline ModelFixture TolerantToroidalBand(
               {Pointer("basis_curve", id + 6, 1008),
                Numbers("point_1", {a.x, a.y, a.z}, FieldType::kVector),
                Numbers("point_2", {b.x, b.y, b.z}, FieldType::kVector),
-               Numbers("parm_1", {0}), Numbers("parm_2", {1}),
+               Numbers("parm_1", {against && !shifted ? 1. : 0.}),
+               Numbers("parm_2", {!against  ? 1.
+                                  : shifted ? -1.
+                                            : 0.}),
                ByteValue("sense", '+', FieldType::kCharacter)});
         Set(f, fin.use.fin.value, "curve", id + 7);
       }
@@ -2858,6 +2876,16 @@ inline ModelFixture TolerantToroidalBand(
             x * std::sin(seam_phase) + y * std::cos(seam_phase);
       }
   return f;
+}
+inline ModelFixture TolerantToroidalBand(
+    double edge_tolerance = .001, bool reverse_profile = false,
+    bool reverse_axis = false, bool rings = false, bool named_seams = false,
+    bool exterior_knots = false, double seam_phase = 0) {
+  return TolerantEdges(SpunToroidalBand(rings ? ToroidalBand(true, named_seams)
+                                              : SplitToroidalBand(),
+                                        reverse_profile, reverse_axis),
+                       {edge_tolerance, reverse_profile, reverse_axis, rings,
+                        exterior_knots, seam_phase});
 }
 inline ModelFixture ClosedTolerantToroidalBand(bool exterior_knots = true,
                                                bool named_seams = false,

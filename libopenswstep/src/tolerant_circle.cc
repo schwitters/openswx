@@ -431,12 +431,14 @@ Result<CircularEdgeRecovery> RecoverCylinderPlaneRing(
                           "Source edge tolerance must be positive and finite"});
     tolerance = std::max(tolerance, *edge->edge_tolerance);
   }
-  // A shifted periodic trim's unwrapped interval does not determine the
-  // natural direction of its closed pcurve. The cylinder pcurve supplies that
-  // direction while the opposite fin senses retain face boundary orientation.
-  const auto certified =
-      CheckPlanarSpline(plane_curve.value().spline, *plane, circle, tolerance,
-                        last - first, true, remaining);
+  // Both fins run in opposite directions along the ring. The trim of the plane
+  // fin tells whether its pcurve runs with the fin.
+  const double plane_span = plane_fin->use.sense == TopologySense::kForward
+                                ? last - first
+                                : first - last;
+  const auto certified = CheckPlanarSpline(
+      plane_curve.value().spline, *plane, circle, tolerance, plane_span,
+      plane_fin->end > plane_fin->start, remaining);
   if (!certified.ok()) return Return::Err(certified.error());
 
   const auto transverse = Cross(circle.normal, circle.x_axis);

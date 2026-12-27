@@ -243,9 +243,12 @@ struct TrimmedCurveGeometry {
   Vector3 point_1;
   /// Stored second trim endpoint in source coordinates.
   Vector3 point_2;
-  /// Stored first parameter on the basis curve.
+  /// First parameter on the basis curve. A trim that covers a closed SP-curve
+  /// completely can be stored one or more periods beside the domain of the
+  /// parameter curve, for example from 0 to -1 instead of 1 to 0. The model
+  /// contains the parameters inside the domain.
   double parameter_1 = 0;
-  /// Stored second parameter on the basis curve.
+  /// Second parameter on the basis curve, see parameter_1.
   double parameter_2 = 0;
 };
 /// @brief Typed OFFSET_SURF referencing its basis and signed distance.

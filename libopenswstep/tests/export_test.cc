@@ -1819,6 +1819,27 @@ TEST(OpenSwStep, PreservesClosedTolerantRingSeamPhasesAcrossParameterTurns) {
       EXPECT_EQ(result.value().statistics.solids, 1);
     }
 }
+TEST(OpenSwStep, ExportsTolerantRingsInEachStoredDirection) {
+  for (const bool torus : {false, true})
+    for (const bool planes : {false, true})
+      for (const bool others : {false, true})
+        for (const bool shifted : {false, true}) {
+          test::TolerantEdgeOptions edges;
+          edges.rings = edges.exterior_knots = true;
+          edges.against_planes = planes;
+          edges.against_others = others;
+          edges.shifted = shifted;
+          const auto result = Export(test::TolerantEdges(
+              torus ? test::SpunToroidalBand(test::ToroidalBand(true, false))
+                    : test::Cylinder(false, false, true, false),
+              edges));
+          ASSERT_TRUE(result.ok()) << torus << planes << others << shifted
+                                   << ": " << result.error().message;
+          EXPECT_EQ(result.value().statistics.faces, 3);
+          EXPECT_EQ(result.value().statistics.edges, 2);
+          EXPECT_EQ(result.value().statistics.solids, 1);
+        }
+}
 TEST(OpenSwStep, RecoversRingIntervalsOnlyAfterTheCompletePairedCertificate) {
   const auto model =
       ModelBuilder::Build(test::ClosedTolerantToroidalBand().report);

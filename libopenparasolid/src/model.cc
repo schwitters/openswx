@@ -589,6 +589,20 @@ void ModelAssembler::LinkReferences() {
   }
 }
 namespace {
+// The parameter range of a spline. Returns nothing if the knots do not match
+// the degree and the number of controls.
+std::optional<std::pair<double, double>> Domain(const SplineAxis& axis) {
+  std::optional<double> low, high;
+  uint64_t count = 0;
+  if (axis.knots.size() != axis.multiplicities.size()) return std::nullopt;
+  for (std::size_t i = 0; i < axis.knots.size(); ++i) {
+    count += axis.multiplicities[i];
+    if (!low && count > axis.degree) low = axis.knots[i];
+    if (!high && count > axis.control_count) high = axis.knots[i];
+  }
+  if (!low || !high || !(*low < *high)) return std::nullopt;
+  return std::pair{*low, *high};
+}
 // The text of an attribute identifier.
 std::string ReadText(const ModelFields& fields) {
   std::string name;
@@ -759,6 +773,44 @@ std::optional<ParseError> ModelAssembler::BuildGeometry() {
   }
   return std::nullopt;
 }
+void ModelAssembler::NormalizeTrims() {
+  const auto geometry = [&](NodeId id) -> const GeometryObject* {
+    const auto found = model_.positions_.find(id.value);
+    if (found == model_.positions_.end()) return nullptr;
+    const auto& index = model_.nodes_[found->second].geometry;
+    return index ? &model_.geometry_[*index] : nullptr;
+  };
+  for (auto& object : model_.geometry_) {
+    auto* trim = std::get_if<TrimmedCurveGeometry>(&object.payload);
+    if (!trim) continue;
+    const auto* basis = geometry(trim->basis_curve);
+    if (!basis) continue;
+    const auto* curve = std::get_if<SurfaceCurveGeometry>(&basis->payload);
+    const auto* parameters = curve ? geometry(curve->parameter_curve) : nullptr;
+    const auto* nurbs =
+        parameters ? std::get_if<NurbsCurveGeometry>(&parameters->payload)
+                   : nullptr;
+    if (!nurbs) continue;
+    const auto domain = Domain(nurbs->axis);
+    if (!domain) continue;
+    const auto [low, high] = *domain;
+    const bool increasing = trim->parameter_1 < trim->parameter_2;
+    const double first = increasing ? trim->parameter_1 : trim->parameter_2;
+    const double last = increasing ? trim->parameter_2 : trim->parameter_1;
+    if (first >= low && last <= high) continue;
+    // Only a complete turn has a known position inside the domain. Whether the
+    // curve is closed there follows from the stored end points, which are
+    // compared with the curve before the trim is used.
+    const double period = high - low;
+    const double turns = (first - low) / period;
+    constexpr double kRoundoff = 1e-12;
+    if (std::abs((last - first) / period - 1) > kRoundoff ||
+        std::abs(turns - std::round(turns)) > kRoundoff)
+      continue;
+    trim->parameter_1 = increasing ? low : high;
+    trim->parameter_2 = increasing ? high : low;
+  }
+}
 Result<Model> ModelAssembler::Build() {
   model_.cache_ = std::make_shared<GeometryCache>();
   if (auto error = ValidateAndIndex())
@@ -768,6 +820,7 @@ Result<Model> ModelAssembler::Build() {
   ReadDisplayKeys();
   if (auto error = BuildGeometry())
     return Result<Model>::Err(std::move(*error));
+  NormalizeTrims();
   return Result<Model>::Ok(std::move(model_));
 }
 }  // namespace internal

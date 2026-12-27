@@ -140,6 +140,33 @@ TEST(ParasolidTrimmedCurve, AnalyticCircleCanCrossItsAngularSeam) {
   ExpectVector(result.value().position, {2, 0, 0});
   ExpectVector(result.value().first_derivative, {0, 2, 0});
 }
+TEST(ParasolidTrimmedCurve, MovesACompleteTurnIntoTheCurveDomain) {
+  const auto trim = [](double first, double second) {
+    ModelFixture f;
+    Trim(f, 10, 11, first, second);
+    f.Add(137, 11,
+          {Pointer("surface", 20, 1006), Pointer("b_curve", 1, 134),
+           ByteValue("sense", second > first ? '+' : '-',
+                     FieldType::kCharacter)});
+    UVLine(f);
+    const auto model = ModelBuilder::Build(f.report);
+    EXPECT_TRUE(model.ok());
+    const auto* node = model.value().FindNode(NodeId{10});
+    const auto& result = std::get<TrimmedCurveGeometry>(
+        model.value().geometry()[*node->geometry].payload);
+    return std::pair{result.parameter_1, result.parameter_2};
+  };
+  // The direction stays the same.
+  EXPECT_EQ(trim(0, -1), (std::pair{1., 0.}));
+  EXPECT_EQ(trim(-1, 0), (std::pair{0., 1.}));
+  EXPECT_EQ(trim(4, 3), (std::pair{1., 0.}));
+  EXPECT_EQ(trim(1, 0), (std::pair{1., 0.}));
+  EXPECT_EQ(trim(.2, .8), (std::pair{.2, .8}));
+  // The position of other parts is not known.
+  EXPECT_EQ(trim(0, -.5), (std::pair{0., -.5}));
+  EXPECT_EQ(trim(.5, -.5), (std::pair{.5, -.5}));
+  EXPECT_EQ(trim(0, -2), (std::pair{0., -2.}));
+}
 TEST(ParasolidTrimmedCurve, TrimsCanSelectASurfaceCurve) {
   ModelFixture f;
   Trim(f, 10, 11, .2, .8);
