@@ -289,6 +289,33 @@ bool ValidBucketHeader(std::span<const uint8_t> data, std::size_t offset) {
          std::isfinite(scale) && scale > 0.0 && scale < 1.0e6;
 }
 
+/// The token of the later views. It counts the classes and objects before the
+/// first view, which are none if the views have a stream of their own.
+std::array<uint8_t, 2> FindRepeatedClassToken(std::span<const uint8_t> data,
+                                              std::size_t start) {
+  constexpr std::size_t kHeaderMarkOffset = 40u;
+  constexpr uint16_t kHeaderMark = 25u;
+  constexpr uint8_t kTokenFlag = 0x80u;
+  const auto is_view = [&](std::size_t offset) {
+    return data[offset + 1u] >= kTokenFlag &&
+           ReadU16Le(data, offset + 2u + kHeaderMarkOffset) == kHeaderMark &&
+           ValidBucketHeader(data, offset + 2u);
+  };
+  std::array<uint8_t, 2> token = kRepeatedClassToken;
+  bool found = false;
+  for (std::size_t offset = start; offset + 44u <= data.size(); ++offset) {
+    if (!is_view(offset))
+      continue;
+    const std::array<uint8_t, 2> candidate = {data[offset], data[offset + 1u]};
+    if (candidate == kRepeatedClassToken)
+      return candidate;
+    if (!found)
+      token = candidate;
+    found = true;
+  }
+  return token;
+}
+
 void AppendUtf8(std::string &output, uint32_t codepoint) {
   if (codepoint <= 0x7Fu) {
     output.push_back(static_cast<char>(codepoint));
@@ -384,10 +411,11 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
   }
 
   std::vector<std::size_t> starts = {10u + class_length};
+  const auto repeated_class = FindRepeatedClassToken(data, starts.front());
   for (std::size_t offset = starts.front(); offset + 44u <= data.size();
        ++offset) {
-    if (data[offset] == kRepeatedClassToken[0] &&
-        data[offset + 1u] == kRepeatedClassToken[1] &&
+    if (data[offset] == repeated_class[0] &&
+        data[offset + 1u] == repeated_class[1] &&
         ValidBucketHeader(data, offset + 2u)) {
       starts.push_back(offset + 2u);
       ++offset;

@@ -644,6 +644,9 @@ class DrawingGeometryReader {
   /// (when supplied) Tables XML entities. An empty sheet_name selects the
   /// first real sheet in KeyWords. The SectionBodies/View-N streams give the
   /// edges of section views whose cache contains only the hatch.
+  /// Old drawings lack some of these streams. Without vb_lists, the edges are
+  /// read from display_lists, and without keywords, the names of the sheet and
+  /// its views from definition. The latter works for a single sheet only.
   [[nodiscard]] static Result<DrawingSheetGeometry> ReadCachedSheet(
       std::span<const uint8_t> keywords,
       std::span<const uint8_t> definition,

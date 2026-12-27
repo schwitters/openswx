@@ -21,10 +21,10 @@ constexpr std::array<uint8_t, 3> kUtf16Marker = {0xFF, 0xFE, 0xFF};
 // Commands and styles start with the size of their object in memory, which grew
 // with the releases. The smaller sizes are those of drawings that SolidWorks
 // saved with version 4400 or before. The stored fields are the same.
-constexpr std::array<uint32_t, 2> kLineOpcodes = {72u, 80u};
+constexpr std::array<uint32_t, 3> kLineOpcodes = {64u, 72u, 80u};
 constexpr uint32_t kTwoPointPayload = 4u;
 constexpr std::size_t kLinePayloadBytes = 56u;
-constexpr std::array<uint32_t, 2> kArcOpcodes = {120u, 128u};
+constexpr std::array<uint32_t, 3> kArcOpcodes = {112u, 120u, 128u};
 constexpr uint32_t kArcPayload = 2u;
 // The circle of a symbol in a text, such as the diameter sign.
 constexpr uint32_t kSymbolArcPayload = 101u;
@@ -37,19 +37,36 @@ constexpr uint32_t kTextPayload = 18u;
 // A symbol in a text. The prefix is that of a text.
 constexpr uint32_t kSymbolPayload = 19u;
 constexpr std::size_t kTextPrefixBytes = 52u;
+// Version 2800 has one field less before the rotation.
+constexpr std::size_t kMissingTextBytes = 4u;
 // A text style starts with its own size, which includes the UTF-16 font name.
-constexpr std::array<uint32_t, 2> kTextStyleFixedBytes = {82u, 98u};
+constexpr std::array<uint32_t, 3> kTextStyleFixedBytes = {74u, 82u, 98u};
 constexpr uint32_t kTextStylePayload = 10u;
 constexpr std::size_t kTextStylePrefixBytes = 54u;
 // A line style also starts with its own size, which includes the pattern name.
-constexpr std::array<uint32_t, 2> kLineStyleFixedBytes = {46u, 58u};
+// Later versions have more fields before the name.
+struct LineStyleLayout {
+  uint32_t fixed_bytes = 0u;
+  std::size_t name_offset = 0u;
+  /// Zero without a layer.
+  std::size_t layer_offset = 0u;
+};
+constexpr std::array<LineStyleLayout, 4> kLineStyleLayouts = {{
+    {26u, 16u, 0u},  // versions 2800 and 3100
+    {42u, 24u, 16u}, // version 3800
+    {46u, 26u, 18u}, // version 4400
+    {58u, 26u, 18u},
+}};
 constexpr uint32_t kLineStylePayload = 12u;
-constexpr std::size_t kLineStylePrefixBytes = 26u;
+constexpr std::size_t kSmallestLineStyleBytes = 20u;
 // Another line style has numbers instead of a name. Hidden cosmetic threads
 // have these two. The meaning of most other numbers is not known.
-constexpr std::array<uint32_t, 4> kNumberedStyleBytes = {44u, 48u, 56u, 60u};
+constexpr std::array<uint32_t, 5> kNumberedStyleBytes = {32u, 44u, 48u, 56u,
+                                                         60u};
 constexpr uint32_t kNumberedStylePayload = 9u;
 constexpr std::size_t kNumberedStylePrefixBytes = 34u;
+// The versions up to this size have two bytes less before the kind.
+constexpr uint32_t kShortNumberedStyleBytes = 44u;
 constexpr uint32_t kHiddenStyleNumber = 3u;
 constexpr uint32_t kHiddenStyleKind = 32u;
 constexpr uint32_t kItalicFlag = 1u;
@@ -127,20 +144,35 @@ bool IsOneOf(const std::array<uint32_t, N> &sizes, uint32_t size) {
   return std::find(sizes.begin(), sizes.end(), size) != sizes.end();
 }
 
-// A text starts with its own size: a number of bytes that depends on the
-// release, plus 10 bytes for each character.
-bool IsTextCommand(std::span<const uint8_t> data, std::size_t offset) {
-  // Versions 3800 to 4400, 4400 to 7000, 8000, in between, 10000 and later.
-  constexpr std::array<uint32_t, 5> kFixedBytes = {98u, 114u, 130u, 138u, 146u};
-  constexpr std::size_t kUnitsOffset = 51u;
+// Where the UTF-16 field of a text is. A text starts with its own size: a
+// number of bytes that depends on the release, plus 10 bytes for each
+// character.
+std::optional<std::size_t> FindTextField(std::span<const uint8_t> data,
+                                         std::size_t offset) {
+  // Versions 3100, 3800 to 4400, 4400 to 7000, 8000, in between, 10000 and
+  // later.
+  constexpr std::array<uint32_t, 6> kFixedBytes = {74u,  98u,  114u,
+                                                   130u, 138u, 146u};
+  constexpr uint32_t kOldestFixedBytes = 66u;
+  constexpr std::size_t kField = kTextPrefixBytes - 4u;
+  constexpr std::size_t kOldestField = kField - kMissingTextBytes;
   if (offset > data.size() || data.size() - offset < kTextPrefixBytes ||
       ReadU32Le(data, offset + 4u) != kTextPayload)
-    return false;
+    return std::nullopt;
   const uint32_t opcode = ReadU32Le(data, offset);
-  const uint32_t units = data[offset + kUnitsOffset];
-  return std::any_of(
-      kFixedBytes.begin(), kFixedBytes.end(),
-      [&](uint32_t fixed) { return opcode == fixed + 10u * units; });
+  const auto characters = [&](std::size_t field) {
+    return 10u * data[offset + field + 3u];
+  };
+  if (std::any_of(kFixedBytes.begin(), kFixedBytes.end(), [&](uint32_t fixed) {
+        return opcode == fixed + characters(kField);
+      }))
+    return offset + kField;
+  if (opcode == kOldestFixedBytes + characters(kOldestField) &&
+      std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
+                 data.begin() +
+                     static_cast<std::ptrdiff_t>(offset + kOldestField)))
+    return offset + kOldestField;
+  return std::nullopt;
 }
 
 double ReadF64Le(std::span<const uint8_t> data, std::size_t offset) {
@@ -324,28 +356,37 @@ LinePattern LinePatternNamed(std::string_view name) {
 std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
   std::vector<LineStyleReference> styles;
   LineStyleReference named{};
-  for (std::size_t offset = 0;
-       offset + kLineStylePrefixBytes + 4u <= data.size(); ++offset) {
+  for (std::size_t offset = 0; offset + kSmallestLineStyleBytes <= data.size();
+       ++offset) {
     if (ReadU32Le(data, offset + 4u) == kNumberedStylePayload &&
         IsOneOf(kNumberedStyleBytes, ReadU32Le(data, offset)) &&
         data.size() - offset >= kNumberedStylePrefixBytes) {
       LineStyleReference style = named;
       style.offset = offset;
+      const std::size_t kind_offset =
+          ReadU32Le(data, offset) <= kShortNumberedStyleBytes ? 28u : 30u;
       if (ReadU32Le(data, offset + 20u) == kHiddenStyleNumber &&
-          ReadU32Le(data, offset + 30u) == kHiddenStyleKind)
+          ReadU32Le(data, offset + kind_offset) == kHiddenStyleKind)
         style.style.pattern = LinePattern::kHidden;
       if (!styles.empty())
         styles.push_back(style);
       continue;
     }
-    if (ReadU32Le(data, offset + 4u) != kLineStylePayload ||
-        !IsOneOf(kLineStyleFixedBytes,
-                 ReadU32Le(data, offset) -
-                     2u * data[offset + kLineStylePrefixBytes + 3u])) {
+    if (ReadU32Le(data, offset + 4u) != kLineStylePayload)
       continue;
-    }
-    const auto name = ReadUtf16Field(data, offset + kLineStylePrefixBytes);
-    if (!name)
+    std::optional<std::string> name;
+    const auto layout =
+        std::find_if(kLineStyleLayouts.begin(), kLineStyleLayouts.end(),
+                     [&](const LineStyleLayout &candidate) {
+                       const std::size_t field = offset + candidate.name_offset;
+                       if (field + 4u > data.size() ||
+                           ReadU32Le(data, offset) !=
+                               candidate.fixed_bytes + 2u * data[field + 3u])
+                         return false;
+                       name = ReadUtf16Field(data, field);
+                       return name.has_value();
+                     });
+    if (layout == kLineStyleLayouts.end())
       continue;
     LineStyle style;
     style.rgb = static_cast<uint32_t>(data[offset + 8u]) << 16u |
@@ -355,9 +396,11 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
     // This is swLineWeights_e.
     const uint32_t weight = ReadU32Le(data, offset + 12u);
     style.source_line_weight = weight <= 10u ? static_cast<int>(weight) : 0;
-    named = {offset, style, ReadU32Le(data, offset + 18u)};
+    named = {offset, style};
+    if (layout->layer_offset != 0u)
+      named.layer = ReadU32Le(data, offset + layout->layer_offset);
     styles.push_back(named);
-    offset += kLineStylePrefixBytes - 1u;
+    offset += layout->name_offset - 1u;
   }
   return styles;
 }
@@ -538,9 +581,10 @@ std::vector<SectionCalloutOwnership> FindSectionCalloutOwnership(
     std::map<char, std::size_t> letters;
     for (std::size_t offset = begin; offset + kTextPrefixBytes <= end;
          ++offset) {
-      if (!IsTextCommand(data, offset))
+      const auto text_field = FindTextField(data, offset);
+      if (!text_field)
         continue;
-      const auto value = ReadUtf16Field(data, offset + 48u);
+      const auto value = ReadUtf16Field(data, *text_field);
       if (value && value->size() == 1u && (*value)[0] >= 'A' &&
           (*value)[0] <= 'Z') {
         ++letters[(*value)[0]];
@@ -554,9 +598,10 @@ std::vector<SectionCalloutOwnership> FindSectionCalloutOwnership(
       const std::size_t search_end = std::min(data.size(), end + 100000u);
       for (std::size_t offset = end; offset + kTextPrefixBytes <= search_end;
            ++offset) {
-        if (!IsTextCommand(data, offset))
+        const auto text_field = FindTextField(data, offset);
+        if (!text_field)
           continue;
-        const auto value = ReadUtf16Field(data, offset + 48u);
+        const auto value = ReadUtf16Field(data, *text_field);
         if (!value || *value != label)
           continue;
         if (const ObjectReference *object =
@@ -955,14 +1000,17 @@ Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
        offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
     if (ReadU32Le(display_lists, offset + 4u) != kSymbolPayload)
       continue;
-    const auto library =
-        ReadUtf16Field(display_lists, offset + kTextPrefixBytes);
+    std::size_t library_offset = offset + kTextPrefixBytes;
+    auto library = ReadUtf16Field(display_lists, library_offset);
+    if (!library) {
+      library_offset -= kMissingTextBytes;
+      library = ReadUtf16Field(display_lists, library_offset);
+    }
     if (!library)
       continue;
     // A marker and a count precede the UTF-16 characters.
     const std::size_t name_offset =
-        offset + kTextPrefixBytes + 4u +
-        2u * display_lists[offset + kTextPrefixBytes + 3u];
+        library_offset + 4u + 2u * display_lists[library_offset + 3u];
     const auto name = ReadUtf16Field(display_lists, name_offset);
     if (!name)
       continue;
@@ -983,8 +1031,8 @@ Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
 
     const Vec2 origin = {ReadF64Le(display_lists, offset + 8u),
                          ReadF64Le(display_lists, offset + 16u)};
-    const double rotation = ReadF64Le(display_lists, offset + 36u);
-    const double size = ReadF64Le(display_lists, offset + 44u);
+    const double rotation = ReadF64Le(display_lists, library_offset - 16u);
+    const double size = ReadF64Le(display_lists, library_offset - 8u);
     if (!IsSheetCoordinate(origin.x, sheet_width_m) ||
         !IsSheetCoordinate(origin.y, sheet_height_m) ||
         !std::isfinite(rotation) || !std::isfinite(size) || size <= 1e-5 ||
@@ -1112,7 +1160,8 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
   std::set<std::tuple<std::string, double, double, double, std::string>> seen;
   for (std::size_t offset = 0;
        offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
-    if (!IsTextCommand(display_lists, offset))
+    const auto text_field = FindTextField(display_lists, offset);
+    if (!text_field)
       continue;
     const auto owner_label = owners->Label(offset);
     if (!owner_label)
@@ -1121,8 +1170,8 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
     const Vec2 origin = {ReadF64Le(display_lists, offset + 8u),
                          ReadF64Le(display_lists, offset + 16u)};
     const double z = ReadF64Le(display_lists, offset + 24u);
-    double rotation = ReadF64Le(display_lists, offset + 36u);
-    const auto value = ReadUtf16Field(display_lists, offset + 48u);
+    double rotation = ReadF64Le(display_lists, *text_field - 12u);
+    const auto value = ReadUtf16Field(display_lists, *text_field);
     if (!value || !IsSheetCoordinate(origin.x, sheet_width_m) ||
         !IsSheetCoordinate(origin.y, sheet_height_m) || !std::isfinite(z) ||
         std::abs(z) > 1000.0 || !std::isfinite(rotation) ||
@@ -1151,7 +1200,7 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
             *owner_label,
         TextAnchor::kStart};
     annotation.rendered_width =
-        ReadTextRenderedWidth(display_lists, offset + 48u).value_or(0.0);
+        ReadTextRenderedWidth(display_lists, *text_field).value_or(0.0);
     const uint32_t flags = style ? style->flags : 0u;
     annotation.bold = (flags & kBoldFlag) != 0u;
     annotation.italic = (flags & kItalicFlag) != 0u;

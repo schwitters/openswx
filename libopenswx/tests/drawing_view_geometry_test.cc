@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <set>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "openswx/drawing_geometry.h"
@@ -2429,6 +2431,15 @@ TEST(DrawingViewGeometryTest, DrawsShadedViewWithoutEdgesFromFillingFaces) {
   EXPECT_EQ(removed.missing, std::vector<std::string>{"V"});
 }
 
+// Version 3100 makes the rectangle of the view 1.2 times as large as the model.
+TEST(DrawingViewGeometryTest, DrawsShadedViewWithOldMargin) {
+  auto cache = EmptyBucketFixture();
+  AppendTriangle(cache, 0.2F - 0.7F / 1.2F, 0.2F + 0.7F / 1.2F);
+  const ViewContents contents = ReadView(3u, cache);
+  EXPECT_EQ(contents.images, 1u);
+  EXPECT_TRUE(contents.missing.empty());
+}
+
 TEST(DrawingViewGeometryTest, ReportsShadedViewThatNoModelFills) {
   auto smaller = EmptyBucketFixture();
   AppendTriangle(smaller, -0.5F, 0.8F);
@@ -2964,6 +2975,175 @@ TEST(DrawingViewGeometryTest, ReadsSmallerCommandsOfOldReleases) {
   ASSERT_EQ(texts.value().size(), 1u);
   EXPECT_DOUBLE_EQ(texts.value().front().height, .004);
   EXPECT_EQ(texts.value().front().font_family, "SWTxt");
+}
+
+// Versions 2800 and 3100 have no layer, and version 2800 has a shorter text.
+TEST(DrawingViewGeometryTest, ReadsCommandsOfOldestReleases) {
+  const std::array<uint32_t, 1> ids{42u};
+  for (const bool oldest : {false, true}) {
+    std::vector<uint8_t> display;
+    AppendDisplayObjectReference(display, 42u);
+    AppendU32(display, 26u + 2u * 6u);
+    AppendU32(display, 12u);
+    AppendU32(display, 0x000000FFu);
+    AppendU32(display, 1u);
+    AppendUtf16(display, "CENTER");
+    std::size_t command = display.size();
+    AppendDisplayLine(display, {.1, .1, 0}, {.2, .1, 0});
+    display[command] = 64u;
+    command = display.size();
+    AppendDisplayArc(display, {.2, .1, 0}, {.2, .1, 0}, {.1, .1, 0});
+    display[command] = 112u;
+    const uint32_t hidden[] = {32u, 9u, 5u, 5u, 0u, 3u, 0u, 32u};
+    for (const uint32_t value : hidden)
+      AppendU32(display, value);
+    AppendDisplayLine(display, {.1, .2, 0}, {.2, .2, 0});
+    command = display.size();
+    AppendDisplayTextStyle(display, .004);
+    display[command] = static_cast<uint8_t>(display[command] - 24u);
+    command = display.size();
+    AppendDisplayText(display, "12.5", {.10, .20, 0}, .5, 74u);
+    if (oldest) {
+      display[command] = 66u + 10u * 4u;
+      const auto field = display.begin() + static_cast<std::ptrdiff_t>(command);
+      display.erase(field + 32, field + 36);
+    }
+
+    const auto lines = DrawingGeometryReader::ReadDisplayListLines(
+        display, {}, {}, .42, .297, ids);
+    ASSERT_TRUE(lines.ok()) << lines.error();
+    ASSERT_EQ(lines.value().size(), 2u);
+    EXPECT_EQ(lines.value()[0].style.pattern, LinePattern::kCenter);
+    EXPECT_EQ(lines.value()[0].style.rgb, 0xFF0000u);
+    EXPECT_EQ(lines.value()[1].style.pattern, LinePattern::kHidden);
+    const auto arcs = DrawingGeometryReader::ReadDisplayListArcs(
+        display, {}, {}, .42, .297, ids);
+    ASSERT_TRUE(arcs.ok()) << arcs.error();
+    EXPECT_EQ(arcs.value().size(), 1u);
+    const auto texts = DrawingGeometryReader::ReadDisplayListText(
+        display, {}, {}, .42, .297, ids);
+    ASSERT_TRUE(texts.ok()) << texts.error();
+    ASSERT_EQ(texts.value().size(), 1u);
+    EXPECT_EQ(texts.value().front().text, "12.5");
+    EXPECT_DOUBLE_EQ(texts.value().front().rotation_radians, .5);
+    EXPECT_DOUBLE_EQ(texts.value().front().height, .004);
+  }
+}
+
+TEST(DrawingViewGeometryTest, ReadsLayerOfVersion3800) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendU32(display, 42u + 2u * 6u);
+  AppendU32(display, 12u);
+  AppendU32(display, 0u);
+  AppendU32(display, 1u);
+  AppendU32(display, 7u);
+  AppendU32(display, 0u);
+  AppendUtf16(display, "CENTER");
+  AppendDisplayLine(display, {.1, .1, 0}, {.2, .1, 0});
+  const std::array<uint32_t, 1> ids{42u};
+  const std::array<uint32_t, 1> hidden{7u};
+  const auto all = DrawingGeometryReader::ReadDisplayListLines(display, {}, {},
+                                                               .42, .297, ids);
+  ASSERT_TRUE(all.ok()) << all.error();
+  ASSERT_EQ(all.value().size(), 1u);
+  EXPECT_EQ(all.value().front().style.pattern, LinePattern::kCenter);
+  const auto visible = DrawingGeometryReader::ReadDisplayListLines(
+      display, {}, {}, .42, .297, ids, {}, {}, hidden);
+  ASSERT_TRUE(visible.ok()) << visible.error();
+  EXPECT_TRUE(visible.value().empty());
+}
+
+// A sheet or view as in the Definition of versions 2800 and 3100: flags, ID and
+// the first object inside follow the name.
+void SetDefinitionObject(std::vector<uint8_t> &data, std::size_t name_end,
+                         uint8_t flag, uint8_t id, uint8_t inner_class) {
+  data[name_end + 7u] = flag;
+  data[name_end + 8u] = id;
+  data[name_end + 12u] = 1u;
+  const std::array<uint8_t, 10> inner{inner_class, 0x81, 0x09, 0x89, 0xFF,
+                                      0xFE,        0xFF, 1u,   'I',  0u};
+  std::copy(inner.begin(), inner.end(),
+            data.begin() + static_cast<std::ptrdiff_t>(name_end + 14u));
+}
+
+std::vector<uint8_t> OldDefinition(std::size_t sheet_count = 1u) {
+  std::vector<uint8_t> definition;
+  AppendDrawingSheetClass(definition);
+  // Each sheet has a template.
+  for (std::size_t index = 0; index < 2u * sheet_count; ++index) {
+    definition.insert(definition.end(), {0x09, 0x89});
+    AppendUtf16(definition, index == 0u ? "A" : "B");
+    const std::size_t end = definition.size();
+    definition.resize(end + 40u, 0u);
+    SetDefinitionObject(definition, end, 0x80u, 2u, 0x10u);
+    // The height and width of the paper.
+    AppendF64(definition, 0.210);
+    AppendF64(definition, 0.297);
+    definition.resize(definition.size() + 16u, 0u);
+  }
+  // Also has an object inside, but is no view.
+  definition.insert(definition.end(), {0x09, 0x89});
+  AppendUtf16(definition, "Feature");
+  std::size_t end = definition.size();
+  definition.resize(end + 40u, 0u);
+  SetDefinitionObject(definition, end, 0u, 3u, 0x12u);
+
+  constexpr std::string_view view_class("moAbsoluteView\0\0", 16u);
+  definition.insert(definition.end(), view_class.begin(), view_class.end());
+  for (const std::string_view name : {"V", "W"}) {
+    auto view =
+        name == "V"
+            ? PlacementFixture(name)
+            : PlacementFixture(name, {1, 0, 0, 0, 0, -1, 0, 1, 0}, 0.15);
+    SetDefinitionObject(view, 8u, 0u, name == "V" ? 20u : 21u, 0x11u);
+    definition.insert(definition.end(), view.begin(), view.end());
+  }
+  return definition;
+}
+
+TEST(DrawingViewGeometryTest, ReadsDrawingWithoutKeyWordsAndVbLists) {
+  // The caches of the views are between the annotations.
+  std::vector<uint8_t> display;
+  AppendDisplayLine(display, {.01, .01, 0}, {.02, .01, 0});
+  AppendUtf16(display, "A-Active");
+  auto cache = UnnamedBucketFixture();
+  display.insert(display.end(), cache.begin(), cache.end());
+  AppendDisplayLine(display, {.01, .02, 0}, {.02, .02, 0});
+  cache = UnnamedBucketFixture({0, 1, 0});
+  constexpr std::ptrdiff_t kClassBytes = 24;
+  cache.erase(cache.begin(), cache.begin() + kClassBytes);
+  cache[40u] = 25u;
+  display.insert(display.end(), {0x1D, 0x80});
+  display.insert(display.end(), cache.begin(), cache.end());
+  AppendDisplayLine(display, {.01, .03, 0}, {.02, .03, 0});
+
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      {}, OldDefinition(), {}, {}, "", display);
+  ASSERT_TRUE(result.ok()) << result.error();
+  const DrawingSheetGeometry &sheet = result.value();
+  EXPECT_EQ(sheet.name, "A");
+  EXPECT_EQ(sheet.sheet_count, 1u);
+  EXPECT_TRUE(sheet.views_without_edges.empty());
+  std::set<std::pair<int, int>> starts;
+  for (const DrawingEntity &entity : sheet.entities) {
+    const auto *line = std::get_if<Line2D>(&entity);
+    ASSERT_NE(line, nullptr);
+    starts.emplace(static_cast<int>(std::lround(line->start.x * 1000.0)),
+                   static_cast<int>(std::lround(line->start.y * 1000.0)));
+  }
+  EXPECT_EQ(starts, (std::set<std::pair<int, int>>{
+                        {10, 10}, {10, 20}, {10, 30}, {120, 100}, {170, 70}}));
+
+  EXPECT_FALSE(DrawingGeometryReader::ReadCachedSheet({}, OldDefinition(), {},
+                                                      {}, "X", display)
+                   .ok());
+  // It is not known to which sheet each view belongs.
+  EXPECT_FALSE(DrawingGeometryReader::ReadCachedSheet({}, OldDefinition(2u), {},
+                                                      {}, "", display)
+                   .ok());
+  EXPECT_FALSE(
+      DrawingGeometryReader::ReadCachedSheet({}, {}, {}, {}, "", display).ok());
 }
 
 TEST(DrawingViewGeometryTest, ReadsBoldCachedNoteStyle) {

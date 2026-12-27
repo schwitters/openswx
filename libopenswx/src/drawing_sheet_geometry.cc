@@ -171,6 +171,11 @@ uint16_t ReadU16Le(std::span<const uint8_t> data, std::size_t offset) {
          static_cast<uint16_t>(static_cast<uint16_t>(data[offset + 1]) << 8u);
 }
 
+uint32_t ReadU32Le(std::span<const uint8_t> data, std::size_t offset) {
+  return static_cast<uint32_t>(ReadU16Le(data, offset)) |
+         static_cast<uint32_t>(ReadU16Le(data, offset + 2u)) << 16u;
+}
+
 double ReadF64Le(std::span<const uint8_t> data, std::size_t offset) {
   std::array<uint8_t, sizeof(double)> bytes{};
   std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(offset), bytes.size(),
@@ -1070,6 +1075,111 @@ struct KeywordViews {
   std::map<std::string, std::string> configurations;
 };
 
+// Versions 2800 and 3100 have no KeyWords. The sheet and the views are objects
+// in Definition: a name, two flags, an ID, a count and the token of the first
+// object inside. This object has the same class in all views.
+Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
+                                         std::string_view sheet_name) {
+  constexpr std::string_view kSheetClass("\x09\x00moDrSheet", 11u);
+  constexpr std::string_view kViewSuffix("View\0\0", 6u);
+  constexpr uint32_t kSheetFlag = 0x80000000u;
+  constexpr uint32_t kNoId = 0xFFFFFFFFu;
+  // Each sheet comes with its template.
+  constexpr std::size_t kSheetObjects = 2u;
+  struct Object {
+    std::string name;
+    std::size_t token_offset = 0;
+    uint32_t flags = 0;
+    uint32_t id = 0;
+    uint16_t inner_class = 0;
+  };
+  const auto error = [](std::string message) {
+    return Result<KeywordViews>::Err(std::move(message));
+  };
+  const auto sheet_class = std::search(definition.begin(), definition.end(),
+                                       kSheetClass.begin(), kSheetClass.end());
+  const auto sheet_token =
+      static_cast<std::size_t>(sheet_class - definition.begin()) +
+      kSheetClass.size();
+  if (sheet_class == definition.end() || sheet_token + 2u > definition.size())
+    return error("Definition does not declare moDrSheet");
+  const uint16_t object_token = ReadU16Le(definition, sheet_token);
+
+  std::vector<Object> objects;
+  for (std::size_t offset = 0u; offset + 6u <= definition.size(); ++offset) {
+    if (ReadU16Le(definition, offset) != object_token)
+      continue;
+    auto name = ReadUtf16Name(definition, offset + 2u, kUtf16Marker.size());
+    if (!name)
+      continue;
+    const std::size_t end = offset + 6u + 2u * definition[offset + 5u];
+    if (definition.size() - end < 21u || ReadU32Le(definition, end) != 0u ||
+        ReadU16Le(definition, end + 16u) != object_token ||
+        !std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
+                    definition.begin() +
+                        static_cast<std::ptrdiff_t>(end + 18u)))
+      continue;
+    objects.push_back(
+        {std::move(*name), offset, ReadU32Le(definition, end + 4u),
+         ReadU32Le(definition, end + 8u), ReadU16Le(definition, end + 14u)});
+  }
+  const auto sheet =
+      std::find_if(objects.begin(), objects.end(), [&](const Object &object) {
+        return object.token_offset == sheet_token;
+      });
+  // The first view of a kind follows the name of its class.
+  const auto view =
+      std::find_if(objects.begin(), objects.end(), [&](const Object &object) {
+        return object.token_offset >= kViewSuffix.size() &&
+               std::equal(kViewSuffix.begin(), kViewSuffix.end(),
+                          definition.begin() +
+                              static_cast<std::ptrdiff_t>(object.token_offset -
+                                                          kViewSuffix.size()));
+      });
+  if (sheet == objects.end())
+    return error("Sheet object was not found in Definition");
+  const auto sheet_objects = static_cast<std::size_t>(
+      std::count_if(objects.begin(), objects.end(), [&](const Object &object) {
+        return object.flags == kSheetFlag &&
+               object.inner_class == sheet->inner_class;
+      }));
+  if (sheet_objects > kSheetObjects)
+    return error("Drawings with several sheets need KeyWords");
+  if (!sheet_name.empty() && sheet->name != sheet_name)
+    return error("Requested sheet was not found in Definition");
+
+  KeywordViews result;
+  result.sheet_name = sheet->name;
+  result.sheet_names = {sheet->name};
+  if (view == objects.end())
+    return Result<KeywordViews>::Ok(std::move(result));
+  for (const Object &object : objects) {
+    if (object.inner_class == view->inner_class && object.id != 0u &&
+        object.id != kNoId && result.all.insert(object.name).second)
+      result.selected.push_back(object.name);
+  }
+  return Result<KeywordViews>::Ok(std::move(result));
+}
+
+// Before version 4400, there is no stream for the caches of the views. They are
+// in DisplayLists, each followed by the annotations of its view. The layout is
+// the same.
+std::span<const uint8_t> FindViewCaches(std::span<const uint8_t> data) {
+  // The class array starts with the number of views and the class name.
+  constexpr std::string_view kClass("\xFF\xFF\x01\x00\x0E\x00uiViewBucket_c",
+                                    20u);
+  constexpr std::size_t kCountBytes = 4u;
+  const auto found =
+      std::search(data.begin(), data.end(), kClass.begin(), kClass.end(),
+                  [](uint8_t byte, char character) {
+                    return byte == static_cast<uint8_t>(character);
+                  });
+  const auto offset = static_cast<std::size_t>(found - data.begin());
+  if (found == data.end() || offset < kCountBytes)
+    return {};
+  return data.subspan(offset - kCountBytes);
+}
+
 std::optional<KeywordViews> ParseKeywordViews(std::span<const uint8_t> xml,
                                               std::string_view sheet_name) {
   const auto start = std::find(xml.begin(), xml.end(), uint8_t{'<'});
@@ -1168,10 +1278,11 @@ bool MatchesViewSignature(const DrawingViewPlacement &placement,
          0.98 * static_cast<double>(bucket.source_lines.size());
 }
 
-// Whether the bounds in the model, projected into the view, fill the clip
-// rectangle. SolidWorks sizes the view in this way.
+// Whether the bounds in the model, projected into the view and enlarged about
+// their centre, fill the clip rectangle. SolidWorks sizes the view in this way.
 bool FillsClipBounds(const DrawingViewPlacement &placement,
-                     const Bounds3 &model, double tolerance) {
+                     const Bounds3 &model, double tolerance,
+                     double enlargement = 1.0) {
   if (!model.valid)
     return false;
   const Vec3 &low = model.min, &high = model.max;
@@ -1189,6 +1300,11 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
     bounds.min = {std::min(bounds.min.x, x), std::min(bounds.min.y, y)};
     bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y)};
   }
+  const Vec2 margin = {
+      (bounds.max.x - bounds.min.x) * (enlargement - 1.0) / 2.0,
+      (bounds.max.y - bounds.min.y) * (enlargement - 1.0) / 2.0};
+  bounds.min = {bounds.min.x - margin.x, bounds.min.y - margin.y};
+  bounds.max = {bounds.max.x + margin.x, bounds.max.y + margin.y};
   const Rect2 &clip = placement.clip_bounds;
   return std::abs(bounds.min.x - clip.min.x) < tolerance &&
          std::abs(bounds.min.y - clip.min.y) < tolerance &&
@@ -1331,6 +1447,8 @@ ModelsFillingView(const DrawingViewPlacement &placement,
                   std::string_view document) {
   // The mesh is coarser than the exact edges that define the rectangle.
   constexpr double kToleranceM = 5e-4;
+  // In version 3100, the rectangle is larger than the model.
+  constexpr double kOldEnlargement = 1.2;
   std::vector<std::vector<FaceTessellation>> models;
   std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
   for (const FaceTessellation &face : faces)
@@ -1375,7 +1493,8 @@ ModelsFillingView(const DrawingViewPlacement &placement,
       for (const Vec3 &vertex : face.vertices)
         ExtendBounds(bounds, vertex);
     }
-    if (!FillsClipBounds(placement, bounds, kToleranceM))
+    if (!FillsClipBounds(placement, bounds, kToleranceM) &&
+        !FillsClipBounds(placement, bounds, kToleranceM, kOldEnlargement))
       continue;
     // The same model can be stored again for another view.
     const auto is_same = [&](const std::vector<FaceTessellation> &other) {
@@ -2470,7 +2589,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     std::span<const SketchBitmapStream> sketch_bitmaps,
     std::span<const uint8_t> printing,
     std::span<const std::span<const uint8_t>> section_bodies) {
-  const auto keyword_views = ParseKeywordViews(keywords, sheet_name);
+  if (vb_lists.empty())
+    vb_lists = FindViewCaches(display_lists);
+  std::optional<KeywordViews> keyword_views;
+  if (keywords.empty()) {
+    auto views = ReadDefinitionViews(definition, sheet_name);
+    if (!views.ok())
+      return Result<DrawingSheetGeometry>::Err(views.error());
+    keyword_views = std::move(views).value();
+  } else {
+    keyword_views = ParseKeywordViews(keywords, sheet_name);
+  }
   if (!keyword_views) {
     return Result<DrawingSheetGeometry>::Err(
         "Requested sheet was not found in KeyWords XML");

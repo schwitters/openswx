@@ -1141,8 +1141,9 @@ int main(int argc, char* argv[]) {
         inspection.value(), "swXmlContents/Tables");
     const openswx::StreamInfo* printing = FindDecodedStream(
         inspection.value(), "Contents/Printing");
-    if (keywords == nullptr || definition == nullptr || vb_lists == nullptr) {
-      std::cerr << "Error: KeyWords, Definition or VBLists stream was not found\n";
+    if (definition == nullptr ||
+        (vb_lists == nullptr && display_lists == nullptr)) {
+      std::cerr << "Error: Definition or DisplayLists stream was not found\n";
       return 1;
     }
     std::vector<std::span<const uint8_t>> section_bodies;
@@ -1158,8 +1159,11 @@ int main(int argc, char* argv[]) {
              stream.decoded_data});
     }
     auto sheet = openswx::DrawingGeometryReader::ReadCachedSheet(
-        keywords->decoded_data, definition->decoded_data,
-        vb_lists->decoded_data,
+        keywords != nullptr ? std::span<const uint8_t>(keywords->decoded_data)
+                            : std::span<const uint8_t>{},
+        definition->decoded_data,
+        vb_lists != nullptr ? std::span<const uint8_t>(vb_lists->decoded_data)
+                            : std::span<const uint8_t>{},
         tables != nullptr ? std::span<const uint8_t>(tables->decoded_data)
                           : std::span<const uint8_t>{},
         options->sheet.value_or(""),
