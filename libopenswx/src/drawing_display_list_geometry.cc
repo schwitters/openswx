@@ -42,6 +42,12 @@ constexpr std::size_t kTextStylePrefixBytes = 54u;
 constexpr uint32_t kLineStyleFixedBytes = 58u;
 constexpr uint32_t kLineStylePayload = 12u;
 constexpr std::size_t kLineStylePrefixBytes = 26u;
+// Another line style has numbers instead of a name. Hidden cosmetic threads
+// have these two. The meaning of most other numbers is not known.
+constexpr uint32_t kNumberedStyleBytes = 60u;
+constexpr uint32_t kNumberedStylePayload = 9u;
+constexpr uint32_t kHiddenStyleNumber = 3u;
+constexpr uint32_t kHiddenStyleKind = 32u;
 constexpr uint32_t kItalicFlag = 1u;
 constexpr uint32_t kUnderlineFlag = 2u;
 constexpr uint32_t kBoldFlag = 8u;
@@ -296,11 +302,24 @@ LinePattern LinePatternNamed(std::string_view name) {
 }
 
 // Reads the colour and line styles. Each applies to all commands up to the
-// next one.
+// next one. A numbered style only changes the pattern of the named one before.
 std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
   std::vector<LineStyleReference> styles;
+  LineStyleReference named{};
   for (std::size_t offset = 0;
        offset + kLineStylePrefixBytes + 4u <= data.size(); ++offset) {
+    if (ReadU32Le(data, offset) == kNumberedStyleBytes &&
+        ReadU32Le(data, offset + 4u) == kNumberedStylePayload &&
+        data.size() - offset >= kNumberedStyleBytes) {
+      LineStyleReference style = named;
+      style.offset = offset;
+      if (ReadU32Le(data, offset + 20u) == kHiddenStyleNumber &&
+          ReadU32Le(data, offset + 30u) == kHiddenStyleKind)
+        style.style.pattern = LinePattern::kHidden;
+      if (!styles.empty())
+        styles.push_back(style);
+      continue;
+    }
     if (ReadU32Le(data, offset + 4u) != kLineStylePayload ||
         ReadU32Le(data, offset) !=
             kLineStyleFixedBytes +
@@ -318,7 +337,8 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
     // This is swLineWeights_e.
     const uint32_t weight = ReadU32Le(data, offset + 12u);
     style.source_line_weight = weight <= 10u ? static_cast<int>(weight) : 0;
-    styles.push_back({offset, style, ReadU32Le(data, offset + 18u)});
+    named = {offset, style, ReadU32Le(data, offset + 18u)};
+    styles.push_back(named);
     offset += kLineStylePrefixBytes - 1u;
   }
   return styles;

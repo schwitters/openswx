@@ -1163,6 +1163,33 @@ TEST(DrawingViewGeometryTest, DrawsNamedSymbols) {
   EXPECT_EQ(symbols.unknown, std::vector<std::string>{"WELD-FILL"});
 }
 
+TEST(DrawingViewGeometryTest, ReadsNumberedStyleOfHiddenThreads) {
+  const auto append_numbered = [](std::vector<uint8_t> &data, uint32_t number,
+                                  uint32_t kind) {
+    const std::size_t begin = data.size();
+    AppendU32(data, 60u);
+    AppendU32(data, 9u);
+    data.resize(begin + 60u, 0u);
+    data[begin + 20u] = static_cast<uint8_t>(number);
+    data[begin + 30u] = static_cast<uint8_t>(kind);
+  };
+  std::vector<uint8_t> display;
+  AppendUtf16(display, "part@V");
+  AppendDisplayStrokeStyle(display, "CONTINUOUS", 1u);
+  append_numbered(display, 3u, 32u);
+  AppendDisplayLine(display, {0.01, 0.02, 0.0}, {0.02, 0.02, 0.0});
+  append_numbered(display, 1u, 99u);
+  AppendDisplayLine(display, {0.01, 0.03, 0.0}, {0.02, 0.03, 0.0});
+  const std::vector<std::string> names = {"V"};
+  const auto result = DrawingGeometryReader::ReadDisplayListLines(
+      display, names, names, 0.420, 0.297);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 2u);
+  EXPECT_EQ(result.value()[0].style.pattern, LinePattern::kHidden);
+  EXPECT_EQ(result.value()[0].style.source_line_weight, 1);
+  EXPECT_EQ(result.value()[1].style.pattern, LinePattern::kSolid);
+}
+
 TEST(DrawingViewGeometryTest, AppliesLineStyleUntilNextOne) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);
@@ -2426,14 +2453,25 @@ TEST(DrawingViewGeometryTest, ShadesViewWhoseEdgesDoNotTellTheFaces) {
   EXPECT_EQ(smaller.lines, 1u);
 }
 
-// The pattern of a silhouette in a view with visible hidden edges.
-LinePattern SilhouettePattern(double z, std::span<const float> model_sizes) {
+// The pattern of an edge in a view with visible hidden edges.
+LinePattern PatternOfEdge(uint8_t type, double z,
+                          std::span<const float> model_sizes,
+                          bool in_break_out = false) {
   const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
                          "<View Name=\"V\"/></Sheet></Keywords>";
   auto cache = UnnamedBucketFixture();
-  cache[kRecordType] = 0x31;
+  cache[kRecordType] = type;
   SetF64(cache, kRecordType + 8u + 16u, z);
   SetF64(cache, kRecordType + 8u + 40u, z);
+  // A long edge without neighbours would be taken for an outline.
+  SetF64(cache, kRecordType + 8u, 0.0);
+  SetF64(cache, kRecordType + 8u + 24u, 0.04);
+  if (in_break_out) {
+    cache.insert(cache.end(), {0x41, 3, 0, 0, 3, 0, 0, 0});
+    for (const double value :
+         {-10.0, -10.0, 0.0, 10.0, -10.0, 0.0, 0.0, 10.0, 0.0})
+      AppendF64(cache, value);
+  }
   for (const float high : model_sizes)
     AppendTriangle(cache, -0.5F, high);
   const auto result = DrawingGeometryReader::ReadCachedSheet(
@@ -2447,6 +2485,21 @@ LinePattern SilhouettePattern(double z, std::span<const float> model_sizes) {
   }
   ADD_FAILURE() << "No line";
   return LinePattern::kCenter;
+}
+
+LinePattern SilhouettePattern(double z, std::span<const float> model_sizes) {
+  return PatternOfEdge(0x31u, z, model_sizes);
+}
+
+TEST(DrawingViewGeometryTest, FillingFacesTellHiddenEdges) {
+  // The face is at z = 0 and the observer above it.
+  const std::array<float, 1> filling{0.9F};
+  EXPECT_EQ(PatternOfEdge(0x21u, 0.3, filling), LinePattern::kSolid);
+  EXPECT_EQ(PatternOfEdge(0x21u, -0.3, filling), LinePattern::kHidden);
+  // The model does not tell what a break-out uncovers.
+  EXPECT_EQ(PatternOfEdge(0x21u, -0.3, filling, true), LinePattern::kSolid);
+  const std::array<float, 1> smaller{0.8F};
+  EXPECT_EQ(PatternOfEdge(0x21u, -0.3, smaller), LinePattern::kSolid);
 }
 
 TEST(DrawingViewGeometryTest, FacesTellHiddenSilhouettes) {

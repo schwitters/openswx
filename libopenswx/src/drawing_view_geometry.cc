@@ -483,6 +483,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       view.break_out_lines.clear();
       view.suppressed_lines.clear();
       view.has_suppressed_edge_cache = false;
+      view.has_legacy_records = true;
       emitted_segments.clear();
       for (const LegacyPolyline &record : legacy) {
         const std::size_t stride = float32 ? sizeof(float) : sizeof(double);

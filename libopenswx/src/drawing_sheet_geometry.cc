@@ -17,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -1306,6 +1307,20 @@ void RestoreUncoveredEdges(const DrawingViewPlacement &placement,
       view.source_lines.insert(view.source_lines.end(), begin, end);
     begin = end;
   }
+}
+
+// Whether no line through the point has all others on one side.
+bool IsWithinHull(std::span<const Vec2> points, Vec2 point) {
+  std::vector<double> angles;
+  for (const Vec2 &other : points)
+    angles.push_back(std::atan2(other.y - point.y, other.x - point.x));
+  if (angles.size() < 3u)
+    return false;
+  std::sort(angles.begin(), angles.end());
+  double gap = angles.front() + 2.0 * std::numbers::pi - angles.back();
+  for (std::size_t index = 1u; index < angles.size(); ++index)
+    gap = std::max(gap, angles[index] - angles[index - 1u]);
+  return gap <= std::numbers::pi;
 }
 
 // The complete models that fill the clip rectangle of the view, each one once.
@@ -2719,6 +2734,65 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               !(remove_hidden_edges && placement.display_mode.has_value()) &&
               is_hidden_silhouette(edge));
     };
+    // The faces of the view are not always known, but the models that fill it.
+    // An edge of a break-out is only visible in the model that has it, so the
+    // one that hides the least counts. A single model does not tell what the
+    // break-out uncovers.
+    std::vector<Vec2> break_out;
+    if (silhouette_occluders.size() == 1u) {
+      for (const auto *lines : {&bucket->break_out_lines, &bucket->hatch_lines})
+        for (const Line3D &line : *lines)
+          for (const Vec3 point : {line.start, line.end})
+            break_out.push_back(
+                {ColumnDot(placement.model_to_view, 0u, point),
+                 ColumnDot(placement.model_to_view, 1u, point)});
+    }
+    const auto split_by_filling_models = [&](const Line3D &edge) {
+      const Vec3 middle{(edge.start.x + edge.end.x) / 2.0,
+                        (edge.start.y + edge.end.y) / 2.0,
+                        (edge.start.z + edge.end.z) / 2.0};
+      std::vector<LineVisibilitySpan> least = {{0.0, 1.0, false}};
+      if (IsWithinHull(break_out,
+                       {ColumnDot(placement.model_to_view, 0u, middle),
+                        ColumnDot(placement.model_to_view, 1u, middle)}))
+        return least;
+      // The mesh is coarser than the edge, for example of a hole, and can cover
+      // it. An edge next to a visible place is visible.
+      constexpr double kMeshToleranceM = 2e-4;
+      const Vec3 along{edge.end.x - edge.start.x, edge.end.y - edge.start.y,
+                       edge.end.z - edge.start.z};
+      const double along_x = ColumnDot(placement.model_to_view, 0u, along);
+      const double along_y = ColumnDot(placement.model_to_view, 1u, along);
+      const double length = std::hypot(along_x, along_y);
+      if (length == 0.0)
+        return least;
+      const auto &matrix = placement.model_to_view;
+      const auto shifted = [&](Vec3 point, double distance) {
+        const double x = -along_y / length * distance;
+        const double y = along_x / length * distance;
+        return Vec3{point.x + matrix[0] * x + matrix[1] * y,
+                    point.y + matrix[3] * x + matrix[4] * y,
+                    point.z + matrix[6] * x + matrix[7] * y};
+      };
+      double least_hidden = std::numeric_limits<double>::infinity();
+      for (FaceOccluder &occluder : silhouette_occluders) {
+        for (const double distance : {0.0, kMeshToleranceM, -kMeshToleranceM}) {
+          Line3D line = edge;
+          line.start = shifted(edge.start, distance);
+          line.end = shifted(edge.end, distance);
+          auto spans = occluder.Split(line);
+          double hidden = 0.0;
+          for (const LineVisibilitySpan &span : spans)
+            hidden +=
+                span.hidden ? span.end_fraction - span.start_fraction : 0.0;
+          if (hidden < least_hidden) {
+            least_hidden = hidden;
+            least = std::move(spans);
+          }
+        }
+      }
+      return least;
+    };
     // The cache of some shaded sections contains only the hatch. The edges are
     // those of the cut body, which are then tested against the faces.
     std::size_t hatch_only_lines = 0u;
@@ -3335,6 +3409,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           !(source.source_record_type == 0x31u &&
             !silhouette_occluders.empty())) {
         visibility_spans[source_index] = occluder.Split(source);
+      } else if (view_faces.empty() && !bucket->has_legacy_records &&
+                 (source.source_record_type == 0x21u ||
+                  source.source_record_type == 0x23u)) {
+        visibility_spans[source_index] = split_by_filling_models(source);
       }
       fully_hidden_active_edge[source_index] =
           (source.source_record_type == 0x21u ||

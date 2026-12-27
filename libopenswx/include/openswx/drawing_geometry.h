@@ -325,6 +325,9 @@ struct CachedDrawingView {
   /// The bucket has no other edges than the suppressed ones, so `source_lines`
   /// contains these, also those that are hidden.
   bool only_suppressed_edges = false;
+  /// The edges are records of older versions. They do not tell the hatch and
+  /// the profile of break-outs from the edges.
+  bool has_legacy_records = false;
   /// Detail, broken and cropped views have their edges in the plane and scale of
   /// the sheet, relative to the center of the placement, not in the model.
   bool on_sheet = false;
