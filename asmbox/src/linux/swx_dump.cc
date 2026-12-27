@@ -1204,12 +1204,12 @@ int main(int argc, char* argv[]) {
       } else if (geometry.sheet_count == 1) {
         const openswx::OleItems items = std::move(read).value();
         geometry.entities.insert(geometry.entities.begin(),
-                                 items.images.begin(), items.images.end());
+                                 items.entities.begin(), items.entities.end());
         for (const uint32_t number : items.unsupported) {
           std::cerr << "Warning: Embedded object " << number
                     << " is not supported\n";
         }
-      } else if (!read.value().images.empty() ||
+      } else if (!read.value().entities.empty() ||
                  !read.value().unsupported.empty()) {
         std::cerr << "Warning: The sheet of the embedded objects is not "
                      "known\n";

@@ -522,7 +522,9 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
               svg << "Z ";
             }
             svg << "\" fill=\"" << ColorHex(item.rgb)
-                << "\" fill-rule=\"evenodd\" stroke=\"none\""
+                << "\" fill-rule=\""
+                << (item.winding ? "nonzero" : "evenodd")
+                << "\" stroke=\"none\""
                 << " data-source-table=\"" << EscapeXml(item.source_table)
                 << "\"/>\n";
           } else if constexpr (std::is_same_v<T, RasterImage2D>) {

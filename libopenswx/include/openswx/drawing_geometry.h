@@ -192,11 +192,13 @@ struct FilledTriangle2D {
 };
 
 /// A filled area, for example a part of a logo. A point is inside if it is
-/// inside an odd number of loops.
+/// inside an odd number of loops, or, with `winding`, if the loops run around it
+/// in one direction more often than in the other.
 struct FilledRegion2D {
   std::vector<std::vector<Vec2>> loops;
   uint32_t rgb = 0x000000u;
   std::string source_table;
+  bool winding = false;
 };
 
 enum class TextAnchor {
@@ -388,7 +390,8 @@ struct DrawingViewPlacement {
 
 /// The embedded objects of a drawing.
 struct OleItems {
-  std::vector<RasterImage2D> images;
+  /// Their pictures, from bottom to top.
+  std::vector<DrawingEntity> entities;
   /// The numbers of the objects that contain no supported picture.
   std::vector<uint32_t> unsupported;
 };
@@ -626,7 +629,8 @@ class DrawingGeometryReader {
   /// Reads the embedded objects themselves from the stream Contents/OleItems.
   /// Most drawings have no PNG previews for ReadOleImages. The stream does not
   /// tell the sheet of an object, so use it only for drawings with one sheet.
-  /// Supported are bitmaps, also as the only content of a metafile.
+  /// Supported are bitmaps and Windows metafiles with filled areas, lines, texts
+  /// and bitmaps.
   [[nodiscard]] static Result<OleItems> ReadOleItems(
       std::span<const uint8_t> ole_items);
 

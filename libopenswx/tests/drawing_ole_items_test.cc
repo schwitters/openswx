@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "internal/compound_file.h"
@@ -73,7 +74,8 @@ void AppendRecord(ByteVector& metafile, uint32_t function,
   Append(metafile, parameters);
 }
 
-ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E) {
+ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E,
+                        uint32_t aspect = 1) {
   ByteVector metafile(18);
   ByteVector window;
   Append(window, 2, 2);
@@ -90,7 +92,7 @@ ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E) {
   AppendRecord(metafile, 0, {});
   ByteVector data;
   for (const uint64_t value :
-       {0xFFFFFFFF, 3u, 4u, 1u, 0xFFFFFFFF, 2u, 0u, 0u, 0u})
+       {0xFFFFFFFF, 3u, 4u, aspect, 0xFFFFFFFF, 2u, 0u, 0u, 0u})
     Append(data, value, 4);
   Append(data, metafile.size(), 4);
   Append(data, metafile);
@@ -145,14 +147,20 @@ ByteVector Items(const std::vector<ByteVector>& objects) {
   return data;
 }
 
+RasterImage2D Image(const OleItems& items, std::size_t index) {
+  const auto* image = std::get_if<RasterImage2D>(&items.entities[index]);
+  EXPECT_NE(image, nullptr);
+  return image != nullptr ? *image : RasterImage2D{};
+}
+
 TEST(DrawingOleItemsTest, ReadsBitmapWithPlacement) {
   const ByteVector object = BitmapObject(PaletteBitmap(), 14 + 40 + 8);
   const auto result =
       DrawingGeometryReader::ReadOleItems(Items({object, {}, object}));
   ASSERT_TRUE(result.ok()) << result.error();
   EXPECT_TRUE(result.value().unsupported.empty());
-  ASSERT_EQ(result.value().images.size(), 2u);
-  const RasterImage2D& image = result.value().images[0];
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const RasterImage2D image = Image(result.value(), 0);
   EXPECT_DOUBLE_EQ(image.bottom_left.x, 0.1);
   EXPECT_DOUBLE_EQ(image.bottom_left.y, 0.01);
   EXPECT_DOUBLE_EQ(image.width, 0.3 - 0.1);
@@ -167,15 +175,15 @@ TEST(DrawingOleItemsTest, ReadsBitmapWithPlacement) {
     Append(expected, color);
   EXPECT_EQ(image.rgba, expected);
   EXPECT_EQ(image.source_table, "Contents/OleItems/7");
-  EXPECT_EQ(result.value().images[1].source_table, "Contents/OleItems/9");
+  EXPECT_EQ(Image(result.value(), 1).source_table, "Contents/OleItems/9");
 }
 
 TEST(DrawingOleItemsTest, ReadsRowsFromTheTopDown) {
   const auto result = DrawingGeometryReader::ReadOleItems(
       Items({BitmapObject(PaletteBitmap(0u - 2u), 14 + 40 + 8)}));
   ASSERT_TRUE(result.ok()) << result.error();
-  ASSERT_EQ(result.value().images.size(), 1u);
-  const RasterImage2D& image = result.value().images[0];
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  const RasterImage2D image = Image(result.value(), 0);
   EXPECT_EQ(image.pixel_height, 2u);
   EXPECT_EQ(image.rgba[0], 0u);
   EXPECT_EQ(image.rgba[2], 0xFFu);
@@ -187,21 +195,42 @@ TEST(DrawingOleItemsTest, ReadsTrueColorBitmap) {
   const auto result = DrawingGeometryReader::ReadOleItems(
       Items({BitmapObject(bitmap, 14 + 40)}));
   ASSERT_TRUE(result.ok()) << result.error();
-  ASSERT_EQ(result.value().images.size(), 1u);
-  EXPECT_EQ(result.value().images[0].rgba,
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  EXPECT_EQ(Image(result.value(), 0).rgba,
             (ByteVector{0x33, 0x22, 0x11, 0xFF}));
 }
 
 TEST(DrawingOleItemsTest, ReadsMetafileWithOneBitmap) {
   const std::u16string name = u"\u0002OlePres000";
+  // Bitmaps as large as the picture, in a half of it, and beside an ellipse.
   const auto result = DrawingGeometryReader::ReadOleItems(
-      Items({Object(name, Presentation(3)), Object(name, Presentation(30)),
-             Object(name, Presentation(3, 0x0213))}));
+      Items({Object(name, Presentation(3)), Object(name, Presentation(6)),
+             Object(name, Presentation(3, 0x0418)),
+             Object(name, Presentation(3, 0x1E, 4))}));
   ASSERT_TRUE(result.ok()) << result.error();
-  ASSERT_EQ(result.value().images.size(), 1u);
-  EXPECT_EQ(result.value().images[0].pixel_width, 3u);
-  // A bitmap in a part of the picture, and one with a line.
-  EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{8, 9}));
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  EXPECT_EQ(Image(result.value(), 0).pixel_width, 3u);
+  EXPECT_DOUBLE_EQ(Image(result.value(), 0).width, 0.3 - 0.1);
+  EXPECT_DOUBLE_EQ(Image(result.value(), 1).width, (0.3 - 0.1) / 2);
+  // The last one is an icon, not the content.
+  EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{9, 10}));
+}
+
+TEST(DrawingOleItemsTest, ReadsStaticPictures) {
+  ByteVector metafile;
+  Append(metafile, 0x9AC6CDD7, 4);
+  metafile.resize(22);
+  const ByteVector presentation = Presentation(3);
+  metafile.insert(metafile.end(), presentation.begin() + 40,
+                  presentation.end());
+  ByteVector bitmap = Native(PaletteBitmap(), 14 + 40 + 8);
+  bitmap.erase(bitmap.begin(), bitmap.begin() + 4);
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({Object(u"CONTENTS", metafile), Object(u"CONTENTS", bitmap)}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().unsupported.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  EXPECT_EQ(Image(result.value(), 0).rgba, Image(result.value(), 1).rgba);
 }
 
 TEST(DrawingOleItemsTest, ReportsUnsupportedObjects) {
@@ -215,7 +244,7 @@ TEST(DrawingOleItemsTest, ReportsUnsupportedObjects) {
        BitmapObject(compressed, 14 + 40 + 1024), BitmapObject(huge, 14 + 40),
        Object(u"CONTENTS", ByteVector(100)), ByteVector(600)}));
   ASSERT_TRUE(result.ok()) << result.error();
-  EXPECT_TRUE(result.value().images.empty());
+  EXPECT_TRUE(result.value().entities.empty());
   EXPECT_EQ(result.value().unsupported,
             (std::vector<uint32_t>{7, 8, 9, 10, 11}));
 }

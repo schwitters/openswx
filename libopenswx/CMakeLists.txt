@@ -46,6 +46,7 @@ add_library(openswx STATIC
   src/drawing_face_tessellation.cc
   src/drawing_geometry.cc
   src/drawing_hidden_line_geometry.cc
+  src/drawing_metafile.cc
   src/drawing_ole_items.cc
   src/drawing_sheet_format_geometry.cc
   src/drawing_sheet_geometry.cc
@@ -111,6 +112,7 @@ if(BUILD_TESTING)
     tests/drawing_face_edges_test.cc
     tests/drawing_broken_view_test.cc
     tests/drawing_detail_outline_test.cc
+    tests/drawing_metafile_test.cc
     tests/drawing_ole_items_test.cc
     tests/drawing_section_edges_test.cc
     tests/drawing_probe_test.cc
