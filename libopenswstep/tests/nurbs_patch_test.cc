@@ -451,6 +451,31 @@ TEST(NurbsPatch, FollowsCurvesUpToTheTolerance) {
   EXPECT_FALSE(follows(kBase, 0, kPi, true));
   EXPECT_FALSE(internal::ParameterLine(Frustum(kTop), true, 1.5, checks).ok());
 }
+TEST(NurbsPatch, FollowsCurvesThatTurnBackWithinTheTolerance) {
+  // A straight edge that runs back a little at one place. Halving the edge
+  // leaves this place in the interior of one piece below the tolerance.
+  constexpr double kTolerance = 1e-7, kEnd = .01, kPiece = 1. / 131072,
+                   kFrom = (39321 + .3) * kPiece, kTo = kFrom + .4 * kPiece;
+  for (const double back : {.4 * kTolerance, 3 * kTolerance})
+    for (const bool reverse : {false, true}) {
+      NurbsCurveGeometry line;
+      line.axis = Axis(1, 2, {0, 1}, {2, 2});
+      line.controls.dimension = 3;
+      line.controls.values = {0, 0, 0, kEnd, 0, 0};
+      NurbsCurveGeometry fold;
+      fold.axis = Axis(1, 4, {0, kFrom, kTo, 1}, {2, 1, 1, 2});
+      fold.controls.dimension = 3;
+      fold.controls.values = {
+          0, 0, 0, kFrom * kEnd, 0, 0, kFrom * kEnd - back, 0, 0, kEnd, 0, 0};
+      const GeometryPayload edge = fold;
+      uint64_t checks = 10000000;
+      const auto follows =
+          internal::FollowsCurve({&edge, reverse ? 1. : 0., reverse ? 0. : 1.},
+                                 line, reverse, kTolerance, checks);
+      EXPECT_EQ(follows.ok() && follows.value(), back < kTolerance)
+          << (follows.ok() ? "" : follows.error().message);
+    }
+}
 TEST(NurbsPatch, RejectsACoilThatCrossesItself) {
   // A flat strip whose centre line crosses itself is regular everywhere.
   NurbsSurfaceGeometry s;

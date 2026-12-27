@@ -155,10 +155,12 @@ Result<Segment> ReadPolynomialBezier(const NurbsCurveGeometry& bezier,
                    (6 * Cross(p, q) + 3 * Cross(p, r) + Cross(p, s) +
                     3 * Cross(q, r) + 3 * Cross(q, s) + 6 * Cross(r, s)) /
                    10;
-  if (!std::isfinite(result.area2) || !std::isfinite(result.length) ||
-      result.length <= tolerance)
+  if (!std::isfinite(result.area2) || !std::isfinite(result.length))
     return Return::Err(
         Invalid("Planar spline area or perimeter is unresolved"));
+  if (result.length <= tolerance)
+    return Return::Err(
+        Unsupported("Planar spline section is shorter than the tolerance"));
   return Return::Ok(result);
 }
 Result<Segment> ReadSplineBezier(const NurbsCurveGeometry& curve,

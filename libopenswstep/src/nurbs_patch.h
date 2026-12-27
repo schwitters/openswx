@@ -36,7 +36,8 @@ struct NurbsPatch {
 ParameterLine(const openparasolid::NurbsSurfaceGeometry& surface, bool along_u,
               double at, uint64_t& checks);
 // Proves that an edge and a clamped spline, reversed on request, run beside
-// each other with a distance below the tolerance and without turning back.
+// each other with a distance below the tolerance and without turning back,
+// apart from pieces that are shorter than the tolerance.
 [[nodiscard]] openparasolid::Result<bool> FollowsCurve(
     const PlanarCurve& edge, const openparasolid::NurbsCurveGeometry& curve,
     bool reverse, double tolerance, uint64_t& checks);

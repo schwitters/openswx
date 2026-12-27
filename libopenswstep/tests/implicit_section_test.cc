@@ -245,6 +245,51 @@ TEST(AnalyticPatch, BoundsCylinderFluxAndPreservesWinding) {
                      .ok());
   }
 }
+TEST(AnalyticPatch, AcceptsShortEdgesBetweenLongOnes) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  const auto circle = [](double z) {
+    return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, 2};
+  };
+  const auto line = [](double u) {
+    return LineGeometry{{2 * std::cos(u), 2 * std::sin(u), 0}, {0, 0, 1}};
+  };
+  // The long parts of the lower edge are only 3e-7 apart.
+  const double a = .6, step = 7.5e-8, b = 1.2;
+  const Loop straight{
+      {circle(0), circle(0), circle(0), circle(0), line(b), circle(1), line(0)},
+      {{0, a},
+       {a, a + step},
+       {a + step, a + 2 * step},
+       {a + 2 * step, b},
+       {0, 1},
+       {b, 0},
+       {1, 0}}};
+  // Here the edge turns back and crosses the first part.
+  const Loop crossing{{circle(0), line(a + step), circle(1e-7), line(a),
+                       circle(-1), line(b), circle(1), line(0)},
+                      {{0, a + step},
+                       {0, 1e-7},
+                       {a + step, a},
+                       {1e-7, -1},
+                       {a, b},
+                       {-1, 1},
+                       {b, 0},
+                       {1, 0}}};
+  for (const auto* loop : {&straight, &crossing}) {
+    uint64_t checks = 10000000;
+    const auto patch = internal::ValidateAnalyticPatch(loop->Curves(), cylinder,
+                                                       true, {}, 1e-7, checks);
+    EXPECT_EQ(patch.ok(), loop == &straight)
+        << (patch.ok() ? "" : patch.error().message);
+    if (!patch.ok()) {
+      EXPECT_NE(patch.error().message.find("intersect"), std::string::npos)
+          << patch.error().message;
+      continue;
+    }
+    EXPECT_LE(patch.value().volume6.low, 8 * b);
+    EXPECT_GE(patch.value().volume6.high, 8 * b);
+  }
+}
 TEST(AnalyticPatch, RejectsOffSurfaceAndResourceExhaustion) {
   const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
   auto loop = CylinderLoop();

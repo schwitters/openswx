@@ -638,6 +638,30 @@ TEST(ParasolidIntersectionEvaluate,
   EXPECT_NEAR(result.value().first_derivative.y, -w / 3, 1e-12);
   EXPECT_NEAR(result.value().first_derivative.z, 0, 1e-12);
 }
+TEST(ParasolidIntersectionEvaluate, StaysOnTheBorderOfASplineSurface) {
+  // The surface ends at the height 2. The plane is beside it by less than the
+  // tolerance, or by more.
+  for (const double beside : {0., 1e-13, 1e-11}) {
+    auto f = RationalCylinder();
+    Definition(f, CirclePoints({1.2, .7, .2}, 1, 2));
+    Plane(f, 2 + beside);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    const auto chart =
+        EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-10);
+    ASSERT_TRUE(chart.ok()) << chart.error().message;
+    const auto& times = chart.value().parameterization.parameters;
+    const auto result = EvaluateIntersectionCurve(
+        model.value(), NodeId{1}, std::lerp(times[0], times[1], .3),
+        {1e-10, 1e-12});
+    ASSERT_EQ(result.ok(), beside < 1e-12)
+        << beside << (result.ok() ? "" : result.error().message);
+    if (!result.ok()) continue;
+    const auto p = result.value().position;
+    EXPECT_NEAR(std::hypot(p.x, p.y), 1, 1e-12);
+    EXPECT_NEAR(p.z, 2, 1e-12);
+  }
+}
 TEST(ParasolidIntersectionEvaluate,
      RefinesChartNormalsBeforeReconstructingParameters) {
   auto f = RationalCylinder();

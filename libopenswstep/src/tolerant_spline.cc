@@ -575,7 +575,7 @@ Recover(const Model &model, NodeId edge,
     if (!first_error) first_error = error;
   }
   // Edges on cylinders have a second procedure with an existing curve.
-  if (std::any_of(fins.begin(), fins.end(), [&](const auto* fin) {
+  if (!trace && std::any_of(fins.begin(), fins.end(), [&](const auto* fin) {
         const auto* surface = Object(model, fin->surface);
         return surface &&
                std::holds_alternative<CylinderGeometry>(surface->payload);

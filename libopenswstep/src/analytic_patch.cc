@@ -886,17 +886,16 @@ Result<bool> ValidateLoop(const Surface& s,
                        : Failure("Analytic trim endpoint join is unresolved"));
     }
   }
-  // Whether the loop stays within a few tolerances from one segment to another.
+  // Whether the loop between two segments stays within a few tolerances. They
+  // are then close to each other, however long they are.
   const auto near_corner = [&](std::size_t from, std::size_t to) {
     constexpr double kExtent = 4;
     constexpr std::size_t kMaxSegments = 64;
-    if (to - from > kMaxSegments)
-      return false;
-    auto box = Scaled(s, segments[from].uv.box);
-    for (std::size_t i = from + 1; i <= to; ++i) {
+    if (to - from > kMaxSegments) return false;
+    auto box = Scaled(s, segments[(from + 1) % segments.size()].uv.box);
+    for (std::size_t i = from + 2; i < to; ++i) {
       const auto next = Scaled(s, segments[i % segments.size()].uv.box);
-      for (unsigned k = 0; k < 2; ++k)
-        box[k] = Hull(box[k], next[k]);
+      for (unsigned k = 0; k < 2; ++k) box[k] = Hull(box[k], next[k]);
     }
     return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low) <=
            kExtent * uv_tolerance;

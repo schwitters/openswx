@@ -214,6 +214,53 @@ bool InTube(const std::vector<Vector3>& points, Vector3 origin, Vector3 axis,
   }
   return true;
 }
+// Whether every point of a piece of `curve` is closer than `distance` to one of
+// the points. Its control points enclose the piece.
+Result<bool> StaysNear(const GeometryPayload& curve, double from, double to,
+                       const std::vector<Vector3>& points, double distance,
+                       uint64_t& checks, unsigned depth = 0) {
+  using Return = Result<bool>;
+  constexpr unsigned kMaxDepth = 6;
+  if (!b::Spend(checks, 64)) return Return::Err(Limit());
+  const auto controls = ControlPoints(curve, from, to, checks);
+  if (!controls.ok()) return Return::Err(controls.error());
+  const auto& hull = controls.value();
+  if (std::any_of(points.begin(), points.end(), [&](const Vector3& point) {
+        return std::all_of(hull.begin(), hull.end(), [&](const Vector3& p) {
+          return b::Length(b::Diff(p, point)) < distance;
+        });
+      }))
+    return Return::Ok(true);
+  const double middle = std::midpoint(from, to);
+  if (depth == kMaxDepth || middle == from || middle == to)
+    return Return::Ok(false);
+  const auto first =
+      StaysNear(curve, from, middle, points, distance, checks, depth + 1);
+  if (!first.ok() || !first.value()) return first;
+  return StaysNear(curve, middle, to, points, distance, checks, depth + 1);
+}
+// Pieces that are shorter than the tolerance can turn back, for example at the
+// end of a fitted curve. Each one must stay near the points of the other.
+Result<bool> AreNear(const GeometryPayload& x, double a, double e,
+                     const GeometryPayload& y, double c, double d,
+                     double distance, uint64_t& checks) {
+  using Return = Result<bool>;
+  constexpr unsigned kPoints = 8;
+  if (!b::Spend(checks, 64 * kPoints)) return Return::Err(Limit());
+  std::vector<Vector3> on_x, on_y;
+  for (unsigned i = 0; i <= kPoints; ++i) {
+    const double part = static_cast<double>(i) / kPoints;
+    const auto p = EvaluateCurve(x, i == kPoints ? e : std::lerp(a, e, part)),
+               q = EvaluateCurve(y, i == kPoints ? d : std::lerp(c, d, part));
+    if (!p.ok()) return Return::Err(p.error());
+    if (!q.ok()) return Return::Err(q.error());
+    on_x.push_back(p.value().position);
+    on_y.push_back(q.value().position);
+  }
+  const auto near = StaysNear(x, a, e, on_y, distance, checks);
+  if (!near.ok() || !near.value()) return near;
+  return StaysNear(y, c, d, on_x, distance, checks);
+}
 Result<bool> FollowsSide(const PlanarCurve& edge,
                          const NurbsCurveGeometry& side, bool reverse,
                          double tolerance, uint64_t& checks) {
@@ -260,6 +307,12 @@ Result<bool> FollowsSide(const PlanarCurve& edge,
           InTube(x.value(), p, Scale(chord, 1 / length), radius) &&
           InTube(y.value(), s, Scale(other, 1 / width), radius))
         continue;
+      if (length <= tolerance && width <= tolerance) {
+        const auto near = AreNear(*edge.geometry, piece.a, piece.b, side,
+                                  piece.c, piece.d, tolerance, checks);
+        if (!near.ok()) return near;
+        if (near.value()) continue;
+      }
     }
     if (piece.depth >= 24 || length <= tolerance)
       return Return::Err(

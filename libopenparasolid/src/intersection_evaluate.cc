@@ -190,11 +190,33 @@ Result<IntersectionCurveEvaluation> Finish(
       {{position, {derivative[0], derivative[1], derivative[2]}},
        diagnostics.value()});
 }
+// The bounds of the parameters of spline surfaces. Others have none.
+std::array<std::array<double, 2>, 4> Bounds(
+    const Model& model, const std::array<NodeId, 2>& surfaces) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  std::array<std::array<double, 2>, 4> bounds;
+  bounds.fill({-kInfinity, kInfinity});
+  for (std::size_t side = 0; side < surfaces.size(); ++side) {
+    const auto* node = model.FindNode(surfaces[side]);
+    if (!node || !node->geometry) continue;
+    const auto* spline = std::get_if<NurbsSurfaceGeometry>(
+        &model.geometry()[*node->geometry].payload);
+    if (!spline) continue;
+    const auto domain = internal::NurbsSurfaceDomain(*spline);
+    if (!domain.ok()) continue;
+    const auto& d = domain.value();
+    bounds[2 * side] = {d[0], d[1]};
+    bounds[2 * side + 1] = {d[2], d[3]};
+  }
+  return bounds;
+}
 Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
                     Parameters& uv, const Plane& plane, double tolerance) {
   auto sampled = Sample(model, surfaces, uv, plane);
   if (!sampled.ok()) return Result<State>::Err(sampled.error());
   State state = sampled.value();
+  // A curve along the border of a spline surface leaves it by rounding errors.
+  std::optional<std::array<std::array<double, 2>, 4>> bounds;
   constexpr std::size_t kMaxUpdates = 32;
   constexpr std::size_t kMaxDampingTrials = 16;
   for (std::size_t iteration = 0;
@@ -203,6 +225,7 @@ Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
     if (!step)
       return Result<State>::Err(
           Invalid("Intersection Newton system is singular"));
+    if (!bounds) bounds = Bounds(model, surfaces);
     bool accepted = false;
     long double damping = 1;
     for (std::size_t trial = 0; trial < kMaxDampingTrials;
@@ -213,7 +236,9 @@ Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
         const long double value =
             std::fma(damping, (*step)[i], static_cast<long double>(uv[i]));
         valid = valid && Representable(value);
-        if (valid) candidate[i] = static_cast<double>(value);
+        if (valid)
+          candidate[i] = std::clamp(static_cast<double>(value), (*bounds)[i][0],
+                                    (*bounds)[i][1]);
       }
       if (!valid) continue;
       auto next = Sample(model, surfaces, candidate, plane);

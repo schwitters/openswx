@@ -2366,11 +2366,14 @@ Result<BodyShape> BuildBody(const Model &model,
       edges.insert(edge);
     auto traced = RecoverTolerantSplines(model, body, options.tolerance,
                                          remaining, &edges);
-    if (!traced.ok())
-      return Result<BodyShape>::Err(traced.error().code ==
-                                            ErrorCode::kUnsupportedFormat
-                                        ? unsupported.begin()->second
-                                        : traced.error());
+    if (!traced.ok()) {
+      auto error = traced.error();
+      if (error.code == ErrorCode::kUnsupportedFormat) {
+        error = unsupported.begin()->second;
+        error.message += "; traced: " + traced.error().message;
+      }
+      return Result<BodyShape>::Err(std::move(error));
+    }
     traces = std::move(traced).value();
     for (const auto &edge : traces)
       unsupported.erase(edge.edge.value);

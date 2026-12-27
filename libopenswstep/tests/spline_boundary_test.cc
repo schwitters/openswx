@@ -9,6 +9,7 @@
 #include <numbers>
 #include <vector>
 
+#include "../src/convex_boundary.h"
 #include "../src/simple_boundary.h"
 #include "../src/spline_sweep.h"
 #include "fixtures.h"
@@ -107,6 +108,37 @@ TEST(OpenSwStepSplineBoundary, AcceptsAcuteCornersWithAShortEdge) {
     EXPECT_EQ(result.ok(), rise > 0)
         << (result.ok() ? "" : result.error().message);
   }
+}
+TEST(OpenSwStepSplineBoundary, AcceptsSplineSpansBelowTheTolerance) {
+  // The upper side is a straight spline with a span of half the tolerance.
+  Contour contour;
+  contour.geometry = {LineGeometry{{0, 0, 0}, {1, 0, 0}},
+                      LineGeometry{{4, 0, 0}, {0, 1, 0}}, NurbsCurveGeometry{},
+                      LineGeometry{{0, 1, 0}, {0, -1, 0}}};
+  contour.ends = {4, 1, 4, 1};
+  auto& spline = std::get<NurbsCurveGeometry>(contour.geometry[2]);
+  constexpr double kSpan = 5e-8;
+  spline.axis.degree = 2;
+  spline.axis.control_count = 5;
+  spline.axis.knots = {0, 2, 2 + kSpan, 4};
+  spline.axis.multiplicities = {3, 1, 1, 3};
+  spline.controls.dimension = 3;
+  for (const double x : {4., 3., 2 - kSpan / 2, 1 - kSpan / 2, 0.})
+    spline.controls.values.insert(spline.controls.values.end(), {x, 1., 0.});
+  uint64_t checks = 100000;
+  const auto convex = internal::ValidateConvexPlanarLoop(
+      contour.Curves(), Plane(), true, 1e-7, checks);
+  // Another check can decide such a face, so that this is no invalid record.
+  ASSERT_FALSE(convex.ok());
+  EXPECT_EQ(convex.error().code, ErrorCode::kUnsupportedFormat)
+      << convex.error().message;
+  EXPECT_NE(convex.error().message.find("shorter"), std::string::npos)
+      << convex.error().message;
+  checks = 100000;
+  const auto simple = internal::ValidateSimplePlanarLoop(
+      contour.Curves(), Plane(), true, 1e-7, checks);
+  ASSERT_TRUE(simple.ok()) << simple.error().message;
+  EXPECT_NEAR(simple.value().area, 4, 1e-9);
 }
 TEST(OpenSwStepSplineBoundary,
      RejectsWrongWindingOutOfPlaneAndCrossingControls) {
