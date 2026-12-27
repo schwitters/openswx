@@ -411,5 +411,101 @@ TEST(NurbsBand, RejectsSectionsThatCrossThemselves) {
     }
   }
 }
+// A strip in an oblique plane, 5 mm wide and 20 mm long. The spans along V get
+// short around one place, where two of them meet with the derivative of a
+// control leg of the length `joint`.
+constexpr Vector3 kAcross{.6, 0, -.8}, kAlong{.64, .6, .48};
+Vector3 OnStrip(double across, double along) {
+  return {across * kAcross.x + along * kAlong.x,
+          across * kAcross.y + along * kAlong.y,
+          .01 + across * kAcross.z + along * kAlong.z};
+}
+NurbsSurfaceGeometry Strip(double joint) {
+  NurbsSurfaceGeometry s;
+  s.u.degree = 1;
+  s.u.control_count = 2;
+  s.u.knots = {0, 1};
+  s.u.multiplicities = {2, 2};
+  s.v.degree = 3;
+  s.v.control_count = 10;
+  s.v.knots = {0, .2, .3, .4, 1};
+  s.v.multiplicities = {4, 2, 2, 2, 4};
+  s.controls.dimension = 3;
+  for (const double across : {0., .005})
+    for (const double along : {0., .005, .00997, .00998, .01 - joint / 2,
+                               .01 + joint / 2, .01002, .01003, .015, .02}) {
+      const auto at = OnStrip(across, along);
+      s.controls.values.insert(s.controls.values.end(), {at.x, at.y, at.z});
+    }
+  return s;
+}
+// The complete strip. Its long edges are the sides of the surface, but always
+// run forward.
+openparasolid::Result<internal::NurbsRegion> ValidateStrip(double joint) {
+  const auto surface = Strip(std::abs(joint));
+  const auto& values = surface.controls.values;
+  const auto row = static_cast<std::ptrdiff_t>(values.size() / 2);
+  NurbsCurveGeometry left, right, start, end;
+  left.controls.dimension = right.controls.dimension = 3;
+  left.axis = right.axis = surface.v;
+  left.controls.values.assign(values.begin(), values.begin() + row);
+  right.controls.values.assign(values.begin() + row, values.end());
+  start.controls.dimension = end.controls.dimension = 3;
+  start.axis = end.axis = surface.u;
+  start.controls.values.assign(values.begin(), values.begin() + 3);
+  start.controls.values.insert(start.controls.values.end(),
+                               values.begin() + row, values.begin() + row + 3);
+  end.controls.values.assign(values.begin() + row - 3, values.begin() + row);
+  end.controls.values.insert(end.controls.values.end(), values.end() - 3,
+                             values.end());
+  const std::array<GeometryPayload, 4> edges{start, right, end, left};
+  const std::vector<internal::PlanarCurve> loop{{&edges[0], 0, 1},
+                                                {&edges[1], 0, 1},
+                                                {&edges[2], 1, 0},
+                                                {&edges[3], 1, 0}};
+  uint64_t checks = 1000000000;
+  return internal::ValidateNurbsRegion({&loop, 1}, Strip(joint), true, {},
+                                       kTolerance, checks);
+}
+TEST(NurbsRegion, AcceptsParametersThatAlmostRest) {
+  // The derivative keeps its direction, but gets very short.
+  for (const double joint : {1e-5, 1e-6, 1e-7}) {
+    uint64_t checks = 1000000000;
+    const auto regular = internal::CertifyRegularNurbsSurface(
+        Strip(joint), {0, 1, 0, 1}, kTolerance, checks);
+    EXPECT_TRUE(regular.ok()) << joint << ": " << regular.error().message;
+  }
+  // It turns around.
+  uint64_t checks = 1000000000;
+  EXPECT_FALSE(internal::CertifyRegularNurbsSurface(Strip(-1e-6), {0, 1, 0, 1},
+                                                    kTolerance, checks)
+                   .ok());
+}
+TEST(NurbsRegion, UnfoldsSurfacesOnlyBelowTheTolerance) {
+  // Six times the volume of the pyramid from the origin to the strip.
+  const double height = .01 * (kAcross.x * kAlong.y - kAcross.y * kAlong.x),
+               expected = 2 * .005 * .02 * height;
+  const double fold = .2 * kTolerance;
+  const auto region = ValidateStrip(-fold);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  const auto& volume = region.value().patch.volume6;
+  EXPECT_LE(volume.low, expected);
+  EXPECT_GE(volume.high, expected);
+  // The written surface runs forward and stays beside the source.
+  const auto& written = region.value().patch.surface.controls.values;
+  const auto source = Strip(-fold).controls.values,
+             forward = Strip(fold).controls.values;
+  ASSERT_EQ(written.size(), source.size());
+  for (std::size_t i = 0; i < written.size(); ++i) {
+    EXPECT_NEAR(written[i], source[i], 1.001 * fold);
+    EXPECT_NEAR(written[i], forward[i], 1e-15);
+  }
+  // Regular surfaces stay as they are.
+  const auto regular = ValidateStrip(fold);
+  ASSERT_TRUE(regular.ok()) << regular.error().message;
+  EXPECT_EQ(regular.value().patch.surface.controls.values, forward);
+  EXPECT_FALSE(ValidateStrip(-.5 * kTolerance).ok());
+  EXPECT_FALSE(ValidateStrip(-100 * kTolerance).ok());
+}
 }  // namespace
 }  // namespace openswstep

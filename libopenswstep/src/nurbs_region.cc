@@ -458,6 +458,42 @@ struct Track {
   std::vector<std::array<double, 2>> samples;  // curve parameter and U
   SurfaceParameterSeed end;
 };
+// Fitted surfaces can run back for a moment where two spans meet. Exchanging
+// the two lines of control points around such a place lets the surface run
+// forward. No point of it moves farther than the lines are apart, which is at
+// most `limit`.
+bool Unfold(NurbsSurfaceGeometry& s, bool along_u, double limit) {
+  if (s.controls.rational) return false;
+  const std::size_t rows = s.u.control_count, columns = s.v.control_count,
+                    count = along_u ? rows : columns,
+                    across = along_u ? columns : rows;
+  const auto at = [&](std::size_t line, std::size_t i) {
+    return s.controls.values.data() +
+           3 * (along_u ? line * columns + i : i * columns + line);
+  };
+  const auto leg = [&](std::size_t line, std::size_t i) {
+    const double *a = at(line, i), *c = at(line + 1, i);
+    return Vector3{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+  };
+  const auto dot = [](Vector3 a, Vector3 c) {
+    return a.x * c.x + a.y * c.y + a.z * c.z;
+  };
+  bool changed = false;
+  for (std::size_t line = 1; line + 2 < count; ++line) {
+    bool back = true;
+    for (std::size_t i = 0; i < across && back; ++i) {
+      const auto d = leg(line, i);
+      back = Length(d) <= limit && dot(d, leg(line - 1, i)) < 0 &&
+             dot(d, leg(line + 1, i)) < 0;
+    }
+    if (!back) continue;
+    for (std::size_t i = 0; i < across; ++i)
+      std::swap_ranges(at(line, i), at(line, i) + 3, at(line + 1, i));
+    changed = true;
+    ++line;  // Every line moves only once.
+  }
+  return changed;
+}
 }  // namespace
 
 Result<NurbsRegion> ValidateNurbsRegion(
@@ -470,8 +506,16 @@ Result<NurbsRegion> ValidateNurbsRegion(
   auto open = std::move(surface).value();
   open.u.periodic = open.v.periodic = false;
   open.u.closed = open.v.closed = false;
-  return Validate(loops, std::move(open), natural_sense, volume_origin,
-                  tolerance, false, checks);
+  auto region = Validate(loops, open, natural_sense, volume_origin, tolerance,
+                         false, checks);
+  if (region.ok() || region.error().code == ErrorCode::kResourceLimit)
+    return region;
+  const bool u = Unfold(open, true, tolerance / 4),
+             v = Unfold(open, false, tolerance / 4);
+  if (!u && !v) return region;
+  auto unfolded = Validate(loops, std::move(open), natural_sense, volume_origin,
+                           tolerance, false, checks);
+  return unfolded.ok() ? std::move(unfolded) : std::move(region);
 }
 Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,

@@ -417,6 +417,9 @@ Tensor DerivativeV(const Tensor& a) {
 // --- Injectivity ----------------------------------------------------------
 struct Jet {
   V p, u, v;
+  // Vectors whose convex hull contains all derivatives. They are empty if only
+  // the boxes above are known.
+  std::vector<V> us, vs;
 };
 // Homogeneous coordinates of one Bezier patch relative to the origin.
 struct Homogeneous {
@@ -445,24 +448,30 @@ I Range(const Tensor& t) {
   return out;
 }
 // Bounds of the position and both derivatives over a clamped patch.
-// Bounds of a quotient. With positive coefficients of the denominator, it lies
-// between the quotients of the coefficients, once both have the same degree.
-I Ratio(const Tensor& numerator, const Tensor& denominator) {
-  const auto range = Range(denominator);
-  if (!(range.low > 0)) return b::Div(Range(numerator), range);
+// With positive coefficients of the denominator, a quotient is a mean of the
+// quotients of the coefficients, once both have the same degree.
+std::vector<I> Quotients(const Tensor& numerator, const Tensor& denominator) {
+  if (!(Range(denominator).low > 0)) return {};
   Tensor one(denominator.p - numerator.p, denominator.q - numerator.q);
   std::fill(one.c.begin(), one.c.end(), b::Exact(1));
-  const auto raised = one.c.size() == 1 ? numerator : Product(numerator, one);
+  auto out = (one.c.size() == 1 ? numerator : Product(numerator, one)).c;
+  for (std::size_t i = 0; i < out.size(); ++i)
+    out[i] = b::Div(out[i], denominator.c[i]);
+  return out;
+}
+I Ratio(const Tensor& numerator, const Tensor& denominator) {
+  const auto quotients = Quotients(numerator, denominator);
+  if (quotients.empty()) return b::Div(Range(numerator), Range(denominator));
   I out{b::kInfinity, -b::kInfinity};
-  for (std::size_t i = 0; i < raised.c.size(); ++i)
-    out = Hull(out, b::Div(raised.c[i], denominator.c[i]));
+  for (const auto& q : quotients) out = Hull(out, q);
   return out;
 }
 Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
                     uint64_t& checks) {
   using Return = Result<Jet>;
   const I none{b::kInfinity, -b::kInfinity};
-  Jet out{{none, none, none}, {none, none, none}, {none, none, none}};
+  Jet out{{none, none, none}, {none, none, none}, {none, none, none}, {}, {}};
+  bool known = true;
   for (std::size_t i = 0; i + 1 < s.u.knots.size(); ++i) {
     const auto strip =
         RestrictAxis(s, true, s.u.knots[i], s.u.knots[i + 1], checks);
@@ -478,12 +487,15 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
                      b::Sub(b::Exact(s.u.knots[i + 1]), b::Exact(s.u.knots[i])),
                  dv =
                      b::Sub(b::Exact(s.v.knots[j + 1]), b::Exact(s.v.knots[j]));
+      std::array<std::vector<I>, 3> us, vs;
       for (unsigned k = 0; k < 3; ++k) {
         out.p[k] = Hull(out.p[k], Ratio(h[k], w));
         const auto hu = DerivativeU(h[k]), hv = DerivativeV(h[k]);
         if (!s.controls.rational) {
           out.u[k] = Hull(out.u[k], b::Div(Range(hu), du));
           out.v[k] = Hull(out.v[k], b::Div(Range(hv), dv));
+          us[k] = hu.c;
+          vs[k] = hv.c;
           continue;
         }
         // The products let common changes of position and weight cancel.
@@ -492,8 +504,24 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
         Accumulate(nv, Product(h[k], DerivativeV(w)), true);
         out.u[k] = Hull(out.u[k], b::Div(Ratio(nu, square), du));
         out.v[k] = Hull(out.v[k], b::Div(Ratio(nv, square), dv));
+        us[k] = Quotients(nu, square);
+        vs[k] = Quotients(nv, square);
       }
+      const auto append = [&](std::vector<V>& to,
+                              const std::array<std::vector<I>, 3>& from,
+                              const I& width) {
+        known = known && !from[0].empty();
+        for (std::size_t n = 0; n < from[0].size(); ++n)
+          to.push_back({b::Div(from[0][n], width), b::Div(from[1][n], width),
+                        b::Div(from[2][n], width)});
+      };
+      append(out.us, us, du);
+      append(out.vs, vs, dv);
     }
+  }
+  if (!known) {
+    out.us.clear();
+    out.vs.clear();
   }
   return Return::Ok(out);
 }
@@ -613,16 +641,31 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
       for (unsigned i = i0; i <= i1; ++i)
         for (unsigned j = j0; j <= j1; ++j) {
           const auto& c = cells[std::size_t{i % nu} * nv + j].jet;
-          const auto m00 = b::Dot(c.u, b::Vec(eu)),
-                     m01 = b::Mul(b::Dot(c.v, b::Vec(eu)), b::Exact(scale)),
-                     m10 = b::Dot(c.u, b::Vec(ev)),
-                     m11 = b::Mul(b::Dot(c.v, b::Vec(ev)), b::Exact(scale));
-          if (!b::Valid(m00) || !b::Valid(m11) || m00.low <= 0 || m11.low <= 0)
-            return false;
-          const auto mixed = b::Add(m01, m10);
-          const auto bound =
-              std::max(std::abs(mixed.low), std::abs(mixed.high));
-          if (!b::Valid(mixed) || bound * bound >= 4 * m00.low * m11.low)
+          const auto positive = [&](const auto& along) {
+            const auto m00 = along(c.u, c.us, eu),
+                       m01 = b::Mul(along(c.v, c.vs, eu), b::Exact(scale)),
+                       m10 = along(c.u, c.us, ev),
+                       m11 = b::Mul(along(c.v, c.vs, ev), b::Exact(scale));
+            const auto mixed = b::Add(m01, m10);
+            const auto bound =
+                std::max(std::abs(mixed.low), std::abs(mixed.high));
+            return b::Valid(m00) && b::Valid(m11) && b::Valid(mixed) &&
+                   m00.low > 0 && m11.low > 0 &&
+                   bound * bound < 4 * m00.low * m11.low;
+          };
+          // The box of a derivative that only changes its length contains
+          // other directions, too. Its coefficients do not.
+          if (!positive([](const V& box, const std::vector<V>&, Vector3 axis) {
+                return b::Dot(box, b::Vec(axis));
+              }) &&
+              (c.us.empty() ||
+               !positive(
+                   [](const V&, const std::vector<V>& hull, Vector3 axis) {
+                     I out{b::kInfinity, -b::kInfinity};
+                     for (const auto& v : hull)
+                       out = Hull(out, b::Dot(v, b::Vec(axis)));
+                     return out;
+                   })))
             return false;
         }
       return true;
