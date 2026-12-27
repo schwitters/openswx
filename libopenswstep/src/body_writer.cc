@@ -1254,8 +1254,10 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
                 "Spline surface faces require non-isolated loops"));
     auto& curves = loops.emplace_back();
     for (const auto& fin : loop.fins) {
-      if (fin.use.fin_curve.value || !fin.use.start_vertex.value ||
-          !fin.use.end_vertex.value)
+      // Only a ring that closes itself has no vertices.
+      if (fin.use.fin_curve.value ||
+          (loop.fins.size() > 1 &&
+           (!fin.use.start_vertex.value || !fin.use.end_vertex.value)))
         return Result<bool>::Err(
             Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
                   "Spline surface faces need accurate edges with vertices"));
@@ -1279,6 +1281,14 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
       auto region = ValidateNurbsRegion(loops, surface, face.natural_sense,
                                         volume_origin_, options_.tolerance,
                                         polygon_checks_remaining_);
+      if (!region.ok() && loops.size() == 2 &&
+          region.error().code != ErrorCode::kResourceLimit) {
+        auto band = ValidateNurbsBand(loops, surface, face.natural_sense,
+                                      volume_origin_, options_.tolerance,
+                                      polygon_checks_remaining_);
+        if (!band.ok()) error.message += "; band: " + band.error().message;
+        if (band.ok()) region = std::move(band);
+      }
       if (region.ok()) {
         face.outer_loop = region.value().outer_loop;
         face.nurbs_patch = std::move(region).value().patch;

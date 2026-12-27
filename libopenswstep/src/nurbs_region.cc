@@ -8,6 +8,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 #include "nurbs_wire.h"
@@ -114,32 +115,36 @@ std::array<Cubic, 2> Halves(Cubic c) {
 // of the rectangle, it equals the boundary integral of F dv.
 class Flux {
  public:
-  static constexpr unsigned kCells = 32;
   static Result<Flux> Prepare(const NurbsSurfaceGeometry& surface,
                               const std::array<double, 4>& r, Vector3 origin,
+                              const std::array<unsigned, 2>& cells,
                               uint64_t& checks) {
     using Return = Result<Flux>;
     Flux out;
+    out.cells_ = cells;
+    out.density_.assign(cells[1], std::vector<I>(cells[0]));
+    out.before_ = out.density_;
     for (unsigned k = 0; k < 2; ++k) {
       const auto& knots = k ? surface.v.knots : surface.u.knots;
-      for (unsigned i = 0; i <= kCells; ++i) {
-        double at = i == kCells ? r[2 * k + 1]
-                                : std::lerp(r[2 * k], r[2 * k + 1],
-                                            static_cast<double>(i) / kCells);
+      for (unsigned i = 0; i <= cells[k]; ++i) {
+        double at = i == cells[k]
+                        ? r[2 * k + 1]
+                        : std::lerp(r[2 * k], r[2 * k + 1],
+                                    static_cast<double>(i) / cells[k]);
         // Cuts just beside a knot would leave spans of almost no length.
         for (const double knot : knots)
           if (std::abs(at - knot) <= 1e-12 * (knots.back() - knots.front()))
             at = knot;
-        out.lines_[k][i] = at;
+        out.lines_[k].push_back(at);
       }
     }
     // Each strip has few spans left, so that its cells are cheap.
-    for (unsigned i = 0; i < kCells; ++i) {
+    for (unsigned i = 0; i < cells[0]; ++i) {
       const auto& u = out.lines_[0];
       const auto strip =
           RestrictNurbsSurface(surface, {u[i], u[i + 1], r[2], r[3]}, checks);
       if (!strip.ok()) return Return::Err(strip.error());
-      for (unsigned j = 0; j < kCells; ++j) {
+      for (unsigned j = 0; j < cells[1]; ++j) {
         const auto& v = out.lines_[1];
         const auto cell = EncloseNurbsSurface(
             strip.value(), {u[i], u[i + 1], v[j], v[j + 1]}, origin, checks);
@@ -156,8 +161,8 @@ class Flux {
     return Return::Ok(std::move(out));
   }
   bool Add(const Cubic& whole, uint64_t& checks) {
-    const double cell_u = (lines_[0][kCells] - lines_[0][0]) / kCells,
-                 cell_v = (lines_[1][kCells] - lines_[1][0]) / kCells;
+    const double cell_u = (lines_[0].back() - lines_[0].front()) / cells_[0],
+                 cell_v = (lines_[1].back() - lines_[1].front()) / cells_[1];
     std::vector<std::pair<Cubic, unsigned>> pending{{whole, 0}};
     while (!pending.empty()) {
       const auto [c, depth] = pending.back();
@@ -194,7 +199,7 @@ class Flux {
   // Bounds of F over a box.
   I Potential(const std::array<I, 2>& box) const {
     const auto cells = [&](unsigned k) {
-      std::array<unsigned, 2> out{0, kCells - 1};
+      std::array<unsigned, 2> out{0, cells_[k] - 1};
       while (out[0] < out[1] && lines_[k][out[0] + 1] < box[k].low) ++out[0];
       while (out[1] > out[0] && lines_[k][out[1]] > box[k].high) --out[1];
       return out;
@@ -213,28 +218,42 @@ class Flux {
       }
     return out;
   }
-  std::array<std::array<double, kCells + 1>, 2> lines_{};
-  std::array<std::array<I, kCells>, kCells> density_{}, before_{};
+  std::array<unsigned, 2> cells_{};
+  std::array<std::vector<double>, 2> lines_;
+  std::vector<std::vector<I>> density_, before_;
   I sum_{};
 };
-}  // namespace
-
-Result<NurbsRegion> ValidateNurbsRegion(
-    std::span<const std::vector<PlanarCurve>> loops,
-    const NurbsSurfaceGeometry& source, bool natural_sense,
-    Vector3 volume_origin, double tolerance, uint64_t& checks) {
+struct Curve {
+  NurbsCurveGeometry uv;
+  bool reversed;
+};
+// The first or last point of a curve in the direction of its loop.
+std::array<double, 2> End(const Curve& c, bool last) {
+  const auto& values = c.uv.controls.values;
+  return last != c.reversed ? std::array<double, 2>{values[values.size() - 2],
+                                                    values[values.size() - 1]}
+                            : std::array<double, 2>{values[0], values[1]};
+}
+Curve Straight(const std::array<double, 2>& a, const std::array<double, 2>& c) {
+  Curve line{{}, false};
+  line.uv.axis.degree = 3;
+  line.uv.axis.control_count = 4;
+  line.uv.axis.knots = {0, 1};
+  line.uv.axis.multiplicities = {4, 4};
+  line.uv.controls.dimension = 2;
+  for (const double t : {0., 1. / 3, 2. / 3, 1.})
+    for (unsigned k = 0; k < 2; ++k)
+      line.uv.controls.values.push_back(std::lerp(a[k], c[k], t));
+  return line;
+}
+// With `band`, the surface is one turn of a closed one, and the two loops run
+// from one of its U sides to the other.
+Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
+                             NurbsSurfaceGeometry surface, bool natural_sense,
+                             Vector3 volume_origin, double tolerance, bool band,
+                             uint64_t& checks) {
   using Return = Result<NurbsRegion>;
-  auto prepared = PrepareNurbsSurface(source, tolerance);
-  if (!prepared.ok()) return Return::Err(prepared.error());
-  auto surface = std::move(prepared).value();
-  // The loops must close without crossing a seam.
-  surface.u.periodic = surface.v.periodic = false;
-  surface.u.closed = surface.v.closed = false;
   const double conic = tolerance / 64;
-  struct Curve {
-    NurbsCurveGeometry uv;
-    bool reversed;
-  };
   std::vector<std::vector<Curve>> curves;
   constexpr double kInfinity = std::numeric_limits<double>::infinity();
   std::array<double, 4> r{kInfinity, -kInfinity, kInfinity, -kInfinity};
@@ -246,7 +265,7 @@ Result<NurbsRegion> ValidateNurbsRegion(
       const auto edge = SplineEdge(c, conic, checks);
       if (!edge.ok()) return Return::Err(edge.error());
       auto uv = FitSurfaceCurve(surface, edge.value().curve,
-                                tolerance / 4 - conic, checks);
+                                tolerance / 4 - conic, checks, band);
       if (!uv.ok()) return Return::Err(uv.error());
       const auto& values = uv.value().controls.values;
       for (std::size_t i = 0; i < values.size(); ++i) {
@@ -257,9 +276,23 @@ Result<NurbsRegion> ValidateNurbsRegion(
       curves.back().push_back({std::move(uv).value(), edge.value().reversed});
     }
   }
+  if (band) {
+    // The ends of the loops lie on opposite sides of the cut.
+    auto& first = curves[0];
+    auto& second = curves[1];
+    const auto there = Straight(End(first.back(), true),
+                                End(second.front(), false)),
+               back = Straight(End(second.back(), true),
+                               End(first.front(), false));
+    first.push_back(there);
+    first.insert(first.end(), second.begin(), second.end());
+    first.push_back(back);
+    curves.pop_back();
+  }
   // Edges that meet in a collapsed side have different parameters there. The
   // side itself connects them.
-  if (const auto side = CollapsedSide(surface, tolerance)) {
+  if (const auto side =
+          band ? std::nullopt : CollapsedSide(surface, tolerance)) {
     const auto& u = surface.u.knots;
     const auto& v = surface.v.knots;
     const GeometryPayload payload{surface};
@@ -273,30 +306,14 @@ Result<NurbsRegion> ValidateNurbsRegion(
       const auto &p = at.value().position, &q = apex.value().position;
       return std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) <= tolerance;
     };
-    const auto end = [](const Curve& c, bool last) {
-      const auto& values = c.uv.controls.values;
-      return last != c.reversed
-                 ? std::array<double, 2>{values[values.size() - 2],
-                                         values[values.size() - 1]}
-                 : std::array<double, 2>{values[0], values[1]};
-    };
     for (auto& loop : curves)
       for (std::size_t i = 0; i < loop.size(); ++i) {
-        const auto a = end(loop[i], true),
-                   c = end(loop[(i + 1) % loop.size()], false);
+        const auto a = End(loop[i], true),
+                   c = End(loop[(i + 1) % loop.size()], false);
         if (a == c || !reaches(a) || !reaches(c)) continue;
-        Curve line{{}, false};
-        line.uv.axis.degree = 3;
-        line.uv.axis.control_count = 4;
-        line.uv.axis.knots = {0, 1};
-        line.uv.axis.multiplicities = {4, 4};
-        line.uv.controls.dimension = 2;
-        for (const double t : {0., 1. / 3, 2. / 3, 1.})
-          for (unsigned k = 0; k < 2; ++k)
-            line.uv.controls.values.push_back(std::lerp(a[k], c[k], t));
         ++i;
         loop.insert(loop.begin() + static_cast<std::ptrdiff_t>(i),
-                    std::move(line));
+                    Straight(a, c));
       }
   }
   const std::array<double, 4> domain{
@@ -344,9 +361,13 @@ Result<NurbsRegion> ValidateNurbsRegion(
       boundary, uv_plane, natural_sense, 4 * tolerance, checks);
   if (!region.ok()) return Return::Err(region.error());
   const auto regular =
-      CertifyRegularNurbsSurface(surface, r, tolerance, checks);
+      CertifyRegularNurbsSurface(surface, r, tolerance, checks, band);
   if (!regular.ok()) return Return::Err(regular.error());
-  auto flux = Flux::Prepare(surface, r, volume_origin, checks);
+  // Bands can have several turns along V.
+  const auto rows = static_cast<unsigned>(surface.v.knots.size() - 1);
+  const std::array<unsigned, 2> cells{
+      32, band ? std::clamp(4 * rows, 32u, 256u) : 32u};
+  auto flux = Flux::Prepare(surface, r, volume_origin, cells, checks);
   if (!flux.ok()) return Return::Err(flux.error());
   auto integral = std::move(flux).value();
   for (const auto& loop : curves) {
@@ -379,5 +400,241 @@ Result<NurbsRegion> ValidateNurbsRegion(
                    b::Mul(integral.sum(), b::Exact(natural_sense ? 2 : -2))},
                   region.value().outer_loop};
   return Return::Ok(std::move(out));
+}
+// --- Bands ------------------------------------------------------------------
+NurbsSurfaceGeometry Transposed(const NurbsSurfaceGeometry& s) {
+  auto out = s;
+  std::swap(out.u, out.v);
+  const std::size_t rows = s.u.control_count, columns = s.v.control_count,
+                    dimension = s.controls.dimension;
+  for (std::size_t i = 0; i < rows; ++i)
+    for (std::size_t j = 0; j < columns; ++j)
+      std::copy_n(
+          s.controls.values.begin() +
+              static_cast<std::ptrdiff_t>((i * columns + j) * dimension),
+          dimension,
+          out.controls.values.begin() +
+              static_cast<std::ptrdiff_t>((j * rows + i) * dimension));
+  return out;
+}
+// Whether both U sides are the same curve with the same weights.
+bool ClosedU(const NurbsSurfaceGeometry& s, double allowance) {
+  const std::size_t row = std::size_t{s.v.control_count} * s.controls.dimension,
+                    last = (s.u.control_count - 1) * row;
+  for (std::size_t j = 0; j < row; j += s.controls.dimension) {
+    const auto *p = &s.controls.values[j], *q = &s.controls.values[last + j];
+    const double w = s.controls.rational ? p[3] : 1,
+                 x = s.controls.rational ? q[3] : 1;
+    if (std::abs(w - x) > 1e-12 * w ||
+        !(Length({p[0] / w - q[0] / x, p[1] / w - q[1] / x,
+                  p[2] / w - q[2] / x}) <= allowance))
+      return false;
+  }
+  return true;
+}
+// Three turns of a surface that is closed in U, so that every loop around it
+// has continuous parameters if it starts in the second one.
+NurbsSurfaceGeometry ThreeTurns(const NurbsSurfaceGeometry& s) {
+  auto out = s;
+  const std::size_t row = std::size_t{s.v.control_count} * s.controls.dimension;
+  const double period = s.u.knots.back() - s.u.knots.front();
+  for (unsigned turn = 1; turn < 3; ++turn) {
+    out.u.multiplicities.back() = static_cast<uint16_t>(s.u.degree);
+    for (std::size_t i = 1; i < s.u.knots.size(); ++i) {
+      out.u.knots.push_back(s.u.knots[i] + turn * period);
+      out.u.multiplicities.push_back(s.u.multiplicities[i]);
+    }
+    out.controls.values.insert(
+        out.controls.values.end(),
+        s.controls.values.begin() + static_cast<std::ptrdiff_t>(row),
+        s.controls.values.end());
+    out.u.control_count += s.u.control_count - 1;
+  }
+  return out;
+}
+// One edge of a loop with sampled parameters U on three turns of the surface.
+struct Track {
+  PlanarCurve curve;
+  std::vector<std::array<double, 2>> samples;  // curve parameter and U
+  SurfaceParameterSeed end;
+};
+}  // namespace
+
+Result<NurbsRegion> ValidateNurbsRegion(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const NurbsSurfaceGeometry& source, bool natural_sense,
+    Vector3 volume_origin, double tolerance, uint64_t& checks) {
+  auto surface = PrepareNurbsSurface(source, tolerance);
+  if (!surface.ok()) return Result<NurbsRegion>::Err(surface.error());
+  // The loops must close without crossing a seam.
+  auto open = std::move(surface).value();
+  open.u.periodic = open.v.periodic = false;
+  open.u.closed = open.v.closed = false;
+  return Validate(loops, std::move(open), natural_sense, volume_origin,
+                  tolerance, false, checks);
+}
+Result<NurbsRegion> ValidateNurbsBand(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const NurbsSurfaceGeometry& source, bool natural_sense,
+    Vector3 volume_origin, double tolerance, uint64_t& checks) {
+  using Return = Result<NurbsRegion>;
+  auto prepared = PrepareNurbsSurface(source, tolerance);
+  if (!prepared.ok()) return Return::Err(prepared.error());
+  auto surface = std::move(prepared).value();
+  surface.u.periodic = surface.v.periodic = false;
+  surface.u.closed = surface.v.closed = false;
+  if (loops.size() != 2 || loops[0].empty() || loops[1].empty())
+    return Return::Err(Failure("Spline bands need two loops"));
+  const bool transposed = !ClosedU(surface, tolerance / 1024);
+  const auto closed = transposed ? Transposed(surface) : surface;
+  if (transposed && !ClosedU(closed, tolerance / 1024))
+    return Return::Err(Failure("Spline bands need a closed surface"));
+  const auto turns = ThreeTurns(closed);
+  const GeometryPayload payload{turns};
+  const double begin = closed.u.knots.front(),
+               period = closed.u.knots.back() - begin;
+  const auto locate = [&](const PlanarCurve& c, double t,
+                          std::optional<SurfaceParameterSeed> seed)
+      -> Result<SurfaceParameters> {
+    using Located = Result<SurfaceParameters>;
+    if (!b::Spend(checks, 4096)) return Located::Err(Limit());
+    const auto at = EvaluateCurve(*c.geometry, t);
+    if (!at.ok()) return Located::Err(at.error());
+    // An exact foot point keeps the cut exact. Edges beside the surface need
+    // the coarse limit.
+    auto found = Located::Err(Failure("Spline band edge leaves the surface"));
+    for (const double limit : {tolerance / 1024, tolerance}) {
+      found = seed ? InvertSurface(payload, at.value().position, limit, *seed)
+                   : InvertSurface(payload, at.value().position, limit);
+      if (found.ok()) break;
+    }
+    return found;
+  };
+  // The same point of the surface in the turn that is next to another one.
+  const auto beside = [&](double u, double other) {
+    return other + std::remainder(u - other, period);
+  };
+  std::array<std::vector<Track>, 2> tracks;
+  std::array<double, 2> winding{};
+  for (unsigned l = 0; l < 2; ++l) {
+    std::optional<SurfaceParameterSeed> seed;
+    double first = 0;
+    for (const auto& c : loops[l]) {
+      if (!c.geometry || !std::isfinite(c.start) || !std::isfinite(c.end) ||
+          c.start == c.end)
+        return Return::Err(Failure("Spline band edge interval is invalid"));
+      auto& track = tracks[l].emplace_back(Track{c, {}, {}});
+      constexpr unsigned kSamples = 32;
+      for (unsigned i = 0; i <= kSamples; ++i) {
+        const double t =
+            i == kSamples
+                ? c.end
+                : std::lerp(c.start, c.end, static_cast<double>(i) / kSamples);
+        auto at = locate(c, t, seed);
+        if (!at.ok()) return Return::Err(at.error());
+        double u = at.value().u;
+        if (!seed) {
+          const double turn = (u - begin) / period;
+          u = begin + period * (1 + turn - std::floor(turn));
+          first = u;
+        } else {
+          u = beside(u, seed->u);
+          if (!(std::abs(u - seed->u) < period / 4))
+            return Return::Err(
+                Failure("Spline band edge jumps around the surface"));
+        }
+        seed = SurfaceParameterSeed{std::clamp(u, begin, begin + 3 * period),
+                                    at.value().v};
+        track.samples.push_back({t, u});
+      }
+      track.end = *seed;
+    }
+    winding[l] = (seed->u - first) / period;
+  }
+  if (!(std::abs(std::abs(winding[0]) - 1) < 1e-3) ||
+      !(std::abs(winding[0] + winding[1]) < 1e-3))
+    return Return::Err(
+        Failure("Spline band loops must wind once in opposite directions"));
+  // Cut where every loop crosses once, away from the ends of its edges.
+  const auto level = [&](double u, double cut) {
+    return std::floor((u - cut) / period);
+  };
+  constexpr unsigned kCuts = 16;
+  std::optional<double> cut;
+  double best = 0;
+  for (unsigned i = 0; i < kCuts; ++i) {
+    const double at = begin + period * (i + .5) / kCuts;
+    double clear = period;
+    for (const auto& loop : tracks) {
+      unsigned crossings = 0;
+      for (const auto& track : loop) {
+        for (const auto* sample :
+             {&track.samples.front(), &track.samples.back()})
+          clear = std::min(clear,
+                           std::abs(std::remainder((*sample)[1] - at, period)));
+        for (std::size_t k = 1; k < track.samples.size(); ++k)
+          crossings += level(track.samples[k - 1][1], at) !=
+                       level(track.samples[k][1], at);
+      }
+      if (crossings != 1) clear = 0;
+    }
+    if (clear > best) {
+      best = clear;
+      cut = at;
+    }
+  }
+  if (!cut || best < 1e-3 * period)
+    return Return::Err(
+        Failure("Spline band has no parameter line that crosses "
+                "each loop once"));
+  std::vector<std::vector<PlanarCurve>> parts;
+  for (const auto& loop : tracks) {
+    std::vector<PlanarCurve> before, after;
+    bool crossed = false;
+    for (const auto& track : loop) {
+      std::optional<double> split;
+      for (std::size_t k = 1; k < track.samples.size() && !split; ++k) {
+        auto [t0, u0] = track.samples[k - 1];
+        auto [t1, u1] = track.samples[k];
+        if (level(u0, *cut) == level(u1, *cut)) continue;
+        SurfaceParameterSeed seed{u0, track.end.v};
+        const auto near = locate(track.curve, t0, std::nullopt);
+        if (!near.ok()) return Return::Err(near.error());
+        seed.v = near.value().v;
+        const double from = level(u0, *cut);
+        for (unsigned step = 0; step < 60; ++step) {
+          const double middle = std::midpoint(t0, t1);
+          if (middle == t0 || middle == t1) break;
+          const auto at = locate(track.curve, middle, seed);
+          if (!at.ok()) return Return::Err(at.error());
+          (level(beside(at.value().u, u0), *cut) == from ? t0 : t1) = middle;
+        }
+        split = t0;
+      }
+      if (!split) {
+        (crossed ? after : before).push_back(track.curve);
+        continue;
+      }
+      before.push_back({track.curve.geometry, track.curve.start, *split});
+      after.push_back({track.curve.geometry, *split, track.curve.end});
+      crossed = true;
+    }
+    after.insert(after.end(), before.begin(), before.end());
+    parts.push_back(std::move(after));
+  }
+  const double low = *cut + (*cut + period <= begin + 3 * period ? 0 : -period);
+  auto turn = RestrictNurbsSurface(
+      turns, {low, low + period, closed.v.knots.front(), closed.v.knots.back()},
+      checks);
+  if (!turn.ok()) return Return::Err(turn.error());
+  // Swapping the parameters turns the natural normal around.
+  auto region =
+      Validate(parts, std::move(turn).value(), natural_sense != transposed,
+               volume_origin, tolerance, true, checks);
+  if (!region.ok()) return region;
+  auto patch = std::move(region).value().patch;
+  if (transposed) patch.volume6 = b::Mul(patch.volume6, b::Exact(-1));
+  patch.surface = std::move(surface);
+  return Return::Ok({std::move(patch), std::nullopt});
 }
 }  // namespace openswstep::internal

@@ -3,6 +3,7 @@
 #ifndef OPENSWSTEP_SRC_NURBS_REGION_H_
 #define OPENSWSTEP_SRC_NURBS_REGION_H_
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -12,7 +13,8 @@ namespace openswstep::internal {
 struct NurbsRegion {
   // The surface and the enclosure of its volume integral.
   NurbsPatch patch;
-  std::size_t outer_loop = 0;
+  // The enclosing loop; absent for a band.
+  std::optional<std::size_t> outer_loop = 0;
 };
 // Faces on B-surfaces inside one loop of any edges, with or without holes. The
 // edges may be lines, circles, ellipses or splines up to degree three. Proves
@@ -25,6 +27,15 @@ struct NurbsRegion {
 // The volume is enclosed by interval bounds on a grid, which is coarse: it only
 // has to decide the orientation of a closed shell.
 [[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsRegion(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+// Faces on a closed B-surface, such as a coiled wire, between two loops that
+// wind once around it in opposite directions. The band is cut along a parameter
+// line and unrolled, so that both loops and both sides of the cut form a single
+// loop with the proofs above. The surface must also be regular and free of
+// intersections across the cut. It keeps its complete domain.
+[[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);

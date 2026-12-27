@@ -4,8 +4,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <numbers>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -257,6 +259,157 @@ TEST(NurbsRegion, StopsAtTheWorkLimit) {
   const auto region = Validate({outer.Curves()}, true, 100000);
   ASSERT_FALSE(region.ok());
   EXPECT_EQ(region.error().code, ErrorCode::kResourceLimit);
+}
+// Extrudes a closed section of rational quadratic arcs along Z. U runs around
+// it, V upwards.
+NurbsSurfaceGeometry Tube(const std::vector<std::array<double, 2>>& corners) {
+  NurbsSurfaceGeometry s;
+  const auto arcs = static_cast<unsigned>(corners.size() / 2);
+  s.u.degree = 2;
+  s.u.control_count = 2 * arcs + 1;
+  for (unsigned i = 0; i <= arcs; ++i) {
+    s.u.knots.push_back(static_cast<double>(i) / arcs);
+    s.u.multiplicities.push_back(i % arcs ? 2 : 3);
+  }
+  s.u.closed = s.u.periodic = true;
+  s.v.degree = 1;
+  s.v.control_count = 2;
+  s.v.knots = {0, 1};
+  s.v.multiplicities = {2, 2};
+  s.controls.dimension = 4;
+  s.controls.rational = true;
+  for (unsigned i = 0; i <= 2 * arcs; ++i)
+    for (unsigned j = 0; j < 2; ++j) {
+      const double w = i % 2 ? std::sqrt(.5) : 1;
+      const auto& at = corners[i % corners.size()];
+      s.controls.values.insert(
+          s.controls.values.end(),
+          {w * kRadius * at[0], w * kRadius * at[1], w * j * kHeight, w});
+    }
+  return s;
+}
+NurbsSurfaceGeometry Cylinder() {
+  return Tube(
+      {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}});
+}
+NurbsSurfaceGeometry SwapParameters(const NurbsSurfaceGeometry& s) {
+  auto out = s;
+  std::swap(out.u, out.v);
+  for (std::size_t i = 0; i < s.u.control_count; ++i)
+    for (std::size_t j = 0; j < s.v.control_count; ++j)
+      for (std::size_t k = 0; k < 4; ++k)
+        out.controls.values[(j * s.u.control_count + i) * 4 + k] =
+            s.controls.values[(i * s.v.control_count + j) * 4 + k];
+  return out;
+}
+// A circle below and an oblique ellipse above, which consists of two edges.
+// Counterclockwise below and clockwise above, as seen from outside.
+std::array<Loop, 2> Rings(double phase = 0) {
+  std::array<Loop, 2> out;
+  out[0].geometry = {
+      CircleGeometry{{0, 0, .005}, {0, 0, 1}, {1, 0, 0}, kRadius}};
+  out[0].range = {{phase, phase + 2 * kPi}};
+  out[1].geometry = {Section(.02, kSlope), Section(.02, kSlope)};
+  out[1].range = {{phase + 2 * kPi, phase + 2.5}, {phase + 2.5, phase}};
+  return out;
+}
+TEST(NurbsBand, EnclosesTheVolumeBetweenTwoRings) {
+  // The slope of the upper ring cancels out.
+  const double expected = 2 * kRadius * kRadius * 2 * kPi * .015;
+  for (const double phase : {0., .7, -2.})
+    for (const bool swapped : {false, true})
+      for (const bool natural : {true, false}) {
+        const auto rings = Rings(phase);
+        // Swapping the parameters turns the natural normal inwards.
+        const bool reversed = natural == swapped;
+        const std::vector loops{rings[0].Curves(reversed),
+                                rings[1].Curves(reversed)};
+        const auto surface = swapped ? SwapParameters(Cylinder()) : Cylinder();
+        uint64_t checks = 1000000000;
+        const auto band = internal::ValidateNurbsBand(loops, surface, natural,
+                                                      {}, kTolerance, checks);
+        ASSERT_TRUE(band.ok())
+            << phase << swapped << natural << ": " << band.error().message;
+        EXPECT_FALSE(band.value().outer_loop);
+        // The complete surface is kept.
+        EXPECT_EQ(band.value().patch.surface.controls.values,
+                  surface.controls.values);
+        const auto& volume = band.value().patch.volume6;
+        const double sign = swapped ? -1 : 1;
+        EXPECT_LE(volume.low, sign * expected);
+        EXPECT_GE(volume.high, sign * expected);
+        // The bounds must decide the orientation of a closed shell.
+        EXPECT_LT(volume.high - volume.low, expected);
+      }
+}
+TEST(NurbsBand, RejectsOtherLoopsAndSurfaces) {
+  const auto rings = Rings();
+  const auto validate = [&](const std::vector<internal::PlanarCurve>& a,
+                            const std::vector<internal::PlanarCurve>& c,
+                            const NurbsSurfaceGeometry& surface, bool natural) {
+    uint64_t checks = 1000000000;
+    return internal::ValidateNurbsBand(std::vector{a, c}, surface, natural, {},
+                                       kTolerance, checks);
+  };
+  const auto lower = rings[0].Curves(), upper = rings[1].Curves();
+  ASSERT_TRUE(validate(lower, upper, Cylinder(), true).ok());
+  ASSERT_TRUE(validate(upper, lower, Cylinder(), true).ok());
+  // Both loops in the same direction, or against the normal of the face.
+  EXPECT_FALSE(validate(lower, rings[1].Curves(true), Cylinder(), true).ok());
+  EXPECT_FALSE(validate(lower, upper, Cylinder(), false).ok());
+  // A loop that does not wind around the surface.
+  EXPECT_FALSE(validate(lower, Hole(1).Curves(), Cylinder(), true).ok());
+  // Rings that cross each other.
+  auto crossing = rings[1];
+  for (auto& geometry : crossing.geometry) geometry = Section(.005, kSlope);
+  EXPECT_FALSE(validate(lower, crossing.Curves(), Cylinder(), true).ok());
+  // A surface that is not closed.
+  EXPECT_FALSE(validate(lower, upper, HalfCylinder(), true).ok());
+  uint64_t checks = 100000;
+  const auto limited = internal::ValidateNurbsBand(
+      std::vector{lower, upper}, Cylinder(), true, {}, kTolerance, checks);
+  ASSERT_FALSE(limited.ok());
+  EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+}
+TEST(NurbsBand, RejectsSectionsThatCrossThemselves) {
+  // Closed sections with their own bottom and top as rings.
+  const std::vector<std::vector<std::array<double, 2>>> sections{
+      {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}},
+      {{1, 0},
+       {1, 1},
+       {0, .5},
+       {-1, -1},
+       {-1.5, 0},
+       {-1, 1},
+       {0, -.5},
+       {1, -1}}};
+  for (const auto& section : sections) {
+    const auto surface = Tube(section);
+    std::array<GeometryPayload, 2> rings;
+    for (unsigned end = 0; end < 2; ++end) {
+      NurbsCurveGeometry ring;
+      ring.axis = surface.u;
+      ring.axis.closed = ring.axis.periodic = false;
+      ring.controls.dimension = 4;
+      ring.controls.rational = true;
+      for (std::size_t i = 0; i < surface.u.control_count; ++i)
+        for (std::size_t k = 0; k < 4; ++k)
+          ring.controls.values.push_back(
+              surface.controls.values[(2 * i + end) * 4 + k]);
+      rings[end] = ring;
+    }
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        {{&rings[0], 0, 1}}, {{&rings[1], 1, 0}}};
+    uint64_t checks = 1000000000;
+    const auto band = internal::ValidateNurbsBand(loops, surface, true, {},
+                                                  kTolerance, checks);
+    EXPECT_EQ(band.ok(), &section == &sections.front())
+        << (band.ok() ? "" : band.error().message);
+    if (!band.ok()) {
+      EXPECT_NE(band.error().message.find("certified"), std::string::npos)
+          << band.error().message;
+    }
+  }
 }
 }  // namespace
 }  // namespace openswstep

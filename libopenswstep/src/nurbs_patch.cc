@@ -9,6 +9,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -444,6 +445,19 @@ I Range(const Tensor& t) {
   return out;
 }
 // Bounds of the position and both derivatives over a clamped patch.
+// Bounds of a quotient. With positive coefficients of the denominator, it lies
+// between the quotients of the coefficients, once both have the same degree.
+I Ratio(const Tensor& numerator, const Tensor& denominator) {
+  const auto range = Range(denominator);
+  if (!(range.low > 0)) return b::Div(Range(numerator), range);
+  Tensor one(denominator.p - numerator.p, denominator.q - numerator.q);
+  std::fill(one.c.begin(), one.c.end(), b::Exact(1));
+  const auto raised = one.c.size() == 1 ? numerator : Product(numerator, one);
+  I out{b::kInfinity, -b::kInfinity};
+  for (std::size_t i = 0; i < raised.c.size(); ++i)
+    out = Hull(out, b::Div(raised.c[i], denominator.c[i]));
+  return out;
+}
 Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
                     uint64_t& checks) {
   using Return = Result<Jet>;
@@ -459,13 +473,13 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
       if (!bezier.ok()) return Return::Err(bezier.error());
       if (!b::Spend(checks, 64)) return Return::Err(Limit());
       const auto [h, w] = Relative(bezier.value(), origin);
-      const auto weight = Range(w), square = b::Mul(weight, weight);
+      const auto square = Product(w, w);
       const auto du =
                      b::Sub(b::Exact(s.u.knots[i + 1]), b::Exact(s.u.knots[i])),
                  dv =
                      b::Sub(b::Exact(s.v.knots[j + 1]), b::Exact(s.v.knots[j]));
       for (unsigned k = 0; k < 3; ++k) {
-        out.p[k] = Hull(out.p[k], b::Div(Range(h[k]), weight));
+        out.p[k] = Hull(out.p[k], Ratio(h[k], w));
         const auto hu = DerivativeU(h[k]), hv = DerivativeV(h[k]);
         if (!s.controls.rational) {
           out.u[k] = Hull(out.u[k], b::Div(Range(hu), du));
@@ -476,8 +490,8 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
         auto nu = Product(hu, w), nv = Product(hv, w);
         Accumulate(nu, Product(h[k], DerivativeU(w)), true);
         Accumulate(nv, Product(h[k], DerivativeV(w)), true);
-        out.u[k] = Hull(out.u[k], b::Div(b::Div(Range(nu), square), du));
-        out.v[k] = Hull(out.v[k], b::Div(b::Div(Range(nv), square), dv));
+        out.u[k] = Hull(out.u[k], b::Div(Ratio(nu, square), du));
+        out.v[k] = Hull(out.v[k], b::Div(Ratio(nv, square), dv));
       }
     }
   }
@@ -491,24 +505,32 @@ struct Cell {
 // the projection of their common parameter rectangle to a plane, followed by a
 // fixed linear map, has a Jacobian with a positive definite symmetric part
 // everywhere. Such a map is injective on a convex domain.
+// With `closed_u`, rectangles may also lie across the seam. They are convex
+// parts of the unrolled domain.
 Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
-                       uint64_t& checks) {
+                       uint64_t& checks, bool closed_u = false) {
   using Return = Result<bool>;
-  constexpr std::array<std::array<unsigned, 2>, 13> kGrids{{{4, 4},
-                                                            {8, 4},
-                                                            {4, 8},
-                                                            {16, 4},
-                                                            {4, 16},
-                                                            {16, 16},
-                                                            {32, 4},
-                                                            {4, 32},
-                                                            {64, 4},
-                                                            {4, 64},
-                                                            {32, 32},
-                                                            {128, 4},
-                                                            {4, 128}}};
+  constexpr std::array<std::array<unsigned, 2>, 13> kOpenGrids{{{4, 4},
+                                                                {8, 4},
+                                                                {4, 8},
+                                                                {16, 4},
+                                                                {4, 16},
+                                                                {16, 16},
+                                                                {32, 4},
+                                                                {4, 32},
+                                                                {64, 4},
+                                                                {4, 64},
+                                                                {32, 32},
+                                                                {128, 4},
+                                                                {4, 128}}};
+  // A turn needs several cells that see less than half of it.
+  constexpr std::array<std::array<unsigned, 2>, 4> kClosedGrids{
+      {{8, 8}, {16, 16}, {16, 64}, {16, 128}}};
+  const auto grids =
+      closed_u ? std::span<const std::array<unsigned, 2>>(kClosedGrids)
+               : std::span<const std::array<unsigned, 2>>(kOpenGrids);
   const auto origin = Points(Side(s, 0), false).front();
-  for (const auto& [nu, nv] : kGrids) {
+  for (const auto& [nu, nv] : grids) {
     std::vector<Cell> cells;
     cells.reserve(std::size_t{nu} * nv);
     const auto edge = [](const SplineAxis& axis, double low, double high,
@@ -573,7 +595,7 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
       Vector3 du{}, dv{};
       for (unsigned i = i0; i <= i1; ++i)
         for (unsigned j = j0; j <= j1; ++j) {
-          const auto& c = cells[std::size_t{i} * nv + j];
+          const auto& c = cells[std::size_t{i % nu} * nv + j];
           du = {du.x + c.du.x, du.y + c.du.y, du.z + c.du.z};
           dv = {dv.x + c.dv.x, dv.y + c.dv.y, dv.z + c.dv.z};
         }
@@ -590,7 +612,7 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
                 1 / scale);
       for (unsigned i = i0; i <= i1; ++i)
         for (unsigned j = j0; j <= j1; ++j) {
-          const auto& c = cells[std::size_t{i} * nv + j].jet;
+          const auto& c = cells[std::size_t{i % nu} * nv + j].jet;
           const auto m00 = b::Dot(c.u, b::Vec(eu)),
                      m01 = b::Mul(b::Dot(c.v, b::Vec(eu)), b::Exact(scale)),
                      m10 = b::Dot(c.u, b::Vec(ev)),
@@ -610,8 +632,10 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
     for (std::size_t a = 0; a < cells.size() && valid; ++a)
       for (std::size_t c = a; c < cells.size() && valid; ++c) {
         if (!b::Spend(checks, 4)) return Return::Err(Limit());
-        const auto i0 = static_cast<unsigned>(a / nv),
-                   i1 = static_cast<unsigned>(c / nv);
+        auto i0 = static_cast<unsigned>(a / nv),
+             i1 = static_cast<unsigned>(c / nv);
+        // The shorter way between the cells can cross the seam.
+        if (closed_u && 2 * (i1 - i0) > nu) i0 = std::exchange(i1, i0 + nu);
         const auto ja = static_cast<unsigned>(a % nv),
                    jc = static_cast<unsigned>(c % nv);
         const auto j0 = std::min(ja, jc), j1 = std::max(ja, jc);
@@ -895,9 +919,11 @@ Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
 }
 Result<bool> CertifyRegularNurbsSurface(const NurbsSurfaceGeometry& surface,
                                         const std::array<double, 4>& r,
-                                        double tolerance, uint64_t& checks) {
+                                        double tolerance, uint64_t& checks,
+                                        bool closed_u) {
   const auto part = RestrictNurbsSurface(surface, r, checks);
   if (!part.ok()) return Result<bool>::Err(part.error());
+  if (closed_u) return Injective(part.value(), r, checks, true);
   if (const auto side = CollapsedSide(part.value(), tolerance))
     return SimpleUpToApex(part.value(), *side, r, tolerance, checks);
   return Injective(part.value(), r, checks);

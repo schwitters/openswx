@@ -335,7 +335,8 @@ Result<bool> Certified(const NurbsSurfaceGeometry& surface, Patches& patches,
 
 Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
                                            const NurbsCurveGeometry& curve,
-                                           double allowance, uint64_t& checks) {
+                                           double allowance, uint64_t& checks,
+                                           bool seam) {
   using Return = Result<NurbsCurveGeometry>;
   const auto& axis = curve.axis;
   if (!std::isfinite(allowance) || allowance <= 0 || axis.degree < 1 ||
@@ -355,12 +356,21 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
   const auto evaluate = [&](double t) {
     return EvaluateCurve(GeometryPayload{curve}, t);
   };
+  // A point on the seam belongs to both sides; stay on the nearer one.
+  const auto on_side = [&](const Result<Sample>& found, const Sample& near) {
+    const double turn = domain[1] - domain[0], jump = found.value().u - near.u;
+    if (!seam || std::abs(jump) <= turn / 2) return found;
+    auto moved = found.value();
+    moved.u =
+        std::clamp(moved.u - std::copysign(turn, jump), domain[0], domain[1]);
+    return Result<Sample>::Ok(moved);
+  };
   const auto start = evaluate(axis.knots.front());
   if (!start.ok()) return Return::Err(start.error());
   auto left = Locate(surface, start.value(), allowance, std::nullopt);
   if (!left.ok()) return Return::Err(left.error());
-  if (left.value().collapsed) {
-    // The curve just behind the point tells the other parameter.
+  if (left.value().collapsed || seam) {
+    // The curve just behind the point tells the other parameter or the side.
     const auto next =
         evaluate(std::lerp(axis.knots.front(), axis.knots[1], 1. / 1024));
     if (!next.ok()) return Return::Err(next.error());
@@ -368,6 +378,7 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
     if (!inside.ok()) return Return::Err(inside.error());
     left = Locate(surface, start.value(), allowance, inside.value());
     if (!left.ok()) return Return::Err(left.error());
+    left = on_side(left, inside.value());
   }
   values = {left.value().u, left.value().v};
   out.axis.knots = {axis.knots.front()};
@@ -409,8 +420,9 @@ Result<NurbsCurveGeometry> FitSurfaceCurve(const NurbsSurfaceGeometry& surface,
       if (!b::Spend(checks, 256)) return Return::Err(Limit());
       const auto at = evaluate(piece.high);
       if (!at.ok()) return Return::Err(at.error());
-      const auto right = Locate(surface, at.value(), allowance, left.value());
+      auto right = Locate(surface, at.value(), allowance, left.value());
       if (!right.ok()) return Return::Err(right.error());
+      right = on_side(right, left.value());
       const double h = (piece.high - piece.low) / 3;
       const auto &l = left.value(), &r = right.value();
       std::array<std::array<double, 4>, 2> q{

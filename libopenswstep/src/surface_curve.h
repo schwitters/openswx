@@ -10,10 +10,11 @@ namespace openswstep::internal {
 // near C(t) for equal parameters t. The Bernstein coefficients of S(q(t)) -
 // C(t) prove that the distance is at most `allowance` everywhere, not only at
 // samples. Fails if the curve leaves the surface or its domain; it is not moved
-// onto the surface.
+// onto the surface. With `seam`, both U sides of the surface are the same
+// curve. The course of the curve then decides on which one it starts.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsCurveGeometry>
 FitSurfaceCurve(const openparasolid::NurbsSurfaceGeometry& surface,
                 const openparasolid::NurbsCurveGeometry& curve,
-                double allowance, uint64_t& checks);
+                double allowance, uint64_t& checks, bool seam = false);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_SURFACE_CURVE_H_
