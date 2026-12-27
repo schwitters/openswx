@@ -871,7 +871,8 @@ json SavedGeometryJson(const openswx::SavedGeometryResolution& result) {
   return report;
 }
 
-// Drawing geometry can only be read from files of SolidWorks 2015 and later.
+// These exports are only checked for files of SolidWorks 2015 and later. The
+// export of whole sheets also reads older files.
 openswx::Result<openswx::ContainerInspection> InspectModernContainer(
     const std::filesystem::path& path) {
   auto inspection = openswx::InspectContainer(path);
@@ -1123,7 +1124,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->export_sheet_svg) {
-    auto inspection = InspectModernContainer(options->input);
+    auto inspection = openswx::InspectContainer(options->input);
     if (!inspection.ok()) {
       std::cerr << "Error: " << inspection.error() << "\n";
       return 1;

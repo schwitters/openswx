@@ -18,10 +18,13 @@ namespace openswx {
 namespace {
 
 constexpr std::array<uint8_t, 3> kUtf16Marker = {0xFF, 0xFE, 0xFF};
-constexpr uint32_t kLineOpcode = 80u;
+// Commands and styles start with the size of their object in memory, which grew
+// with the releases. The smaller sizes are those of drawings that SolidWorks
+// saved with version 4400 or before. The stored fields are the same.
+constexpr std::array<uint32_t, 2> kLineOpcodes = {72u, 80u};
 constexpr uint32_t kTwoPointPayload = 4u;
 constexpr std::size_t kLinePayloadBytes = 56u;
-constexpr uint32_t kArcOpcode = 128u;
+constexpr std::array<uint32_t, 2> kArcOpcodes = {120u, 128u};
 constexpr uint32_t kArcPayload = 2u;
 // The circle of a symbol in a text, such as the diameter sign.
 constexpr uint32_t kSymbolArcPayload = 101u;
@@ -34,18 +37,19 @@ constexpr uint32_t kTextPayload = 18u;
 // A symbol in a text. The prefix is that of a text.
 constexpr uint32_t kSymbolPayload = 19u;
 constexpr std::size_t kTextPrefixBytes = 52u;
-// A text style starts with its own size: 98 bytes plus the UTF-16 font name.
-constexpr uint32_t kTextStyleFixedBytes = 98u;
+// A text style starts with its own size, which includes the UTF-16 font name.
+constexpr std::array<uint32_t, 2> kTextStyleFixedBytes = {82u, 98u};
 constexpr uint32_t kTextStylePayload = 10u;
 constexpr std::size_t kTextStylePrefixBytes = 54u;
-// A line style also starts with its own size: 58 bytes plus the pattern name.
-constexpr uint32_t kLineStyleFixedBytes = 58u;
+// A line style also starts with its own size, which includes the pattern name.
+constexpr std::array<uint32_t, 2> kLineStyleFixedBytes = {46u, 58u};
 constexpr uint32_t kLineStylePayload = 12u;
 constexpr std::size_t kLineStylePrefixBytes = 26u;
 // Another line style has numbers instead of a name. Hidden cosmetic threads
 // have these two. The meaning of most other numbers is not known.
-constexpr uint32_t kNumberedStyleBytes = 60u;
+constexpr std::array<uint32_t, 4> kNumberedStyleBytes = {44u, 48u, 56u, 60u};
 constexpr uint32_t kNumberedStylePayload = 9u;
+constexpr std::size_t kNumberedStylePrefixBytes = 34u;
 constexpr uint32_t kHiddenStyleNumber = 3u;
 constexpr uint32_t kHiddenStyleKind = 32u;
 constexpr uint32_t kItalicFlag = 1u;
@@ -118,11 +122,16 @@ uint32_t ReadU32Le(std::span<const uint8_t> data, std::size_t offset) {
          (static_cast<uint32_t>(data[offset + 3]) << 24u);
 }
 
+template <std::size_t N>
+bool IsOneOf(const std::array<uint32_t, N> &sizes, uint32_t size) {
+  return std::find(sizes.begin(), sizes.end(), size) != sizes.end();
+}
+
 // A text starts with its own size: a number of bytes that depends on the
 // release, plus 10 bytes for each character.
 bool IsTextCommand(std::span<const uint8_t> data, std::size_t offset) {
-  constexpr std::array<uint32_t, 3> kFixedBytes = {
-      130u, 138u, 146u}; // SolidWorks 2008, 2009, 2010 and later
+  // Versions 3800 to 4400, 4400 to 7000, 8000, in between, 10000 and later.
+  constexpr std::array<uint32_t, 5> kFixedBytes = {98u, 114u, 130u, 138u, 146u};
   constexpr std::size_t kUnitsOffset = 51u;
   if (offset > data.size() || data.size() - offset < kTextPrefixBytes ||
       ReadU32Le(data, offset + 4u) != kTextPayload)
@@ -317,9 +326,9 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
   LineStyleReference named{};
   for (std::size_t offset = 0;
        offset + kLineStylePrefixBytes + 4u <= data.size(); ++offset) {
-    if (ReadU32Le(data, offset) == kNumberedStyleBytes &&
-        ReadU32Le(data, offset + 4u) == kNumberedStylePayload &&
-        data.size() - offset >= kNumberedStyleBytes) {
+    if (ReadU32Le(data, offset + 4u) == kNumberedStylePayload &&
+        IsOneOf(kNumberedStyleBytes, ReadU32Le(data, offset)) &&
+        data.size() - offset >= kNumberedStylePrefixBytes) {
       LineStyleReference style = named;
       style.offset = offset;
       if (ReadU32Le(data, offset + 20u) == kHiddenStyleNumber &&
@@ -330,9 +339,9 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
       continue;
     }
     if (ReadU32Le(data, offset + 4u) != kLineStylePayload ||
-        ReadU32Le(data, offset) !=
-            kLineStyleFixedBytes +
-                2u * data[offset + kLineStylePrefixBytes + 3u]) {
+        !IsOneOf(kLineStyleFixedBytes,
+                 ReadU32Le(data, offset) -
+                     2u * data[offset + kLineStylePrefixBytes + 3u])) {
       continue;
     }
     const auto name = ReadUtf16Field(data, offset + kLineStylePrefixBytes);
@@ -399,8 +408,8 @@ std::vector<TextStyleReference> FindTextStyles(std::span<const uint8_t> data) {
   for (std::size_t offset = 0; offset + kTextStylePrefixBytes <= data.size();
        ++offset) {
     if (ReadU32Le(data, offset + 4u) != kTextStylePayload ||
-        ReadU32Le(data, offset) !=
-            kTextStyleFixedBytes + 2u * data[offset + 43u]) {
+        !IsOneOf(kTextStyleFixedBytes,
+                 ReadU32Le(data, offset) - 2u * data[offset + 43u])) {
       continue;
     }
     double height = ReadF64Le(data, offset + 8u);
@@ -791,7 +800,7 @@ Result<std::vector<Line2D>> DrawingGeometryReader::ReadDisplayListLines(
   std::set<std::tuple<double, double, double, double>> seen;
   for (std::size_t offset = 0;
        offset + kLinePayloadBytes <= display_lists.size(); ++offset) {
-    if (ReadU32Le(display_lists, offset) != kLineOpcode ||
+    if (!IsOneOf(kLineOpcodes, ReadU32Le(display_lists, offset)) ||
         ReadU32Le(display_lists, offset + 4u) != kTwoPointPayload) {
       continue;
     }
@@ -858,7 +867,7 @@ Result<std::vector<Arc2D>> DrawingGeometryReader::ReadDisplayListArcs(
       seen;
   for (std::size_t offset = 0;
        offset + kArcPayloadBytes <= display_lists.size(); ++offset) {
-    if (ReadU32Le(display_lists, offset) != kArcOpcode ||
+    if (!IsOneOf(kArcOpcodes, ReadU32Le(display_lists, offset)) ||
         (ReadU32Le(display_lists, offset + 4u) != kArcPayload &&
          ReadU32Le(display_lists, offset + 4u) != kSymbolArcPayload)) {
       continue;
@@ -963,8 +972,8 @@ Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
       // The number of lines and circles, followed by the first one.
       const uint32_t opcode = ReadU32Le(display_lists, end + 4u);
       const uint32_t payload = ReadU32Le(display_lists, end + 8u);
-      if ((opcode == kLineOpcode && payload == kTwoPointPayload) ||
-          (opcode == kArcOpcode &&
+      if ((IsOneOf(kLineOpcodes, opcode) && payload == kTwoPointPayload) ||
+          (IsOneOf(kArcOpcodes, opcode) &&
            (payload == kArcPayload || payload == kSymbolArcPayload)))
         continue;
     }

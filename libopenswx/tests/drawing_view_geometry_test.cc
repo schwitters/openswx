@@ -2913,7 +2913,7 @@ TEST(DrawingViewGeometryTest, LeavesOutBalloonOnHiddenLayer) {
 TEST(DrawingViewGeometryTest, ReadsCachedTextsOfAllReleases) {
   const std::array<uint32_t, 1> ids{42u};
   // The last size does not fit the number of characters.
-  for (const uint32_t fixed_bytes : {130u, 138u, 146u, 141u}) {
+  for (const uint32_t fixed_bytes : {98u, 114u, 130u, 138u, 146u, 141u}) {
     std::vector<uint8_t> display;
     AppendDisplayObjectReference(display, 42u);
     AppendDisplayText(display, "12.5", {.10, .20, 0}, 0, fixed_bytes);
@@ -2925,6 +2925,45 @@ TEST(DrawingViewGeometryTest, ReadsCachedTextsOfAllReleases) {
       EXPECT_EQ(result.value().front().text, "12.5");
     }
   }
+}
+
+TEST(DrawingViewGeometryTest, ReadsSmallerCommandsOfOldReleases) {
+  const std::array<uint32_t, 1> ids{42u};
+  std::vector<uint8_t> display;
+  const auto resize = [&](std::size_t command, uint32_t less) {
+    display[command] = static_cast<uint8_t>(display[command] - less);
+  };
+  AppendDisplayObjectReference(display, 42u);
+  std::size_t command = display.size();
+  AppendDisplayStrokeStyle(display, "CENTER", 1u);
+  resize(command, 12u);
+  command = display.size();
+  AppendDisplayLine(display, {.1, .1, 0}, {.2, .1, 0});
+  resize(command, 8u);
+  command = display.size();
+  AppendDisplayArc(display, {.2, .1, 0}, {.2, .1, 0}, {.1, .1, 0});
+  resize(command, 8u);
+  command = display.size();
+  AppendDisplayTextStyle(display, .004);
+  resize(command, 16u);
+  AppendDisplayText(display, "12.5", {.10, .20, 0}, 0, 98u);
+
+  const auto lines = DrawingGeometryReader::ReadDisplayListLines(
+      display, {}, {}, .42, .297, ids);
+  ASSERT_TRUE(lines.ok()) << lines.error();
+  ASSERT_EQ(lines.value().size(), 1u);
+  EXPECT_EQ(lines.value().front().style.pattern, LinePattern::kCenter);
+  EXPECT_EQ(lines.value().front().style.source_line_weight, 1);
+  const auto arcs = DrawingGeometryReader::ReadDisplayListArcs(
+      display, {}, {}, .42, .297, ids);
+  ASSERT_TRUE(arcs.ok()) << arcs.error();
+  EXPECT_EQ(arcs.value().size(), 1u);
+  const auto texts = DrawingGeometryReader::ReadDisplayListText(
+      display, {}, {}, .42, .297, ids);
+  ASSERT_TRUE(texts.ok()) << texts.error();
+  ASSERT_EQ(texts.value().size(), 1u);
+  EXPECT_DOUBLE_EQ(texts.value().front().height, .004);
+  EXPECT_EQ(texts.value().front().font_family, "SWTxt");
 }
 
 TEST(DrawingViewGeometryTest, ReadsBoldCachedNoteStyle) {
