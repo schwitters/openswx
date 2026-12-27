@@ -47,6 +47,11 @@ struct ModelExportOptions {
   std::string configuration;
   /// Exports hidden components as well. Suppressed ones are never exported.
   bool include_hidden = true;
+  /// Exports hidden bodies of a part as well. By default they are left out, as
+  /// SolidWorks does, and reported with ModelExportIssueKind::kHiddenBodies.
+  /// They can be recognized only in the configuration that was active when the
+  /// part was saved.
+  bool include_hidden_bodies = false;
   /// Exports a part without the bodies that cannot be exported. By default,
   /// such a part is left out completely.
   bool allow_incomplete_parts = false;
@@ -78,7 +83,9 @@ enum class ModelExportIssueKind {
   kOutdatedBodies,         ///< Exported, but marked as needing a rebuild.
   /// Exported without a change that the assembly makes to the part, for example
   /// a hole through several parts.
-  kUnsupportedAssemblyFeature
+  kUnsupportedAssemblyFeature,
+  /// Hidden bodies of a part were left out. The document is still complete.
+  kHiddenBodies
 };
 
 /// @brief One missing or doubtful document or component.

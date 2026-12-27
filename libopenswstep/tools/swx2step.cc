@@ -19,6 +19,7 @@ void PrintUsage() {
          "be\n"
          "                          repeated\n"
          "  --no-hidden             Leave out hidden components\n"
+         "  --hidden-bodies         Export hidden bodies of parts, too\n"
          "  --incomplete-parts      Export parts without their unsupported\n"
          "                          bodies instead of leaving them out\n"
          "Exit status: 0 complete, 1 error, 2 wrong usage, 3 something is\n"
@@ -38,6 +39,8 @@ int main(int argc, char* argv[]) {
       options.search_directories.emplace_back(argv[++i]);
     } else if (argument == "--no-hidden") {
       options.include_hidden = false;
+    } else if (argument == "--hidden-bodies") {
+      options.include_hidden_bodies = true;
     } else if (argument == "--incomplete-parts") {
       options.allow_incomplete_parts = true;
     } else if (argument == "--help" || argument == "-h") {

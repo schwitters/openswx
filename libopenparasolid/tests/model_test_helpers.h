@@ -96,6 +96,20 @@ class ModelFixture {
         {Pointer("definition", id + 1, 80), Pointer("owner", owner, 1015),
          Array("fields", FieldType::kPointer, {uint64_t{id + 2}})});
   }
+  // The key of the display mesh of a face. Uses the four node numbers from id.
+  void DisplayKey(uint32_t id, uint32_t owner, uint32_t key,
+                  const std::string& name = "SWEntUnchanged") {
+    std::vector<ScalarValue> text;
+    for (const char ch : name) text.emplace_back(uint64_t(uint8_t(ch)));
+    Add(79, id, {Array("string", FieldType::kCharacter, std::move(text))});
+    Add(80, id + 1, {Pointer("identifier", id, 79)});
+    Add(82, id + 2,
+        {Array("values", FieldType::kInteger,
+               {int64_t{static_cast<int32_t>(key)}})});
+    Add(81, id + 3,
+        {Pointer("definition", id + 1, 80), Pointer("owner", owner, 1015),
+         Array("fields", FieldType::kPointer, {uint64_t{id + 2}})});
+  }
   void Point(uint32_t id) {
     Add(29, id, {Numbers("position", {1., -2., 3.}, FieldType::kVector)});
   }

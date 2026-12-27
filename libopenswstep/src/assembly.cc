@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "assembly_bodies.h"
+#include "hidden_bodies.h"
 #include "openparasolid/model.h"
 #include "openparasolid/schema.h"
 #include "openswx/container.h"
@@ -87,6 +88,7 @@ struct Source {
   std::optional<openswx::Document> document;
   std::optional<openswx::ContainerInspection> container;
   std::map<std::string, openparasolid::Colour> colours;  // by "Config-N"
+  std::vector<uint32_t> displayed_faces;  // of the active configuration
   std::string error;
   bool is_virtual = false;
 };
@@ -219,7 +221,10 @@ class ModelExporter {
       configuration.preview_bmp = {};
     }
     source.container = std::move(container).value();
-    if (source.type == openswx::DocumentType::kPart) ReadColours(source);
+    if (source.type == openswx::DocumentType::kPart) {
+      ReadColours(source);
+      ReadDisplay(source);
+    }
     KeepNeededStreams(*source.container);
   }
   static void ReadColours(Source& source) {
@@ -233,6 +238,14 @@ class ModelExporter {
       if (const auto colour = internal::ReadPartColour(stream.decoded_data))
         source.colours.emplace(name, *colour);
     }
+  }
+  static void ReadDisplay(Source& source) {
+    for (const auto& stream : source.container->streams)
+      if (stream.name == "Contents/DisplayLists" &&
+          stream.selected_as_primary &&
+          stream.status == openswx::StreamDecodeStatus::kDecoded)
+        source.displayed_faces =
+            internal::ReadDisplayedFaces(stream.decoded_data);
   }
   // An assembly can have thousands of files. Keep only the bodies, the streams
   // that select them, and virtual components.
@@ -474,6 +487,7 @@ class ModelExporter {
   struct Body {
     std::optional<internal::BodyShape> shape;
     std::string error;
+    bool hidden = false;
   };
   // In multiples of the tolerance of the body.
   static constexpr double kMaxEdgeTolerance = 10;
@@ -496,9 +510,11 @@ class ModelExporter {
   }
   void Convert(const openswx::ParasolidPayload& data,
                std::span<const openparasolid::NodeId> selected,
+               std::span<const uint32_t> displayed_faces,
                std::vector<Body>& bodies) const {
     const auto fail = [&](const std::string& message) {
-      bodies.insert(bodies.end(), selected.size(), {std::nullopt, message});
+      bodies.insert(bodies.end(), selected.size(),
+                    {std::nullopt, message, false});
     };
     const auto parsed = openparasolid::SchemaParser::Parse(
         data.payload.data, nullptr, options_.body.parsing);
@@ -507,7 +523,10 @@ class ModelExporter {
     const auto model =
         openparasolid::ModelBuilder::Build(parsed.value(), options_.body.model);
     if (!model.ok()) return fail(model.error().message);
-    for (const auto body : selected) {
+    const auto hidden =
+        internal::FindHiddenBodies(model.value(), selected, displayed_faces);
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      const auto body = selected[i];
       auto shape = internal::ExportShape(model.value(), body, options_.body);
       if (!shape.ok() && options_.fallback_tolerance > 0 &&
           options_.fallback_tolerance < options_.body.tolerance) {
@@ -530,9 +549,9 @@ class ModelExporter {
         }
       }
       if (shape.ok())
-        bodies.push_back({std::move(shape).value(), {}});
+        bodies.push_back({std::move(shape).value(), {}, hidden[i]});
       else
-        bodies.push_back({std::nullopt, shape.error().message});
+        bodies.push_back({std::nullopt, shape.error().message, hidden[i]});
     }
   }
   // Replaces the changed bodies of a part. Returns false if they cannot be
@@ -557,7 +576,7 @@ class ModelExporter {
         for (const auto& node : parsed.value().nodes)
           if (node.node_type == kBodyNode)
             selected.push_back(openparasolid::NodeId{node.index});
-        Convert(data, selected, changed);
+        Convert(data, selected, {}, changed);
       }
       if (changed.size() == before) return false;
     }
@@ -567,7 +586,7 @@ class ModelExporter {
     }
     // Several bodies: a changed body keeps vertices of its original.
     std::vector<bool> replaced(bodies.size());
-    for (const auto& body : changed) {
+    for (auto& body : changed) {
       std::size_t best = 0, best_count = 0;
       bool unique = false;
       for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -582,6 +601,7 @@ class ModelExporter {
       }
       if (!unique) return false;
       replaced[best] = true;
+      body.hidden = bodies[best].hidden;
     }
     std::vector<Body> result;
     for (std::size_t i = 0; i < bodies.size(); ++i)
@@ -636,6 +656,11 @@ class ModelExporter {
     }
     const auto& geometry = resolved.value();
     const auto extraction = openswx::ExtractParasolidStreams(*source.container);
+    // The file stores the display of the active configuration only.
+    std::span<const uint32_t> displayed_faces;
+    if (!options_.include_hidden_bodies &&
+        configuration == source.document->active_configuration)
+      displayed_faces = source.displayed_faces;
     std::vector<Body> bodies;
     for (const auto& candidate : geometry.candidates) {
       if (!candidate.selected_body_source) continue;
@@ -644,7 +669,8 @@ class ModelExporter {
         if (body.kind != openswx::SavedBodyKind::kWire)
           selected.push_back(openparasolid::NodeId{body.body_id});
       if (selected.empty()) continue;
-      Convert(extraction.payloads[candidate.payload_index], selected, bodies);
+      Convert(extraction.payloads[candidate.payload_index], selected,
+              displayed_faces, bodies);
     }
     // Another configuration of the part reads the file again.
     if (!source.is_virtual) source.container.reset();
@@ -658,6 +684,14 @@ class ModelExporter {
         ReportFeature(*change->assembly, configuration, component,
                       "A feature of the assembly changes this part, but the "
                       "stored bodies cannot be used; the part is unchanged");
+    const auto stored_bodies = bodies.size();
+    if (const auto hidden =
+            std::erase_if(bodies, [](const auto& body) { return body.hidden; });
+        hidden != 0)
+      report(Kind::kHiddenBodies,
+             std::to_string(hidden) + " of " + std::to_string(stored_bodies) +
+                 " bodies are hidden and left out",
+             false);
     std::vector<internal::BodyShape> shapes;
     std::size_t failed = 0;
     std::string first_error;
@@ -887,6 +921,8 @@ const char* ToString(ModelExportIssueKind kind) noexcept {
       return "outdated_bodies";
     case Kind::kUnsupportedAssemblyFeature:
       return "unsupported_assembly_feature";
+    case Kind::kHiddenBodies:
+      return "hidden_bodies";
   }
   return "unknown";
 }

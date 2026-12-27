@@ -460,6 +460,83 @@ TEST_F(AssemblyTest, ExportsColours) {
     all.Colour(20100 + 10 * i, faces[i], "SDL/TYSA_COLOUR", {1, 0, 0});
   EXPECT_EQ(styles(all, blue), StyleSet{"MANIFOLD_SOLID_BREP1.,0.,0.)"});
 }
+// Gives the faces of the fixture the keys from `first` on.
+void AddDisplayKeys(test::ModelFixture& body, uint32_t first) {
+  std::vector<uint32_t> faces;
+  for (const auto& node : body.report.nodes)
+    if (node.node_type == 14) faces.push_back(node.index);
+  for (uint32_t i = 0; i < faces.size(); ++i)
+    body.DisplayKey(20000 + 10 * i, faces[i], first + i);
+}
+// The stream "Contents/DisplayLists" with the records of these keys.
+Bytes Display(const std::vector<uint32_t>& keys) {
+  Bytes out(3, 0xaa);
+  for (const auto key : keys) {
+    AppendAll(out, Bytes(7, 0xaa));
+    for (const uint32_t value : {1u, 0u, key, 0u, 1u}) AppendU32(out, value);
+  }
+  return out;
+}
+TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
+  // Faces 101 to 106 and 107 to 112.
+  auto body = Both(Box(), Box(5, 2));
+  AddDisplayKeys(body, 101);
+  const auto run = [&](const test::ModelFixture& fixture,
+                       const std::vector<uint32_t>& keys,
+                       const std::string& active = "Default",
+                       bool include = false) {
+    auto streams = PartStreams(fixture);
+    streams.push_back({"Contents/DisplayLists", Display(keys)});
+    // "Default" is exported, whichever is active.
+    streams[0].second = Text(Tree({}, "PART", {"Default", "Other"}));
+    streams[1].second = Text(
+        "<Keywords><Configuration Name='Default' id='0' SourceIndex='0'/>"
+        "<Configuration Name='Other' id='1' SourceIndex='1'/></Keywords>");
+    streams.push_back({"Contents/Config-1", Text("data")});
+    std::string models, configurations;
+    for (const std::string name : {"Default", "Other"}) {
+      const std::string id = name == "Default" ? "0" : "1";
+      models += "<swModel id='m" + id + "' swConfigurationName='" + name +
+                "' swConfigurationId='" + id + "'/>";
+      configurations += "<swConfiguration swName='" + name + "' swID='" + id +
+                        "' swModelRef='m" + id +
+                        "' swMostRecentConfiguration='" +
+                        (name == active ? "YES" : "NO") + "'/>";
+    }
+    streams.push_back(
+        {"swXmlContents/Features",
+         Text("<swSolidWorks xmlns='http://www.solidworks.com/sw2003/schema'>"
+              "<swModelList>" +
+              models + "</swModelList><swConfigurationList>" + configurations +
+              "</swConfigurationList></swSolidWorks>")});
+    Write("part.sldprt", streams);
+    ModelExportOptions options;
+    options.configuration = "Default";
+    options.include_hidden_bodies = include;
+    auto document = Export("part.sldprt", options);
+    EXPECT_TRUE(document.complete());
+    return document;
+  };
+  const std::vector<uint32_t> first{101, 102, 103, 104, 105, 106};
+  const auto document = run(body, first);
+  EXPECT_EQ(Kinds(document), Issues{Kind::kHiddenBodies});
+  EXPECT_EQ(document.statistics.bodies, 1u);
+  // The exported body is the displayed one.
+  EXPECT_EQ(document.text, run(Box(), {}).text);
+
+  const auto all = [&](const ModelDocument& result) {
+    EXPECT_EQ(Kinds(result), Issues{});
+    EXPECT_EQ(result.statistics.bodies, 2u);
+  };
+  all(run(body, first, "Default", true));
+  // The display of another configuration proves nothing.
+  all(run(body, first, "Other"));
+  // Neither does an incomplete display or none at all.
+  all(run(body, {101, 102, 103, 104, 105}));
+  all(run(body, {101, 102, 103, 104, 105, 106, 107}));
+  all(run(body, {}));
+  all(run(Both(Box(), Box(5, 2)), first));
+}
 TEST_F(AssemblyTest, KeepsTheColoursOfEachPart) {
   auto red = PartStreams(Box());
   red.push_back({"Contents/Config-0", PartHeader(0x0000ff)});

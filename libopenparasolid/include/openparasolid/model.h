@@ -465,6 +465,10 @@ struct ModelNode {
   /// SDL/TYSA_COLOUR_2 (BODY). Absent if there is none, if its values are
   /// invalid, or if several attributes contradict each other.
   std::optional<Colour> colour = std::nullopt;
+  /// Integer of the attribute SWEntUnchanged of a FACE. SolidWorks stores it
+  /// with the display mesh of the face, too. Absent if there is none, or if
+  /// several attributes contradict each other.
+  std::optional<uint32_t> display_key = std::nullopt;
 };
 /// @brief Library semantic findings recorded while building the model.
 ///

@@ -588,6 +588,17 @@ void ModelAssembler::LinkReferences() {
     }
   }
 }
+namespace {
+// The text of an attribute identifier.
+std::string ReadText(const ModelFields& fields) {
+  std::string name;
+  if (const auto* text = fields.Find("string", FieldType::kCharacter))
+    for (const auto& value : text->values)
+      if (const auto* byte = std::get_if<uint64_t>(&value))
+        name += static_cast<char>(*byte);
+  return name;
+}
+}  // namespace
 void ModelAssembler::ReadColours() {
   constexpr uint16_t kBody = 12, kFace = 14, kEdge = 16;
   constexpr uint16_t kIdentifier = 79, kDefinition = 80, kAttribute = 81,
@@ -602,13 +613,7 @@ void ModelAssembler::ReadColours() {
     if (!fields.Reference("identifier", id)) continue;
     const auto* identifier = context.Resolve(id, kIdentifier);
     if (!identifier) continue;
-    const auto text_fields = context.Fields(*identifier);
-    const auto* text = text_fields.Find("string", FieldType::kCharacter);
-    if (!text) continue;
-    std::string name;
-    for (const auto& value : text->values)
-      if (const auto* byte = std::get_if<uint64_t>(&value))
-        name += static_cast<char>(*byte);
+    const std::string name = ReadText(context.Fields(*identifier));
     if (name == "SDL/TYSA_COLOUR" || name == "SDL/TYSA_COLOUR_2")
       definitions.emplace(node.index, name.back() == '2');
   }
@@ -654,6 +659,55 @@ void ModelAssembler::ReadColours() {
   }
   for (const auto id : contradictory)
     model_.nodes_[model_.positions_.at(id)].colour.reset();
+}
+void ModelAssembler::ReadDisplayKeys() {
+  constexpr uint16_t kFace = 14;
+  constexpr uint16_t kIdentifier = 79, kDefinition = 80, kAttribute = 81,
+                     kIntegerValues = 82;
+  const GeometryContext context{report_, model_.positions_, 0};
+  std::unordered_set<uint32_t> definitions;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kDefinition) continue;
+    NodeId id;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("identifier", id)) continue;
+    const auto* identifier = context.Resolve(id, kIdentifier);
+    if (identifier && ReadText(context.Fields(*identifier)) == "SWEntUnchanged")
+      definitions.insert(node.index);
+  }
+  if (definitions.empty()) return;
+  std::unordered_set<uint32_t> contradictory;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kAttribute) continue;
+    NodeId definition, owner;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("definition", definition) ||
+        !fields.Reference("owner", owner) ||
+        !definitions.contains(definition.value))
+      continue;
+    const auto position = model_.positions_.find(owner.value);
+    if (position == model_.positions_.end()) continue;
+    auto& target = model_.nodes_[position->second];
+    if (target.node_type != kFace) continue;
+    const auto* values = fields.Find("fields", FieldType::kPointer);
+    if (!values || values->values.size() != 1) continue;
+    const auto* integers = context.Resolve(
+        NodeId{
+            static_cast<uint32_t>(*std::get_if<uint64_t>(&values->values[0]))},
+        kIntegerValues);
+    if (!integers) continue;
+    const auto integer_fields = context.Fields(*integers);
+    const auto* key = integer_fields.Find("values", FieldType::kInteger);
+    if (!key || key->values.size() != 1) continue;
+    const auto* value = std::get_if<int64_t>(&key->values[0]);
+    if (!value) continue;
+    const auto display_key = static_cast<uint32_t>(*value);
+    if (target.display_key && *target.display_key != display_key)
+      contradictory.insert(owner.value);
+    target.display_key = display_key;
+  }
+  for (const auto id : contradictory)
+    model_.nodes_[model_.positions_.at(id)].display_key.reset();
 }
 std::optional<ParseError> ModelAssembler::BuildGeometry() {
   uint64_t copied_values = 0;
@@ -711,6 +765,7 @@ Result<Model> ModelAssembler::Build() {
     return Result<Model>::Err(std::move(*error));
   LinkReferences();
   ReadColours();
+  ReadDisplayKeys();
   if (auto error = BuildGeometry())
     return Result<Model>::Err(std::move(*error));
   return Result<Model>::Ok(std::move(model_));

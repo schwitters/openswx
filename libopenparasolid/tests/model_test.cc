@@ -307,5 +307,24 @@ TEST(ParasolidModel, IgnoresDoubtfulColourAttributes) {
     EXPECT_EQ(model.value().FindNode(NodeId{id})->colour, std::nullopt) << id;
   EXPECT_EQ(model.value().FindNode(NodeId{6})->colour, (Colour{1, 0, 0}));
 }
+TEST(ParasolidModel, ReadsDisplayKeys) {
+  ModelFixture f;
+  for (uint32_t id = 1; id <= 4; ++id)
+    f.Add(14, id, {ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(16, 5, {});
+  f.DisplayKey(100, 1, 0x89abcdef);
+  f.DisplayKey(110, 2, 7, "Other");
+  f.DisplayKey(120, 3, 7);
+  f.DisplayKey(130, 3, 8);
+  f.DisplayKey(140, 5, 7);
+  f.DisplayKey(150, 9999, 7);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto key = [&](uint32_t id) {
+    return model.value().FindNode(NodeId{id})->display_key;
+  };
+  EXPECT_EQ(key(1), 0x89abcdef);
+  for (uint32_t id = 2; id <= 5; ++id) EXPECT_EQ(key(id), std::nullopt) << id;
+}
 }  // namespace
 }  // namespace openparasolid

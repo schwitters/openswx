@@ -780,7 +780,7 @@ if (document.ok() && document.value().complete())
 
 ```sh
 swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
-         [--incomplete-parts] INPUT OUTPUT.step
+         [--hidden-bodies] [--incomplete-parts] INPUT OUTPUT.step
 ```
 
 - **Structure:** each part is written once for each used configuration, and each
@@ -808,7 +808,13 @@ swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
   well. A body of an imported feature gets the colour of the part if only the
   body has a colour of its own, because that colour is stored elsewhere.
 - **Visibility:** suppressed components are left out. Hidden ones are exported,
-  except with `include_hidden = false` or `--no-hidden`.
+  except with `include_hidden = false` or `--no-hidden`. Hidden bodies of a part
+  are left out, as SolidWorks does, and reported as `hidden_bodies`;
+  `include_hidden_bodies` or `--hidden-bodies` exports them. A body counts as
+  hidden if the file stores no display mesh for any of its faces, but complete
+  meshes for the other bodies. The file stores them only for the configuration
+  that was active when it was saved. In other configurations all bodies are
+  exported.
 
 `ModelDocument::issues` lists every component that is missing or doubtful with
 its path in the assembly, file, configuration, reason and number of uses. A part
