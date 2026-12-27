@@ -120,9 +120,10 @@ void AppendDisplayArc(std::vector<uint8_t> &data, Vec3 start, Vec3 end,
   AppendF64(data, normal_z);
 }
 
-void AppendDisplayText(std::vector<uint8_t> &data, uint32_t opcode,
-                       std::string_view text, Vec3 origin, double rotation) {
-  AppendU32(data, opcode);
+void AppendDisplayText(std::vector<uint8_t> &data, std::string_view text,
+                       Vec3 origin, double rotation,
+                       uint32_t fixed_bytes = 146u) {
+  AppendU32(data, fixed_bytes + 10u * static_cast<uint32_t>(text.size()));
   AppendU32(data, 18u);
   AppendF64(data, origin.x);
   AppendF64(data, origin.y);
@@ -551,14 +552,13 @@ TEST(DrawingViewGeometryTest, AssignsCommandsWithoutObjectIdToOnlySheet) {
 TEST(DrawingViewGeometryTest, ReadsExtendedTextOpcodeOwnedBySheetEnd) {
   std::vector<uint8_t> display_lists;
   AppendInlinePointTextStyle(display_lists, 13u);
-  AppendDisplayText(display_lists, 356u, "Resolved title", {0.30, 0.02, 0.0},
-                    0.0);
+  AppendDisplayText(display_lists, "Resolved title", {0.30, 0.02, 0.0}, 0.0);
   AppendDisplayTextAdvances(display_lists, {0.002F, 0.001F, 0.001F, 0.002F,
                                             0.001F, 0.001F, 0.001F, 0.002F,
                                             0.001F, 0.001F, 0.001F, 0.001F,
                                             0.002F, 0.001F});
   AppendUtf16(display_lists, "List1");
-  AppendDisplayText(display_lists, 356u, "Other sheet", {0.30, 0.02, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "Other sheet", {0.30, 0.02, 0.0}, 0.0);
   AppendUtf16(display_lists, "List2-Active");
   const std::vector<std::string> sheets = {"List1", "List2"};
 
@@ -573,7 +573,7 @@ TEST(DrawingViewGeometryTest, ReadsExtendedTextOpcodeOwnedBySheetEnd) {
   EXPECT_NEAR(result.value().front().rendered_width, 0.018, 1e-9);
   EXPECT_EQ(result.value().front().anchor, TextAnchor::kStart);
   EXPECT_EQ(result.value().front().source_table,
-            "Contents/DisplayLists/text/356/sheet=List1");
+            "Contents/DisplayLists/text/286/sheet=List1");
 }
 
 TEST(DrawingViewGeometryTest, ReadsTextStyleOfAnyFontName) {
@@ -584,7 +584,7 @@ TEST(DrawingViewGeometryTest, ReadsTextStyleOfAnyFontName) {
   AppendF64(display_lists, 0.0005);
   display_lists.resize(display_lists.size() + 24u, 0u);
   AppendUtf16(display_lists, "Century");
-  AppendDisplayText(display_lists, 186u, "tiny", {0.30, 0.02, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "tiny", {0.30, 0.02, 0.0}, 0.0);
   AppendUtf16(display_lists, "List1");
   const std::vector<std::string> sheets = {"List1"};
 
@@ -687,12 +687,12 @@ TEST(DrawingViewGeometryTest, ReadsRotatedDisplayListTextBySelectedView) {
   std::vector<uint8_t> display_lists;
   AppendUtf16(display_lists, "part@Drawing View1");
   AppendDisplayTextStyle(display_lists, 0.00146666666666667);
-  AppendDisplayText(display_lists, 176u, "22deg", {0.10, 0.20, -0.1},
+  AppendDisplayText(display_lists, "22deg", {0.10, 0.20, -0.1},
                     0.2617993877991494);
-  AppendDisplayText(display_lists, 186u, "1301", {0.12, 0.22, -0.1},
+  AppendDisplayText(display_lists, "1301", {0.12, 0.22, -0.1},
                     6.283185307179586);
   AppendUtf16(display_lists, "part@Drawing View2");
-  AppendDisplayText(display_lists, 166u, "hidden", {0.20, 0.20, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "hidden", {0.20, 0.20, 0.0}, 0.0);
   const std::vector<std::string> all = {"Drawing View1", "Drawing View2"};
   const std::vector<std::string> selected = {"Drawing View1"};
 
@@ -708,7 +708,7 @@ TEST(DrawingViewGeometryTest, ReadsRotatedDisplayListTextBySelectedView) {
   EXPECT_NEAR(result.value().front().height, 0.00146666666666667, 1e-15);
   EXPECT_EQ(result.value().front().anchor, TextAnchor::kStart);
   EXPECT_EQ(result.value().front().source_table,
-            "Contents/DisplayLists/text/176/Drawing View1");
+            "Contents/DisplayLists/text/196/Drawing View1");
   EXPECT_DOUBLE_EQ(result.value().back().rotation_radians, 0.0);
 }
 
@@ -738,11 +738,11 @@ TEST(DrawingViewGeometryTest, OwnsCuttingPlaneByResultingSectionView) {
   AppendUtf16(display_lists, "Display State-1");
   AppendDisplayStrokeStyle(display_lists, "CHAIN_THICK", 0u);
   AppendDisplayLine(display_lists, {0.01, 0.10, 0.0}, {0.30, 0.10, 0.0});
-  AppendDisplayText(display_lists, 156u, "D", {0.01, 0.11, 0.0}, 0.0);
-  AppendDisplayText(display_lists, 156u, "D", {0.30, 0.11, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "D", {0.01, 0.11, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "D", {0.30, 0.11, 0.0}, 0.0);
   AppendUtf16(display_lists, "Display State-2");
   AppendDisplayObjectReference(display_lists, 200u);
-  AppendDisplayText(display_lists, 176u, "D-D", {0.15, 0.20, 0.0}, 0.0);
+  AppendDisplayText(display_lists, "D-D", {0.15, 0.20, 0.0}, 0.0);
   const std::array<uint32_t, 1> parent_sheet_ids = {100u};
   const std::array<uint32_t, 1> section_sheet_ids = {200u};
 
@@ -1055,7 +1055,7 @@ TEST(DrawingViewGeometryTest, MovesTextFromCellBottomToBaseline) {
     std::vector<uint8_t> display;
     AppendDisplayObjectReference(display, 42u);
     AppendDisplayTextStyle(display, 0.003);
-    AppendDisplayText(display, 166u, "27", {0.15, 0.10, 0.0}, rotation);
+    AppendDisplayText(display, "27", {0.15, 0.10, 0.0}, rotation);
     const auto result = DrawingGeometryReader::ReadCachedSheet(
         {reinterpret_cast<const uint8_t *>(keywords.data()), keywords.size()},
         definition, {}, {}, "A", display);
@@ -1265,8 +1265,7 @@ TEST(DrawingViewGeometryTest, LeavesOutCommandsOnHiddenLayers) {
     AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, layer);
     AppendDisplayLine(display, {0.1, 0.1, 0.0}, {0.2, 0.1, 0.0});
     AppendDisplayArc(display, {.2, .1, 0}, {.2, .1, 0}, {.1, .1, 0});
-    AppendDisplayText(display, 156u, layer == 1u ? "OLD" : "NEW", {.1, .2, 0},
-                      0);
+    AppendDisplayText(display, layer == 1u ? "OLD" : "NEW", {.1, .2, 0}, 0);
   }
   const std::array<uint32_t, 1> ids{42u};
   const auto count = [&](std::span<const uint32_t> hidden) {
@@ -1294,7 +1293,7 @@ TEST(DrawingViewGeometryTest, WritesTextStyleAndOuterBlanks) {
   const std::size_t style = display.size();
   AppendDisplayTextStyle(display, 0.003);
   display[style + 36u] = 3u;
-  AppendDisplayText(display, 176u, "47 ", {0.1, 0.2, 0.0}, 0.0);
+  AppendDisplayText(display, "47 ", {0.1, 0.2, 0.0}, 0.0);
   const std::array<uint32_t, 1> ids{42u};
   auto result = DrawingGeometryReader::ReadDisplayListText(display, {}, {},
                                                            0.420, 0.297, ids);
@@ -2272,9 +2271,9 @@ TEST(DrawingViewGeometryTest, PreservesDistinctNearbyLabelsAndRotatedText) {
   SetF64(definition, 8u, 0.210);
   std::vector<uint8_t> display;
   AppendDisplayTextStyle(display, 0.001);
-  AppendDisplayText(display, 356u, "11", {0.1, 0.05, 0}, 0);
-  AppendDisplayText(display, 356u, "11", {0.103, 0.05, 0}, 0);
-  AppendDisplayText(display, 356u, "11", {0.1, 0.05, 0}, 0.5);
+  AppendDisplayText(display, "11", {0.1, 0.05, 0}, 0);
+  AppendDisplayText(display, "11", {0.103, 0.05, 0}, 0);
+  AppendDisplayText(display, "11", {0.1, 0.05, 0}, 0.5);
   AppendUtf16(display, "A");
   auto result = DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
                                                        {}, {}, "A", display);
@@ -2297,7 +2296,7 @@ TEST(DrawingViewGeometryTest, RetainsUncachedFormatTextBesideCachedSheetText) {
   AppendSheetFormatNote(definition, "TITLE", 0.02, 0.02, "Arial", 0.002);
   std::vector<uint8_t> display;
   AppendDisplayTextStyle(display, 0.001);
-  AppendDisplayText(display, 356u, "OTHER", {0.1, 0.05, 0}, 0);
+  AppendDisplayText(display, "OTHER", {0.1, 0.05, 0}, 0);
   AppendUtf16(display, "A");
   auto result = DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
                                                        {}, {}, "A", display);
@@ -2778,7 +2777,7 @@ TEST(DrawingViewGeometryTest, PreservesNativeBalloonFrameAndTextBaseline) {
   AppendDisplayLine(display, {.28, .19, 0}, {.298, .198, 0});
   AppendDisplayArc(display, {.302, .198, 0}, {.302, .198, 0}, {.30, .198, 0});
   AppendDisplayTextStyle(display, .003);
-  AppendDisplayText(display, 156u, "2", {.299, .196, 0}, 0);
+  AppendDisplayText(display, "2", {.299, .196, 0}, 0);
   auto result = DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
                                                        {}, {}, "A", display);
   ASSERT_TRUE(result.ok()) << result.error();
@@ -2824,7 +2823,7 @@ TEST(DrawingViewGeometryTest, PrefersCachedLabelsWithoutObjectId) {
       AppendDisplayLine(display, {.28, .19, 0}, {.298, .198, 0});
     if (!label.empty()) {
       AppendDisplayTextStyle(display, .003);
-      AppendDisplayText(display, 156u, label, {.299, .196, 0}, 0);
+      AppendDisplayText(display, label, {.299, .196, 0}, 0);
     }
     AppendUtf16(display, "A");
     const auto result = DrawingGeometryReader::ReadCachedSheet(
@@ -2861,9 +2860,9 @@ TEST(DrawingViewGeometryTest, LeavesOutFormatTextOnHiddenLayer) {
     std::vector<uint8_t> display;
     AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, 0u);
     AppendDisplayTextStyle(display, 0.002);
-    AppendDisplayText(display, 356u, "TITLE", {0.02, 0.02, 0}, 0);
+    AppendDisplayText(display, "TITLE", {0.02, 0.02, 0}, 0);
     AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
-    AppendDisplayText(display, 356u, "OTHER", {0.1, 0.05, 0}, 0);
+    AppendDisplayText(display, "OTHER", {0.1, 0.05, 0}, 0);
     AppendUtf16(display, "A");
     const auto result = DrawingGeometryReader::ReadCachedSheet(
         XmlBytes(kw), definition, {}, {}, "A", display);
@@ -2894,7 +2893,7 @@ TEST(DrawingViewGeometryTest, LeavesOutBalloonOnHiddenLayer) {
   AppendDisplayObjectReference(display, 42u);
   AppendDisplayTextStyle(display, .003);
   AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u, 0u);
-  AppendDisplayText(display, 156u, "2", {.299, .196, 0}, 0);
+  AppendDisplayText(display, "2", {.299, .196, 0}, 0);
   AppendDisplayArc(display, {.302, .198, 0}, {.302, .198, 0}, {.30, .198, 0});
   // The leader has no layer. The last line does not belong to the balloon.
   AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
@@ -2911,13 +2910,30 @@ TEST(DrawingViewGeometryTest, LeavesOutBalloonOnHiddenLayer) {
   EXPECT_DOUBLE_EQ(line->start.x, .1);
 }
 
+TEST(DrawingViewGeometryTest, ReadsCachedTextsOfAllReleases) {
+  const std::array<uint32_t, 1> ids{42u};
+  // The last size does not fit the number of characters.
+  for (const uint32_t fixed_bytes : {130u, 138u, 146u, 141u}) {
+    std::vector<uint8_t> display;
+    AppendDisplayObjectReference(display, 42u);
+    AppendDisplayText(display, "12.5", {.10, .20, 0}, 0, fixed_bytes);
+    const auto result = DrawingGeometryReader::ReadDisplayListText(
+        display, {}, {}, .42, .297, ids);
+    ASSERT_TRUE(result.ok()) << result.error();
+    ASSERT_EQ(result.value().size(), fixed_bytes == 141u ? 0u : 1u);
+    if (!result.value().empty()) {
+      EXPECT_EQ(result.value().front().text, "12.5");
+    }
+  }
+}
+
 TEST(DrawingViewGeometryTest, ReadsBoldCachedNoteStyle) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);
   const auto style_start = display.size();
   AppendDisplayTextStyle(display, .003);
   display[style_start + 36u] = 8u;
-  AppendDisplayText(display, 156u, "Instruction", {.10, .20, 0}, 0);
+  AppendDisplayText(display, "Instruction", {.10, .20, 0}, 0);
   const std::array<uint32_t, 1> ids{42u};
   auto result = DrawingGeometryReader::ReadDisplayListText(display, {}, {}, .42,
                                                            .297, ids);
@@ -2969,7 +2985,7 @@ TEST(DrawingViewGeometryTest,
      RetainsCachedSheetTextStyleWithoutInlineOverride) {
   std::vector<uint8_t> display;
   AppendDisplayTextStyle(display, 0.0025);
-  AppendDisplayText(display, 356u, "TITLE", {0.1, 0.05, 0}, 0);
+  AppendDisplayText(display, "TITLE", {0.1, 0.05, 0}, 0);
   AppendUtf16(display, "A");
   const std::array<std::string, 1> sheets{"A"};
   auto result = DrawingGeometryReader::ReadDisplayListText(
@@ -2987,9 +3003,9 @@ TEST(DrawingViewGeometryTest, ReadsArialPointSizeAndHonorsLaterStyleOverride) {
   AppendU32(display, 8u);
   display.resize(40u, 0u);
   AppendUtf16(display, "Arial");
-  AppendDisplayText(display, 356u, "POINTS", {0.1, 0.05, 0}, 0);
+  AppendDisplayText(display, "POINTS", {0.1, 0.05, 0}, 0);
   AppendDisplayTextStyle(display, 0.002);
-  AppendDisplayText(display, 356u, "METRES", {0.1, 0.06, 0}, 0);
+  AppendDisplayText(display, "METRES", {0.1, 0.06, 0}, 0);
   AppendUtf16(display, "A");
   const std::array<std::string, 1> sheets{"A"};
   auto result = DrawingGeometryReader::ReadDisplayListText(

@@ -106,13 +106,6 @@ constexpr SymbolShape kSymbolShapes[] = {
     {"WELD", "PLUG", kPlugWeld, {}, 0.0},
 };
 
-bool IsTextOpcode(uint32_t opcode) {
-  // The final decimal digit identifies the text-command family; the higher
-  // digits encode alignment and style variants. Drawing formats use variants
-  // through 1156, while view annotations commonly use 156-186.
-  return opcode >= 156u && opcode <= 1156u && opcode % 10u == 6u;
-}
-
 uint16_t ReadU16Le(std::span<const uint8_t> data, std::size_t offset) {
   return static_cast<uint16_t>(data[offset]) |
          static_cast<uint16_t>(static_cast<uint16_t>(data[offset + 1]) << 8u);
@@ -123,6 +116,22 @@ uint32_t ReadU32Le(std::span<const uint8_t> data, std::size_t offset) {
          (static_cast<uint32_t>(data[offset + 1]) << 8u) |
          (static_cast<uint32_t>(data[offset + 2]) << 16u) |
          (static_cast<uint32_t>(data[offset + 3]) << 24u);
+}
+
+// A text starts with its own size: a number of bytes that depends on the
+// release, plus 10 bytes for each character.
+bool IsTextCommand(std::span<const uint8_t> data, std::size_t offset) {
+  constexpr std::array<uint32_t, 3> kFixedBytes = {
+      130u, 138u, 146u}; // SolidWorks 2008, 2009, 2010 and later
+  constexpr std::size_t kUnitsOffset = 51u;
+  if (offset > data.size() || data.size() - offset < kTextPrefixBytes ||
+      ReadU32Le(data, offset + 4u) != kTextPayload)
+    return false;
+  const uint32_t opcode = ReadU32Le(data, offset);
+  const uint32_t units = data[offset + kUnitsOffset];
+  return std::any_of(
+      kFixedBytes.begin(), kFixedBytes.end(),
+      [&](uint32_t fixed) { return opcode == fixed + 10u * units; });
 }
 
 double ReadF64Le(std::span<const uint8_t> data, std::size_t offset) {
@@ -520,10 +529,8 @@ std::vector<SectionCalloutOwnership> FindSectionCalloutOwnership(
     std::map<char, std::size_t> letters;
     for (std::size_t offset = begin; offset + kTextPrefixBytes <= end;
          ++offset) {
-      if (!IsTextOpcode(ReadU32Le(data, offset)) ||
-          ReadU32Le(data, offset + 4u) != kTextPayload) {
+      if (!IsTextCommand(data, offset))
         continue;
-      }
       const auto value = ReadUtf16Field(data, offset + 48u);
       if (value && value->size() == 1u && (*value)[0] >= 'A' &&
           (*value)[0] <= 'Z') {
@@ -538,10 +545,8 @@ std::vector<SectionCalloutOwnership> FindSectionCalloutOwnership(
       const std::size_t search_end = std::min(data.size(), end + 100000u);
       for (std::size_t offset = end; offset + kTextPrefixBytes <= search_end;
            ++offset) {
-        if (!IsTextOpcode(ReadU32Le(data, offset)) ||
-            ReadU32Le(data, offset + 4u) != kTextPayload) {
+        if (!IsTextCommand(data, offset))
           continue;
-        }
         const auto value = ReadUtf16Field(data, offset + 48u);
         if (!value || *value != label)
           continue;
@@ -1098,11 +1103,8 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
   std::set<std::tuple<std::string, double, double, double, std::string>> seen;
   for (std::size_t offset = 0;
        offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
-    const uint32_t opcode = ReadU32Le(display_lists, offset);
-    if (!IsTextOpcode(opcode) ||
-        ReadU32Le(display_lists, offset + 4u) != kTextPayload) {
+    if (!IsTextCommand(display_lists, offset))
       continue;
-    }
     const auto owner_label = owners->Label(offset);
     if (!owner_label)
       continue;
@@ -1128,15 +1130,17 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
     const auto *style = FindTextStyle(text_styles, offset);
     const double height =
         style ? style->height_m : kDefaultDimensionTextHeightM;
-    TextAnnotation annotation{*value,
-                              origin,
-                              rotation,
-                              height,
-                              0.0,
-                              style ? style->font_family : "Century Gothic",
-                              "Contents/DisplayLists/text/" +
-                                  std::to_string(opcode) + "/" + *owner_label,
-                              TextAnchor::kStart};
+    TextAnnotation annotation{
+        *value,
+        origin,
+        rotation,
+        height,
+        0.0,
+        style ? style->font_family : "Century Gothic",
+        "Contents/DisplayLists/text/" +
+            std::to_string(ReadU32Le(display_lists, offset)) + "/" +
+            *owner_label,
+        TextAnchor::kStart};
     annotation.rendered_width =
         ReadTextRenderedWidth(display_lists, offset + 48u).value_or(0.0);
     const uint32_t flags = style ? style->flags : 0u;
