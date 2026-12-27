@@ -2485,6 +2485,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<CachedDrawingView> buckets;
   std::vector<std::string> views_by_order;
   std::map<std::string, internal::BrokenView> broken_views;
+  std::set<std::string> outlined_views;
   std::vector<FaceTessellation> face_tessellations;
   std::vector<DrawingComponent> components;
   std::optional<DrawingMaterial> model_material;
@@ -2525,8 +2526,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       views_by_order.insert(views_by_order.end(), more.begin(), more.end());
     }
     const auto outlines = internal::ReadDetailOutlines(definition);
-    for (DrawingViewPlacement &placement : placements)
-      internal::ClipToOutline(outlines, placement);
+    for (DrawingViewPlacement &placement : placements) {
+      const auto outline = internal::ClipToOutline(outlines, placement);
+      if (outline && !outline->hidden)
+        outlined_views.insert(placement.name);
+    }
     auto parsed_faces = ReadFaceTessellations(vb_lists);
     if (parsed_faces.ok()) {
       face_tessellations = std::move(parsed_faces).value();
@@ -2558,6 +2562,12 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   const int hatch_line_weight =
       FindConfiguredLineWeight(definition, "Crosshatch").value_or(0);
   std::vector<Line2D> section_hatch_lines;
+  struct OutlinedView {
+    DrawingViewPlacement placement;
+    /// Empty when they are not known.
+    std::vector<FaceTessellation> faces;
+  };
+  std::vector<OutlinedView> drawn_outlined_views;
   // Every sheet object contains the pictures of its sheet and its format.
   const std::span<const uint8_t> sheet_object =
       sheet_object_range ? definition.subspan(sheet_object_range->first,
@@ -2686,6 +2696,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       }
       faces_are_known = !view_faces.empty();
     }
+    if (outlined_views.contains(placement.name))
+      drawn_outlined_views.push_back(
+          {placement,
+           faces_are_known ? view_faces : std::vector<FaceTessellation>{}});
     // Without a readable display mode, a bucket containing both the suppressed
     // edge cache and owned face tessellation is taken for a shaded view.
     const DrawingDisplayMode display_mode = placement.display_mode.value_or(
@@ -3814,6 +3828,35 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         sheet.entities.emplace_back(std::move(arc));
       sheet.unknown_symbols = std::move(symbols.unknown);
     }
+    // The cache contains the outline of a detail only in the view that it
+    // belongs to. The style is the same in the detail view.
+    std::vector<DrawingEntity> detail_outlines;
+    for (const OutlinedView &detail : drawn_outlined_views) {
+      const std::span<const DrawingEntity> cached(
+          sheet.entities.begin() + cached_begin, sheet.entities.end());
+      for (const DrawingViewPlacement &parent : placements) {
+        if (parent.name == detail.placement.name ||
+            parent.model_to_view != detail.placement.model_to_view)
+          continue;
+        const auto style =
+            internal::FindOutlineStyle(cached, detail.placement, parent);
+        if (!style)
+          continue;
+        const auto document = keyword_views->documents.find(parent.name);
+        std::vector<FaceTessellation> faces =
+            FacesFillingView(parent, face_tessellations, components,
+                             document != keyword_views->documents.end()
+                                 ? std::string_view(document->second)
+                                 : std::string_view());
+        const auto pieces = internal::DrawOutline(
+            detail.placement, faces.empty() ? detail.faces : faces, *style);
+        detail_outlines.insert(detail_outlines.end(), pieces.begin(),
+                               pieces.end());
+        break;
+      }
+    }
+    sheet.entities.insert(sheet.entities.end(), detail_outlines.begin(),
+                          detail_outlines.end());
     // The fills belong below the lines.
     if (const auto fills = internal::ReadAreaFills(definition);
         !fills.empty()) {

@@ -5,9 +5,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <initializer_list>
 #include <string_view>
+#include <variant>
+#include <vector>
 
 namespace openswx::internal {
 namespace {
@@ -63,6 +67,8 @@ DrawingViewPlacement Placement(Rect2 clip_bounds) {
 
 TEST(DrawingDetailOutlineTest, ReadsCircleAndRectangles) {
   Bytes data;
+  // The center of the circle, with a rounding error.
+  AppendNumbers(data, {1.000000001, 2});
   AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
   // Opposite corners of a rectangle of 0.5 x 0.25.
   AppendNumbers(data, {2.75, 3.125, 3.25, 2.875});
@@ -94,13 +100,36 @@ TEST(DrawingDetailOutlineTest, LeavesOutUnknownShapes) {
   AppendOutline(data, false, 4, {9, 9}, {9.25, 9});
   // Neither a circle nor a rectangle, and a circle without a radius.
   AppendOutline(data, false, 3, {1, 2}, {1.5, 2});
+  AppendNumbers(data, {1, 2});
   AppendOutline(data, false, 1, {1, 2}, {1, 2});
+  // A spline: the sketch does not contain its center.
+  AppendOutline(data, false, 1, {5, 6}, {5.5, 6});
   EXPECT_TRUE(ReadDetailOutlines(data).empty());
   EXPECT_TRUE(ReadDetailOutlines({}).empty());
 }
 
+TEST(DrawingDetailOutlineTest, ReadsWhetherTheOutlineIsHidden) {
+  // The intensity of the jagged outline and the option. Older versions have
+  // other data there.
+  const auto read = [](double intensity, int no_outline) {
+    Bytes data;
+    AppendNumbers(data, {1, 2});
+    AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
+    data.resize(data.size() + 41u, 0u);
+    AppendNumbers(data, {intensity});
+    Append(data, {no_outline, 0, 0, 0});
+    const auto outlines = ReadDetailOutlines(data);
+    return outlines.size() == 1u && outlines[0].hidden;
+  };
+  EXPECT_TRUE(read(0.5, 1));
+  EXPECT_FALSE(read(0.5, 0));
+  EXPECT_FALSE(read(0.0, 1));
+  EXPECT_FALSE(read(7.0, 1));
+}
+
 TEST(DrawingDetailOutlineTest, AcceptsCutOffData) {
   Bytes data;
+  AppendNumbers(data, {1, 2});
   AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
   ASSERT_EQ(ReadDetailOutlines(data).size(), 1u);
   for (std::size_t size = 0; size < data.size(); ++size) {
@@ -154,6 +183,116 @@ TEST(DrawingDetailOutlineTest, DoesNotGuessBetweenCircleAndSquare) {
   ClipToOutline(outlines, view);
   EXPECT_FALSE(view.round_clip);
   EXPECT_EQ(view.clip_bounds.max.x, 0.66);
+}
+
+/// A face in the plane z = 0 of a model.
+FaceTessellation Rectangle(double left, double bottom, double right,
+                           double top) {
+  FaceTessellation face;
+  face.vertices = {
+      {left, bottom, 0}, {right, bottom, 0}, {right, top, 0}, {left, top, 0}};
+  face.triangles = {{0, 1, 2}, {0, 2, 3}};
+  return face;
+}
+
+/// A view from the front in the scale 2:1 with the model origin at (0.5, 0.25).
+DrawingViewPlacement DetailView(bool round, Rect2 bounds) {
+  DrawingViewPlacement view;
+  view.name = "Detail";
+  view.model_to_view = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  view.scale = 2.0;
+  view.translation = {0.5, 0.25, 0};
+  view.clip_bounds = bounds;
+  view.round_clip = round;
+  return view;
+}
+
+TEST(DrawingDetailOutlineTest, DrawsWholeOutlineAboveModel) {
+  LineStyle style;
+  style.pattern = LinePattern::kPhantom;
+  // Two faces that meet within the outline.
+  const std::vector<FaceTessellation> faces = {Rectangle(-1, -1, 0.01, 1),
+                                               Rectangle(0.01, -1, 1, 1)};
+  auto pieces =
+      DrawOutline(DetailView(false, {{0.4, 0.2}, {0.6, 0.3}}), faces, style);
+  ASSERT_EQ(pieces.size(), 4u);
+  double length = 0.0;
+  for (const DrawingEntity& piece : pieces) {
+    const auto* line = std::get_if<Line2D>(&piece);
+    ASSERT_NE(line, nullptr);
+    EXPECT_EQ(line->style.pattern, LinePattern::kPhantom);
+    length +=
+        std::hypot(line->end.x - line->start.x, line->end.y - line->start.y);
+  }
+  EXPECT_NEAR(length, 0.6, 1e-9);
+
+  pieces =
+      DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}), faces, style);
+  ASSERT_EQ(pieces.size(), 1u);
+  const auto* arc = std::get_if<Arc2D>(&pieces[0]);
+  ASSERT_NE(arc, nullptr);
+  EXPECT_EQ(arc->start.x, arc->end.x);
+  EXPECT_EQ(arc->start.y, arc->end.y);
+  EXPECT_NEAR(arc->center.x, 0.5, 1e-12);
+  EXPECT_NEAR(arc->center.y, 0.25, 1e-12);
+}
+
+TEST(DrawingDetailOutlineTest, DrawsOutlineOnlyAboveModel) {
+  // The model covers the right half, across the start of the circle.
+  const std::vector<FaceTessellation> faces = {Rectangle(0, -1, 1, 1)};
+  auto pieces =
+      DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}), faces, {});
+  ASSERT_EQ(pieces.size(), 1u);
+  const auto* arc = std::get_if<Arc2D>(&pieces[0]);
+  ASSERT_NE(arc, nullptr);
+  EXPECT_NEAR(arc->start.x, 0.5, 1e-9);
+  EXPECT_NEAR(arc->start.y, 0.15, 1e-9);
+  EXPECT_NEAR(arc->end.x, 0.5, 1e-9);
+  EXPECT_NEAR(arc->end.y, 0.35, 1e-9);
+  EXPECT_GT(arc->normal_z, 0.0);
+
+  pieces = DrawOutline(DetailView(false, {{0.4, 0.2}, {0.6, 0.3}}), faces, {});
+  ASSERT_EQ(pieces.size(), 3u);
+  for (const DrawingEntity& piece : pieces) {
+    const auto* line = std::get_if<Line2D>(&piece);
+    ASSERT_NE(line, nullptr);
+    EXPECT_GE(std::min(line->start.x, line->end.x), 0.5 - 1e-9);
+  }
+
+  // No model, and damaged vertex numbers.
+  EXPECT_TRUE(DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}), {}, {})
+                  .empty());
+  FaceTessellation damaged = Rectangle(-1, -1, 1, 1);
+  damaged.vertices.resize(1);
+  EXPECT_TRUE(DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}),
+                          std::vector{damaged}, {})
+                  .empty());
+}
+
+TEST(DrawingDetailOutlineTest, FindsStyleInParentView) {
+  DrawingViewPlacement parent = DetailView(false, {});
+  parent.scale = 1.0;
+  parent.translation = {0.2, 0.1, 0};
+  LineStyle style;
+  style.pattern = LinePattern::kPhantom;
+  // The outline has half the size of the one in the detail view.
+  const auto round = DetailView(true, {{0.4, 0.15}, {0.6, 0.35}});
+  std::vector<DrawingEntity> drawn = {
+      Arc2D{{0.25, 0.1}, {0.15, 0.1}, {0.2, 0.1}, 1.0, style, {}}};
+  auto found = FindOutlineStyle(drawn, round, parent);
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->pattern, LinePattern::kPhantom);
+  // Another radius.
+  drawn = {Arc2D{{0.26, 0.1}, {0.14, 0.1}, {0.2, 0.1}, 1.0, style, {}}};
+  EXPECT_FALSE(FindOutlineStyle(drawn, round, parent).has_value());
+
+  const auto rectangle = DetailView(false, {{0.4, 0.2}, {0.6, 0.3}});
+  drawn = {Line2D{{0.15, 0.075}, {0.25, 0.075}, style, {}}};
+  EXPECT_TRUE(FindOutlineStyle(drawn, rectangle, parent).has_value());
+  EXPECT_FALSE(FindOutlineStyle(drawn, round, parent).has_value());
+  // A diagonal is not a side.
+  drawn = {Line2D{{0.15, 0.075}, {0.25, 0.125}, style, {}}};
+  EXPECT_FALSE(FindOutlineStyle(drawn, rectangle, parent).has_value());
 }
 
 }  // namespace
