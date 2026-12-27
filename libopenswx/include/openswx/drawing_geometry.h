@@ -290,6 +290,8 @@ struct DisplaySymbols {
 
 struct DrawingSheetGeometry {
   std::string name;
+  /// The number of sheets in the document, including this one.
+  std::size_t sheet_count = 0;
   std::vector<DrawingEntity> entities;
   double width_m = 0.0;
   double height_m = 0.0;
@@ -382,6 +384,13 @@ struct DrawingViewPlacement {
   /// Offset of the view name in Contents/Definition. The view caches have this
   /// order, while the placement of a view follows those of nested views.
   uint64_t name_offset = 0;
+};
+
+/// The embedded objects of a drawing.
+struct OleItems {
+  std::vector<RasterImage2D> images;
+  /// The numbers of the objects that contain no supported picture.
+  std::vector<uint32_t> unsupported;
 };
 
 /// A Contents/SketchBitmapN stream.
@@ -613,6 +622,13 @@ class DrawingGeometryReader {
       std::span<const uint8_t> item_data,
       std::span<const std::span<const uint8_t>> images,
       std::string_view sheet_name);
+
+  /// Reads the embedded objects themselves from the stream Contents/OleItems.
+  /// Most drawings have no PNG previews for ReadOleImages. The stream does not
+  /// tell the sheet of an object, so use it only for drawings with one sheet.
+  /// Supported are bitmaps, also as the only content of a metafile.
+  [[nodiscard]] static Result<OleItems> ReadOleItems(
+      std::span<const uint8_t> ole_items);
 
   /// Reads the Thin, Normal and Thick..Thick6 print widths stored in
   /// Contents/Printing. Values are returned in swLineWeights_e order 0..7.

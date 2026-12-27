@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "internal/compound_file.h"
+#include "openswx/drawing_geometry.h"
+
+namespace openswx {
+namespace {
+
+using ByteVector = std::vector<uint8_t>;
+
+void Append(ByteVector& data, uint64_t value, int bytes) {
+  for (int index = 0; index < bytes; ++index)
+    data.push_back(static_cast<uint8_t>(value >> 8 * index));
+}
+
+void AppendF64(ByteVector& data, double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  Append(data, bits, 8);
+}
+
+void Append(ByteVector& data, const ByteVector& more) {
+  data.insert(data.end(), more.begin(), more.end());
+}
+
+ByteVector BitmapHeader(uint32_t width, uint32_t height, int bits,
+                        uint32_t compression = 0) {
+  ByteVector data;
+  Append(data, 40, 4);
+  Append(data, width, 4);
+  Append(data, height, 4);
+  Append(data, 1, 2);
+  Append(data, static_cast<uint64_t>(bits), 2);
+  Append(data, compression, 4);
+  data.resize(40);
+  return data;
+}
+
+/// Two rows of three pixels with a red and a blue palette entry.
+ByteVector PaletteBitmap(uint32_t height = 2) {
+  ByteVector data = BitmapHeader(3, height, 1);
+  Append(data, 0x00FF0000, 4);
+  Append(data, 0x000000FF, 4);
+  Append(data, 0xA0, 4);  // blue, red, blue
+  Append(data, 0x00, 4);
+  return data;
+}
+
+ByteVector Native(const ByteVector& bitmap, uint32_t pixel_offset) {
+  ByteVector data;
+  Append(data, bitmap.size() + 14, 4);
+  data.insert(data.end(), {'B', 'M'});
+  Append(data, 0, 8);
+  Append(data, pixel_offset, 4);
+  Append(data, bitmap);
+  return data;
+}
+
+void AppendRecord(ByteVector& metafile, uint32_t function,
+                  const ByteVector& parameters) {
+  Append(metafile, (parameters.size() + 6) / 2, 4);
+  Append(metafile, function, 2);
+  Append(metafile, parameters);
+}
+
+ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E) {
+  ByteVector metafile(18);
+  ByteVector window;
+  Append(window, 2, 2);
+  Append(window, window_width, 2);
+  AppendRecord(metafile, 0x020C, window);
+  AppendRecord(metafile, other_record, {});
+  ByteVector stretch;
+  Append(stretch, 0x00CC0020, 4);
+  Append(stretch, 0, 2);
+  for (const uint64_t value : {2, 3, 0, 0, 2, 3, 0, 0})
+    Append(stretch, value, 2);
+  Append(stretch, PaletteBitmap());
+  AppendRecord(metafile, 0x0F43, stretch);
+  AppendRecord(metafile, 0, {});
+  ByteVector data;
+  for (const uint64_t value :
+       {0xFFFFFFFF, 3u, 4u, 1u, 0xFFFFFFFF, 2u, 0u, 0u, 0u})
+    Append(data, value, 4);
+  Append(data, metafile.size(), 4);
+  Append(data, metafile);
+  return data;
+}
+
+ByteVector Object(std::u16string name, ByteVector stream) {
+  internal::CompoundEntry entry;
+  entry.name = std::move(name);
+  entry.data = std::move(stream);
+  internal::CompoundEntry root;
+  root.is_storage = true;
+  root.children.push_back(std::move(entry));
+  auto file = internal::WriteCompoundFile(root);
+  EXPECT_TRUE(file.has_value());
+  return file.value_or(ByteVector{});
+}
+
+ByteVector BitmapObject(const ByteVector& bitmap, uint32_t pixel_offset) {
+  return Object(u"\u0001Ole10Native", Native(bitmap, pixel_offset));
+}
+
+/// Items without content have only a rectangle.
+ByteVector Items(const std::vector<ByteVector>& objects) {
+  ByteVector data;
+  Append(data, objects.size(), 4);
+  for (std::size_t index = 0; index < objects.size(); ++index) {
+    if (index == 0) {
+      constexpr std::string_view kName = "CRectItem";
+      Append(data, 0xFFFF, 4);
+      Append(data, kName.size(), 2);
+      data.insert(data.end(), kName.begin(), kName.end());
+    } else {
+      Append(data, 0x8001, 2);
+    }
+    Append(data, 0x100, 4);
+    Append(data, index + 7, 4);
+    if (!objects[index].empty()) {
+      Append(data, index == 0 ? 0 : 1, 4);
+      Append(data, index == 0 ? 1 : 0, 2);
+      Append(data, 1, 4);
+      Append(data, objects[index].size(), 4);
+      Append(data, objects[index]);
+    }
+    Append(data, 0x5500, 2);
+    for (const double value : {0.1, 0.05, 0.0, 0.3, 0.01, 0.0})
+      AppendF64(data, value);
+    data.resize(data.size() + 54);
+    data.insert(data.end(), {0xFF, 0xFE, 0xFF, 0});
+    data.resize(data.size() + 12);
+  }
+  return data;
+}
+
+TEST(DrawingOleItemsTest, ReadsBitmapWithPlacement) {
+  const ByteVector object = BitmapObject(PaletteBitmap(), 14 + 40 + 8);
+  const auto result =
+      DrawingGeometryReader::ReadOleItems(Items({object, {}, object}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().unsupported.empty());
+  ASSERT_EQ(result.value().images.size(), 2u);
+  const RasterImage2D& image = result.value().images[0];
+  EXPECT_DOUBLE_EQ(image.bottom_left.x, 0.1);
+  EXPECT_DOUBLE_EQ(image.bottom_left.y, 0.01);
+  EXPECT_DOUBLE_EQ(image.width, 0.3 - 0.1);
+  EXPECT_DOUBLE_EQ(image.height, 0.05 - 0.01);
+  EXPECT_EQ(image.pixel_width, 3u);
+  EXPECT_EQ(image.pixel_height, 2u);
+  // The last row of the file is the top one.
+  const ByteVector red = {0xFF, 0, 0, 0xFF};
+  const ByteVector blue = {0, 0, 0xFF, 0xFF};
+  ByteVector expected;
+  for (const ByteVector& color : {red, red, red, blue, red, blue})
+    Append(expected, color);
+  EXPECT_EQ(image.rgba, expected);
+  EXPECT_EQ(image.source_table, "Contents/OleItems/7");
+  EXPECT_EQ(result.value().images[1].source_table, "Contents/OleItems/9");
+}
+
+TEST(DrawingOleItemsTest, ReadsRowsFromTheTopDown) {
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({BitmapObject(PaletteBitmap(0u - 2u), 14 + 40 + 8)}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().images.size(), 1u);
+  const RasterImage2D& image = result.value().images[0];
+  EXPECT_EQ(image.pixel_height, 2u);
+  EXPECT_EQ(image.rgba[0], 0u);
+  EXPECT_EQ(image.rgba[2], 0xFFu);
+}
+
+TEST(DrawingOleItemsTest, ReadsTrueColorBitmap) {
+  ByteVector bitmap = BitmapHeader(1, 1, 24);
+  Append(bitmap, 0x00332211, 4);
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({BitmapObject(bitmap, 14 + 40)}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().images.size(), 1u);
+  EXPECT_EQ(result.value().images[0].rgba,
+            (ByteVector{0x33, 0x22, 0x11, 0xFF}));
+}
+
+TEST(DrawingOleItemsTest, ReadsMetafileWithOneBitmap) {
+  const std::u16string name = u"\u0002OlePres000";
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({Object(name, Presentation(3)), Object(name, Presentation(30)),
+             Object(name, Presentation(3, 0x0213))}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().images.size(), 1u);
+  EXPECT_EQ(result.value().images[0].pixel_width, 3u);
+  // A bitmap in a part of the picture, and one with a line.
+  EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{8, 9}));
+}
+
+TEST(DrawingOleItemsTest, ReportsUnsupportedObjects) {
+  ByteVector truncated = PaletteBitmap();
+  truncated.pop_back();
+  ByteVector compressed = BitmapHeader(1, 1, 8, 1);
+  compressed.resize(2000);
+  ByteVector huge = BitmapHeader(0x4000, 0x4000, 32);
+  const auto result = DrawingGeometryReader::ReadOleItems(Items(
+      {BitmapObject(truncated, 14 + 40 + 8),
+       BitmapObject(compressed, 14 + 40 + 1024), BitmapObject(huge, 14 + 40),
+       Object(u"CONTENTS", ByteVector(100)), ByteVector(600)}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().images.empty());
+  EXPECT_EQ(result.value().unsupported,
+            (std::vector<uint32_t>{7, 8, 9, 10, 11}));
+}
+
+TEST(DrawingOleItemsTest, RejectsDamagedStreams) {
+  EXPECT_TRUE(DrawingGeometryReader::ReadOleItems({}).ok());
+  const ByteVector items =
+      Items({BitmapObject(PaletteBitmap(), 14 + 40 + 8), {}});
+  for (std::size_t size = 1; size < items.size(); ++size) {
+    EXPECT_FALSE(
+        DrawingGeometryReader::ReadOleItems(std::span(items).first(size)).ok())
+        << size;
+  }
+  ByteVector other_class = items;
+  other_class[10] = 'X';
+  EXPECT_FALSE(DrawingGeometryReader::ReadOleItems(other_class).ok());
+}
+
+}  // namespace
+}  // namespace openswx

@@ -2538,6 +2538,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
 
   DrawingSheetGeometry sheet;
   sheet.name = keyword_views->sheet_name;
+  sheet.sheet_count = keyword_views->sheet_names.size();
   const auto [width, height] = FindStandardSheetSize(
       definition, keyword_views->sheet_names, keyword_views->sheet_name);
   sheet.width_m = width;

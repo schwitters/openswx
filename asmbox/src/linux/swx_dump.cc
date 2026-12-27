@@ -1195,6 +1195,25 @@ int main(int argc, char* argv[]) {
       } else {
         std::cerr << "Warning: " << images.error() << "\n";
       }
+    } else if (const openswx::StreamInfo* objects = FindDecodedStream(
+                   inspection.value(), "Contents/OleItems")) {
+      auto read = openswx::DrawingGeometryReader::ReadOleItems(
+          objects->decoded_data);
+      if (!read.ok()) {
+        std::cerr << "Warning: " << read.error() << "\n";
+      } else if (geometry.sheet_count == 1) {
+        const openswx::OleItems items = std::move(read).value();
+        geometry.entities.insert(geometry.entities.begin(),
+                                 items.images.begin(), items.images.end());
+        for (const uint32_t number : items.unsupported) {
+          std::cerr << "Warning: Embedded object " << number
+                    << " is not supported\n";
+        }
+      } else if (!read.value().images.empty() ||
+                 !read.value().unsupported.empty()) {
+        std::cerr << "Warning: The sheet of the embedded objects is not "
+                     "known\n";
+      }
     }
     for (const std::string& view : geometry.views_without_edges) {
       std::cerr << "Warning: No cached edges found for view " << view << "\n";
