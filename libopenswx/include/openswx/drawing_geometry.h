@@ -326,8 +326,11 @@ struct CachedDrawingView {
   /// contains these, also those that are hidden.
   bool only_suppressed_edges = false;
   /// The edges are records of older versions. They do not tell the hatch and
-  /// the profile of break-outs from the edges.
+  /// the profile of break-outs from the edges, unless they are sorted.
   bool has_legacy_records = false;
+  /// Older versions store visible edges, hidden edges and hatch in separate
+  /// lists. If these were read, hidden edges have the record type 0x33.
+  bool edges_are_sorted = false;
   /// Detail, broken and cropped views have their edges in the plane and scale of
   /// the sheet, relative to the center of the placement, not in the model.
   bool on_sheet = false;

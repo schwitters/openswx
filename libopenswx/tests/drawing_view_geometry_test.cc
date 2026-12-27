@@ -2523,6 +2523,112 @@ void AppendNumberedRecord(std::vector<uint8_t> &cache, uint32_t number,
     AppendF64(cache, value);
 }
 
+// What follows a record in one of the versions that sort the edges into lists.
+struct LegacyLayout {
+  bool float32;
+  std::size_t fixed_bytes;
+  std::size_t box_bytes;
+  std::size_t end_bytes;
+};
+
+// A bucket with one line per list. The lines are at y = 0, 1, 2, ...
+std::vector<uint8_t> SortedLegacyBucket(const LegacyLayout &layout,
+                                        std::span<const uint32_t> counts) {
+  auto data = UnnamedBucketFixture();
+  constexpr std::size_t kStart = 24u;
+  data.resize(kStart + 40u);
+  AppendU32(data, 100u);
+  AppendU32(data, 0u);
+  double y = 0.0;
+  bool with_box = false;
+  for (const uint32_t count : counts) {
+    AppendU32(data, count);
+    for (uint32_t index = 0u; index < count; ++index, y += 1.0) {
+      AppendU32(data, 7u); // number of the edge
+      for (const uint32_t value : {1u, 0u, 2u})
+        AppendU32(data, value);
+      for (const double value : {0.0, y, 0.0, 0.5, y, 0.0}) {
+        if (layout.float32)
+          AppendF32(data, static_cast<float>(value));
+        else
+          AppendF64(data, value);
+      }
+      data.insert(data.end(), 9u, uint8_t{0}); // straight, without values
+      for (const uint32_t value : {102u, 0u, 0xFFFFFFFFu})
+        AppendU32(data, value);
+      data.insert(data.end(), layout.fixed_bytes, uint8_t{0});
+      if (layout.box_bytes == 0u)
+        continue;
+      // Not each record has the box.
+      AppendU32(data, with_box ? 1u : 0u);
+      data.insert(data.end(), with_box ? layout.box_bytes : 0u, uint8_t{0});
+      data.insert(data.end(), layout.end_bytes, uint8_t{0});
+      with_box = !with_box;
+    }
+  }
+  data.insert(data.end(), 12u, uint8_t{0});
+  return data;
+}
+
+TEST(DrawingViewGeometryTest, ReadsSortedEdgesOfOlderVersions) {
+  constexpr std::array<LegacyLayout, 6> kLayouts = {{{true, 4u, 0u, 0u},
+                                                     {true, 8u, 0u, 0u},
+                                                     {true, 28u, 0u, 0u},
+                                                     {false, 32u, 100u, 4u},
+                                                     {false, 28u, 82u, 36u},
+                                                     {false, 28u, 83u, 36u}}};
+  // Silhouettes and edges, each visible and hidden, then the hatch.
+  constexpr std::array<uint32_t, 5> kCounts{1u, 1u, 2u, 1u, 3u};
+  for (const LegacyLayout &layout : kLayouts) {
+    SCOPED_TRACE(layout.fixed_bytes + layout.box_bytes);
+    auto data = SortedLegacyBucket(layout, kCounts);
+    auto result = DrawingGeometryReader::ReadViewBuckets(data);
+    ASSERT_TRUE(result.ok()) << result.error();
+    const CachedDrawingView &view = result.value().at(0);
+    EXPECT_TRUE(view.edges_are_sorted);
+    std::set<int> visible;
+    std::set<int> hidden;
+    for (const Line3D &line : view.source_lines)
+      (line.source_record_type == 0x33u ? hidden : visible)
+          .insert(static_cast<int>(line.start.y));
+    EXPECT_EQ(visible, (std::set<int>{0, 2, 3}));
+    EXPECT_EQ(hidden, (std::set<int>{1, 4}));
+    EXPECT_EQ(view.hatch_lines.size(), 3u);
+
+    // With a wrong count, all lines are edges of unknown visibility.
+    data[24u + 48u] = 2u;
+    result = DrawingGeometryReader::ReadViewBuckets(data);
+    ASSERT_TRUE(result.ok()) << result.error();
+    EXPECT_FALSE(result.value().at(0).edges_are_sorted);
+    EXPECT_EQ(result.value()[0].source_lines.size(), 8u);
+    EXPECT_TRUE(result.value()[0].hatch_lines.empty());
+  }
+}
+
+TEST(DrawingViewGeometryTest, DrawsSortedEdgesOfOlderVersions) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  constexpr std::array<uint32_t, 5> kCounts{0u, 0u, 0u, 1u, 0u};
+  const auto cache = SortedLegacyBucket({false, 28u, 82u, 36u}, kCounts);
+  const auto patterns = [&](uint8_t mode) {
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), PlacementWithMode(mode), cache, {}, "A");
+    EXPECT_TRUE(result.ok()) << result.error();
+    std::vector<LinePattern> found;
+    if (result.ok()) {
+      for (const DrawingEntity &entity : result.value().entities) {
+        if (const auto *line = std::get_if<Line2D>(&entity))
+          found.push_back(line->style.pattern);
+      }
+    }
+    return found;
+  };
+  EXPECT_EQ(patterns(1u), std::vector{LinePattern::kHidden});
+  EXPECT_TRUE(patterns(2u).empty());
+  // In shaded views only the faces tell what is hidden. There are none here.
+  EXPECT_EQ(patterns(3u), std::vector{LinePattern::kSolid});
+}
+
 TEST(DrawingViewGeometryTest, DrawsSuppressedEdgesThatNoLineCovers) {
   const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
                          "<View Name=\"V\"/></Sheet></Keywords>";

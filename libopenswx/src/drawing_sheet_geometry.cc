@@ -2698,8 +2698,19 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     // SolidWorks has already sorted the hidden edges out. The active ones are
     // visible, and more precisely so than a depth test against the coarse face
     // tessellation can tell. That one does not know the cut of sections either.
-    // Shaded views without the cache contain all edges.
+    // Shaded views without the cache contain all edges. Older versions sort
+    // them into lists, but the list of visible edges contains hidden ones
+    // there.
+    if (bucket->edges_are_sorted &&
+        display_mode == DrawingDisplayMode::kShaded) {
+      bucket->edges_are_sorted = false;
+      for (Line3D &edge : bucket->source_lines) {
+        if (edge.source_record_type == 0x33u)
+          edge.source_record_type = 0x21u;
+      }
+    }
     const bool edges_are_visible =
+        bucket->edges_are_sorted ||
         display_mode == DrawingDisplayMode::kWireframe ||
         (remove_hidden_edges && bucket->has_suppressed_edge_cache &&
          !bucket->only_suppressed_edges) ||

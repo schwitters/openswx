@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -141,6 +142,94 @@ ReadLegacyPolylines(std::span<const uint8_t> data, std::size_t start,
     offset = record ? record->end : offset + 1u;
   }
   return records;
+}
+
+// What follows the records differs between the versions.
+struct LegacyTrailer {
+  /// Whether the coordinates of the records are float32.
+  bool float32 = false;
+  /// Bytes between the record and the part that depends on flags.
+  std::size_t fixed_bytes = 0u;
+  /// Whether a flag tells if a bounding box follows, and the bytes of the box.
+  std::size_t box_bytes = 0u;
+  /// Bytes after the box, or whether another flag tells if 8 bytes follow.
+  std::size_t end_bytes = 0u;
+  bool has_end_flag = false;
+};
+
+constexpr std::array<LegacyTrailer, 6> kLegacyTrailers = {{
+    {true, 4u, 0u, 0u, false},     // SolidWorks 2008
+    {true, 8u, 0u, 0u, false},     // SolidWorks 2010
+    {true, 28u, 0u, 0u, false},    // SolidWorks 2012
+    {false, 32u, 100u, 0u, true},  // SolidWorks 2013
+    {false, 28u, 82u, 36u, false}, // SolidWorks 2014
+    {false, 28u, 83u, 36u, false}, // SolidWorks 2016
+}};
+
+/// The end of the trailer at the offset.
+std::optional<std::size_t> SkipLegacyTrailer(std::span<const uint8_t> data,
+                                             std::size_t offset,
+                                             std::size_t limit,
+                                             const LegacyTrailer &trailer) {
+  const auto read_flag = [&]() -> std::optional<bool> {
+    if (offset > limit || limit - offset < 4u || ReadU32Le(data, offset) > 1u)
+      return std::nullopt;
+    offset += 4u;
+    return ReadU32Le(data, offset - 4u) == 1u;
+  };
+  offset += trailer.fixed_bytes;
+  if (trailer.box_bytes != 0u) {
+    const auto has_box = read_flag();
+    if (!has_box)
+      return std::nullopt;
+    offset += *has_box ? trailer.box_bytes : 0u;
+  }
+  if (trailer.has_end_flag) {
+    const auto has_end = read_flag();
+    if (!has_end)
+      return std::nullopt;
+    offset += *has_end ? 8u : 0u;
+  }
+  offset += trailer.end_bytes;
+  return offset > limit ? std::nullopt : std::optional(offset);
+}
+
+/// The edges at the start of a legacy bucket are in these lists. Each one is a
+/// u32 count, then per edge a u32 number, the record and its trailer.
+enum LegacyList : std::size_t {
+  kVisibleSilhouettes,
+  kHiddenSilhouettes,
+  kVisibleEdges,
+  kHiddenEdges,
+  kHatch,
+  kLegacyListCount,
+};
+
+/// The list of each record by the offset of its first coordinate. Empty if the
+/// lists cannot be read without a gap.
+std::map<std::size_t, LegacyList>
+ReadLegacyLists(std::span<const uint8_t> data, std::size_t start,
+                std::size_t end, const LegacyTrailer &trailer) {
+  std::map<std::size_t, LegacyList> lists;
+  std::size_t offset = start;
+  for (std::size_t list = 0u; list < kLegacyListCount; ++list) {
+    if (offset > end || end - offset < 4u)
+      return {};
+    const uint32_t count = ReadU32Le(data, offset);
+    offset += 4u;
+    for (uint32_t index = 0u; index < count; ++index) {
+      const auto record =
+          ReadLegacyPolyline(data, offset + 4u, end, trailer.float32);
+      if (!record)
+        return {};
+      const auto next = SkipLegacyTrailer(data, record->end, end, trailer);
+      if (!next)
+        return {};
+      lists.emplace(record->points, static_cast<LegacyList>(list));
+      offset = *next;
+    }
+  }
+  return lists;
 }
 
 /// The profile of a break-out on the faces that it cuts.
@@ -485,7 +574,32 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       view.has_suppressed_edge_cache = false;
       view.has_legacy_records = true;
       emitted_segments.clear();
-      for (const LegacyPolyline &record : legacy) {
+      constexpr std::size_t kListsOffset = 48u;
+      std::map<std::size_t, LegacyList> lists;
+      for (const LegacyTrailer &trailer : kLegacyTrailers) {
+        if (trailer.float32 != float32)
+          continue;
+        auto found = ReadLegacyLists(data, start + kListsOffset, end, trailer);
+        if (found.size() > lists.size())
+          lists = std::move(found);
+      }
+      // A bucket with nothing but hatch keeps it as edges.
+      view.edges_are_sorted =
+          std::any_of(lists.begin(), lists.end(),
+                      [](const auto &entry) { return entry.second != kHatch; });
+      if (!view.edges_are_sorted)
+        lists.clear();
+      const auto is_hidden = [&](const LegacyPolyline &record) {
+        const auto list = lists.find(record.points);
+        return list != lists.end() && (list->second == kHiddenSilhouettes ||
+                                       list->second == kHiddenEdges);
+      };
+      // Of equal segments, the first one is kept. It shall be the visible one.
+      auto sorted = legacy;
+      std::stable_partition(
+          sorted.begin(), sorted.end(),
+          [&](const LegacyPolyline &record) { return !is_hidden(record); });
+      for (const LegacyPolyline &record : sorted) {
         const std::size_t stride = float32 ? sizeof(float) : sizeof(double);
         const auto coordinate = [&](uint32_t point, std::size_t axis) {
           const std::size_t at =
@@ -499,12 +613,27 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
                       coordinate(point, 2u)};
         };
         // The current record types of the same edges: 0x23 marks tangent ones.
-        const uint8_t record_type = record.tangent ? 0x23u : 0x21u;
+        const uint8_t record_type = is_hidden(record) ? 0x33u
+                                    : record.tangent  ? 0x23u
+                                                      : 0x21u;
+        const auto list = lists.find(record.points);
+        if (list != lists.end() && list->second == kHatch) {
+          for (uint32_t point = 1u; point < record.count; ++point) {
+            const Vec3 from = point_at(point - 1u);
+            const Vec3 to = point_at(point);
+            if (hatch_segments.insert(segment_key(from, to)).second)
+              view.hatch_lines.push_back(
+                  {from, to, static_cast<uint64_t>(record.points - 12u), 0u});
+          }
+          continue;
+        }
+        LineStyle style;
+        if (is_hidden(record))
+          style.pattern = LinePattern::kHidden;
         Vec3 first = point_at(0u);
         for (uint32_t point = 1u; point < record.count; ++point) {
           const Vec3 second = point_at(point);
-          emit_segment(first, second, LineStyle{}, record.points - 12u,
-                       record_type);
+          emit_segment(first, second, style, record.points - 12u, record_type);
           first = second;
         }
       }
