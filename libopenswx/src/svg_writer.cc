@@ -402,6 +402,9 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
                 }
                 return;
               }
+              // Pieces of a curve turn a little, corners start the pattern
+              // anew.
+              constexpr double kMinimumTurnCosine = 0.7;
               bool continues = false;
               if (previous_pattern_line && length > 0.0) {
                 const auto &previous = *previous_pattern_line;
@@ -413,18 +416,16 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
                             previous.source_table == item.source_table &&
                             std::hypot(previous.end.x - item.start.x,
                                        previous.end.y - item.start.y) < 1e-8 &&
-                            std::abs(previous_direction.x * direction.y -
-                                     previous_direction.y * direction.x) /
-                                    length <
-                                1e-8 &&
                             previous_direction.x * direction.x +
                                     previous_direction.y * direction.y >
-                                0.0;
+                                kMinimumTurnCosine * length *
+                                    std::hypot(previous_direction.x,
+                                               previous_direction.y);
               }
               if (!continues)
                 pattern_distance_mm = 0.0;
-              // Cached centre lines can be split into pieces shorter than one
-              // dash cycle. Restarting each piece loses the short dash
+              // Cached lines and curves can be split into pieces shorter than
+              // one dash cycle. Restarting each piece loses the short dash
               // entirely.
               if (pattern_distance_mm > 0.0) {
                 svg << " stroke-dashoffset=\"" << pattern_distance_mm << "\"";

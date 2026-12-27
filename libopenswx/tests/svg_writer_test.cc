@@ -168,6 +168,26 @@ TEST(SvgWriterTest, ContinuesDashPatternAcrossShortCollinearSegments) {
   EXPECT_EQ(count, 2u);
 }
 
+TEST(SvgWriterTest, ContinuesDashPatternAlongCurves) {
+  DrawingSheetGeometry sheet{"Dashes", {}};
+  LineStyle hidden;
+  hidden.pattern = LinePattern::kHidden;
+  // Two pieces of a curve, each one shorter than a dash, then a corner.
+  sheet.entities.emplace_back(
+      Line2D{{0.010, 0.02}, {0.011, 0.02}, hidden, "edge"});
+  sheet.entities.emplace_back(
+      Line2D{{0.011, 0.02}, {0.0118, 0.0204}, hidden, "edge"});
+  sheet.entities.emplace_back(
+      Line2D{{0.0118, 0.0204}, {0.0114, 0.0212}, hidden, "edge"});
+  const auto result = SvgWriter::WriteSheet(sheet);
+  ASSERT_TRUE(result.ok()) << result.error();
+  const std::string &svg = result.value();
+  const std::size_t found = svg.find("stroke-dashoffset=");
+  ASSERT_NE(found, std::string::npos);
+  EXPECT_NEAR(std::stod(svg.substr(found + 19u)), 1.0, 1e-9);
+  EXPECT_EQ(svg.find("stroke-dashoffset=", found + 1u), std::string::npos);
+}
+
 TEST(SvgWriterTest, UsesPhysicalSheetSizeWhenAvailable) {
   DrawingSheetGeometry sheet{"List1", {}};
   sheet.width_m = 0.420;
