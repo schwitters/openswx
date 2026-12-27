@@ -4083,6 +4083,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       }
     }
   }
+  // The cache has each visible label together with its leader. Without a line
+  // at the anchor, the Definition record is something else, for example a
+  // revision symbol without a leader or a cell of a table.
+  if (!display_text.empty()) {
+    std::erase_if(parsed_balloons, [](const BomBalloon &balloon) {
+      return !balloon.has_cached_leader;
+    });
+  }
   // Prefer a complete native balloon (label, frame and leader under one
   // object ID). Definition's note origin is a layout point, not the cached
   // glyph baseline; reconstructing it displaces the number outside its frame.
@@ -4095,8 +4103,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               kDisplayListBalloonLabelToleranceM)
         continue;
       const std::string id(DisplayObjectId(text.source_table));
+      // Without an object ID, the label is still the one of the leader.
       if (id.empty())
-        continue;
+        return true;
       const bool frame = std::any_of(
           sheet.entities.begin(), sheet.entities.end(), [&](const auto &e) {
             const auto *arc = std::get_if<Arc2D>(&e);

@@ -2798,6 +2798,56 @@ TEST(DrawingViewGeometryTest, PreservesNativeBalloonFrameAndTextBaseline) {
   EXPECT_EQ(frames, 1u);
 }
 
+TEST(DrawingViewGeometryTest, PrefersCachedLabelsWithoutObjectId) {
+  const std::string kw =
+      "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
+  std::vector<uint8_t> definition(32u);
+  SetF64(definition, 0u, .42);
+  SetF64(definition, 8u, .297);
+  AppendUtf16(definition, "A");
+  for (const double value : {.28, .19, .04})
+    AppendF64(definition, value);
+  definition.resize(definition.size() + 32u);
+  AppendUtf16(definition, "2");
+  for (const double value : {.30, .20, .04})
+    AppendF64(definition, value);
+  definition.resize(definition.size() + 58u);
+  for (const double value : {.003, .004, .28, .19, .04})
+    AppendF64(definition, value);
+
+  using Counts = std::array<std::size_t, 3>;
+  const auto count = [&](bool with_leader, std::string_view label) {
+    std::vector<uint8_t> display;
+    AppendDisplayStrokeStyle(display, "CONTINUOUS", 0u);
+    AppendDisplayLine(display, {.1, .1, 0}, {.2, .1, 0});
+    if (with_leader)
+      AppendDisplayLine(display, {.28, .19, 0}, {.298, .198, 0});
+    if (!label.empty()) {
+      AppendDisplayTextStyle(display, .003);
+      AppendDisplayText(display, 156u, label, {.299, .196, 0}, 0);
+    }
+    AppendUtf16(display, "A");
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), definition, {}, {}, "A", display);
+    EXPECT_TRUE(result.ok()) << result.error();
+    Counts counts{};
+    if (result.ok()) {
+      for (const DrawingEntity &entity : result.value().entities) {
+        counts[0] += std::holds_alternative<BomBalloon>(entity) ? 1u : 0u;
+        counts[1] += std::holds_alternative<TextAnnotation>(entity) ? 1u : 0u;
+        counts[2] += std::holds_alternative<Line2D>(entity) ? 1u : 0u;
+      }
+    }
+    return counts;
+  };
+  EXPECT_EQ(count(true, "2"), (Counts{0u, 1u, 2u}));
+  // No leader is made up for a symbol that has none, or for other records.
+  EXPECT_EQ(count(false, "2"), (Counts{0u, 1u, 1u}));
+  EXPECT_EQ(count(false, "3"), (Counts{0u, 1u, 1u}));
+  // Without cached texts, the Definition is the only source.
+  EXPECT_EQ(count(true, ""), (Counts{1u, 0u, 2u}));
+}
+
 TEST(DrawingViewGeometryTest, LeavesOutFormatTextOnHiddenLayer) {
   const std::string kw =
       "<Keywords><Sheet Name=\"A\" Type=\"Sheet\"/></Keywords>";
