@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -224,12 +225,28 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
   };
   std::set<uint32_t> general;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
+  std::deque<BoundFinGeometry> untrimmed;  // keeps its elements in place
   for (const auto& face : body.faces)
     for (const auto& loop : face.loops)
-      for (const auto& fin : loop.fins) {
-        if (skipped_edges.contains(fin.use.edge.value)) continue;
-        const auto geometry = Geometry(model, fin.curve);
+      for (const auto& stored : loop.fins) {
+        if (skipped_edges.contains(stored.use.edge.value)) continue;
+        auto geometry = Geometry(model, stored.curve);
         if (!geometry.ok()) return Return::Err(geometry.error());
+        // A trim has the parameters of its basis.
+        const auto* trimmed = &stored;
+        if (const auto* trim =
+                std::get_if<TrimmedCurveGeometry>(&geometry.value()->payload);
+            trim && !stored.use.fin_curve.value) {
+          const auto basis = Geometry(model, trim->basis_curve);
+          if (basis.ok() && std::holds_alternative<IntersectionCurveGeometry>(
+                                basis.value()->payload)) {
+            auto copy = stored;
+            copy.curve = trim->basis_curve;
+            geometry = basis;
+            trimmed = &untrimmed.emplace_back(std::move(copy));
+          }
+        }
+        const auto& fin = *trimmed;
         if (!std::holds_alternative<IntersectionCurveGeometry>(
                 geometry.value()->payload))
           continue;

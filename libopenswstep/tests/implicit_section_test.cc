@@ -14,6 +14,7 @@
 
 #include "../../libopenparasolid/tests/model_test_helpers.h"
 #include "../src/analytic_patch.h"
+#include "../src/intersection_circle.h"
 #include "openparasolid/evaluate.h"
 
 namespace openswstep {
@@ -233,6 +234,163 @@ TEST(ImplicitSection, RejectsUnpairedAndUnboundedRequests) {
   ASSERT_FALSE(result.ok());
   EXPECT_EQ(result.error().code, ErrorCode::kResourceLimit);
 }
+// The unit sphere at x = .5, also as a circle about Z whose center is beside
+// the axis by `offset`. `outside` widens the trim.
+Result<std::vector<internal::IntersectionCurveRecovery>> SphereSection(
+    std::optional<double> offset, bool copy, bool trimmed, double outside,
+    double radius = 1) {
+  using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
+  ModelFixture f;
+  const auto vector = [](const char* name, Vector3 v) {
+    return Numbers(name, {v.x, v.y, v.z}, FieldType::kVector);
+  };
+  const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+  const auto sphere = [&](uint32_t id, double r) {
+    if (!offset) {
+      f.Add(53, id,
+            {vector("center", {}), Numbers("radius", {r}),
+             vector("axis", {0, 0, 1}), vector("x_axis", {1, 0, 0}), sense});
+      return;
+    }
+    f.Add(31, id + 10,
+          {vector("center", {*offset, 0, 0}), vector("normal", {0, 1, 0}),
+           vector("x_axis", {0, 0, 1}), Numbers("radius", {r}), sense});
+    const auto null_vector = [](const char* name) -> ModelField {
+      return {{name, FieldType::kVector},
+              {std::monostate{}, std::monostate{}, std::monostate{}}};
+    };
+    const double pole = -std::asin(*offset / r);
+    f.Add(68, id,
+          {Pointer("profile", id + 10, 1008),
+           vector("base", {}),
+           vector("axis", {0, 0, 1}),
+           null_vector("start"),
+           null_vector("end"),
+           null_vector("x_axis"),
+           Numbers("start_param", {pole}),
+           Numbers("end_param", {std::numbers::pi - pole}),
+           {{"scale", FieldType::kDouble}, {std::monostate{}}},
+           sense});
+  };
+  sphere(20, 1);
+  if (copy) sphere(22, radius);
+  f.Add(50, 21,
+        {vector("origin", {.5, 0, 0}), vector("normal", {1, 0, 0}),
+         vector("x_axis", {0, 1, 0}), sense});
+  std::vector<ScalarValue> points;
+  for (const double y : {.6, 0., -.6})
+    for (const double v : {.5, y, std::sqrt(.75 - y * y)})
+      points.emplace_back(v);
+  f.Add(38, 40,
+        {{{"surface", FieldType::kPointer, 1006, 2, true},
+          {uint64_t{21}, uint64_t{20}}},
+         Pointer("chart", 41, 40),
+         Pointer("start", 42, 41),
+         Pointer("end", 43, 41),
+         sense});
+  f.Add(40, 41,
+        {Numbers("base_parameter", {0}),
+         Numbers("base_scale", {1}),
+         Integer("chart_count", 3),
+         Numbers("chordal_error", {.2}),
+         Numbers("angular_error", {1}),
+         {{"parameter_error", FieldType::kDouble, 0, 2, true},
+          {std::monostate{}, std::monostate{}}},
+         Array("positions", FieldType::kIntersectionPoint, points)});
+  const Vector3 a{.5, .6, std::sqrt(.39)}, c{.5, -.6, std::sqrt(.39)};
+  for (const uint32_t id : {42u, 43u}) {
+    const auto p = id == 42 ? a : c;
+    f.Add(41, id,
+          {ByteValue("type", 'L', FieldType::kCharacter),
+           Array("positions", FieldType::kIntersectionPoint, {p.x, p.y, p.z})});
+  }
+  const IntersectionEvaluationOptions options{1e-8, 1e-10};
+  auto model = ModelBuilder::Build(f.report);
+  if (!model.ok()) return Return::Err(model.error());
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{40},
+                                               options.chart_tolerance,
+                                               options.solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  const double first =
+                   chart.value().parameterization.parameters.front() - outside,
+               last =
+                   chart.value().parameterization.parameters.back() + outside;
+  if (trimmed) {
+    f.Add(133, 44,
+          {Pointer("basis_curve", 40, 1008), vector("point_1", a),
+           vector("point_2", c), Numbers("parm_1", {first}),
+           Numbers("parm_2", {last}), sense});
+    model = ModelBuilder::Build(f.report);
+    if (!model.ok()) return Return::Err(model.error());
+  }
+  const NodeId curve{trimmed ? 44u : 40u}, round{copy ? 22u : 20u};
+  BodyGeometryBinding body;
+  FaceTrimming x{NodeId{70}, round, {}, {{}}},
+      y{NodeId{71}, NodeId{21}, {}, {{}}};
+  x.loops[0].fins.push_back({{NodeId{50},
+                              NodeId{45},
+                              NodeId{60},
+                              NodeId{61},
+                              curve,
+                              {},
+                              TopologySense::kForward},
+                             NodeId{70},
+                             round,
+                             curve,
+                             first,
+                             last,
+                             options});
+  y.loops[0].fins.push_back({{NodeId{51},
+                              NodeId{45},
+                              NodeId{61},
+                              NodeId{60},
+                              curve,
+                              {},
+                              TopologySense::kReverse},
+                             NodeId{71},
+                             NodeId{21},
+                             curve,
+                             last,
+                             first,
+                             options});
+  // The loops have a second edge, which already has its curve.
+  for (auto* face : {&x, &y}) {
+    auto other = face->loops[0].fins[0];
+    other.use.edge = NodeId{46};
+    face->loops[0].fins.push_back(other);
+  }
+  body.faces = {x, y};
+  uint64_t checks = 10000000;
+  return internal::RecoverIntersectionCurves(model.value(), body, 1e-7, checks,
+                                             {46});
+}
+TEST(ImplicitSection, FollowsSpheresAndCirclesJustBesideTheirAxis) {
+  for (const auto offset :
+       {std::optional<double>{}, std::optional{0.}, std::optional{1e-9}})
+    for (const bool copy : {false, true})
+      for (const bool trimmed : {false, true})
+        for (const double outside : {0., 1e-13}) {
+          SCOPED_TRACE(::testing::Message()
+                       << offset.value_or(-1) << copy << trimmed << outside);
+          const auto result = SphereSection(offset, copy, trimmed, outside);
+          ASSERT_TRUE(result.ok()) << result.error().message;
+          ASSERT_EQ(result.value().size(), 1u);
+          const auto& curve =
+              std::get<NurbsCurveGeometry>(result.value()[0].geometry);
+          for (unsigned i = 0; i <= 100; ++i) {
+            const auto at = EvaluateCurve(
+                curve, std::lerp(curve.axis.knots.front(),
+                                 curve.axis.knots.back(), i / 100.));
+            ASSERT_TRUE(at.ok());
+            const auto p = at.value().position;
+            EXPECT_NEAR(p.x, .5, 1e-10);
+            EXPECT_NEAR(std::hypot(p.x, p.y, p.z), 1, 1e-7);
+          }
+        }
+  EXPECT_FALSE(SphereSection(std::nullopt, false, false, 1e-6).ok());
+  // A copy with another radius.
+  EXPECT_FALSE(SphereSection(1e-9, true, false, 0, 1 + 1e-6).ok());
+}
 struct Loop {
   std::vector<GeometryPayload> geometry;
   std::vector<std::pair<double, double>> intervals;
@@ -427,6 +585,54 @@ TEST(AnalyticRegion, BoundsRingBandsAroundTheAxis) {
                    .ok());
 }
 // Two analytic supports with nodes 20 and 21 and a chart through the points.
+TEST(AnalyticRegion, AcceptsShortStepsAcrossTheStartOfARing) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  constexpr double kPi = std::numbers::pi, kHalf = 8e-8, kStep = 2.5e-7;
+  const auto circle = [](double z) {
+    return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, 2};
+  };
+  const auto line = [](double u) {
+    return LineGeometry{{2 * std::cos(u), 2 * std::sin(u), 0}, {0, 0, 1}};
+  };
+  const Loop bottom{{circle(0)}, {{0, 2 * kPi}}};
+  // The upper edge starts within a step that is lower than the clearance.
+  const Loop notch{{circle(1 + kStep), line(-kHalf), circle(1), line(kHalf),
+                    circle(1 + kStep)},
+                   {{2 * kPi, 2 * kPi - kHalf},
+                    {1 + kStep, 1},
+                    {2 * kPi - kHalf, kHalf},
+                    {1, 1 + kStep},
+                    {kHalf, 0}}};
+  // Here its end crosses its start.
+  const Loop crossing{
+      {circle(1 + kStep), line(-kHalf), circle(1 - kStep), line(kPi), circle(1),
+       line(-1.5 * kHalf), circle(1 + 2 * kStep), line(0)},
+      {{2 * kPi, 2 * kPi - kHalf},
+       {1 + kStep, 1 - kStep},
+       {2 * kPi - kHalf, kPi},
+       {1 - kStep, 1},
+       {kPi, -1.5 * kHalf},
+       {1, 1 + 2 * kStep},
+       {-1.5 * kHalf, 0},
+       {1 + 2 * kStep, 1 + kStep}}};
+  for (const auto* top : {&notch, &crossing}) {
+    const std::vector loops{bottom.Curves(), top->Curves()};
+    uint64_t checks = 10000000;
+    const auto region = internal::ValidateAnalyticRegion(loops, cylinder, true,
+                                                         {}, 1e-7, checks);
+    EXPECT_EQ(region.ok(), top == &notch)
+        << (region.ok() ? "" : region.error().message);
+    if (!region.ok()) {
+      EXPECT_NE(region.error().message.find("intersect"), std::string::npos)
+          << region.error().message;
+      continue;
+    }
+    EXPECT_NEAR(static_cast<double>(region.value().patch.volume6.low), 16 * kPi,
+                1e-3);
+    EXPECT_NEAR(static_cast<double>(region.value().patch.volume6.high),
+                16 * kPi, 1e-3);
+  }
+}
 struct RingFixture {
   ModelFixture f;
   std::vector<Vector3> points;
@@ -470,7 +676,10 @@ double Residual(Pair pair, Vector3 p) {
   }
   return std::hypot(rho - 1, std::hypot(p.y, p.z) - 1);
 }
-RingFixture Intersection(Pair pair, bool ring, bool swap) {
+// With `singular`, the two cylinders cross at the start of the open curve, and
+// the chart begins just behind this point.
+RingFixture Intersection(Pair pair, bool ring, bool swap,
+                         bool singular = false) {
   RingFixture out;
   auto& f = out.f;
   const auto vector = [](const char* name, Vector3 v) {
@@ -527,7 +736,9 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
   constexpr unsigned kCount = 24;
   std::vector<ScalarValue> values;
   for (unsigned i = 0; i <= (ring ? kCount : kCount / 3); ++i) {
-    const double t = 2 * std::numbers::pi * (i % kCount) / kCount;
+    const double t = singular && i == 0
+                         ? .002
+                         : 2 * std::numbers::pi * (i % kCount) / kCount;
     const double r =
         pair == Pair::kTorus || pair == Pair::kEllipticRing ? .5 : 1;
     Vector3 p{0, r * std::cos(t), r * std::sin(t)};
@@ -567,6 +778,13 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
          Array("positions", FieldType::kIntersectionPoint, values)});
   for (const uint32_t id : {32u, 33u}) {
     const auto p = id == 32 ? out.points.front() : out.points.back();
+    if (singular && id == 32) {
+      f.Add(41, id,
+            {ByteValue("type", 'T', FieldType::kCharacter),
+             Array("positions", FieldType::kIntersectionPoint,
+                   {0., 1., 0., p.x, p.y, p.z})});
+      continue;
+    }
     f.Add(41, id,
           {ByteValue("type", ring ? 'H' : 'L', FieldType::kCharacter),
            Array("positions", FieldType::kIntersectionPoint,
@@ -575,12 +793,11 @@ RingFixture Intersection(Pair pair, bool ring, bool swap) {
   }
   return out;
 }
-Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
-                                                        uint64_t& checks,
-                                                        bool swap = false,
-                                                        double turn = 0) {
+Result<internal::IntersectionCurveRecovery> RecoverPair(
+    Pair pair, bool ring, uint64_t& checks, bool swap = false, double turn = 0,
+    bool singular = false, double beyond = 0) {
   using Return = Result<internal::IntersectionCurveRecovery>;
-  const auto fixture = Intersection(pair, ring, swap);
+  const auto fixture = Intersection(pair, ring, swap, singular);
   const auto model = ModelBuilder::Build(fixture.f.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-8, 1e-10};
@@ -588,10 +805,16 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(Pair pair, bool ring,
                                                options.chart_tolerance,
                                                options.solve_tolerance);
   // The order of the supports determines the direction of the chart.
-  if (!chart.ok() && !swap) return RecoverPair(pair, ring, checks, true, turn);
+  if (!chart.ok() && !swap)
+    return RecoverPair(pair, ring, checks, true, turn, singular, beyond);
   if (!chart.ok()) return Return::Err(chart.error());
   double first = chart.value().parameterization.parameters.front(),
          last = chart.value().parameterization.parameters.back();
+  if (singular) {
+    const auto& end = chart.value().terminators[0];
+    if (!end) return Return::Err({ErrorCode::kInvalidRecord, 0, "No end"});
+    first = end->parameter - beyond;
+  }
   const bool complete = ring && turn == 0;
   if (turn != 0) {
     // A part of the ring from its last quarter on, `turn` periods long.
@@ -666,6 +889,30 @@ TEST(ImplicitIntersection, ContinuesRingsAcrossTheirHelpPoint) {
     EXPECT_FALSE(RecoverPair(pair, true, checks, false, 1.2).ok());
     EXPECT_FALSE(RecoverPair(pair, false, checks, false, .5).ok());
   }
+}
+TEST(ImplicitIntersection, ReachesTheSingularPointBehindTheChart) {
+  uint64_t checks = 10000000;
+  const auto result =
+      RecoverPair(Pair::kSingular, false, checks, false, 0, true);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  const auto& curve = std::get<NurbsCurveGeometry>(result.value().geometry);
+  const double low = curve.axis.knots.front(), high = curve.axis.knots.back();
+  for (unsigned i = 0; i <= 1000; ++i) {
+    // Most points in the short piece at the singular point.
+    const double s = i / 1000.;
+    const auto at = EvaluateCurve(curve, std::lerp(low, high, s * s * s));
+    ASSERT_TRUE(at.ok());
+    const auto p = at.value().position;
+    EXPECT_LT(Residual(Pair::kSingular, p), .5e-7);
+    // The other branch is x = -z.
+    EXPECT_NEAR(p.x, p.z, 1e-7);
+    if (i == 0) {
+      EXPECT_NEAR(p.y, 1, 1e-12);
+    }
+  }
+  // Nothing is known behind this point.
+  EXPECT_FALSE(
+      RecoverPair(Pair::kSingular, false, checks, false, 0, true, 1e-3).ok());
 }
 TEST(ImplicitIntersection, RejectsSingularCurvesAndSmallBudgets) {
   uint64_t checks = 10000000;

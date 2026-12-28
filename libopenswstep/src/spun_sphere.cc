@@ -50,7 +50,8 @@ Result<SpunSphere> RecognizeSpunSphere(const SpunSurfaceGeometry& spun,
   auto radial = center;
   for (std::size_t i = 0; i < 3; ++i) radial[i] -= height * axis[i];
   const auto offset = Norm(radial);
-  if (!std::isfinite(offset) || offset > kFrameTolerance * circle.radius)
+  const bool centered = offset <= kFrameTolerance * circle.radius;
+  if (!std::isfinite(offset) || (!centered && offset > tolerance))
     return Unsupported("Spun sphere requires the circle center on its axis");
   if (!spun.start_parameter || !spun.end_parameter ||
       !std::isfinite(*spun.start_parameter) ||
@@ -68,16 +69,34 @@ Result<SpunSphere> RecognizeSpunSphere(const SpunSurfaceGeometry& spun,
   const auto alignment = std::abs(Dot(Components(circle.normal), axis));
   const auto pole_error =
       std::abs(derivative(first)) + std::abs(derivative(last));
-  if (span_error > kFrameTolerance || alignment > kFrameTolerance ||
-      pole_error > kFrameTolerance)
+  // A circle just beside the axis, with an arc that still ends at the axis,
+  // generates a closed surface as well.
+  const auto ends_at_axis = [&](long double u) {
+    Vec p{};
+    for (std::size_t i = 0; i < 3; ++i)
+      p[i] =
+          radial[i] + circle.radius * (x[i] * std::cos(u) + y[i] * std::sin(u));
+    const auto along = Dot(p, axis);
+    for (std::size_t i = 0; i < 3; ++i) p[i] -= along * axis[i];
+    return Norm(p) <= kFrameTolerance * circle.radius;
+  };
+  const bool closed = !centered && ends_at_axis(first) && ends_at_axis(last) &&
+                      span_error * circle.radius <= tolerance &&
+                      last - first < 4;
+  if (alignment > kFrameTolerance ||
+      (!closed && (!centered || span_error > kFrameTolerance ||
+                   pole_error > kFrameTolerance)))
     return Unsupported("Spun sphere requires meridian endpoints at the poles");
   // Circle basis norm errors, axis residuals, center displacement and endpoint
   // angular errors bound the whole rotational support, not just sampled points.
   const auto frame_error = std::abs(Norm(x) - 1) + std::abs(Norm(y) - 1);
-  const auto error = 2 * offset +
-                     circle.radius * (frame_error + 4 * alignment +
-                                      4 * pole_error + span_error) +
-                     8 * std::abs(length - 1) * (Norm(center) + circle.radius);
+  // Around its nearest point on the axis, a circle beside the axis is not
+  // farther from the sphere than its center is from the axis.
+  const auto error =
+      (closed ? offset : 2 * offset) +
+      circle.radius * (frame_error + 4 * alignment +
+                       (closed ? 0 : 4 * pole_error + span_error)) +
+      8 * std::abs(length - 1) * (Norm(center) + circle.radius);
   if (!std::isfinite(error) || error > tolerance)
     return Unsupported("Spun sphere cannot preserve the source tolerance");
   const auto narrow = [](Vec v) {
@@ -94,7 +113,12 @@ Result<SpunSphere> RecognizeSpunSphere(const SpunSurfaceGeometry& spun,
   if (!std::isfinite(radial_length) || radial_length == 0)
     return Unsupported("Spun sphere meridian has no radial direction");
   for (auto& v : reference) v /= radial_length;
-  return Return::Ok({{.center = circle.center,
+  auto middle_point = circle.center;
+  if (closed)
+    middle_point = {static_cast<double>(circle.center.x - radial[0]),
+                    static_cast<double>(circle.center.y - radial[1]),
+                    static_cast<double>(circle.center.z - radial[2])};
+  return Return::Ok({{.center = middle_point,
                       .radius = circle.radius,
                       .axis = narrow(axis),
                       .x_axis = narrow(reference)},

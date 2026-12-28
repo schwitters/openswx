@@ -356,6 +356,24 @@ Trace(const Model &model, const BoundFinGeometry &fin,
     const auto &p = at.position, &d = at.first_derivative;
     return Vector3{p.x + h * d.x, p.y + h * d.y, p.z + h * d.z};
   };
+  // The speed can jump at a knot of the source. Each piece then needs the
+  // tangent of its own side; that of the other side can turn a short one back.
+  const auto from_inside = [&](CurveEvaluation at, double end,
+                               double other) -> Result<CurveEvaluation> {
+    constexpr double kInside = 1. / (1 << 20), kJump = 1e-3;
+    const auto& axis = source.axis;
+    const auto knot = std::ranges::find(axis.knots, end);
+    if (knot == axis.knots.end() ||
+        axis.multiplicities[static_cast<std::size_t>(
+            knot - axis.knots.begin())] < axis.degree)
+      return Result<CurveEvaluation>::Ok(at);
+    const auto near = evaluate(std::lerp(end, other, kInside));
+    if (!near.ok()) return near;
+    const auto& d = near.value().first_derivative;
+    if (Length(at.first_derivative, d) > kJump * Length(d, {}))
+      at.first_derivative = d;
+    return Result<CurveEvaluation>::Ok(at);
+  };
   std::vector<double> knots{low};
   for (const double knot : source.axis.knots)
     if (knot > low && knot < high)
@@ -383,8 +401,12 @@ Trace(const Model &model, const BoundFinGeometry &fin,
     const auto right = evaluate(knots[i]);
     if (!right.ok())
       return Return::Err(right.error());
+    const auto start = from_inside(left.value(), knots[i - 1], knots[i]),
+               end = from_inside(right.value(), knots[i], knots[i - 1]);
+    if (!start.ok()) return Return::Err(start.error());
+    if (!end.ok()) return Return::Err(end.error());
     std::vector<Piece> pending{
-        {knots[i - 1], knots[i], left.value(), right.value(), 0}};
+        {knots[i - 1], knots[i], start.value(), end.value(), 0}};
     left = right;
     while (!pending.empty()) {
       const auto part = pending.back();

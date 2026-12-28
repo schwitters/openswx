@@ -1100,6 +1100,12 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   }
   if (!boundary.ok() && boundary.error().code == ErrorCode::kUnsupportedFormat)
     return PrepareSimplePlanarFace(face);
+  if (!boundary.ok() && boundary.error().code == ErrorCode::kInvalidRecord) {
+    // The chords of arcs can come too close to each other, unlike the arcs.
+    const auto simple = PrepareSimplePlanarFace(face);
+    if (simple.ok() || simple.error().code == ErrorCode::kResourceLimit)
+      return simple;
+  }
   if (!boundary.ok())
     return Result<bool>::Err(Error(face.source->face, boundary.error().code,
                                    boundary.error().message.c_str()));

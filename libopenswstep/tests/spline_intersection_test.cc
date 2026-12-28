@@ -226,6 +226,72 @@ TEST(TolerantSplines, TraceEdgesWithoutAnExactCurveOnRequest) {
     EXPECT_LT(Distance(at.value().position, Helix(t)), kTolerance / 32);
   }
 }
+TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
+  // A line in the parameters of a sphere, whose first half covers only a short
+  // part of it.
+  constexpr double kEnd = .001;
+  auto fixture = Strip(Kind::kTolerant);
+  auto& f = fixture.f;
+  const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+  f.Add(53, 300,
+        {Numbers("center", {0, 0, 0}, FieldType::kVector),
+         Numbers("radius", {kRadius}),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector), sense});
+  f.Add(137, 200,
+        {Pointer("surface", 300, 1006), Pointer("b_curve", 201, 134), sense});
+  f.Add(134, 201, {Pointer("nurbs", 202, 136), sense});
+  f.Add(136, 202,
+        {Integer("degree", 2, FieldType::kShort), Integer("n_vertices", 5),
+         Integer("vertex_dim", 2, FieldType::kShort), Integer("n_knots", 3),
+         ByteValue("knot_type", 0), Logical("periodic", false),
+         Logical("closed", false), Logical("rational", false),
+         ByteValue("curve_form", 0), Pointer("bspline_vertices", 203, 45),
+         Pointer("knots", 204, 128), Pointer("knot_mult", 205, 127)});
+  std::vector<ScalarValue> uv;
+  for (const double t : {0., kEnd / 2, kEnd, (1 + kEnd) / 2, 1.}) {
+    uv.emplace_back(t * kTurn);
+    uv.emplace_back(t * .3);
+  }
+  f.Add(45, 203, {Array("vertices", FieldType::kDouble, std::move(uv))});
+  f.Add(128, 204, {Array("knots", FieldType::kDouble, {0., .5, 1.})});
+  f.Add(127, 205,
+        {Array("multiplicities", FieldType::kShort,
+               {int64_t{3}, int64_t{2}, int64_t{3}})});
+  for (auto& face : fixture.body.faces) {
+    auto& fin = face.loops[0].fins[0];
+    fin.surface = NodeId{300};
+    fin.curve = fin.use.fin_curve = NodeId{200};
+  }
+  auto& back = fixture.body.faces[1].loops[0].fins[0];
+  back.start = 1;
+  back.end = 0;
+  const auto at = [](double t) {
+    const double u = t * kTurn, v = t * .3;
+    return Vector3{kRadius * std::cos(v) * std::cos(u),
+                   kRadius * std::cos(v) * std::sin(u), kRadius * std::sin(v)};
+  };
+  fixture.body.vertices = {{NodeId{60}, {}, at(0)}, {NodeId{61}, {}, at(1)}};
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  uint64_t checks = 100000000;
+  const std::set<uint32_t> edges{20};
+  const auto result = internal::RecoverTolerantSplines(
+      model.value(), fixture.body, kTolerance, checks, &edges);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  ASSERT_EQ(result.value().size(), 1u);
+  // Close to the knot, the tangent of the other side would turn it back.
+  for (const double range : {.5, 1e-3, 1e-5}) {
+    double before = 0;
+    for (unsigned i = 0; i <= 4000; ++i) {
+      const auto point = EvaluateCurve(result.value()[0].geometry,
+                                       .5 + range * (i / 2000. - 1));
+      ASSERT_TRUE(point.ok()) << point.error().message;
+      ASSERT_GE(point.value().position.z, before) << range << ' ' << i;
+      before = point.value().position.z;
+    }
+  }
+}
 TEST(TolerantSplines, FollowACurvedLineOnTheCylinder) {
   // The same helix with a parabola as its parameter, and one that leaves it.
   for (const double aside : {0., .002}) {

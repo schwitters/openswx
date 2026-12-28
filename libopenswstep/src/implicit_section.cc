@@ -95,10 +95,7 @@ struct Implicit {
   Polynomial Value(const Cubic& controls) const {
     const auto c = Coordinates(controls, {});
     if (plane) return Product(c[2], Polynomial(4, b::Exact(1)));
-    if (!sphere) return Residual(controls, {});
-    return Offset(Sum(Sum(Product(c[0], c[0]), Product(c[1], c[1])),
-                      Product(c[2], c[2])),
-                  b::Mul(b::Exact(-radius), b::Exact(radius)));
+    return Residual(controls, {});
   }
   // Derivatives along the directions for all points of the cubic's hull,
   // widened by the tube in every direction.
@@ -170,6 +167,9 @@ struct Implicit {
   Polynomial Residual(const Cubic& controls, Vector3 offset) const {
     const auto c = Coordinates(controls, offset);
     auto radial = Sum(Product(c[0], c[0]), Product(c[1], c[1]));
+    if (sphere)
+      return Offset(Sum(radial, Product(c[2], c[2])),
+                    b::Mul(b::Exact(-radius), b::Exact(radius)));
     if (!torus) {
       const auto r = Offset(Multiply(c[2], b::Exact(slope)), b::Exact(radius));
       return Sum(radial, Product(r, r), true);
@@ -202,6 +202,9 @@ struct Implicit {
     }
     auto derivative =
         b::Add(b::Mul(hull[0], direction[0]), b::Mul(hull[1], direction[1]));
+    if (sphere)
+      return b::Mul(b::Exact(2),
+                    b::Add(derivative, b::Mul(hull[2], direction[2])));
     if (!torus) {
       const auto r = b::Add(b::Exact(radius), b::Mul(b::Exact(slope), hull[2]));
       if (r.low <= 0) return b::Unbounded();
@@ -392,6 +395,26 @@ bool SameSupport(const Model& model, NodeId face, NodeId curve,
            near(p->major_radius, q.major_radius) &&
            near(p->minor_radius, q.minor_radius);
   }
+  if (const auto* p = std::get_if<SpunSurfaceGeometry>(&f->payload)) {
+    const auto& q = std::get<SpunSurfaceGeometry>(c->payload);
+    const auto *x = Geometry(model, p->profile),
+               *y = Geometry(model, q.profile);
+    const auto *m = x ? std::get_if<CircleGeometry>(&x->payload) : nullptr,
+               *n = y ? std::get_if<CircleGeometry>(&y->payload) : nullptr;
+    // The bounds of the arc are angles.
+    const auto bound = [&](std::optional<double> i, std::optional<double> j) {
+      return i.has_value() == j.has_value() &&
+             (!i || std::abs(*i - *j) * m->radius <= tolerance);
+    };
+    return m && n && close(p->axis, q.axis, kRounding) &&
+           close(p->base, q.base, tolerance) &&
+           close(m->center, n->center, tolerance) &&
+           close(m->normal, n->normal, kRounding) &&
+           close(m->x_axis, n->x_axis, kRounding) &&
+           near(m->radius, n->radius) &&
+           bound(p->start_parameter, q.start_parameter) &&
+           bound(p->end_parameter, q.end_parameter);
+  }
   return false;
 }
 }  // namespace
@@ -462,9 +485,12 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
   if (!chart.ok()) return Return::Err(chart.error());
   const double first = std::min(uses[0]->start, uses[0]->end),
                last = std::max(uses[0]->start, uses[0]->end);
-  if (!(first < last) ||
-      first < chart.value().parameterization.parameters.front() ||
-      last > chart.value().parameterization.parameters.back())
+  // Stored trims are rounded and can miss the ends of the chart by that much.
+  const double low = chart.value().parameterization.parameters.front(),
+               high = chart.value().parameterization.parameters.back(),
+               rounding = std::min(uses[0]->intersection->solve_tolerance,
+                                   1e-6 * (high - low));
+  if (!(first < last) || first < low - rounding || last > high + rounding)
     return Return::Err(Unsupported("Implicit section trim leaves its chart"));
   const auto normal = supports.plane->normal;
   if (!std::isfinite(Length(normal)) || std::abs(Length(normal) - 1) > 1e-13)
@@ -474,7 +500,8 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
       return Result<CurveEvaluation>::Err(
           {ErrorCode::kResourceLimit, 0,
            "Implicit section work budget exhausted"});
-    auto value = EvaluateIntersectionCurve(model, source.source, parameter,
+    auto value = EvaluateIntersectionCurve(model, source.source,
+                                           std::clamp(parameter, low, high),
                                            *uses[0]->intersection);
     if (!value.ok()) return value;
     auto result = value.value();
@@ -496,7 +523,7 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
   };
   std::vector<double> knots{first};
   for (double t : chart.value().parameterization.parameters)
-    if (t > first && t < last) knots.push_back(t);
+    if (t > first + rounding && t < last - rounding) knots.push_back(t);
   knots.push_back(last);
   NurbsCurveGeometry curve;
   curve.axis.degree = 3;
@@ -635,6 +662,30 @@ bool CertifiedPair(const std::array<Implicit, 2>& f, const Cubic& p,
   }
   return true;
 }
+// Whether all points of the cubic are within `allowance` of the surface. Unlike
+// CertifiedPair() this also holds where the two surfaces touch each other.
+bool FollowsSurface(const Implicit& f, const Cubic& p, double allowance,
+                    uint64_t& checks) {
+  constexpr uint64_t kWork = 2048;
+  if (!b::Spend(checks, kWork)) return false;
+  const Cubic point{p[3], p[3], p[3], p[3]};
+  const auto xy = f.Derivatives(point, {Vector3{1, 0, 0}, Vector3{0, 1, 0}}, 0),
+             zz = f.Derivatives(point, {Vector3{0, 0, 1}, Vector3{0, 0, 1}}, 0);
+  for (const auto& value : {xy[0], xy[1], zz[0]})
+    if (!b::Valid(value)) return false;
+  const auto middle = [](b::Interval x) {
+    return static_cast<double>(std::midpoint(x.low, x.high));
+  };
+  Vector3 normal{middle(xy[0]), middle(xy[1]), middle(zz[0])};
+  const double length = Length(normal);
+  if (!std::isfinite(length) || length <= 0) return false;
+  normal = Scale(normal, 1 / length);
+  // Along the normal, the function changes at least by `slope` per length, so
+  // that its zero is not farther away than the value over the slope.
+  const auto slope = f.Derivatives(p, {normal, normal}, allowance)[0];
+  return b::Valid(slope) && slope.low > 0 &&
+         Bound(f.Value(p)) <= .999L * slope.low * allowance;
+}
 }  // namespace
 bool IsImplicitIntersection(const Model& model, const GeometryObject& curve) {
   const auto* c = std::get_if<IntersectionCurveGeometry>(&curve.payload);
@@ -645,7 +696,10 @@ bool IsImplicitIntersection(const Model& model, const GeometryObject& curve) {
     return std::holds_alternative<PlaneGeometry>(Geometry(model, id)->payload);
   };
   if (plane(c->surfaces[0]) && plane(c->surfaces[1])) return false;
-  return (c->start.type == 'L' && c->end.type == 'L') ||
+  const auto open = [](const IntersectionLimit& limit) {
+    return limit.type == 'L' || limit.type == 'T';
+  };
+  return (open(c->start) && open(c->end)) ||
          (c->start.type == 'H' && c->end.type == 'H');
 }
 Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
@@ -702,8 +756,16 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
   const double period = intersection.start.type == 'H'
                             ? parameters.back() - parameters.front()
                             : 0;
-  if (!(first < last) || first < parameters.front() ||
-      last > parameters.back() + period ||
+  // At a singular point the edge continues behind the chart, too.
+  const auto& ends = chart.value().terminators;
+  const double low = ends[0] ? ends[0]->parameter : parameters.front(),
+               high = ends[1] ? ends[1]->parameter : parameters.back(),
+               // Stored trims can miss the ends by this much.
+      rounding = period > 0
+                     ? 0
+                     : std::min(options.solve_tolerance, 1e-6 * (high - low));
+  if (!(first < last) || first < low - rounding ||
+      last > high + period + rounding ||
       (period > 0 && last - first > period) ||
       (ring && (intersection.start.type != 'H' || first != parameters.front() ||
                 last != parameters.back())))
@@ -714,7 +776,9 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
       return Result<CurveEvaluation>::Err(
           {ErrorCode::kResourceLimit, 0,
            "Surface intersection work budget exhausted"});
-    return EvaluateIntersectionCurve(model, source.source, parameter, options);
+    return EvaluateIntersectionCurve(
+        model, source.source,
+        period > 0 ? parameter : std::clamp(parameter, low, high), options);
   };
   struct Piece {
     double a, b;
@@ -723,8 +787,8 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
   };
   std::vector<double> knots{first};
   for (double t : parameters)
-    if (t > first && t < last) knots.push_back(t);
-  if (last > parameters.back())
+    if (t > first + rounding && t < last - rounding) knots.push_back(t);
+  if (period > 0 && last > parameters.back())
     for (std::size_t i = 1; i < parameters.size(); ++i)
       if (parameters[i] + period < last)
         knots.push_back(parameters[i] + period);
@@ -767,7 +831,13 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
           Add(part.left.position, Scale(part.left.first_derivative, h)),
           Sub(part.right.position, Scale(part.right.first_derivative, h)),
           part.right.position};
-      if (CertifiedPair(supports, p, tolerance / 4, checks)) {
+      // The surfaces touch at a singular point, so that no tube has a single
+      // curve there. The stored point selects the branch.
+      const bool singular = (ends[0] && part.a < parameters.front()) ||
+                            (ends[1] && part.b > parameters.back());
+      if (CertifiedPair(supports, p, tolerance / 4, checks) ||
+          (singular && FollowsSurface(supports[0], p, tolerance / 4, checks) &&
+           FollowsSurface(supports[1], p, tolerance / 4, checks))) {
         if (values.size() > 300000)
           return Return::Err({ErrorCode::kResourceLimit, 0,
                               "Surface intersection control limit exceeded"});

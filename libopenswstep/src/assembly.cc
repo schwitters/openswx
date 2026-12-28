@@ -538,14 +538,18 @@ class ModelExporter {
         if (second.ok()) shape = std::move(second);
       }
       if (!shape.ok() && options_.body.use_source_edge_tolerances) {
-        // Edges can be less accurate than the setting in the part itself.
-        auto coarse = options_.body;
-        coarse.tolerance = EdgeTolerance(model.value(), body);
-        if (coarse.tolerance > options_.body.tolerance &&
-            coarse.tolerance <= kMaxEdgeTolerance * options_.body.tolerance) {
-          auto third = internal::ExportShape(model.value(), body, coarse);
-          if (third.ok())
-            shape = std::move(third);
+        // Edges can be less accurate than the setting in the part itself. Each
+        // of the two curves of an edge can be off by its tolerance, so that
+        // they are up to twice as far from each other.
+        const double stored = EdgeTolerance(model.value(), body);
+        for (const double factor : {1., 2.}) {
+          auto coarse = options_.body;
+          coarse.tolerance = factor * stored;
+          if (shape.ok() || coarse.tolerance <= options_.body.tolerance ||
+              coarse.tolerance > kMaxEdgeTolerance * options_.body.tolerance)
+            continue;
+          auto next = internal::ExportShape(model.value(), body, coarse);
+          if (next.ok()) shape = std::move(next);
         }
       }
       if (shape.ok())

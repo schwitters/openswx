@@ -2149,6 +2149,28 @@ TEST(OpenSwStep, RejectsUncertifiedSphericalSpunSupports) {
   near.center.x = 1e-10;
   EXPECT_FALSE(internal::RecognizeSpunSphere(spun, near, 1e-12).ok());
 }
+TEST(OpenSwStep, RecognizesSpheresWithTheirCenterJustBesideTheAxis) {
+  SpunSurfaceGeometry spun;
+  spun.axis = {0, 1, 0};
+  for (const double offset : {3e-8, -3e-8}) {
+    // The arc is a little longer or shorter than half a turn.
+    const CircleGeometry circle{{0, 0, offset}, {1, 0, 0}, {0, 1, 0}, 5};
+    const double pole = -std::asin(offset / circle.radius);
+    spun.start_parameter = pole;
+    spun.end_parameter = std::numbers::pi - pole;
+    const auto near = internal::RecognizeSpunSphere(spun, circle, 1e-7);
+    ASSERT_TRUE(near.ok()) << near.error().message;
+    EXPECT_TRUE(near.value().same_normal);
+    EXPECT_EQ(near.value().geometry.center.z, 0);
+    EXPECT_FALSE(internal::RecognizeSpunSphere(spun, circle, 2e-8).ok());
+    // An arc that does not reach the axis leaves an opening, and one that goes
+    // on is no sphere.
+    spun.end_parameter = std::numbers::pi;
+    EXPECT_FALSE(internal::RecognizeSpunSphere(spun, circle, 1e-7).ok());
+    spun.end_parameter = 2 * std::numbers::pi + pole;
+    EXPECT_FALSE(internal::RecognizeSpunSphere(spun, circle, 1e-7).ok());
+  }
+}
 TEST(OpenSwStep, RecognizesSpunTorusFramesIndependentlyOfParameterPhase) {
   const auto canonical_model = ModelBuilder::Build(test::ToroidalBand().report);
   ASSERT_TRUE(canonical_model.ok());
@@ -2879,6 +2901,28 @@ TEST(OpenSwStep, ExportsCertifiedConcaveMinorArcContoursWithExactSourceArea) {
   }
   const auto cones = Export(test::ConcaveMinorArcFace(0, 1));
   ASSERT_TRUE(cones.ok()) << cones.error().message;
+}
+TEST(OpenSwStep, ExportsArchesWhoseChordsCrossOtherEdges) {
+  // The chord of the outer arc crosses both legs.
+  for (const double top : {.2, 7.4}) {
+    auto f = test::PlanarFace({{7.5, .1, 0},
+                               {-7.5, .1, 0},
+                               {-7.5, -1, 0},
+                               {-7, -1, 0},
+                               {-7, .2, 0},
+                               {7, .2, 0},
+                               {7, -1, 0},
+                               {7.5, -1, 0}},
+                              {{0, 1, 2, 3, 4, 5, 6, 7}});
+    test::CircleBasis(f, 4000, {}, std::hypot(7.5, .1));
+    // The other inner arc rises above the outer one.
+    const double center = top < 1 ? 0 : 1.2;
+    test::CircleBasis(f, 4004, {0, center, 0}, std::hypot(7., .2 - center),
+                      '-');
+    const auto result = Export(f);
+    EXPECT_EQ(result.ok(), center == 0)
+        << (result.ok() ? "" : result.error().message);
+  }
 }
 TEST(OpenSwStep, ExportsOuterLoopsOfInwardArcsAroundCurvedHoles) {
   // Every arc of the outer loop bends inwards, like the arcs of a hole.

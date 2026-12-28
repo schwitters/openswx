@@ -926,9 +926,17 @@ Result<bool> ValidateLoop(const Surface& s,
     constexpr double kExtent = 4;
     constexpr std::size_t kMaxSegments = 64;
     if (to - from > kMaxSegments) return false;
-    auto box = Scaled(s, segments[(from + 1) % segments.size()].uv.box);
+    // Behind the end, a winding loop continues in its next copy.
+    const auto at = [&](std::size_t i) {
+      return Scaled(
+          s, i < segments.size()
+                 ? segments[i].uv.box
+                 : Shifted(segments[i % segments.size()], winding, winding_v)
+                       .uv.box);
+    };
+    auto box = at(from + 1);
     for (std::size_t i = from + 2; i < to; ++i) {
-      const auto next = Scaled(s, segments[i % segments.size()].uv.box);
+      const auto next = at(i);
       for (unsigned k = 0; k < 2; ++k) box[k] = Hull(box[k], next[k]);
     }
     return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low) <=
@@ -983,9 +991,20 @@ Result<bool> ValidateLoop(const Surface& s,
                    (j + 1 == segments.size() && i == 0 && shift_u == -winding &&
                     shift_v == -winding_v)))
                 return Return::Ok(true);
+              // A corner can be across the seam, too.
+              const auto count = segments.size();
+              const auto across = [&](std::size_t from, std::size_t to) {
+                return to < from && (to + count == from + 2 ||
+                                     near_corner(from, to + count));
+              };
+              const bool corner =
+                  winds && ((shift_u == winding && shift_v == winding_v &&
+                             across(i, j)) ||
+                            (shift_u == -winding && shift_v == -winding_v &&
+                             across(j, i)));
               if (CertifySeparate(s, segments[i],
                                   Shifted(segments[j], shift_u, shift_v),
-                                  uv_tolerance, checks))
+                                  corner ? 0 : uv_tolerance, checks))
                 return Return::Ok(true);
               return Return::Err(
                   checks < 8

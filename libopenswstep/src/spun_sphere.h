@@ -12,7 +12,9 @@ struct SpunSphere {
 };
 // Certifies a circular pole-to-pole meridian centered on the spin axis. The
 // whole support is spherical; same_normal relates source du x dv to its outward
-// normal. Frame and domain discrepancies must fit the source length tolerance.
+// normal. The center can also be beside the axis within the tolerance if the
+// arc still ends at the axis. Frame and domain discrepancies must fit the
+// source length tolerance.
 [[nodiscard]] openparasolid::Result<SpunSphere> RecognizeSpunSphere(
     const openparasolid::SpunSurfaceGeometry& spun,
     const openparasolid::CircleGeometry& circle, double tolerance);
