@@ -608,6 +608,43 @@ TEST_F(AssemblyTest, IgnoresFaceColoursThatAreNotDisplayed) {
   EXPECT_EQ(styles(display({102, 103, 104, 105, 106}, {0xff0000})),
             (StyleSet{blue, red}));
 }
+TEST_F(AssemblyTest, ExportsSelectedBodiesOfPartsWithOtherDamagedStreams) {
+  const auto body = Box();
+  const auto solid =
+      std::find_if(body.report.nodes.begin(), body.report.nodes.end(),
+                   [](const auto& node) { return node.node_type == 12; });
+  ASSERT_NE(solid, body.report.nodes.end());
+  // The marker of a Parasolid block without a block.
+  Bytes damaged{0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2,
+                0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef, 0x99};
+  AppendU32(damaged, 100);
+  AppendU32(damaged, 8);
+  damaged.resize(damaged.size() + 8, 0xff);
+  const auto save = [&](std::size_t payload) {
+    return ExportSolidWorksFile(root / "part.sldprt", payload,
+                                openparasolid::NodeId{solid->index},
+                                SolidWorksExportOptions());
+  };
+  auto streams = PartStreams(body);
+  streams.push_back({"Contents/Config-1-Partition", damaged});
+  Write("part.sldprt", streams);
+  const auto container = openswx::InspectContainer(root / "part.sldprt");
+  ASSERT_TRUE(container.ok());
+  const auto extraction = openswx::ExtractParasolidStreams(container.value());
+  EXPECT_EQ(extraction.payloads.size(), 1u);
+  EXPECT_EQ(extraction.issues.size(), 1u);
+  const auto intact = save(0);
+  EXPECT_TRUE(intact.ok()) << intact.error().message;
+  const auto missing = save(1);
+  ASSERT_FALSE(missing.ok());
+  EXPECT_EQ(missing.error().code, openparasolid::ErrorCode::kInvalidRecord);
+  streams = PartStreams(body);
+  AppendAll(streams.back().second, damaged);
+  Write("part.sldprt", streams);
+  const auto same = save(0);
+  ASSERT_FALSE(same.ok());
+  EXPECT_EQ(same.error().code, openparasolid::ErrorCode::kInvalidRecord);
+}
 TEST_F(AssemblyTest, ExportsSelectedBodiesWithTheColoursOfThePart) {
   auto body = Box();
   AddDisplayKeys(body, 101);
@@ -684,6 +721,13 @@ TEST_F(AssemblyTest, RepeatsThinBodiesWithTheFallbackTolerance) {
   EXPECT_TRUE(thin.value().complete());
   EXPECT_EQ(thin.value().statistics.bodies, 1u);
   ModelExportOptions options;
+  const auto solid =
+      std::find_if(disk.report.nodes.begin(), disk.report.nodes.end(),
+                   [](const auto& node) { return node.node_type == 12; });
+  ASSERT_NE(solid, disk.report.nodes.end());
+  const auto single = ExportSolidWorksFile(
+      path, 0, openparasolid::NodeId{solid->index}, options.body);
+  EXPECT_TRUE(single.ok()) << single.error().message;
   options.fallback_tolerance = 0;
   const auto once = ExportModel(path, options);
   ASSERT_TRUE(once.ok()) << once.error().message;
@@ -695,8 +739,11 @@ TEST_F(AssemblyTest, RepeatsThinBodiesWithTheFallbackTolerance) {
 }
 TEST_F(AssemblyTest, RepeatsBodiesWithTheToleranceOfTheirEdges) {
   // The curves of the edges are 2 um beside each other.
-  const auto loft = [](double tolerance) {
+  uint32_t body = 0;
+  const auto loft = [&body](double tolerance) {
     auto f = test::TwistedPrism(2e-6);
+    for (const auto& node : f.report.nodes)
+      if (node.node_type == 12) body = node.index;
     std::vector<uint32_t> edges;
     for (const auto &node : f.report.nodes)
       if (node.node_type == 16)
@@ -727,6 +774,12 @@ TEST_F(AssemblyTest, RepeatsBodiesWithTheToleranceOfTheirEdges) {
     EXPECT_EQ(document.value().complete(), complete) << tolerance;
     if (!complete)
       EXPECT_EQ(Kinds(document.value()), Issues{Kind::kUnsupportedBody});
+    const auto single = ExportSolidWorksFile(root / "loft.sldprt", 0,
+                                             openparasolid::NodeId{body},
+                                             SolidWorksExportOptions());
+    EXPECT_EQ(single.ok(), complete) << tolerance;
+    if (single.ok())
+      EXPECT_GE(single.value().statistics.length_uncertainty, tolerance);
   }
   Write("loft.sldprt", loft(3e-6));
   ModelExportOptions options;

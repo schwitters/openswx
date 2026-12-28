@@ -384,9 +384,15 @@ struct StepDocument {
 /// @param body Explicit BODY identity within the selected payload.
 /// @param options Export and source decoding settings.
 /// @param catalog Optional matching reviewed schema catalog.
-/// @return Complete document or explicit failure. Extraction issues are errors.
+/// @return Complete document or explicit failure. Extraction issues in the
+/// stream of the selected payload are errors; those in other streams only if
+/// there is no payload with this index.
 /// The body gets the same colours as from ExportModel(): its own ones or those
-/// of the part in the configuration that the payload belongs to.
+/// of the part in the configuration that the payload belongs to. If the body
+/// cannot be exported with `options.tolerance`, other ones are tried in the
+/// same way as by default in ExportModel(), see
+/// ModelExportOptions::fallback_tolerance. SolidWorksExportOptions() returns
+/// suitable options.
 [[nodiscard]] openparasolid::Result<StepDocument> ExportSolidWorksFile(
     const std::filesystem::path& input, std::size_t payload_index,
     openparasolid::NodeId body, const ExportOptions& options,

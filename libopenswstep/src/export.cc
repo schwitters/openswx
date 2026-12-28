@@ -67,24 +67,78 @@ Result<BodyShape> ExportShape(const openparasolid::Model& model,
   if (!bound.ok()) return Result<BodyShape>::Err(bound.error());
   return build(bound.value(), options);
 }
+namespace {
+// In multiples of the tolerance of the body.
+constexpr double kMaxEdgeTolerance = 10;
+// The greatest tolerance that is stored with an edge of the body, or zero.
+double EdgeTolerance(const openparasolid::Model& model,
+                     openparasolid::NodeId body) {
+  const auto topology = openparasolid::ValidateBodyTopology(model, body);
+  double out = 0;
+  if (!topology.ok()) return out;
+  for (const auto& region : topology.value().boundary.regions)
+    for (const auto& shell : region.shells)
+      for (const auto& face : shell.faces)
+        for (const auto& loop : face.loops)
+          for (const auto& fin : loop.fins)
+            if (const auto* edge = model.FindNode(fin.edge);
+                edge && edge->edge_tolerance)
+              out = std::max(out, *edge->edge_tolerance);
+  return out;
+}
+}  // namespace
+Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
+                                         openparasolid::NodeId body,
+                                         const ExportOptions& options,
+                                         double fallback_tolerance) {
+  // Keeps the first error.
+  auto shape = ExportShape(model, body, options);
+  if (!shape.ok() && fallback_tolerance > 0 &&
+      fallback_tolerance < options.tolerance) {
+    // Details close to the tolerance, such as a step of one micrometre, are
+    // ambiguous only at the coarser setting.
+    auto fine = options;
+    fine.tolerance = fallback_tolerance;
+    auto second = ExportShape(model, body, fine);
+    if (second.ok()) shape = std::move(second);
+  }
+  if (shape.ok() || !options.use_source_edge_tolerances) return shape;
+  // Edges can be less accurate than the setting in the part itself. Each of the
+  // two curves of an edge can be off by its tolerance, so that they are up to
+  // twice as far from each other.
+  const double stored = EdgeTolerance(model, body);
+  for (const double factor : {1., 2.}) {
+    auto coarse = options;
+    coarse.tolerance = factor * stored;
+    if (coarse.tolerance <= options.tolerance ||
+        coarse.tolerance > kMaxEdgeTolerance * options.tolerance)
+      continue;
+    auto next = ExportShape(model, body, coarse);
+    if (next.ok()) return next;
+  }
+  return shape;
+}
 openparasolid::Result<StepDocument> ExportBody(
     const openparasolid::Model& model, openparasolid::NodeId body,
-    const ExportOptions& options, const BodyAppearance& appearance) {
+    const ExportOptions& options, const PartContext& part) {
   using openparasolid::Result;
   const auto valid = ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
-  auto exported = ExportShape(model, body, options);
+  auto exported = part.fallback_tolerance
+                      ? ExportShapeWithRetries(model, body, options,
+                                               *part.fallback_tolerance)
+                      : ExportShape(model, body, options);
   if (!exported.ok()) return Result<StepDocument>::Err(exported.error());
   auto shape = std::move(exported).value();
-  if (appearance.display) DropUnusedColours(*appearance.display, shape);
+  if (part.display) DropUnusedColours(*part.display, shape);
   StepWriter writer(options);
-  const auto items = writer.Append(shape, appearance.colour);
+  const auto items = writer.Append(shape, part.colour);
   return writer.Finish(shape.representation, items, shape.statistics);
 }
 openparasolid::Result<StepDocument> ExportParasolid(
     std::span<const uint8_t> data, openparasolid::NodeId body,
     const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
-    const BodyAppearance& appearance) {
+    const PartContext& part) {
   using namespace openparasolid;
   const auto valid = ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
@@ -106,7 +160,7 @@ openparasolid::Result<StepDocument> ExportParasolid(
   }
   auto model = ModelBuilder::Build(decoded.value(), options.model);
   if (!model.ok()) return Result<StepDocument>::Err(model.error());
-  return ExportBody(model.value(), body, options, appearance);
+  return ExportBody(model.value(), body, options, part);
 }
 }  // namespace internal
 openparasolid::Result<StepDocument> ExportBody(

@@ -4,6 +4,7 @@
 #include <limits>
 #include <string_view>
 
+#include "openswstep/assembly.h"
 #include "openswstep/export.h"
 #include "openswx/document.h"
 #include "openswx/saved_geometry.h"
@@ -15,7 +16,7 @@ namespace {
 openparasolid::Result<StepDocument> ExportPayload(
     const openswx::ParasolidPayload& payload, openparasolid::NodeId body,
     const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
-    const internal::BodyAppearance& appearance) {
+    const internal::PartContext& part) {
   using namespace openparasolid;
   const auto valid = internal::ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
@@ -27,7 +28,7 @@ openparasolid::Result<StepDocument> ExportPayload(
          "STEP export requires an explicitly selected ordinary, non-ghost "
          "Parasolid payload"});
   return internal::ExportParasolid(payload.payload.data, body, options, catalog,
-                                   appearance);
+                                   part);
 }
 // The configuration with the partition of this index, or null if the metadata
 // does not tell it. The index can differ from that of the configuration itself.
@@ -85,33 +86,37 @@ openparasolid::Result<StepDocument> ExportSolidWorksFile(
   if (!container.ok())
     return Result<StepDocument>::Err({ErrorCode::kIo, 0, container.error()});
   const auto extraction = openswx::ExtractParasolidStreams(container.value());
-  if (!extraction.issues.empty())
-    return Result<StepDocument>::Err(
-        {ErrorCode::kInvalidRecord,
-         extraction.issues.front().marker_offset.value_or(0),
-         "Parasolid extraction: " + extraction.issues.front().message});
-  if (payload_index >= extraction.payloads.size())
+  const bool found = payload_index < extraction.payloads.size();
+  // Damage elsewhere in the file does not affect the selected payload.
+  for (const auto& issue : extraction.issues)
+    if (!found ||
+        issue.source_stream == extraction.payloads[payload_index].source_stream)
+      return Result<StepDocument>::Err(
+          {ErrorCode::kInvalidRecord, issue.marker_offset.value_or(0),
+           "Parasolid extraction: " + issue.message});
+  if (!found)
     return Result<StepDocument>::Err(
         {ErrorCode::kInvalidOptions, 0,
          "Selected Parasolid payload index is out of range"});
   const auto& payload = extraction.payloads[payload_index];
   // Colours are optional: without them, the body is exported all the same.
-  internal::PartAppearance part;
-  internal::BodyAppearance appearance;
+  internal::PartAppearance appearance;
+  internal::PartContext part;
+  part.fallback_tolerance = ModelExportOptions().fallback_tolerance;
   const auto document = openswx::SwxDocument::Open(input);
   if (document.ok() && payload.configuration_index &&
       document.value().doc().type == openswx::DocumentType::kPart) {
     const auto& content = document.value().doc();
     if (const auto* configuration = FindConfiguration(
             container.value(), content, *payload.configuration_index)) {
-      part = internal::ReadPartAppearance(container.value());
-      appearance.colour =
-          part.ColourOf(static_cast<uint32_t>(configuration->index));
+      appearance = internal::ReadPartAppearance(container.value());
+      part.colour =
+          appearance.ColourOf(static_cast<uint32_t>(configuration->index));
       if (configuration->name == content.active_configuration)
-        appearance.display = &part;
+        part.display = &appearance;
     }
   }
-  return ExportPayload(payload, body, options, catalog, appearance);
+  return ExportPayload(payload, body, options, catalog, part);
 }
 namespace internal {
 Result<uint64_t> WriteText(const std::string& text,

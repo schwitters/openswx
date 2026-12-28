@@ -39,6 +39,11 @@ struct BodyShape {
 [[nodiscard]] Result<BodyShape> ExportShape(const openparasolid::Model& model,
                                             openparasolid::NodeId body,
                                             const ExportOptions& options);
+// Tries other tolerances, too, if the body cannot be converted with
+// `options.tolerance`, see ModelExportOptions::fallback_tolerance.
+[[nodiscard]] Result<BodyShape> ExportShapeWithRetries(
+    const openparasolid::Model& model, openparasolid::NodeId body,
+    const ExportOptions& options, double fallback_tolerance);
 // Writes a file, see WriteStepFile().
 [[nodiscard]] Result<uint64_t> WriteText(const std::string& text,
                                          const std::filesystem::path& output);

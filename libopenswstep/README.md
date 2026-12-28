@@ -736,6 +736,7 @@ Public headers are in `include/openswstep` and use Doxygen contracts.
 #include <cstdint>
 #include <filesystem>
 
+#include <openswstep/assembly.h>  // SolidWorksExportOptions()
 #include <openswstep/export.h>
 
 // The caller explicitly selects this file-local payload and BODY. This
@@ -743,15 +744,10 @@ Public headers are in `include/openswstep` and use Doxygen contracts.
 openparasolid::Result<uint64_t> ExportSelectedBody(
     const std::filesystem::path& input_path, std::size_t payload_index,
     uint32_t body_id, const std::filesystem::path& output_path) {
-  openswstep::ExportOptions options;
-  options.length_unit = openswstep::LengthUnit::kMetre;
+  // Settings for SolidWorks files. If the body needs a finer or, because of
+  // its own edges, a coarser tolerance, the function tries that by itself.
+  auto options = openswstep::SolidWorksExportOptions();
   options.product_name = "Selected SolidWorks body";
-  options.tolerance = 1e-6;
-
-  openparasolid::IntersectionEvaluationOptions intersection;
-  intersection.chart_tolerance = 1e-7;
-  intersection.solve_tolerance = 1e-9;
-  options.binding.intersection = intersection;
 
   // payload_index indexes ExtractParasolidStreams(inspection).payloads;
   // body_id is a decoded BODY identifier local to that payload.

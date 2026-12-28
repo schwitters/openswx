@@ -38,18 +38,20 @@ PartAppearance ReadPartAppearance(const openswx::ContainerInspection& part);
 // shows them with its own colour. Removes such colours from the displayed faces
 // of a body, which must come from the active configuration.
 void DropUnusedColours(const PartAppearance& appearance, BodyShape& body);
-// The colours that a body gets from its part.
-struct BodyAppearance {
+// What the export of a single body takes from its part.
+struct PartContext {
   std::optional<openparasolid::Colour> colour;
   const PartAppearance* display = nullptr;  // see DropUnusedColours()
+  // See ExportShapeWithRetries(). Without a value, there are no retries.
+  std::optional<double> fallback_tolerance;
 };
 // Like the public functions with these names.
 [[nodiscard]] openparasolid::Result<StepDocument> ExportBody(
     const openparasolid::Model& model, openparasolid::NodeId body,
-    const ExportOptions& options, const BodyAppearance& appearance);
+    const ExportOptions& options, const PartContext& part);
 [[nodiscard]] openparasolid::Result<StepDocument> ExportParasolid(
     std::span<const uint8_t> data, openparasolid::NodeId body,
     const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
-    const BodyAppearance& appearance);
+    const PartContext& part);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_PART_COLOUR_H_

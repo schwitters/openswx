@@ -466,25 +466,6 @@ class ModelExporter {
     std::string error;
     bool hidden = false;
   };
-  // In multiples of the tolerance of the body.
-  static constexpr double kMaxEdgeTolerance = 10;
-  // The greatest tolerance that is stored with an edge of the body, or zero.
-  static double EdgeTolerance(const openparasolid::Model &model,
-                              openparasolid::NodeId body) {
-    const auto topology = openparasolid::ValidateBodyTopology(model, body);
-    double out = 0;
-    if (!topology.ok())
-      return out;
-    for (const auto &region : topology.value().boundary.regions)
-      for (const auto &shell : region.shells)
-        for (const auto &face : shell.faces)
-          for (const auto &loop : face.loops)
-            for (const auto &fin : loop.fins)
-              if (const auto *edge = model.FindNode(fin.edge);
-                  edge && edge->edge_tolerance)
-                out = std::max(out, *edge->edge_tolerance);
-    return out;
-  }
   void Convert(const openswx::ParasolidPayload& data,
                std::span<const openparasolid::NodeId> selected,
                std::span<const uint32_t> displayed_faces,
@@ -504,31 +485,8 @@ class ModelExporter {
         internal::FindHiddenBodies(model.value(), selected, displayed_faces);
     for (std::size_t i = 0; i < selected.size(); ++i) {
       const auto body = selected[i];
-      auto shape = internal::ExportShape(model.value(), body, options_.body);
-      if (!shape.ok() && options_.fallback_tolerance > 0 &&
-          options_.fallback_tolerance < options_.body.tolerance) {
-        // Details close to the tolerance, such as a step of one micrometre,
-        // are ambiguous only at the coarser setting. Keep the first error.
-        auto fine = options_.body;
-        fine.tolerance = options_.fallback_tolerance;
-        auto second = internal::ExportShape(model.value(), body, fine);
-        if (second.ok()) shape = std::move(second);
-      }
-      if (!shape.ok() && options_.body.use_source_edge_tolerances) {
-        // Edges can be less accurate than the setting in the part itself. Each
-        // of the two curves of an edge can be off by its tolerance, so that
-        // they are up to twice as far from each other.
-        const double stored = EdgeTolerance(model.value(), body);
-        for (const double factor : {1., 2.}) {
-          auto coarse = options_.body;
-          coarse.tolerance = factor * stored;
-          if (shape.ok() || coarse.tolerance <= options_.body.tolerance ||
-              coarse.tolerance > kMaxEdgeTolerance * options_.body.tolerance)
-            continue;
-          auto next = internal::ExportShape(model.value(), body, coarse);
-          if (next.ok()) shape = std::move(next);
-        }
-      }
+      auto shape = internal::ExportShapeWithRetries(
+          model.value(), body, options_.body, options_.fallback_tolerance);
       if (shape.ok())
         bodies.push_back({std::move(shape).value(), {}, hidden[i]});
       else
