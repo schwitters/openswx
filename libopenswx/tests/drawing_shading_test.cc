@@ -316,6 +316,56 @@ TEST(DrawingShadingTest, ReadsMaterialsOfFacesAndBody) {
   EXPECT_DOUBLE_EQ(faces.value().front().material->shininess, 0.5);
 }
 
+/// Two bodies as in version 3800, or 3100 with more zeros.
+void ReadsOldMaterials(std::size_t zeros) {
+  Bytes data;
+  AppendFaceClass(data);
+  const auto end_face = [&data, zeros] {
+    AppendDescriptor(data, 12u, 100u, 0u);
+    AppendDescriptor(data, 12u, 100u, 0u);
+    data.resize(data.size() + 4u + zeros, 0u);
+  };
+  const auto next_face = [&data] {
+    AppendRaw(data, {0x28, 0x80, 2, 0, 0, 0, 1, 0, 0, 0});
+  };
+  const auto end_body = [&data](Rgb rgb) {
+    AppendRaw(data, {0, 0, 0x6B, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    AppendMaterial(data, rgb);
+    data.resize(data.size() + 200u, 0u);
+  };
+  AppendSquare(data, 0.F);
+  end_face();
+  AppendMaterial(data, kRed);
+  data.resize(data.size() + 48u, 0u);
+  next_face();
+  AppendSquare(data, 1.F);
+  end_face();
+  AppendRaw(data, {20, 0});
+  next_face();
+  AppendSquare(data, 2.F);
+  end_face();
+  AppendRaw(data, {0, 0});
+  end_body(kGreen);
+  next_face();
+  AppendSquare(data, 3.F);
+  end_face();
+  AppendRaw(data, {0, 0});
+  end_body(kBlue);
+
+  const auto faces = DrawingGeometryReader::ReadFaceTessellations(data);
+
+  ASSERT_TRUE(faces.ok()) << faces.error();
+  std::vector<uint32_t> colours;
+  for (const FaceTessellation& face : faces.value())
+    colours.push_back(face.material ? face.material->rgb : 0u);
+  EXPECT_EQ(colours, (std::vector<uint32_t>{0xC80000u, 0xC80000u, 0x00C800u,
+                                            0x0000C8u}));
+}
+
+TEST(DrawingShadingTest, ReadsMaterialsOfVersion3800) { ReadsOldMaterials(0u); }
+
+TEST(DrawingShadingTest, ReadsMaterialsOfVersion3100) { ReadsOldMaterials(2u); }
+
 TEST(DrawingShadingTest, ReadsPlacementOfComponents) {
   const std::array components = {
       Component{"part-1@asm", {}, {1, 2, 3}, 1.0, {}},

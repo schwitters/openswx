@@ -1776,6 +1776,36 @@ TEST(DrawingViewGeometryTest, ReadsInlineVisualPropertiesRecord) {
             DrawingAppearanceScope::kInlineUnresolved);
 }
 
+TEST(DrawingViewGeometryTest, ReadsDirectionOfOldLights) {
+  // Version 3100 has four bytes in front of the direction, 3800 and 4400
+  // twelve.
+  for (const std::size_t gap : {std::size_t{4u}, std::size_t{12u}}) {
+    std::vector<uint8_t> data;
+    constexpr std::string_view kClass = "moDirectionLight_c";
+    data.insert(data.end(), kClass.begin(), kClass.end());
+    const std::size_t payload = data.size();
+    for (const double value : {0.2, 0.45, 0.69})
+      AppendF64(data, value);
+    AppendU32(data, 0x00FFFFFFu);
+    data.resize(payload + 40u, 0u);
+    AppendU32(data, 1u);
+    AppendUtf16(data, "Direction1");
+    AppendUtf16(data, "Richtung");
+    data.resize(data.size() + gap, 0u);
+    for (const double value : {-0.25, 0.25, 0.75})
+      AppendF64(data, value);
+    data.insert(data.end(), {0xFFu, 0xFFu, 0x01u, 0x00u});
+    data.resize(data.size() + 64u, 0u);
+
+    const auto lights = DrawingGeometryReader::ReadSceneLights(data);
+
+    ASSERT_EQ(lights.size(), 1u) << gap;
+    EXPECT_DOUBLE_EQ(lights[0].direction.x, -0.25) << gap;
+    EXPECT_DOUBLE_EQ(lights[0].direction.y, 0.25) << gap;
+    EXPECT_DOUBLE_EQ(lights[0].direction.z, 0.75) << gap;
+  }
+}
+
 TEST(DrawingViewGeometryTest, ReadsAmbientAndInlineDirectionalLights) {
   std::vector<uint8_t> data;
   const auto append_light =

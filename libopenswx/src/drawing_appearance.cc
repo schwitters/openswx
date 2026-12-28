@@ -111,6 +111,26 @@ std::optional<std::string> ReadUtf16Name(
   return name;
 }
 
+/// The offset of the direction behind the names of a light. Up to version 4400,
+/// it ends the record: 12 bytes, or 4 in version 3100, precede it. Later
+/// versions have more fields, the first of which is always one.
+std::size_t FindLightDirection(std::span<const uint8_t> data,
+                               std::size_t offset) {
+  constexpr std::size_t kCurrentOffset = 40u;
+  constexpr std::size_t kFactorOffset = 12u;
+  constexpr std::size_t kDirectionBytes = 24u;
+  if (!Has(data, offset, kCurrentOffset + kDirectionBytes) ||
+      ReadF64Le(data, offset + kFactorOffset) != 1.0) {
+    for (const std::size_t old_offset : {std::size_t{12u}, std::size_t{4u}}) {
+      // The class or the number of the next object follows.
+      const std::size_t end = offset + old_offset + kDirectionBytes;
+      if (Has(data, end, 2u) && (data[end + 1u] & 0x80u) != 0u)
+        return offset + old_offset;
+    }
+  }
+  return offset + kCurrentOffset;
+}
+
 std::optional<DrawingSceneLight> ParseLightRecord(
     std::span<const uint8_t> data, std::size_t payload_offset,
     std::size_t source_offset, DrawingLightKind kind) {
@@ -138,13 +158,12 @@ std::optional<DrawingSceneLight> ParseLightRecord(
   light.source_offset = source_offset;
   if (kind == DrawingLightKind::kDirectional) {
     // The direction follows a second, localized name.
-    constexpr std::size_t kDirectionOffset = 40u;
     const std::size_t second =
         payload_offset + kNameOffset + 4u +
         2u * std::size_t{data[payload_offset + kNameOffset + 3u]};
     if (!ReadUtf16Name(data, second)) return std::nullopt;
-    const std::size_t direction =
-        second + 4u + 2u * std::size_t{data[second + 3u]} + kDirectionOffset;
+    const std::size_t direction = FindLightDirection(
+        data, second + 4u + 2u * std::size_t{data[second + 3u]});
     if (!Has(data, direction, 24u)) return std::nullopt;
     light.direction = {ReadF64Le(data, direction),
                        ReadF64Le(data, direction + 8u),

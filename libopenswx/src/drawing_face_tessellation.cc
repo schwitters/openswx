@@ -373,16 +373,71 @@ class MaterialTable {
   std::optional<DrawingMaterial> latest_;
 };
 
+/// Precedes each reference to a material in versions after 3800.
+constexpr std::array<uint8_t, 8> kMaterialMark = {1u,    0u,    0u,    0u,
+                                                  0xFFu, 0xFFu, 0xFFu, 0xFFu};
+
+/// Up to version 3800, the material of a face directly follows its data. That
+/// of the body follows its last face. The arguments are those of ReadMaterials.
+void ReadOldMaterials(std::span<const uint8_t> data, std::size_t offset,
+                      std::size_t limit, MaterialTable& table,
+                      std::vector<FaceTessellation>& meshes,
+                      std::size_t& body) {
+  // The end of the data of a face: two empty lists and a zero.
+  constexpr std::array<uint8_t, 36> kFaceEnd = {
+      12u, 0u, 0u, 0u, 100u, 0u, 0u, 0u, 2u,   0u, 0u, 0u,
+      0u,  0u, 0u, 0u, 12u,  0u, 0u, 0u, 100u, 0u, 0u, 0u,
+      2u,  0u, 0u, 0u, 0u,   0u, 0u, 0u, 0u,   0u, 0u, 0u};
+  // The next face starts at most this far behind the material of a face.
+  constexpr std::size_t kMaximumFaceBytes = 80u;
+  constexpr std::size_t kMaximumBodyBytes = 128u;
+  const auto end = data.begin() + static_cast<std::ptrdiff_t>(limit);
+  const auto found =
+      std::search(data.begin() + static_cast<std::ptrdiff_t>(offset), end,
+                  kFaceEnd.begin(), kFaceEnd.end());
+  if (found == end) return;
+  std::size_t cursor =
+      static_cast<std::size_t>(found - data.begin()) + kFaceEnd.size();
+  const auto read_inline =
+      [&](std::size_t at) -> std::optional<internal::StoredMaterial> {
+    if (at + 2u > limit || (ReadU16Le(data, at) & 0x8000u) == 0u)
+      return std::nullopt;
+    auto stored = internal::ReadMaterial(data, at + 2u);
+    if (stored) table.Add(stored->material);
+    return stored;
+  };
+  // Version 3100 has two more zeros before the material.
+  if (cursor + 2u <= limit && ReadU16Le(data, cursor) == 0u) cursor += 2u;
+  if (cursor + 2u > limit) return;
+  if (const auto stored = read_inline(cursor)) {
+    meshes.back().material = stored->material;
+    cursor = stored->end;
+  } else {
+    const uint16_t tag = ReadU16Le(data, cursor);
+    // Otherwise, this is the next face already.
+    if ((tag & 0x8000u) != 0u) return;
+    if (tag != 0u) meshes.back().material = table.Find(tag);
+    cursor += 2u;
+  }
+  if (limit - cursor <= kMaximumFaceBytes && limit < data.size()) return;
+  std::optional<DrawingMaterial> material;
+  for (const std::size_t last = std::min(limit, cursor + kMaximumBodyBytes);
+       cursor < last && !material; ++cursor) {
+    if (const auto stored = read_inline(cursor)) material = stored->material;
+  }
+  for (; body < meshes.size(); ++body) {
+    if (!meshes[body].material) meshes[body].material = material;
+  }
+}
+
 /// Reads the materials of the last face in `meshes` and, after the last face of
 /// a body, of the body from the data between two meshes. `body` is the first
 /// face of the current body.
 void ReadMaterials(std::span<const uint8_t> data, std::size_t offset,
                    std::size_t limit, MaterialTable& table,
                    std::vector<FaceTessellation>& meshes, std::size_t& body) {
-  // Each reference follows a one and -1. The first one belongs to the face. The
-  // one of the body follows the object with the properties of the body.
-  constexpr std::array<uint8_t, 8> kBefore = {1u,    0u,    0u,    0u,
-                                              0xFFu, 0xFFu, 0xFFu, 0xFFu};
+  // The first reference belongs to the face. The one of the body follows the
+  // object with the properties of the body.
   constexpr std::string_view kBodyClass = "uoBodyPropInfo_c";
   constexpr std::size_t kMaximumBytes = 8192u;
   limit = std::min(limit, offset + kMaximumBytes);
@@ -390,9 +445,10 @@ void ReadMaterials(std::span<const uint8_t> data, std::size_t offset,
   const auto end = data.begin() + static_cast<std::ptrdiff_t>(limit);
   auto cursor = data.begin() + static_cast<std::ptrdiff_t>(offset);
   while (true) {
-    cursor = std::search(cursor, end, kBefore.begin(), kBefore.end());
+    cursor =
+        std::search(cursor, end, kMaterialMark.begin(), kMaterialMark.end());
     if (cursor == end) return;
-    cursor += static_cast<std::ptrdiff_t>(kBefore.size());
+    cursor += static_cast<std::ptrdiff_t>(kMaterialMark.size());
     const auto at = static_cast<std::size_t>(cursor - data.begin());
     if (!Has(data, at, 2u) || at + 2u > limit) return;
     const uint16_t tag = ReadU16Le(data, at);
@@ -475,6 +531,14 @@ DrawingGeometryReader::ReadFaceTessellations(
     std::size_t end = first->end;
     std::size_t body = meshes.size();
     MaterialTable materials;
+    const auto limit_position =
+        data.begin() + static_cast<std::ptrdiff_t>(limit);
+    const bool old_materials =
+        std::search(data.begin() + static_cast<std::ptrdiff_t>(first->end),
+                    limit_position, kMaterialMark.begin(),
+                    kMaterialMark.end()) == limit_position;
+    const auto read_materials =
+        old_materials ? ReadOldMaterials : ReadMaterials;
     meshes.push_back(std::move(first->mesh));
 
     while (cursor + 4u <= limit) {
@@ -493,13 +557,13 @@ DrawingGeometryReader::ReadFaceTessellations(
         table->mesh.referenced_document = reference->stem;
         table->mesh.source_group_offset = reference->offset;
       }
-      ReadMaterials(data, end, cursor, materials, meshes, body);
+      read_materials(data, end, cursor, materials, meshes, body);
       if (meshes.back().source_group_offset != table->mesh.source_group_offset)
         body = meshes.size();
       cursor = end = table->end;
       meshes.push_back(std::move(table->mesh));
     }
-    ReadMaterials(data, end, limit, materials, meshes, body);
+    read_materials(data, end, limit, materials, meshes, body);
   }
 
   if (meshes.empty()) {
