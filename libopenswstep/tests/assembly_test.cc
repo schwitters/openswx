@@ -765,9 +765,9 @@ TEST_F(AssemblyTest, RepeatsBodiesWithTheToleranceOfTheirEdges) {
     return PartStreams(f);
   };
   for (const auto& [tolerance, complete] :
-       // Each curve can be off by the tolerance.
-       {std::pair{5e-7, false}, std::pair{1.4e-6, true}, std::pair{3e-6, true},
-        std::pair{1.1e-5, false}}) {
+       // Each curve can be off by the tolerance, or more at small angles.
+       {std::pair{4e-7, false}, std::pair{6e-7, true}, std::pair{1.4e-6, true},
+        std::pair{3e-6, true}, std::pair{1.1e-5, false}}) {
     Write("loft.sldprt", loft(tolerance));
     const auto document = ExportModel(root / "loft.sldprt");
     ASSERT_TRUE(document.ok()) << document.error().message;

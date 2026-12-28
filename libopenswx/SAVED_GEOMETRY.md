@@ -139,8 +139,8 @@ they do not alone prove SolidWorks final/helper body roles.
 
 ## Resource budgets
 
-The resolver defaults to 100,000 nodes, 1,000,000 field groups and 1,000,000
-scalar values per payload. `SavedGeometryOptions.max_nodes_per_payload`,
+The resolver defaults to 2,000,000 nodes, 20,000,000 field groups and 20,000,000
+scalar values per payload, as the export of complete files does. `SavedGeometryOptions.max_nodes_per_payload`,
 `max_fields_per_payload` and `max_values_per_payload` are positive independent
 caps, forwarded consistently to schema parsing and model construction. Fields
 are capped separately for catalog, resolved schema and decoded node storage;
@@ -151,9 +151,9 @@ their existing separate caps.
 
 A resource limit remains a failed resolution, rather than permission to omit
 geometry or silently choose another candidate. Explicit smaller budgets remain
-supported. The default profile admits ordinary partitions larger than the
-previous 10,000-node/65,536-field limits, without disabling limits or certifying
-saved-state currency. Runtime-generated synthetic point partitions cross both
+supported. The default profile admits parts with several thousand faces
+(about 140,000 nodes in one payload of a sample), without disabling limits or
+certifying saved-state currency. Runtime-generated synthetic point partitions cross both
 former limits and verify that lowering each cap still fails explicitly.
 
 ## Baseline and target evidence

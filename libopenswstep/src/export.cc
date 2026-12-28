@@ -108,9 +108,10 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
   if (shape.ok() || !options.use_source_edge_tolerances) return shape;
   // Edges can be less accurate than the setting in the part itself. Each of the
   // two curves of an edge can be off by its tolerance, so that they are up to
-  // twice as far from each other.
+  // twice as far from each other, and even more where the faces meet at a small
+  // angle.
   const double stored = EdgeTolerance(model, body);
-  for (const double factor : {1., 2.}) {
+  for (const double factor : {1., 2., 4.}) {
     auto coarse = options;
     coarse.tolerance = factor * stored;
     if (coarse.tolerance <= options.tolerance ||

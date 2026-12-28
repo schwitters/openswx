@@ -2,6 +2,8 @@
 // Copyright (c) 2026 openswx contributors
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include "model_test_helpers.h"
 
 namespace openparasolid {
@@ -97,6 +99,29 @@ TEST(ParasolidModelSpline, RejectsBadDescriptorsKnotsControlsAndWeights) {
     EXPECT_TRUE(result.value().geometry().empty()) << bad;
     EXPECT_EQ(result.value().statistics().invalid_geometry, 1) << bad;
     EXPECT_FALSE(result.value().typed_geometry_complete());
+  }
+}
+TEST(ParasolidModelSpline, RecognizesClosedCurvesWithoutTheirMark) {
+  // Imported curves can be marked as periodic only.
+  for (const double end : {0., 1e-15, 1e-9}) {
+    ModelFixture f;
+    f.Spline();
+    Field(f, 1, "periodic").values[0] = true;
+    auto& controls = Field(f, 2, "vertices").values;
+    std::copy_n(controls.begin(), 3, controls.end() - 3);
+    controls[6] = std::get<double>(controls[0]) + end;
+    const auto result = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(result.ok());
+    if (end > 1e-12) {
+      EXPECT_TRUE(result.value().geometry().empty());
+      EXPECT_EQ(result.value().statistics().invalid_geometry, 1);
+      continue;
+    }
+    ASSERT_EQ(result.value().geometry().size(), 1);
+    const auto& curve =
+        std::get<NurbsCurveGeometry>(result.value().geometry()[0].payload);
+    EXPECT_TRUE(curve.axis.periodic);
+    EXPECT_TRUE(curve.axis.closed);
   }
 }
 TEST(ParasolidModelSpline, SharedDataCopiesCannotBypassModelValueBudget) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -48,7 +50,7 @@ std::optional<ParseError> ResolveAxis(const DecodedNode& node,
                                       AxisSource& source, uint64_t& remaining) {
   auto& axis = source.axis;
   if (!axis.degree || axis.degree >= axis.control_count ||
-      source.knot_count < 2 || (axis.periodic && !axis.closed))
+      source.knot_count < 2)
     return Invalid(node,
                    "Invalid spline degree, control count or closure flags");
   const auto* knots =
@@ -131,6 +133,22 @@ std::optional<ParseError> ResolveControls(const DecodedNode& node,
     controls.values.push_back(*std::get_if<double>(&value));
   return std::nullopt;
 }
+// Imported curves can be marked as periodic without being marked as closed.
+// They start and end with their first and last control, so that these show
+// whether the curve is closed, up to rounding.
+bool EndsMeet(const SplineAxis& axis, const SplineControlNet& controls) {
+  constexpr double kRounding = 16 * std::numeric_limits<double>::epsilon();
+  const auto& p = controls.values;
+  const std::size_t n = controls.dimension;
+  if (axis.multiplicities.front() != axis.degree + 1 ||
+      axis.multiplicities.back() != axis.degree + 1 || p.size() <= n)
+    return false;
+  double size = 0;
+  for (const double value : p) size = std::max(size, std::abs(value));
+  for (std::size_t i = 0; i < n; ++i)
+    if (std::abs(p[i] - p[p.size() - n + i]) > kRounding * size) return false;
+  return true;
+}
 }  // namespace
 Result<BuiltGeometry> BuildSpline(const DecodedNode& node, ModelFields& fields,
                                   const GeometryContext& context) {
@@ -160,6 +178,12 @@ Result<BuiltGeometry> BuildSpline(const DecodedNode& node, ModelFields& fields,
   if (auto error = ResolveControls(node, descriptor_fields, context, surface,
                                    count, controls, remaining))
     return Result<BuiltGeometry>::Err(std::move(*error));
+  if (!surface && u.axis.periodic && !u.axis.closed)
+    u.axis.closed = EndsMeet(u.axis, controls);
+  if ((u.axis.periodic && !u.axis.closed) ||
+      (surface && v.axis.periodic && !v.axis.closed))
+    return Result<BuiltGeometry>::Err(
+        Invalid(node, "Periodic spline is not closed"));
   uint8_t form = 0;
   if (!descriptor_fields.Byte(surface ? "surface_form" : "curve_form", form))
     return Result<BuiltGeometry>::Err(descriptor_fields.Error());
