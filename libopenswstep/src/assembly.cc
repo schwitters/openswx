@@ -88,7 +88,9 @@ struct Source {
   std::optional<openswx::Document> document;
   std::optional<openswx::ContainerInspection> container;
   std::map<std::string, openparasolid::Colour> colours;  // by "Config-N"
-  std::vector<uint32_t> displayed_faces;  // of the active configuration
+  // Of the active configuration.
+  std::vector<uint32_t> displayed_faces;
+  std::vector<openparasolid::Colour> displayed_colours;
   std::string error;
   bool is_virtual = false;
 };
@@ -243,9 +245,12 @@ class ModelExporter {
     for (const auto& stream : source.container->streams)
       if (stream.name == "Contents/DisplayLists" &&
           stream.selected_as_primary &&
-          stream.status == openswx::StreamDecodeStatus::kDecoded)
+          stream.status == openswx::StreamDecodeStatus::kDecoded) {
         source.displayed_faces =
             internal::ReadDisplayedFaces(stream.decoded_data);
+        source.displayed_colours =
+            internal::ReadDisplayedColours(stream.decoded_data);
+      }
   }
   // An assembly can have thousands of files. Keep only the bodies, the streams
   // that select them, and virtual components.
@@ -614,6 +619,36 @@ class ModelExporter {
     bodies = std::move(result);
     return true;
   }
+  // Faces from another part can keep their colours there, although this part
+  // shows them with its own colour. Removes such colours from displayed faces.
+  static void DropUnusedColours(const Source& source,
+                                std::vector<Body>& bodies) {
+    if (source.displayed_colours.empty()) return;
+    const auto is_displayed = [&](const openparasolid::Colour& colour) {
+      const auto same = [](double a, double b) {
+        return std::abs(a - b) < 0.5 / 255;
+      };
+      return std::any_of(source.displayed_colours.begin(),
+                         source.displayed_colours.end(),
+                         [&](const auto& other) {
+                           return same(colour.red, other.red) &&
+                                  same(colour.green, other.green) &&
+                                  same(colour.blue, other.blue);
+                         });
+    };
+    for (auto& body : bodies) {
+      if (!body.shape) continue;
+      auto& faces = body.shape->faces;
+      for (std::size_t i = 0; i < faces.size(); ++i) {
+        const auto& key = body.shape->face_keys[i];
+        if (faces[i].second && key &&
+            std::binary_search(source.displayed_faces.begin(),
+                               source.displayed_faces.end(), *key) &&
+            !is_displayed(*faces[i].second))
+          faces[i].second.reset();
+      }
+    }
+  }
   static std::size_t CommonVertices(const Body& a, const Body& b) {
     if (!a.shape || !b.shape) return 0;
     const auto& points = b.shape->vertices;
@@ -676,6 +711,8 @@ class ModelExporter {
       Convert(extraction.payloads[candidate.payload_index], selected,
               displayed_faces, bodies);
     }
+    if (configuration == source.document->active_configuration)
+      DropUnusedColours(source, bodies);
     // Another configuration of the part reads the file again.
     if (!source.is_virtual) source.container.reset();
     if (bodies.empty()) {

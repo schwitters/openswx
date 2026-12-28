@@ -31,6 +31,8 @@ struct BodyShape {
   std::optional<Colour> colour;   // of the body itself
   // All faces with their own colours, if they have any.
   std::vector<std::pair<Id, std::optional<Colour>>> faces;
+  // The display key of each of these faces, if it is known.
+  std::vector<std::optional<uint32_t>> face_keys;
 };
 [[nodiscard]] Result<bool> ValidateOptions(const ExportOptions& options);
 // Binds and converts one body of the model.

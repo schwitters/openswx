@@ -160,6 +160,7 @@ Result<BodyShape> StepWriter::Shape(std::string_view representation,
                                 statistics,
                                 {},
                                 {},
+                                {},
                                 {}});
 }
 std::vector<Id> StepWriter::Append(const BodyShape& shape,

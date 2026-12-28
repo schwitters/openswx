@@ -477,6 +477,29 @@ Bytes Display(const std::vector<uint32_t>& keys) {
   }
   return out;
 }
+// Gives a part the configurations "Default", which is exported, and "Other".
+void SetActive(Streams& streams, const std::string& active) {
+  streams[0].second = Text(Tree({}, "PART", {"Default", "Other"}));
+  streams[1].second = Text(
+      "<Keywords><Configuration Name='Default' id='0' SourceIndex='0'/>"
+      "<Configuration Name='Other' id='1' SourceIndex='1'/></Keywords>");
+  streams.push_back({"Contents/Config-1", Text("data")});
+  std::string models, configurations;
+  for (const std::string name : {"Default", "Other"}) {
+    const std::string id = name == "Default" ? "0" : "1";
+    models += "<swModel id='m" + id + "' swConfigurationName='" + name +
+              "' swConfigurationId='" + id + "'/>";
+    configurations += "<swConfiguration swName='" + name + "' swID='" + id +
+                      "' swModelRef='m" + id + "' swMostRecentConfiguration='" +
+                      (name == active ? "YES" : "NO") + "'/>";
+  }
+  streams.push_back(
+      {"swXmlContents/Features",
+       Text("<swSolidWorks xmlns='http://www.solidworks.com/sw2003/schema'>"
+            "<swModelList>" +
+            models + "</swModelList><swConfigurationList>" + configurations +
+            "</swConfigurationList></swSolidWorks>")});
+}
 TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
   // Faces 101 to 106 and 107 to 112.
   auto body = Both(Box(), Box(5, 2));
@@ -487,28 +510,7 @@ TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
                        bool include = false) {
     auto streams = PartStreams(fixture);
     streams.push_back({"Contents/DisplayLists", Display(keys)});
-    // "Default" is exported, whichever is active.
-    streams[0].second = Text(Tree({}, "PART", {"Default", "Other"}));
-    streams[1].second = Text(
-        "<Keywords><Configuration Name='Default' id='0' SourceIndex='0'/>"
-        "<Configuration Name='Other' id='1' SourceIndex='1'/></Keywords>");
-    streams.push_back({"Contents/Config-1", Text("data")});
-    std::string models, configurations;
-    for (const std::string name : {"Default", "Other"}) {
-      const std::string id = name == "Default" ? "0" : "1";
-      models += "<swModel id='m" + id + "' swConfigurationName='" + name +
-                "' swConfigurationId='" + id + "'/>";
-      configurations += "<swConfiguration swName='" + name + "' swID='" + id +
-                        "' swModelRef='m" + id +
-                        "' swMostRecentConfiguration='" +
-                        (name == active ? "YES" : "NO") + "'/>";
-    }
-    streams.push_back(
-        {"swXmlContents/Features",
-         Text("<swSolidWorks xmlns='http://www.solidworks.com/sw2003/schema'>"
-              "<swModelList>" +
-              models + "</swModelList><swConfigurationList>" + configurations +
-              "</swConfigurationList></swSolidWorks>")});
+    SetActive(streams, active);
     Write("part.sldprt", streams);
     ModelExportOptions options;
     options.configuration = "Default";
@@ -536,6 +538,71 @@ TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
   all(run(body, {101, 102, 103, 104, 105, 106, 107}));
   all(run(body, {}));
   all(run(Both(Box(), Box(5, 2)), first));
+}
+TEST_F(AssemblyTest, IgnoresFaceColoursThatAreNotDisplayed) {
+  auto body = Box();
+  AddDisplayKeys(body, 101);
+  std::vector<uint32_t> faces;
+  for (const auto& node : body.report.nodes)
+    if (node.node_type == 14) faces.push_back(node.index);
+  ASSERT_EQ(faces.size(), 6u);
+  body.Colour(30000, faces[0], "SDL/TYSA_COLOUR", {1, 0, 0});
+  body.Colour(30010, faces[1], "SDL/TYSA_COLOUR", {0, 0, 0});
+  const std::vector<uint32_t> keys{101, 102, 103, 104, 105, 106};
+  // Appearances with these colours, 0x00BBGGRR. The first one defines the
+  // class. A renderer record can follow.
+  const auto display = [](const std::vector<uint32_t>& shown,
+                          const std::vector<uint32_t>& colours,
+                          std::optional<uint32_t> renderer = {}) {
+    auto out = Display(shown);
+    for (std::size_t i = 0; i < colours.size(); ++i) {
+      if (i == 0) {
+        const std::string name = "moVisualProperties_c";
+        AppendAll(out, Bytes{0xff, 0xff, 1, 0, 20, 0});
+        AppendAll(out, Text(name));
+      } else {
+        AppendAll(out, Bytes{0x34, 0x80});
+      }
+      for (const uint32_t value : {colours[i], 0u, 0xc0c0c0u})
+        AppendU32(out, value);
+      AppendAll(out, Bytes{0xff, 0xfe, 0xff, 0});
+    }
+    if (renderer) {
+      AppendAll(out, Bytes{0xff, 0xfe, 0xff, 1, 'a', 0, 3});
+      AppendU32(out, *renderer);
+      AppendU32(out, 0x3f800000);
+      AppendAll(out, Bytes(16));
+    }
+    return out;
+  };
+  const auto styles = [&](const Bytes& data,
+                          const std::string& active = "Default") {
+    auto streams = PartStreams(body);
+    SetActive(streams, active);
+    streams.push_back({"Contents/Config-0", PartHeader(0xff0000)});
+    streams.push_back({"Contents/DisplayLists", data});
+    Write("part.sldprt", streams);
+    ModelExportOptions options;
+    options.configuration = "Default";
+    const auto document = Export("part.sldprt", options);
+    EXPECT_TRUE(document.complete());
+    return Styles(document.text);
+  };
+  const std::string blue = "MANIFOLD_SOLID_BREP0.,0.,1.)";
+  const std::string red = "ADVANCED_FACE1.,0.,0.)";
+  const std::string black = "ADVANCED_FACE0.,0.,0.)";
+  EXPECT_EQ(styles(display(keys, {0xff0000, 0x0000ff, 0})),
+            (StyleSet{blue, red, black}));
+  EXPECT_EQ(styles(display(keys, {0xff0000, 0x0000ff})), (StyleSet{blue, red}));
+  EXPECT_EQ(styles(display(keys, {0xff0000})), StyleSet{blue});
+  EXPECT_EQ(styles(display(keys, {0xff0000}, 0x0000ff)), (StyleSet{blue, red}));
+  // Without appearances, a record of the face or the display of this
+  // configuration, nothing is known.
+  EXPECT_EQ(styles(display(keys, {0xff0000}), "Other"),
+            (StyleSet{blue, red, black}));
+  EXPECT_EQ(styles(display(keys, {})), (StyleSet{blue, red, black}));
+  EXPECT_EQ(styles(display({102, 103, 104, 105, 106}, {0xff0000})),
+            (StyleSet{blue, red}));
 }
 TEST_F(AssemblyTest, KeepsTheColoursOfEachPart) {
   auto red = PartStreams(Box());
