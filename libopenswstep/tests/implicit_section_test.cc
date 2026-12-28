@@ -21,7 +21,8 @@ namespace openswstep {
 namespace {
 using namespace openparasolid;
 using namespace openparasolid::test;
-ModelFixture SectionFixture(bool torus) {
+// A negative major radius selects the inner sheet of a spindle torus.
+ModelFixture SectionFixture(bool torus, double major = 3, double minor = 1) {
   ModelFixture f;
   std::vector<ScalarValue> points;
   if (torus) {
@@ -29,7 +30,7 @@ ModelFixture SectionFixture(bool torus) {
           {Numbers("center", {0, 0, 0}, FieldType::kVector),
            Numbers("axis", {0, 0, 1}, FieldType::kVector),
            Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
-           Numbers("major_radius", {3}), Numbers("minor_radius", {1}),
+           Numbers("major_radius", {major}), Numbers("minor_radius", {minor}),
            ByteValue("sense", '+', FieldType::kCharacter)});
     const double length = std::hypot(.3, 1.);
     f.Add(50, 21,
@@ -38,9 +39,10 @@ ModelFixture SectionFixture(bool torus) {
            Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
            ByteValue("sense", '+', FieldType::kCharacter)});
     for (unsigned i = 0; i < 5; ++i) {
-      const double v = -.5 + .25 * i, r = 3 + std::cos(v),
-                   x = -std::sin(v) / .3;
-      for (double value : {x, std::sqrt(r * r - x * x), std::sin(v)})
+      const double v = (-.5 + .25 * i) / (minor * minor),
+                   r = major + minor * std::cos(v), z = minor * std::sin(v),
+                   x = -z / .3;
+      for (double value : {x, std::sqrt(r * r - x * x), z})
         points.emplace_back(value);
     }
   } else {
@@ -90,12 +92,11 @@ ModelFixture SectionFixture(bool torus) {
                 points.back()})});
   return f;
 }
-Result<internal::IntersectionCurveRecovery> Recover(bool torus,
-                                                    uint64_t& checks,
-                                                    unsigned invalid = 0,
-                                                    bool partial = false) {
+Result<internal::IntersectionCurveRecovery> Recover(
+    bool torus, uint64_t& checks, unsigned invalid = 0, bool partial = false,
+    double major = 3, double minor = 1) {
   using Return = Result<internal::IntersectionCurveRecovery>;
-  auto fixture = SectionFixture(torus);
+  auto fixture = SectionFixture(torus, major, minor);
   if (invalid >= 12 && invalid < 20) {
     // The rounded values of a copy, or a cone with a slightly larger radius or
     // angle.
@@ -226,6 +227,27 @@ TEST(ImplicitSection, ReconstructsTorusAndConeSectionsFromSupports) {
         }
       }
     }
+}
+TEST(ImplicitSection, ReconstructsSectionsOfBarrels) {
+  constexpr double kMajor = -1, kMinor = 3;
+  uint64_t checks = 10000000;
+  const auto result = Recover(true, checks, 0, false, kMajor, kMinor);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  const auto& spline = std::get<NurbsCurveGeometry>(result.value().geometry);
+  for (unsigned i = 0; i <= 300; ++i) {
+    const auto value =
+        EvaluateCurve(spline, std::lerp(spline.axis.knots.front(),
+                                        spline.axis.knots.back(), i / 300.));
+    ASSERT_TRUE(value.ok());
+    const auto p = value.value().position;
+    EXPECT_NEAR(.3 * p.x + p.z, 0, 1e-10);
+    // The outer sheet has the radius - kMajor here.
+    EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - kMajor, p.z), kMinor, 1e-7);
+  }
+  // The sheets of a horn torus meet in a point.
+  checks = 10000000;
+  const auto horn = Recover(true, checks, 0, false, 1, 1);
+  ASSERT_FALSE(horn.ok());
 }
 TEST(ImplicitSection, RejectsUnpairedAndUnboundedRequests) {
   for (unsigned bad = 1; bad <= 9; ++bad) {
@@ -540,6 +562,42 @@ TEST(AnalyticPatch, BoundsRegularTorusFlux) {
                            .75 * (std::sin(2 * b) - std::sin(2 * a)));
   EXPECT_LE(patch.value().volume6.low, expected);
   EXPECT_GE(patch.value().volume6.high, expected);
+}
+TEST(AnalyticPatch, IntegratesAcrossGapsBetweenItsEdges) {
+  // One meridian is beside the ends of the circles, within the tolerance.
+  constexpr double a = -.4, b = .6, u = 1.2, kTolerance = 1e-6;
+  const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+  const auto ring = [](double v) {
+    return GeometryPayload{CircleGeometry{
+        {0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)}};
+  };
+  const auto meridian = [](double v) {
+    return GeometryPayload{CircleGeometry{{3 * std::cos(v), 3 * std::sin(v), 0},
+                                          {std::sin(v), -std::cos(v), 0},
+                                          {std::cos(v), std::sin(v), 0},
+                                          1}};
+  };
+  for (const double gap : {-5e-7, 0., 5e-7}) {
+    const Loop loop{{ring(a), meridian(u + gap), ring(b), meridian(0)},
+                    {{0, u}, {a, b}, {u, 0}, {b, a}}};
+    uint64_t checks = 100000000;
+    const auto coarse = internal::ValidateAnalyticPatch(
+        loop.Curves(), torus, true, {}, kTolerance, checks);
+    const auto patch = internal::ValidateAnalyticPatch(
+        loop.Curves(), torus, true, {}, kTolerance, checks, 16);
+    ASSERT_TRUE(coarse.ok()) << coarse.error().message;
+    ASSERT_TRUE(patch.ok()) << patch.error().message;
+    const auto &wide = coarse.value().volume6, &fine = patch.value().volume6;
+    const double expected = 2 * (u + gap) *
+                            (10 * (std::sin(b) - std::sin(a)) + 4.5 * (b - a) +
+                             .75 * (std::sin(2 * b) - std::sin(2 * a)));
+    EXPECT_LE(fine.low, expected);
+    EXPECT_GE(fine.high, expected);
+    EXPECT_LE(wide.low, expected);
+    EXPECT_GE(wide.high, expected);
+    EXPECT_LT(fine.high - fine.low, 5e-6);
+    EXPECT_LT(fine.high - fine.low, (wide.high - wide.low) / 1000);
+  }
 }
 TEST(AnalyticRegion, BoundsRingBandsAroundTheAxis) {
   constexpr double a = -.4, b = .6;

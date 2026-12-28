@@ -559,6 +559,52 @@ TEST(ParasolidBlendSurface, RollsAlongACliffEdge) {
         }
     }
 }
+TEST(ParasolidBlendSurface, RollsAlongAnEllipticCliffEdge) {
+  // The curve of the ball's center beside an ellipse is no ellipse. Next to one
+  // point, a circle around the center of curvature replaces it.
+  constexpr double kMajor = 5, kMinor = 3, kHeight = 1.5;
+  const double across =
+      std::sqrt(kRadius * kRadius - (kRadius - kHeight) * (kRadius - kHeight));
+  for (const double angle :
+       {0., .7, std::numbers::pi / 2, 2.5, std::numbers::pi, 4., 5.5}) {
+    SCOPED_TRACE(angle);
+    const double c = std::cos(angle), s = std::sin(angle),
+                 speed = std::hypot(kMajor * s, kMinor * c),
+                 curvature = speed * speed * speed / (kMajor * kMinor);
+    const Vector3 foot{kMajor * c, kMinor * s, kHeight},
+        outward{kMinor * c / speed, kMajor * s / speed, 0};
+    ModelFixture f;
+    Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+    f.Add(31, 20,
+          {Triple("center", {foot.x - curvature * outward.x,
+                             foot.y - curvature * outward.y, kRadius}),
+           Triple("normal", {0, 0, 1}), Triple("x_axis", outward),
+           Numbers("radius", {curvature + across}), Sense('+')});
+    f.Add(32, 21,
+          {Triple("center", {0, 0, kHeight}), Triple("normal", {0, 0, 1}),
+           Triple("x_axis", {1, 0, 0}), Numbers("major_radius", {kMajor}),
+           Numbers("minor_radius", {kMinor}), Sense('+')});
+    CliffEdge(f, 40);
+    BlendFields b;
+    b.type = 'E';
+    b.surfaces[0] = 40;
+    b.surfaces[1] = 10;
+    Blend(f, b);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    for (const double v : {0., .4, 1.}) CheckAt(model.value(), kBlend, 0, v);
+    const auto on_edge = EvaluateSurface(model.value(), kBlend, 0, 1),
+               on_plane = EvaluateSurface(model.value(), kBlend, 0, 0);
+    ASSERT_TRUE(on_edge.ok()) << on_edge.error().message;
+    ASSERT_TRUE(on_plane.ok()) << on_plane.error().message;
+    Near(on_edge.value().position, foot);
+    // The foot follows the edge around the center of curvature.
+    Near(on_edge.value().u_derivative,
+         {-curvature * outward.y, curvature * outward.x, 0});
+    Near(on_plane.value().position,
+         {foot.x + across * outward.x, foot.y + across * outward.y, 0});
+  }
+}
 TEST(ParasolidBlendSurface, TouchesATubeInsideTheBallOnItsFarSide) {
   // A ball that is larger than the tube. Its center is 1.5 = 2 - .5 away from
   // the center line of the tube, and the contact is on the other side of it.
@@ -608,10 +654,10 @@ TEST(ParasolidBlendSurface, RejectsOtherCliffEdges) {
     Plane(f, 11, {1, 0, 0}, {0, 1, 0});
     SpineLine(f);
     if (kind == 1)
-      f.Add(32, 21,
-            {Triple("center", {}), Triple("normal", {0, 0, 1}),
-             Triple("x_axis", {1, 0, 0}), Numbers("major_radius", {3}),
-             Numbers("minor_radius", {2}), Sense('+')});
+      f.Add(133, 21,
+            {Pointer("basis_curve", 20, 1008), Triple("point_1", {}),
+             Triple("point_2", {0, 1, 0}), Numbers("parm_1", {0}),
+             Numbers("parm_2", {1}), Sense('+')});
     else
       f.Add(30, 21,
             {Triple("origin", {0, 0, kind == 2 ? 1. : 2.}),
@@ -627,7 +673,7 @@ TEST(ParasolidBlendSurface, RejectsOtherCliffEdges) {
     ASSERT_FALSE(at.ok());
     EXPECT_EQ(at.error().message,
               kind == 0 ? "Blend type does not match its number of cliff edges"
-              : kind == 1 ? "Cliff edges must be straight or circular"
+              : kind == 1 ? "Cliff edges must be straight, circular or elliptic"
                           : "Blend center is not at its radius");
   }
 }

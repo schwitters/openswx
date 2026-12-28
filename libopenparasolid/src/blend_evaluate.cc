@@ -5,6 +5,7 @@
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -96,8 +97,10 @@ Result<Support> ReadCliffEdge(const Model& model, NodeId curve) {
   using Return = Result<Support>;
   const auto* object = Object(model, curve);
   if (!object || (!std::holds_alternative<LineGeometry>(object->payload) &&
-                  !std::holds_alternative<CircleGeometry>(object->payload)))
-    return Return::Err(Unsupported("Cliff edges must be straight or circular"));
+                  !std::holds_alternative<CircleGeometry>(object->payload) &&
+                  !std::holds_alternative<EllipseGeometry>(object->payload)))
+    return Return::Err(
+        Unsupported("Cliff edges must be straight, circular or elliptic"));
   Support out;
   out.edge = object->payload;
   return Return::Ok(std::move(out));
@@ -185,6 +188,29 @@ struct Contact {
   Vector normal;  // unit, in the direction of the surface sense
   SurfaceEvaluation base, parallel;
 };
+// The angle of the point of the ellipse that is closest to (x, y). It is in the
+// same quadrant, where the point has only one foot: F / (sin t * cos t) falls.
+long double ClosestAngle(long double major, long double minor, long double x,
+                         long double y) {
+  const auto px = std::abs(x), py = std::abs(y);
+  long double low = 0, high = std::numbers::pi_v<long double> / 2;
+  constexpr unsigned kMaxSteps = 128;
+  auto t = std::atan2(major * py, minor * px);
+  for (unsigned i = 0; i < kMaxSteps; ++i) {
+    const auto c = std::cos(t), s = std::sin(t),
+               d = major * major - minor * minor,
+               f = -major * px * s + minor * py * c + d * s * c,
+               slope = -major * px * c - minor * py * s + d * (c * c - s * s);
+    (f > 0 ? low : high) = t;
+    auto next = t - f / slope;
+    if (!(next > low && next < high)) next = std::midpoint(low, high);
+    if (std::abs(next - t) <= 4 * std::numeric_limits<long double>::epsilon())
+      break;
+    t = next;
+  }
+  if (x < 0) t = std::numbers::pi_v<long double> - t;
+  return y < 0 ? -t : t;
+}
 // The contact with a cliff edge: its point closest to the center.
 Result<Contact> OnEdge(const GeometryPayload& edge, const Vector& center,
                        const Vector& change, double range, double tolerance) {
@@ -195,6 +221,23 @@ Result<Contact> OnEdge(const GeometryPayload& edge, const Vector& center,
     const auto dd = Dot(d, d);
     out.point = Sum(1, o, Dot(Sum(1, center, -1, o), d) / dd, d);
     out.change = Sum(Dot(change, d) / dd, d, 0, d);
+  } else if (const auto* ellipse = std::get_if<EllipseGeometry>(&edge)) {
+    const auto o = Read(ellipse->center), x = Read(ellipse->x_axis),
+               y = Cross(Read(ellipse->normal), x);
+    const long double a = ellipse->major_radius, c = ellipse->minor_radius;
+    const auto d = Sum(1, center, -1, o);
+    const auto t = ClosestAngle(a, c, Dot(d, x), Dot(d, y));
+    const auto point = Sum(a * std::cos(t), x, c * std::sin(t), y),
+               tangent = Sum(-a * std::sin(t), x, c * std::cos(t), y);
+    out.point = Sum(1, o, 1, point);
+    // The second derivative is the point's opposite. The foot turns so that
+    // the center stays perpendicular above the tangent.
+    const auto size = Dot(tangent, tangent),
+               turn = size + Dot(Sum(1, d, -1, point), point);
+    if (!(turn > 1e-9L * size))
+      return Return::Err(
+          Invalid("Blend center is a center of curvature of its edge"));
+    out.change = Sum(Dot(change, tangent) / turn, tangent, 0, tangent);
   } else {
     // The radial direction turns with the part of the change along the circle.
     const auto& circle = std::get<CircleGeometry>(edge);

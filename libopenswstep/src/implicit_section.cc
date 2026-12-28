@@ -294,13 +294,15 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     } else
       return Result<Implicit>::Err(
           Unsupported("Implicit section support is unsupported"));
-    // The sheets of a spindle torus have the same implicit function. The ends
-    // of every piece are solved on the outer one, and the trace in its tube is
-    // unique.
+    // The sheets of a spindle torus have the same implicit function, which does
+    // not depend on the sign of the major radius either. The ends of every
+    // piece are solved on the sheet of the surface, and the trace in its tube
+    // is unique. A horn torus has a singular point between its sheets.
     if (torus.minor_radius <= tolerance ||
-        (!spindle && torus.major_radius <= torus.minor_radius + tolerance))
+        (!spindle && std::abs(std::abs(torus.major_radius) -
+                              torus.minor_radius) <= tolerance))
       return Result<Implicit>::Err(
-          Unsupported("Implicit section needs a regular ring torus"));
+          Unsupported("Implicit section needs a regular torus"));
     out.torus = true;
     out.origin = torus.center;
     out.x = torus.x_axis;

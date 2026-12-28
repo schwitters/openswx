@@ -745,6 +745,8 @@ I Density(const Surface& s, const UV& uv) {
   return b::Add(b::Mul(inside, outward),
                 b::Mul(b::Mul(s.Offset2(), s.AxialRadius()), Cos(v)));
 }
+// The integral over the closed loop: small gaps between the curves of the edges
+// count as straight connections in the parameter plane.
 Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
                     long double goal, uint64_t& checks) {
   I sum{};
@@ -846,7 +848,30 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
       pending.push_back({left, task.a, mid, task.goal / 2});
     }
   }
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    const auto& from = segments[i].c;
+    auto to = segments[(i + 1) % segments.size()].a;
+    // The next curve can start in another copy of the periodic chart.
+    for (unsigned k = 0; k < (s.kind == Surface::Kind::kTorus ? 2u : 1u); ++k)
+      to[k] += 2 * kPi * std::round((from[k] - to[k]) / (2 * kPi));
+    if (from[0] == to[0]) continue;
+    UV uv = segments[i].uv;
+    for (unsigned k = 0; k < 2; ++k)
+      uv.box[k] =
+          b::Enclose(std::min(from[k], to[k]), std::max(from[k], to[k]));
+    const auto gap =
+        b::Mul(Potential(s, uv), b::Sub(b::Exact(to[0]), b::Exact(from[0])));
+    if (!b::Valid(gap))
+      return Result<I>::Err(
+          Failure("Analytic trim gap integral is unrepresentable"));
+    sum = b::Add(sum, gap);
+  }
   return Result<I>::Ok(sum);
+}
+// The accuracy of the integral that suffices for most bodies, or a better one.
+long double IntegralGoal(long double scale, unsigned refinement) {
+  const long double cells = refinement;
+  return scale * scale * scale * 1e-3L / (cells * cells * cells * cells);
 }
 // Boxes of the segments of a loop as an implicit binary tree. Node 1 is the
 // root; segment i is the leaf count + i.
@@ -1330,7 +1355,8 @@ WithoutClosedEdges(std::span<const std::vector<PlanarCurve>> loops,
 Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> source,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
-    double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex) {
+    double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex,
+    unsigned refinement) {
   using Return = Result<AnalyticRegion>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || source.empty())
     return Return::Err(
@@ -1370,7 +1396,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
       return Return::Err(
           Failure("Analytic region loop does not close in its chart"));
     // Narrow loops need shorter segments before their winding is certain.
-    for (unsigned refinement = 0;; ++refinement) {
+    for (unsigned round = 0;; ++round) {
       loop.area2 = loop.area_error = 0;
       loop.box = loop.segments.front().uv.box;
       for (const auto& p : loop.segments) {
@@ -1382,8 +1408,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                            (p.uv.box[1].high - p.uv.box[1].low);
       }
       if (loop.winding || loop.winding_v ||
-          std::abs(loop.area2) > loop.area_error ||
-          refinement == 8)
+          std::abs(loop.area2) > loop.area_error || round == 8)
         break;
       if (!b::Spend(checks, 32 * loop.segments.size()))
         return Return::Err(Limit());
@@ -1662,9 +1687,9 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
         flux, b::Mul(potential, b::Exact(-2 * kPi * region[lower].winding)));
   }
   for (const auto& loop : region) {
-    const auto part = Integrate(
-        s, loop.segments, scale * scale * scale * 1e-3L / region.size(),
-        checks);
+    const auto part =
+        Integrate(s, loop.segments,
+                  IntegralGoal(scale, refinement) / region.size(), checks);
     if (!part.ok()) return Return::Err(part.error());
     flux = b::Add(flux, part.value());
   }
@@ -1675,8 +1700,8 @@ Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
                                             const GeometryPayload& payload,
                                             bool natural_sense,
                                             Vector3 volume_origin,
-                                            double tolerance,
-                                            uint64_t& checks) {
+                                            double tolerance, uint64_t& checks,
+                                            unsigned refinement) {
   using Return = Result<AnalyticPatch>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || curves.empty())
     return Return::Err(
@@ -1726,7 +1751,7 @@ Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
                       std::abs(static_cast<double>(vrange.low)),
                       std::abs(static_cast<double>(vrange.high)), tolerance});
   const auto flux =
-      Integrate(s, segments, scale * scale * scale * 1e-3L, checks);
+      Integrate(s, segments, IntegralGoal(scale, refinement), checks);
   if (!flux.ok()) return Return::Err(flux.error());
   const auto volume = b::Mul(flux.value(), b::Exact(natural_sense ? -2 : 2));
   return Return::Ok({volume, volume_origin});

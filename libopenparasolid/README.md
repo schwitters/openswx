@@ -526,7 +526,7 @@ straight lines along its derivative at the end. A blend may end in a point where
 
 Cliff edge blends (type `E`) roll along an edge instead of one support. That
 support is a blend with the radius zero whose spine is the edge; the edge must be
-straight or circular. A ball may also be larger than the cylinder or tube that it
+straight, circular or elliptic. A ball may also be larger than the cylinder or tube that it
 touches; its center then lies beyond the axis, and the contact is on the far
 side.
 

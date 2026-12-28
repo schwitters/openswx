@@ -18,10 +18,13 @@ struct AnalyticPatch {
 // One simple contractible loop in an injective regular cylinder/cone/torus
 // parameter chart. Bernstein hulls enclose source curves; interval inverses
 // certify simplicity and interval boundary integration bounds signed volume.
+// The bounds only have to decide the orientation of a closed shell. They are
+// narrower with a greater `refinement`, also below.
 [[nodiscard]] openparasolid::Result<AnalyticPatch> ValidateAnalyticPatch(
     std::span<const PlanarCurve> curves,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
-    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
+    unsigned refinement = 1);
 struct AnalyticRegion {
   AnalyticPatch patch;
   // The enclosing loop; absent for a band between two loops around the axis.
@@ -42,6 +45,7 @@ struct AnalyticRegion {
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
-    const EllipticRing* ring = nullptr, bool apex = false);
+    const EllipticRing* ring = nullptr, bool apex = false,
+    unsigned refinement = 1);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_ANALYTIC_PATCH_H_

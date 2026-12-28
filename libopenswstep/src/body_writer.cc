@@ -267,7 +267,7 @@ class BodyWriter {
   std::vector<FaceComponent> components_;
   std::vector<std::size_t> shell_of_;  // of each face of a solid
   uint64_t polygon_checks_remaining_;
-  unsigned refinement_;  // of the volumes of B-surfaces
+  unsigned refinement_;    // of the volumes of curved faces
   double fine_tolerance_;  // of narrow faces, or zero
   bool unresolved_volume_ = false;
   bool solid_ = false;
@@ -1184,8 +1184,8 @@ Result<bool> BodyWriter::PrepareAnalyticPatchFace(FaceData& face) {
                                       ? GeometryPayload{*face.cylinder}
                                       : GeometryPayload{*face.torus};
   const auto patch = ValidateAnalyticPatch(
-      curves, support, face.natural_sense, volume_origin_,
-      options_.tolerance, polygon_checks_remaining_);
+      curves, support, face.natural_sense, volume_origin_, options_.tolerance,
+      polygon_checks_remaining_, refinement_);
   if (!patch.ok())
     return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                    patch.error().message.c_str()));
@@ -1570,7 +1570,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
                                                 : GeometryPayload{*face.torus};
   auto region = ValidateAnalyticRegion(
       loops, support, face.natural_sense, volume_origin_, options_.tolerance,
-      polygon_checks_remaining_, face.ring ? &*face.ring : nullptr, apex);
+      polygon_checks_remaining_, face.ring ? &*face.ring : nullptr, apex,
+      refinement_);
   if (!region.ok() && face.sphere &&
       region.error().code != ErrorCode::kResourceLimit) {
     // Errors in the other frames would hide the one in the source frame.
@@ -1606,7 +1607,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
         turned.x_axis = m;
         region = ValidateAnalyticRegion(
             loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
-            options_.tolerance, polygon_checks_remaining_);
+            options_.tolerance, polygon_checks_remaining_, nullptr, false,
+            refinement_);
         if (region.ok()) {
           // Readers only find the right side of a cap in its own frame.
           if (!region.value().outer_loop) face.sphere = turned;
@@ -1623,7 +1625,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
         turned.x_axis = x;
         region = ValidateAnalyticRegion(
             loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
-            options_.tolerance, polygon_checks_remaining_);
+            options_.tolerance, polygon_checks_remaining_, nullptr, false,
+            refinement_);
         if (region.ok()) {
           if (!region.value().outer_loop) face.sphere = turned;
           break;
