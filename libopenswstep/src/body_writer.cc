@@ -1835,12 +1835,16 @@ Result<bool> BodyWriter::PrepareFaces() {
       continue;
     }
     if (source.loops.empty()) {
-      // A regular complete TORUS is compact and needs no trimming boundary.
+      // A regular complete TORUS, also one that is stored as a spun circle, is
+      // compact and needs no trimming boundary.
       // Other unbounded/periodic supports require their own closure proof.
-      if (!torus || !std::isfinite(torus->major_radius) ||
-          !std::isfinite(torus->minor_radius) ||
-          torus->minor_radius <= options_.tolerance ||
-          static_cast<long double>(torus->major_radius) - torus->minor_radius <=
+      const auto& ring_torus = face.torus;
+      if (!ring_torus || face.ring ||
+          !std::isfinite(ring_torus->major_radius) ||
+          !std::isfinite(ring_torus->minor_radius) ||
+          ring_torus->minor_radius <= options_.tolerance ||
+          static_cast<long double>(ring_torus->major_radius) -
+                  ring_torus->minor_radius <=
               options_.tolerance)
         return Result<bool>::Err(
             Error(source.face, ErrorCode::kUnsupportedFormat,
@@ -1851,7 +1855,7 @@ Result<bool> BodyWriter::PrepareFaces() {
                                        "Complete torus check limit exceeded"));
       --polygon_checks_remaining_;
       face.torus_band = TorusBand{0, 2 * std::numbers::pi_v<long double>};
-      face.reference_point = torus->center;
+      face.reference_point = ring_torus->center;
       faces_.push_back(std::move(face));
       continue;
     }
@@ -2788,18 +2792,19 @@ Result<BodyShape> BodyWriter::Build() {
 }  // namespace
 namespace {
 // Trims of splines are stored with fewer digits than their knots. A limit just
-// beside a knot would leave a span of almost no length.
-void SnapToKnots(const Model &model, BodyGeometryBinding &body) {
+// beside a knot would leave a span of almost no length. The limits of a
+// complete circle can be more than a turn apart because of rounding.
+void SnapIntervals(const Model& model, BodyGeometryBinding& body) {
   constexpr unsigned kMaxTrimDepth = 64;
-  const auto spline = [&](NodeId id) -> const NurbsCurveGeometry * {
+  constexpr double kTurn = 2 * std::numbers::pi;
+  const auto basis = [&](NodeId id) -> const GeometryPayload* {
     for (unsigned depth = 0; depth < kMaxTrimDepth; ++depth) {
       const auto *node = model.FindNode(id);
       if (!node || !node->geometry)
         return nullptr;
       const auto &payload = model.geometry()[*node->geometry].payload;
       const auto *trim = std::get_if<TrimmedCurveGeometry>(&payload);
-      if (!trim)
-        return std::get_if<NurbsCurveGeometry>(&payload);
+      if (!trim) return &payload;
       id = trim->basis_curve;
     }
     return nullptr;
@@ -2807,7 +2812,21 @@ void SnapToKnots(const Model &model, BodyGeometryBinding &body) {
   for (auto &face : body.faces)
     for (auto &loop : face.loops)
       for (auto &fin : loop.fins) {
-        const auto *curve = spline(fin.curve);
+        const auto* payload = basis(fin.curve);
+        if (!payload) continue;
+        if (std::holds_alternative<CircleGeometry>(*payload) ||
+            std::holds_alternative<EllipseGeometry>(*payload)) {
+          // The same limits for both directions of an edge.
+          const bool forward = fin.start < fin.end;
+          auto& low = forward ? fin.start : fin.end;
+          auto& high = forward ? fin.end : fin.start;
+          if (high - low > kTurn && high - low - kTurn <= 1e-12) {
+            high = low + kTurn;
+            while (high - low > kTurn) high = std::nextafter(high, low);
+          }
+          continue;
+        }
+        const auto* curve = std::get_if<NurbsCurveGeometry>(payload);
         if (!curve || curve->axis.knots.empty())
           continue;
         const auto &knots = curve->axis.knots;
@@ -2830,7 +2849,7 @@ Result<BodyShape> BuildBody(const Model &model,
                             const BodyGeometryBinding &source,
                             const ExportOptions &options) {
   auto body = source;
-  SnapToKnots(model, body);
+  SnapIntervals(model, body);
   // Known before the expensive certificates of all edges and faces.
   if (body.topology.boundary.kind == BodyKind::kSolid) {
     const auto material = MaterialRegion(body);

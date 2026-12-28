@@ -144,6 +144,24 @@ TEST(ParasolidSweptSurface, SplineRejectsUncertifiedOrSingularProjections) {
     EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
   }
 }
+TEST(ParasolidSweptSurface, InvertsSectionsThatTurnBack) {
+  ModelFixture f;
+  Swept(f, 1, {1, 0, 0});
+  Spline(f, {0., 0., 0., 0., 3., -.5, 0., 3., 2.5, 0., 0., 2.});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  for (const double u : {2., 2.3, 3.5, 4.8, 5.}) {
+    const auto sample = EvaluateSurface(model.value(), NodeId{20}, u, -.7);
+    ASSERT_TRUE(sample.ok());
+    auto point = sample.value().position;
+    const auto inverse = InvertSurface(model.value(), NodeId{20}, point, 1e-9);
+    ASSERT_TRUE(inverse.ok()) << inverse.error().message;
+    EXPECT_NEAR(inverse.value().u, u, 1e-8);
+    EXPECT_NEAR(inverse.value().v, -.7, 1e-9);
+    point.y += 10;
+    EXPECT_FALSE(InvertSurface(model.value(), NodeId{20}, point, 1e-9).ok());
+  }
+}
 TEST(ParasolidSweptSurface,
      CertifiesPositiveBezierDerivativeDespiteControlReversal) {
   ModelFixture f;

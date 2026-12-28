@@ -107,7 +107,9 @@ strictly between the two supporting planes normal to the endpoint chord, with
 clearance for source tolerance and coordinate roundoff. The positive-weight
 convex hull property then excludes either endpoint everywhere inside the curve,
 so the STEP edge limits retain the complete selected source interval. This
-conservative certificate can reject valid curves; it does not certify global
+conservative certificate can reject valid curves. Curves that reach beyond the
+planes are therefore divided: the parts at the ends must pass the same test at
+their end, and the boxes of all other parts must keep clear of it. It does not certify global
 wire simplicity. Every retained interior control consumes one shared comparison
 check. Restriction of partial or unclamped domains additionally charges one check per original control
 for the source copy and per output control at each knot insertion. Temporary
@@ -1195,7 +1197,8 @@ Open rational quadratic/cubic SWEPT_SURF sections can export one rectangular
 parameter region bounded by two translated profiles and two straight generators.
 Corresponding profiles must have identical knot bases, intervals and weights.
 Positive-weight control comparisons certify the whole translation; the reader's
-transverse monotone certificate excludes folded or singular support. Different
+transverse monotone certificate, for the whole profile or for each of its parts,
+excludes folded or singular support. Different
 weight representations, closed/periodic profiles, additional loops and general
 rational B_SURF trimming remain unsupported.
 

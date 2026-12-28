@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -149,6 +150,83 @@ Result<openparasolid::NurbsCurveGeometry> RestrictNurbsWire(
   restricted.curve_form = 0;
   return Return::Ok(std::move(restricted));
 }
+namespace {
+// Whether the start or the end of a curve is met only there. The part next to
+// it must lie beyond the plane through this end that is normal to the chord of
+// the part, except for the end itself. The boxes of the controls of all other
+// parts must keep clear of it.
+Result<bool> MeetsEndOnce(const NurbsCurveGeometry& curve, bool start,
+                          long double clearance, uint64_t& checks_remaining) {
+  constexpr unsigned kMaxDepth = 24;
+  struct Part {
+    NurbsCurveGeometry curve;
+    bool at_end;
+    unsigned depth;
+  };
+  const auto end = Control(curve, start ? 0 : curve.axis.control_count - 1);
+  const auto from_end = [&](Vector3 p) {
+    return std::array<long double, 3>{static_cast<long double>(p.x) - end.x,
+                                      static_cast<long double>(p.y) - end.y,
+                                      static_cast<long double>(p.z) - end.z};
+  };
+  const auto clear = [&](const Part& part) {
+    const std::size_t count = part.curve.axis.control_count;
+    if (part.at_end) {
+      const auto chord = from_end(Control(part.curve, start ? count - 1 : 0));
+      const auto length = std::hypot(chord[0], chord[1], chord[2]);
+      for (std::size_t i = 0; i < count; ++i) {
+        if (i == (start ? 0 : count - 1)) continue;
+        const auto p = from_end(Control(part.curve, i));
+        if (!((p[0] * chord[0] + p[1] * chord[1] + p[2] * chord[2]) >
+              clearance * length))
+          return false;
+      }
+      return length > 0;
+    }
+    auto low = from_end(Control(part.curve, 0)), high = low;
+    for (std::size_t i = 1; i < count; ++i) {
+      const auto p = from_end(Control(part.curve, i));
+      for (std::size_t k = 0; k < 3; ++k) {
+        low[k] = std::min(low[k], p[k]);
+        high[k] = std::max(high[k], p[k]);
+      }
+    }
+    std::array<long double, 3> gap{};
+    for (std::size_t k = 0; k < 3; ++k)
+      gap[k] = std::max({low[k], -high[k], 0.L});
+    return std::hypot(gap[0], gap[1], gap[2]) > clearance;
+  };
+  // Splitting would never separate a control at the end itself.
+  const auto next =
+      from_end(Control(curve, start ? 1 : curve.axis.control_count - 2));
+  if (!(std::hypot(next[0], next[1], next[2]) > clearance))
+    return Result<bool>::Ok(false);
+  std::vector<Part> pending{{curve, true, 0}};
+  while (!pending.empty()) {
+    const auto part = std::move(pending.back());
+    pending.pop_back();
+    if (checks_remaining < part.curve.axis.control_count)
+      return Result<bool>::Err({ErrorCode::kResourceLimit, 0,
+                                "STEP spline control check limit exceeded"});
+    checks_remaining -= part.curve.axis.control_count;
+    if (clear(part)) continue;
+    const double low = part.curve.axis.knots.front(),
+                 high = part.curve.axis.knots.back(),
+                 middle = std::midpoint(low, high);
+    if (part.depth >= kMaxDepth || !(low < middle && middle < high))
+      return Result<bool>::Ok(false);
+    auto first = RestrictNurbsWire(part.curve, low, middle, checks_remaining);
+    if (!first.ok()) return Result<bool>::Err(first.error());
+    auto second = RestrictNurbsWire(part.curve, middle, high, checks_remaining);
+    if (!second.ok()) return Result<bool>::Err(second.error());
+    pending.push_back(
+        {std::move(first).value(), part.at_end && start, part.depth + 1});
+    pending.push_back(
+        {std::move(second).value(), part.at_end && !start, part.depth + 1});
+  }
+  return Result<bool>::Ok(true);
+}
+}  // namespace
 Result<bool> ValidateNurbsWire(const openparasolid::NurbsCurveGeometry& curve,
                                double first, double last, double tolerance,
                                uint64_t& checks_remaining) {
@@ -183,6 +261,8 @@ Result<bool> ValidateNurbsWire(const openparasolid::NurbsCurveGeometry& curve,
                          128 * std::numeric_limits<double>::epsilon() * scale;
   if (!std::isfinite(length) || length <= 2 * clearance)
     return Unsupported("STEP spline endpoints are not resolved and separated");
+  long double largest = clearance;
+  bool between = true;
   for (std::size_t i = 1; i + 1 < curve.axis.control_count; ++i) {
     if (checks_remaining == 0)
       return Result<bool>::Err({ErrorCode::kResourceLimit, 0,
@@ -204,8 +284,16 @@ Result<bool> ValidateNurbsWire(const openparasolid::NurbsCurveGeometry& curve,
             std::max({std::abs(point.x), std::abs(point.y), std::abs(point.z)});
     if (!std::isfinite(projection) || projection <= margin ||
         length - projection <= margin)
-      return Unsupported(
-          "STEP spline endpoint supporting planes are unresolved");
+      between = false;
+    largest = std::max(largest, margin);
+  }
+  if (between) return Result<bool>::Ok(true);
+  // The curve can still reach beyond its ends without returning to them.
+  for (const bool at_start : {true, false}) {
+    const auto once = MeetsEndOnce(curve, at_start, largest, checks_remaining);
+    if (!once.ok()) return once;
+    if (!once.value())
+      return Unsupported("STEP spline can return to one of its ends");
   }
   return Result<bool>::Ok(true);
 }

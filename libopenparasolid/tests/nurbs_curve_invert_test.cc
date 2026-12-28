@@ -26,12 +26,11 @@ TEST(ParasolidSplineCurveInverse,
   const auto curve = Parabola();
   for (const double t : {0., .125, .25, .5, .875, 1.}) {
     const Vector3 point{t, 2 * t * t, 3 * t};
-    const auto result = internal::InvertMonotoneNurbsCurve(curve, point, 1e-12);
+    const auto result = internal::InvertOpenNurbsCurve(curve, point, 1e-12);
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_NEAR(result.value(), 2 + 5 * t, 1e-12);
   }
-  const auto exact =
-      internal::InvertMonotoneNurbsCurve(curve, {.5, .5, 1.5}, 0);
+  const auto exact = internal::InvertOpenNurbsCurve(curve, {.5, .5, 1.5}, 0);
   ASSERT_TRUE(exact.ok()) << exact.error().message;
   EXPECT_EQ(exact.value(), 4.5);
 }
@@ -44,8 +43,8 @@ TEST(ParasolidSplineCurveInverse, PreservesMultispanDomainsAndSpatialControls) {
   for (const double u : {-3., -2., -1., 0., 1.5, 2.}) {
     const auto point = internal::EvaluateNurbsCurve(curve, u);
     ASSERT_TRUE(point.ok());
-    const auto inverse = internal::InvertMonotoneNurbsCurve(
-        curve, point.value().position, 1e-12);
+    const auto inverse =
+        internal::InvertOpenNurbsCurve(curve, point.value().position, 1e-12);
     ASSERT_TRUE(inverse.ok()) << inverse.error().message;
     EXPECT_NEAR(inverse.value(), u, 1e-12);
   }
@@ -61,13 +60,12 @@ TEST(ParasolidSplineCurveInverse,
   for (const double t : {.125, .25, .5, .75, .875}) {
     const double x = 3 * t - 3.3 * t * t + 2.3 * t * t * t;
     const auto inverse =
-        internal::InvertMonotoneNurbsCurve(curve, {x, 0, 0}, 1e-12);
+        internal::InvertOpenNurbsCurve(curve, {x, 0, 0}, 1e-12);
     ASSERT_TRUE(inverse.ok()) << inverse.error().message;
     EXPECT_NEAR(inverse.value(), -2 + 5 * t, 1e-12);
   }
   curve.controls.values = {0, 0, 0, 2, 0, 0, -1, 0, 0, 1, 0, 0};
-  const auto folded =
-      internal::InvertMonotoneNurbsCurve(curve, {.5, 0, 0}, 1e-12);
+  const auto folded = internal::InvertOpenNurbsCurve(curve, {.5, 0, 0}, 1e-12);
   ASSERT_FALSE(folded.ok());
   EXPECT_EQ(folded.error().code, ErrorCode::kUnsupportedFormat);
 }
@@ -89,14 +87,13 @@ TEST(ParasolidSplineCurveInverse, RejectsUncertifiedBranchesAndOffCurvePoints) {
     }
     const Vector3 point =
         bad == 5 ? Vector3{.5, .6, 1.5} : Vector3{.5, .5, 1.5};
-    const auto result = internal::InvertMonotoneNurbsCurve(curve, point, 1e-8);
+    const auto result = internal::InvertOpenNurbsCurve(curve, point, 1e-8);
     ASSERT_FALSE(result.ok()) << bad;
     EXPECT_EQ(result.error().code, bad == 1 ? ErrorCode::kInvalidRecord
                                             : ErrorCode::kUnsupportedFormat)
         << bad;
   }
-  const auto outside =
-      internal::InvertMonotoneNurbsCurve(base, {2, 8, 6}, 1e-8);
+  const auto outside = internal::InvertOpenNurbsCurve(base, {2, 8, 6}, 1e-8);
   ASSERT_FALSE(outside.ok());
   EXPECT_EQ(outside.error().code, ErrorCode::kUnsupportedFormat);
 }
@@ -146,7 +143,7 @@ TEST(ParasolidSplineCurveInverse,
           point.x = next_x;
         }
         const auto inverse =
-            internal::InvertMonotoneNurbsCurve(curve, point, 1e-12);
+            internal::InvertOpenNurbsCurve(curve, point, 1e-12);
         ASSERT_TRUE(inverse.ok()) << inverse.error().message;
         EXPECT_NEAR(inverse.value(), 2 + .75 * (quarter + t), 1e-12);
       }
@@ -155,11 +152,11 @@ TEST(ParasolidSplineCurveInverse,
   for (std::size_t i = 2; i < reversed.controls.values.size(); i += 4)
     reversed.controls.values[i] = -reversed.controls.values[i];
   const auto inverse =
-      internal::InvertMonotoneNurbsCurve(reversed, {0, 1, -1}, 1e-12);
+      internal::InvertOpenNurbsCurve(reversed, {0, 1, -1}, 1e-12);
   ASSERT_TRUE(inverse.ok()) << inverse.error().message;
   EXPECT_NEAR(inverse.value(), 2.75, 1e-12);
   EXPECT_FALSE(
-      internal::InvertMonotoneNurbsCurve(source, {0, 1.001, 1}, 1e-7).ok());
+      internal::InvertOpenNurbsCurve(source, {0, 1.001, 1}, 1e-7).ok());
 }
 TEST(ParasolidSplineCurveInverse, RejectsRationalFoldsAndUncertifiedDomains) {
   // The advertised maximum degree must certify a regular rational branch;
@@ -182,7 +179,7 @@ TEST(ParasolidSplineCurveInverse, RejectsRationalFoldsAndUncertifiedDomains) {
           {double(i * (i + 1)), 0, 0, double(i + 1)});
     const double x = (degree + degree * (degree - 1) * .25) / (1 + degree * .5);
     const auto result =
-        internal::InvertMonotoneNurbsCurve(boundary, {x, 0, 0}, 1e-12);
+        internal::InvertOpenNurbsCurve(boundary, {x, 0, 0}, 1e-12);
     if (degree == 7) {
       ASSERT_TRUE(result.ok()) << result.error().message;
       EXPECT_NEAR(result.value(), 4.5, 1e-12);
@@ -196,8 +193,7 @@ TEST(ParasolidSplineCurveInverse, RejectsRationalFoldsAndUncertifiedDomains) {
   source.controls.dimension = 4;
   // Homogeneous xyz,w, with a reversing projected derivative on this span.
   source.controls.values = {0, 0, 0, 1, 4, 0, 0, 2, 1, 0, 0, 1};
-  EXPECT_FALSE(
-      internal::InvertMonotoneNurbsCurve(source, {.5, 0, 0}, 1e-12).ok());
+  EXPECT_FALSE(internal::InvertOpenNurbsCurve(source, {.5, 0, 0}, 1e-12).ok());
   for (unsigned bad = 0; bad < 4; ++bad) {
     auto changed = RisingRationalCoils();
     if (bad == 0) changed.axis.closed = true;
@@ -214,8 +210,7 @@ TEST(ParasolidSplineCurveInverse, RejectsRationalFoldsAndUncertifiedDomains) {
       for (std::size_t i = 2; i < changed.controls.values.size(); i += 4)
         changed.controls.values[i] = 0;
     }
-    EXPECT_FALSE(
-        internal::InvertMonotoneNurbsCurve(changed, {0, 1, 1}, 1e-12).ok())
+    EXPECT_FALSE(internal::InvertOpenNurbsCurve(changed, {0, 1, 1}, 1e-12).ok())
         << bad;
   }
 }
@@ -255,7 +250,7 @@ TEST(ParasolidSplineCurveInverse,
       for (const double u : {-2., -1.75, -.1, 0., .001, 1., 2.9, 3.}) {
         const auto sample = internal::EvaluateNurbsCurve(curve, u);
         ASSERT_TRUE(sample.ok());
-        const auto inverse = internal::InvertMonotoneNurbsCurve(
+        const auto inverse = internal::InvertOpenNurbsCurve(
             curve, sample.value().position, 1e-12);
         ASSERT_TRUE(inverse.ok()) << inverse.error().message;
         EXPECT_NEAR(inverse.value(), u, 1e-12);
@@ -264,7 +259,7 @@ TEST(ParasolidSplineCurveInverse,
       EXPECT_EQ(curve.axis.knots, original.axis.knots);
       EXPECT_EQ(curve.axis.multiplicities, original.axis.multiplicities);
       EXPECT_FALSE(
-          internal::InvertMonotoneNurbsCurve(curve, {1, 1e-4, 0}, 1e-7).ok());
+          internal::InvertOpenNurbsCurve(curve, {1, 1e-4, 0}, 1e-7).ok());
     }
   }
 }
@@ -297,7 +292,7 @@ TEST(ParasolidSplineCurveInverse,
       const double x =
           (2 * degree * t + degree * (degree - 1) * t * t) / (1 + degree * t);
       const auto inverse =
-          internal::InvertMonotoneNurbsCurve(curve, {x, 0, 0}, 1e-12);
+          internal::InvertOpenNurbsCurve(curve, {x, 0, 0}, 1e-12);
       ASSERT_TRUE(inverse.ok()) << degree << ": " << inverse.error().message;
       EXPECT_NEAR(inverse.value(), 2 + 5 * t, 1e-12);
     }
@@ -326,9 +321,63 @@ TEST(ParasolidSplineCurveInverse,
   ASSERT_TRUE(certificate.ok()) << certificate.error().message;
   EXPECT_FALSE(certificate.value());
   const auto inverse =
-      internal::InvertMonotoneNurbsCurve(curve, {.04, 0, 0}, 1e-12);
+      internal::InvertOpenNurbsCurve(curve, {.04, 0, 0}, 1e-12);
   ASSERT_FALSE(inverse.ok());
   EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
+}
+// A curve that turns by more than half a turn, so that no projection of it is
+// monotone.
+NurbsCurveGeometry Hook() {
+  auto curve = SimpleKnotCurve(false);
+  curve.axis.control_count = 5;
+  curve.controls.values = {0, 0, 0, 2, -.5, .1, 3, 1, .2, 2, 2.5, .3, 0, 2, .4};
+  return curve;
+}
+TEST(ParasolidSplineCurveInverse, FindsPointsOnCurvesThatTurnBack) {
+  const auto curve = Hook();
+  for (const double u : {-2., -1.9, -1., 0., .5, 1.5, 2.9, 3.}) {
+    const auto sample = internal::EvaluateNurbsCurve(curve, u);
+    ASSERT_TRUE(sample.ok());
+    const auto point = sample.value().position;
+    const auto inverse = internal::InvertOpenNurbsCurve(curve, point, 1e-9);
+    ASSERT_TRUE(inverse.ok()) << inverse.error().message;
+    EXPECT_NEAR(inverse.value(), u, 1e-9);
+    EXPECT_FALSE(internal::InvertOpenNurbsCurve(
+                     curve, {point.x, point.y, point.z + 1e-3}, 1e-6)
+                     .ok());
+    // Distances along the sweep do not count.
+    const auto foot = internal::InvertTurningNurbsCurve(
+        curve, {point.x, point.y, point.z + 7}, Vector3{0, 0, 1}, 1e-9);
+    ASSERT_TRUE(foot.ok()) << foot.error().message;
+    EXPECT_NEAR(foot.value().parameter, u, 1e-8);
+  }
+}
+TEST(ParasolidSplineCurveInverse, RejectsSeveralPlacesOnCurvesThatTurnBack) {
+  // A loop that is symmetric to x = 0 and crosses itself there.
+  auto curve = Parabola();
+  curve.axis.degree = 3;
+  curve.axis.control_count = 4;
+  curve.axis.knots = {0, 1};
+  curve.axis.multiplicities = {4, 4};
+  curve.controls.values = {-1, 0, 0, 3, 3, 0, -3, 3, 0, 1, 0, 0};
+  double low = .6, high = .99;
+  for (int i = 0; i < 200; ++i) {
+    const double t = (low + high) / 2;
+    (internal::EvaluateNurbsCurve(curve, t).value().position.x < 0 ? low
+                                                                   : high) = t;
+  }
+  const auto crossing = internal::EvaluateNurbsCurve(curve, low);
+  ASSERT_TRUE(crossing.ok());
+  const auto twice =
+      internal::InvertOpenNurbsCurve(curve, crossing.value().position, 1e-9);
+  ASSERT_FALSE(twice.ok());
+  EXPECT_EQ(twice.error().code, ErrorCode::kUnsupportedFormat);
+  const auto top = internal::EvaluateNurbsCurve(curve, .5);
+  ASSERT_TRUE(top.ok());
+  const auto once =
+      internal::InvertOpenNurbsCurve(curve, top.value().position, 1e-9);
+  ASSERT_TRUE(once.ok()) << once.error().message;
+  EXPECT_NEAR(once.value(), .5, 1e-9);
 }
 TEST(ParasolidSplineCurveInverse,
      HandlesMixedMultiplicitiesAndRejectsAmbiguousDirections) {
@@ -382,8 +431,7 @@ TEST(ParasolidSplineCurveInverse, EnforcesFiniteOptionsWorkAndSearchLimits) {
   auto curve = Parabola();
   for (const double tolerance : {-1., std::numeric_limits<double>::infinity(),
                                  std::numeric_limits<double>::quiet_NaN()}) {
-    const auto result =
-        internal::InvertMonotoneNurbsCurve(curve, {}, tolerance);
+    const auto result = internal::InvertOpenNurbsCurve(curve, {}, tolerance);
     ASSERT_FALSE(result.ok());
     EXPECT_EQ(result.error().code, ErrorCode::kInvalidOptions);
   }
@@ -392,8 +440,7 @@ TEST(ParasolidSplineCurveInverse, EnforcesFiniteOptionsWorkAndSearchLimits) {
   curve.axis.knots = {0, 1e200};
   curve.axis.multiplicities = {2, 2};
   curve.controls.values = {0, 0, 0, 1, 0, 0};
-  const auto search =
-      internal::InvertMonotoneNurbsCurve(curve, {1e-150, 0, 0}, 0);
+  const auto search = internal::InvertOpenNurbsCurve(curve, {1e-150, 0, 0}, 0);
   ASSERT_FALSE(search.ok());
   EXPECT_EQ(search.error().code, ErrorCode::kResourceLimit);
   constexpr unsigned kControls = 100000;
@@ -407,7 +454,7 @@ TEST(ParasolidSplineCurveInverse, EnforcesFiniteOptionsWorkAndSearchLimits) {
     curve.controls.values.insert(curve.controls.values.end(),
                                  {static_cast<double>(i), 0., 0.});
   }
-  const auto work = internal::InvertMonotoneNurbsCurve(curve, {}, 1e-8);
+  const auto work = internal::InvertOpenNurbsCurve(curve, {}, 1e-8);
   ASSERT_FALSE(work.ok());
   EXPECT_EQ(work.error().code, ErrorCode::kResourceLimit);
 }

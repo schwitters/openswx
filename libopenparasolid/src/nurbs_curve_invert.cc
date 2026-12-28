@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <optional>
 
 #include "evaluate_internal.h"
 
@@ -33,24 +34,23 @@ Vector3 Control(const NurbsCurveGeometry& curve, std::size_t i) {
           static_cast<double>(values[4 * i + 1] / weight),
           static_cast<double>(values[4 * i + 2] / weight)};
 }
-Result<Vector> MonotoneProjection(const NurbsCurveGeometry& curve) {
+// Empty if the curve does not advance along its chord everywhere.
+Result<std::optional<Vector>> MonotoneProjection(
+    const NurbsCurveGeometry& curve) {
+  using Return = Result<std::optional<Vector>>;
   auto direction = Difference(Control(curve, curve.axis.control_count - 1),
                               Control(curve, 0));
   const auto length = Length(direction);
-  if (!std::isfinite(length) || length == 0)
-    return Result<Vector>::Err(
-        Unsupported("Spline inversion requires a nonzero endpoint chord"));
+  if (!std::isfinite(length) || length == 0) return Return::Ok(std::nullopt);
   for (auto& coordinate : direction) coordinate /= length;
   const auto certified = CertifyMonotoneNurbsProjection(curve, direction);
-  if (!certified.ok()) return Result<Vector>::Err(certified.error());
-  if (!certified.value())
-    return Result<Vector>::Err(Unsupported(
-        "Spline inversion requires a certified monotone projection"));
-  return Result<Vector>::Ok(direction);
+  if (!certified.ok()) return Return::Err(certified.error());
+  if (!certified.value()) return Return::Ok(std::nullopt);
+  return Return::Ok(direction);
 }
 }  // namespace
-Result<double> InvertMonotoneNurbsCurve(const NurbsCurveGeometry& curve,
-                                        Vector3 point, double tolerance) {
+Result<double> InvertOpenNurbsCurve(const NurbsCurveGeometry& curve,
+                                    Vector3 point, double tolerance) {
   using Return = Result<double>;
   if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
       !std::isfinite(point.z) || !std::isfinite(tolerance) || tolerance < 0)
@@ -74,8 +74,15 @@ Result<double> InvertMonotoneNurbsCurve(const NurbsCurveGeometry& curve,
                         "Partial spline inversion exceeds its work limit"});
   const auto projection = MonotoneProjection(curve);
   if (!projection.ok()) return Return::Err(projection.error());
+  if (!projection.value()) {
+    const auto foot =
+        InvertTurningNurbsCurve(curve, point, std::nullopt, tolerance);
+    if (!foot.ok()) return Return::Err(foot.error());
+    return Return::Ok(foot.value().parameter);
+  }
+  const auto& direction = *projection.value();
   const auto origin = Control(curve, 0);
-  const auto target = Dot(Difference(point, origin), projection.value());
+  const auto target = Dot(Difference(point, origin), direction);
   double low = domain.value()[0], high = domain.value()[1], best = low;
   long double error = std::numeric_limits<long double>::infinity();
   Vector3 position{};
@@ -85,7 +92,7 @@ Result<double> InvertMonotoneNurbsCurve(const NurbsCurveGeometry& curve,
     const auto sample = EvaluateNurbsCurve(curve, u);
     if (!sample.ok()) return Return::Err(sample.error());
     const auto value =
-        Dot(Difference(sample.value().position, origin), projection.value());
+        Dot(Difference(sample.value().position, origin), direction);
     const auto residual = std::abs(value - target);
     if (residual < error) {
       error = residual;

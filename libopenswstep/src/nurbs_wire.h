@@ -18,6 +18,8 @@ namespace openswstep::internal {
 // A complete, clamped, open spline has unambiguous STEP edge limits when
 // strict endpoint supporting planes exclude all interior control points.
 // Positive weights then exclude either endpoint everywhere in the interior.
+// Curves that reach beyond these planes are divided, and the same is shown for
+// the parts at the ends; the other parts must keep clear of the ends.
 [[nodiscard]] Result<bool> ValidateNurbsWire(
     const openparasolid::NurbsCurveGeometry& curve, double first, double last,
     double tolerance, uint64_t& checks_remaining);

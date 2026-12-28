@@ -25,12 +25,24 @@ namespace openparasolid::internal {
 // the positive A'W-AW' numerator, with arbitrary valid interior multiplicities.
 [[nodiscard]] Result<bool> CertifyMonotoneNurbsProjection(
     const NurbsCurveGeometry& curve, std::array<long double, 3> direction);
+struct NurbsFoot {
+  double parameter;
+  Vector3 position;
+};
+// The place of a point on an open, clamped 3D curve that can turn by any angle.
+// The curve is divided into parts that each advance along their own chord; it
+// is unsupported if a part is not regular or if several places are within the
+// tolerance. With `sweep`, distances along this direction do not count.
+[[nodiscard]] Result<NurbsFoot> InvertTurningNurbsCurve(
+    const NurbsCurveGeometry& curve, Vector3 point,
+    std::optional<Vector3> sweep, double tolerance);
 // Rational curves require degree <= 7 and a positive Bernstein numerator
 // A'W-AW' on every span, within a fixed work budget.
-// Recovers one parameter of an open, clamped 3D curve only when
-// its endpoint-chord projection has a certified strictly positive derivative.
-// Bounded bisection preserves original knot units and verifies 3D membership.
-[[nodiscard]] Result<double> InvertMonotoneNurbsCurve(
+// Recovers one parameter of an open, clamped 3D curve. Bounded bisection along
+// its endpoint chord preserves original knot units and verifies 3D membership.
+// Without a certified strictly positive derivative along the chord it uses
+// InvertTurningNurbsCurve.
+[[nodiscard]] Result<double> InvertOpenNurbsCurve(
     const NurbsCurveGeometry& curve, Vector3 point, double tolerance);
 // Bounds are u-low, u-high, v-low, v-high; validates before extracting knots.
 [[nodiscard]] Result<std::array<double, 4>> NurbsSurfaceDomain(

@@ -500,10 +500,10 @@ Result<FinParameterInterval> SplineInterval(const Model& model,
       use.start_vertex != use.end_vertex &&
       Distance(start.value(), end.value()) > tolerance) {
     const auto a =
-        internal::InvertMonotoneNurbsCurve(*spline, start.value(), tolerance);
+        internal::InvertOpenNurbsCurve(*spline, start.value(), tolerance);
     if (!a.ok()) return Result<FinParameterInterval>::Err(a.error());
     const auto b =
-        internal::InvertMonotoneNurbsCurve(*spline, end.value(), tolerance);
+        internal::InvertOpenNurbsCurve(*spline, end.value(), tolerance);
     if (!b.ok()) return Result<FinParameterInterval>::Err(b.error());
     if (a.value() == b.value())
       return Result<FinParameterInterval>::Err(

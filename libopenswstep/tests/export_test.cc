@@ -720,6 +720,28 @@ TEST(OpenSwStep, BoundsSplineSerializationAndControlChecks) {
   ASSERT_FALSE(result.ok());
   EXPECT_EQ(result.error().code, ErrorCode::kResourceLimit);
 }
+TEST(OpenSwStep, AcceptsSplineWiresThatReachBeyondTheirEnds) {
+  NurbsCurveGeometry curve;
+  curve.axis.degree = 3;
+  curve.axis.control_count = 4;
+  curve.axis.knots = {0, 1};
+  curve.axis.multiplicities = {4, 4};
+  curve.controls.dimension = 3;
+  // More than half a circle.
+  curve.controls.values = {0, 0, 0, 3, -.5, 0, 3, 2.5, 0, 0, 2, 0};
+  uint64_t checks = 1000;
+  const auto hook = internal::ValidateNurbsWire(curve, 0, 1, 1e-6, checks);
+  EXPECT_TRUE(hook.ok()) << hook.error().message;
+  // Runs through its own start on the way to its end.
+  curve.axis.degree = 1;
+  curve.axis.knots = {0, 1, 2, 3};
+  curve.axis.multiplicities = {2, 1, 1, 2};
+  curve.controls.values = {0, 0, 0, 1, 1, 0, -1, -1, 0, 1, 0, 0};
+  checks = 1000;
+  const auto returning = internal::ValidateNurbsWire(curve, 0, 3, 1e-6, checks);
+  ASSERT_FALSE(returning.ok());
+  EXPECT_EQ(returning.error().code, ErrorCode::kUnsupportedFormat);
+}
 TEST(OpenSwStep, RejectsUncertifiedSplineWireDomainsAndEndpointAmbiguity) {
   const auto model = ModelBuilder::Build(test::SplineWire(true).report);
   ASSERT_TRUE(model.ok());
@@ -1472,6 +1494,15 @@ TEST(OpenSwStep, BoundsCircularHoleComparisonsAcrossAllLoops) {
   const auto limited = Export(test::CircularHoles(), options);
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+}
+TEST(OpenSwStep, AcceptsCompleteTurnsUpToRounding) {
+  constexpr double kTurn = 2 * std::numbers::pi;
+  for (const double excess : {4.4e-15, 9e-13, 1e-10}) {
+    auto options = Options();
+    options.fin_intervals = {{NodeId{1000}, 0, kTurn + excess}};
+    const auto result = Export(test::ConicSheet(), options);
+    EXPECT_EQ(result.ok(), excess < 1e-12) << excess;
+  }
 }
 TEST(OpenSwStep, RejectsPartialMultipleTurnAndNonplanarConicFaces) {
   for (const double span : {std::numbers::pi, 4 * std::numbers::pi}) {
@@ -3189,6 +3220,20 @@ TEST(OpenSwStep, ExportsCompleteToroidalFacesWithoutInventingSourceBounds) {
                  test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
                  test::ByteValue("sense", '+', FieldType::kCharacter)});
   ASSERT_FALSE(Export(unbounded).ok());
+}
+TEST(OpenSwStep, ExportsCompleteToriThatAreStoredAsSpunCircles) {
+  for (const bool reverse_profile : {false, true})
+    for (const bool reverse_axis : {false, true}) {
+      const auto result = Export(test::SpunToroidalBand(
+          test::CompleteTorus(), reverse_profile, reverse_axis));
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, 1);
+      EXPECT_EQ(result.value().statistics.edges, 0);
+      EXPECT_EQ(result.value().statistics.solids, 1);
+      EXPECT_NE(result.value().text.find("TOROIDAL_SURFACE("),
+                std::string::npos);
+      CheckReferences(result.value());
+    }
 }
 TEST(OpenSwStep, ExportsCompleteSpheres) {
   for (const bool solid : {false, true}) {

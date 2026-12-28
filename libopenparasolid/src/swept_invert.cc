@@ -75,11 +75,12 @@ Result<Parameters> InvertConic(Vector3 center, Vector3 normal, Vector3 x_axis,
       {std::atan2(sine, cosine), Dot(q, Cross(x, y)) / determinant});
 }
 // A certified strictly positive projection derivative proves that the spline
-// has exactly one projected preimage on its original knot domain.
+// has exactly one projected preimage on its original knot domain. Other
+// sections are searched in parts.
 // No profile-plane assumption is needed; the final 3D residual tests
 // membership.
 Result<Parameters> InvertSpline(const NurbsCurveGeometry& curve, Vector3 sweep,
-                                Vector3 point) {
+                                Vector3 point, double tolerance) {
   const auto domain = NurbsCurveDomain(curve);
   if (!domain.ok()) return Result<Parameters>::Err(domain.error());
   const auto& axis = curve.axis;
@@ -111,23 +112,26 @@ Result<Parameters> InvertSpline(const NurbsCurveGeometry& curve, Vector3 sweep,
   const auto origin = control(0);
   const auto direction = Components(sweep);
   const auto chord = Difference(control(axis.control_count - 1), origin);
+  // A section that turns back, seen along the chord.
+  const auto turning = [&]() -> Result<Parameters> {
+    const auto foot = InvertTurningNurbsCurve(curve, point, sweep, tolerance);
+    if (!foot.ok()) return Result<Parameters>::Err(foot.error());
+    return Result<Parameters>::Ok(
+        {foot.value().parameter,
+         Dot(Difference(point, foot.value().position), direction) /
+             Dot(direction, direction)});
+  };
   auto projection = Cross(direction, Cross(chord, direction));
   const long double length =
       std::hypot(projection[0], projection[1], projection[2]);
   const long double chord_margin =
       64 * std::numeric_limits<long double>::epsilon() *
       std::hypot(chord[0], chord[1], chord[2]) * Dot(direction, direction);
-  if (!std::isfinite(length) || !(length > chord_margin))
-    return Result<Parameters>::Err(
-        Error("Swept spline requires a transverse monotone projection",
-              ErrorCode::kUnsupportedFormat));
+  if (!std::isfinite(length) || !(length > chord_margin)) return turning();
   for (auto& coordinate : projection) coordinate /= length;
   const auto certified = CertifyMonotoneNurbsProjection(curve, projection);
   if (!certified.ok()) return Result<Parameters>::Err(certified.error());
-  if (!certified.value())
-    return Result<Parameters>::Err(
-        Error("Swept spline requires a transverse monotone projection",
-              ErrorCode::kUnsupportedFormat));
+  if (!certified.value()) return turning();
   const long double target = Dot(Difference(point, origin), projection);
   double low = domain.value()[0], high = domain.value()[1];
   double best_u = low;
@@ -212,7 +216,7 @@ Result<SurfaceParameters> InvertSweptSurface(
                          ellipse->major_radius, ellipse->minor_radius,
                          swept->sweep, point);
     if (const auto* spline = std::get_if<NurbsCurveGeometry>(&geometry))
-      return InvertSpline(*spline, swept->sweep, point);
+      return InvertSpline(*spline, swept->sweep, point, tolerance);
     return Result<Parameters>::Err(Error("Invalid swept section payload"));
   }();
   if (!parameters.ok())

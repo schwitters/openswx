@@ -95,6 +95,8 @@ verify both original constructions, including two-way Boolean differences.
 Recovery is deliberately narrower than a general spline inverse. It certifies
 one global monotone projection of an open, clamped, nonrational 3D curve, then
 bisects in original knot units and checks the candidate's full 3D residual.
+Curves that turn back are divided into parts with their own monotone chord; a
+point with several places on the curve remains an error.
 Each endpoint has at most 130 evaluations and a 32-million-unit work estimate.
 Local span extraction and derivative refinement are limited to degree seven,
 depth 16 and one million estimated proof units. Uncertified folds, off-curve
