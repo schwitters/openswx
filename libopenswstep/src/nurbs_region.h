@@ -25,11 +25,13 @@ struct NurbsRegion {
 // - that the surface is regular and does not intersect itself over the
 //   parameter rectangle around the loops.
 // The volume is enclosed by interval bounds on a grid, which is coarse: it only
-// has to decide the orientation of a closed shell.
+// has to decide the orientation of a closed shell. `refinement` divides its
+// cells further along both parameters if that does not suffice.
 [[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
-    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
+    unsigned refinement = 1);
 // Faces on a closed B-surface, such as a coiled wire, between two loops that
 // wind once around it in opposite directions. The band is cut along a parameter
 // line and unrolled, so that both loops and both sides of the cut form a single
@@ -38,6 +40,7 @@ struct NurbsRegion {
 [[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
-    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks);
+    openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
+    unsigned refinement = 1);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_NURBS_REGION_H_

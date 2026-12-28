@@ -1108,7 +1108,7 @@ Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
 Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
-    double tolerance, uint64_t& checks, const EllipticRing* ring) {
+    double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex) {
   using Return = Result<AnalyticRegion>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || loops.empty())
     return Return::Err(
@@ -1119,6 +1119,8 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   if (!prepared.ok()) return Return::Err(prepared.error());
   const auto& s = prepared.value();
   const bool torus = s.kind == Surface::Kind::kTorus;
+  if (apex && (s.kind != Surface::Kind::kCone || s.slope == 0))
+    return Return::Err(Failure("Analytic region apex requires a cone"));
   const double uv_tolerance = 4 * tolerance;
   std::vector<RegionLoop> region;
   std::vector<std::size_t> bands;
@@ -1200,7 +1202,15 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     }
     region.push_back(std::move(loop));
   }
-  if (outer ? !bands.empty() : bands.size() != 2)
+  // The loop around the axis of a sphere can be the border of a cap. Several
+  // loops that enclose nothing are holes in a whole sphere. A single one would
+  // be the border of a cap around another axis, which other readers need.
+  const bool sphere = s.kind == Surface::Kind::kSphere && !outer,
+             cap = sphere && bands.size() == 1,
+             whole = sphere && bands.empty() && region.size() > 1;
+  const bool closed = apex || cap;
+  if (!whole &&
+      (outer ? apex || !bands.empty() : bands.size() != (closed ? 1 : 2)))
     return Return::Err(
         Failure("Analytic region needs one enclosing loop or two loops around "
                 "its axis"));
@@ -1319,6 +1329,20 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                       b::Mul(s.displacement[1], b::Sub(Cos(to), Cos(from)))));
     closure = b::Mul(b::Mul(b::Exact(2 * kPi * s.radius), s.AxialRadius()),
                      b::Add(turn, moved));
+  } else if (whole) {
+    // The flux of a whole sphere does not depend on the volume origin. The
+    // loops take away their inside.
+    const auto r = b::Exact(s.radius);
+    closure = b::Mul(b::Exact(4 * kPi), b::Mul(r, Square(r)));
+  } else if (cap) {
+    lower = upper = bands[0];
+  } else if (apex) {
+    // All loops are on the side of the apex where the radius is positive.
+    lower = upper = bands[0];
+    const bool above = s.slope > 0;
+    if ((region[lower].winding > 0) != (natural_sense != above))
+      return Return::Err(
+          Failure("Analytic region does not extend to the cone apex"));
   } else if (!outer) {
     lower = bands[0];
     upper = bands[1];
@@ -1331,12 +1355,16 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                      : Failure("Analytic region is not a band between its "
                                "loops around the axis"));
   }
+  // Whether the region is below the only loop around the axis.
+  const bool below = closed && (region[lower].winding > 0) != natural_sense;
   for (std::size_t i = 0; i < region.size(); ++i) {
-    if (outer ? i == *outer : i == lower || i == upper) continue;
-    bool valid = outer ? crosses(*outer, i, true)
-                       : crosses(upper, i, true) && crosses(lower, i, false);
+    if (!whole && (outer ? i == *outer : i == lower || i == upper)) continue;
+    bool valid = whole    ? true
+                 : outer  ? crosses(*outer, i, true)
+                 : closed ? crosses(lower, i, below)
+                          : crosses(upper, i, true) && crosses(lower, i, false);
     for (std::size_t j = 0; j < region.size() && valid; ++j)
-      if (j != i && (outer ? j != *outer : j != lower && j != upper))
+      if (j != i && (whole || (outer ? j != *outer : j != lower && j != upper)))
         valid = crosses(j, i, false);
     if (!valid)
       return Return::Err(
@@ -1358,6 +1386,27 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                b::Mul(b::Div(s.Offset2(), b::Exact(2 * (s.major - s.radius))),
                       b::Exact(4 * kPi * kPi)));
     flux = b::Add(flux, b::Enclose(-error.high, error.high));
+  }
+  if (closed) {
+    // The apex or the pole is a circle without a radius, against the direction
+    // of the loop. Only the part of the potential that does not depend on the
+    // angle remains of a whole turn.
+    const auto r = b::Exact(s.radius);
+    I potential;
+    if (cap) {
+      const auto level = below ? b::Mul(r, b::Exact(-1)) : r;
+      potential = b::Mul(
+          Square(r), b::Add(level, b::Mul(b::Exact(.5), s.displacement[2])));
+    } else {
+      const auto level = b::Div(b::Mul(r, b::Exact(-1)), b::Exact(s.slope));
+      potential =
+          b::Mul(b::Mul(b::Exact(.5), b::Mul(r, level)),
+                 b::Sub(r, b::Mul(b::Exact(s.slope), s.displacement[2])));
+    }
+    if (!b::Valid(potential))
+      return Return::Err(Failure("Analytic region apex is unrepresentable"));
+    flux = b::Add(
+        flux, b::Mul(potential, b::Exact(-2 * kPi * region[lower].winding)));
   }
   for (const auto& loop : region) {
     const auto part = Integrate(

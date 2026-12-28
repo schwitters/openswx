@@ -28,15 +28,18 @@ struct AnalyticRegion {
   std::optional<std::size_t> outer_loop;
 };
 // A connected region with any number of holes in the same charts: either inside
-// one contractible loop, or between two loops that wind once around the axis, or
-// between two loops that wind once around the tube of a ring. A given elliptic
-// ring replaces the surface. All loops are simple and separated, also from their
-// periodic copies. Bands of rings have no holes.
-// Crossing parity on the certified boxes proves how they are nested.
+// one contractible loop, or between two loops that wind once around the axis,
+// or between two loops that wind once around the tube of a ring. A given
+// elliptic ring replaces the surface. All loops are simple and separated, also
+// from their periodic copies. Bands of rings have no holes. Crossing parity on
+// the certified boxes proves how they are nested. With `apex`, the region of a
+// cone reaches its apex, which then takes the place of one of the two loops
+// around the axis. The region of a sphere can be a cap around a pole with only
+// one of them, or the whole sphere apart from several holes.
 [[nodiscard]] openparasolid::Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
-    const EllipticRing* ring = nullptr);
+    const EllipticRing* ring = nullptr, bool apex = false);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_ANALYTIC_PATCH_H_

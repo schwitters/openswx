@@ -2484,6 +2484,21 @@ TEST(OpenSwStep, ExportsRegularSpindleAndHornBandsWithUnchangedTopology) {
       }
     }
 }
+TEST(OpenSwStep, ExportsApicesAndSphereCapsInsideSeveralEdges) {
+  for (const bool sphere : {false, true}) {
+    const auto fixture = test::PointedDisk(sphere);
+    for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
+      const auto result = Export(source);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, 2u);
+      EXPECT_EQ(result.value().statistics.edges, 3u);
+      EXPECT_EQ(result.value().statistics.solids, 1u);
+      CheckReferences(result.value());
+    }
+    // The isolated vertex is not on the surface.
+    EXPECT_FALSE(Export(test::PointedDisk(sphere, 1e-3)).ok());
+  }
+}
 TEST(OpenSwStep, ExportsAccurateEdgesStoredOnSurfaces) {
   const auto fixture = test::SurfaceCurveSector();
   for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
@@ -4027,7 +4042,7 @@ TEST(OpenSwStep, RejectsInvalidSphereCutsAndBoundsPairChecks) {
     if (node.index == 4001) node.fields[3].values = {4.01};
   EXPECT_FALSE(Export(outside).ok());
 }
-TEST(OpenSwStep, ChecksEntireSphereLatitudeCutsAndRejectsPoleAndEllipseCuts) {
+TEST(OpenSwStep, ChecksEntireSphereLatitudeCutsAndRejectsTinyAndEllipseCuts) {
   // A tilted great circle still lies on the sphere; sampled surface membership
   // cannot establish that its whole supporting circle is a latitude cut.
   auto tilted = test::SphericalBand(0, 3, false, false, false, true);
@@ -4038,11 +4053,14 @@ TEST(OpenSwStep, ChecksEntireSphereLatitudeCutsAndRejectsPoleAndEllipseCuts) {
   // The band check rejects the cut, the general region check proves it.
   const auto valid = Export(tilted);
   ASSERT_TRUE(valid.ok()) << valid.error().message;
-  const auto pole =
+  // A hole around the pole with a radius of 3e-4 is proven in another frame.
+  const auto small =
       Export(test::SphericalBand(0, 5 - 1e-8, false, false, false, true));
-  ASSERT_FALSE(pole.ok());
-  EXPECT_EQ(pole.error().code, ErrorCode::kUnsupportedFormat);
-  EXPECT_NE(pole.error().message.find("pole"), std::string::npos);
+  EXPECT_TRUE(small.ok()) << small.error().message;
+  // This one is smaller than the tolerance.
+  EXPECT_FALSE(
+      Export(test::SphericalBand(0, 5 - 1e-15, false, false, false, true))
+          .ok());
   auto ellipse = test::SphericalBand(0, 3, false, false, false, true);
   test::RemoveNode(ellipse, 4000);
   ellipse.Add(

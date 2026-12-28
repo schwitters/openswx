@@ -70,6 +70,12 @@ CASES = {
     "spindle-small-major": (2,3,3,1,"volume",math.pi*(.0625**2+.03125*math.pi+2/3)),
     "spindle-solid-oblique": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
+    "sphere-band-small-hole": (4,5,1,0,"area",10*math.pi*(5-1e-8)),
+    "pointed-disk-cone": (4,5,2,1,"volume",math.pi/3),
+    "pointed-disk-cone-oblique": (4,5,2,1,"volume",math.pi/3),
+    # The seam from a pole can meet a vertex of the disk.
+    "pointed-disk-sphere": (5,6,2,1,"volume",448*math.pi/3),
+    "pointed-disk-sphere-oblique": (4,5,2,1,"volume",448*math.pi/3),
     "surface-curve-sector": (6,9,5,1,"volume",math.pi/2),
     "swept-cube": (8,12,6,1,"volume",1),
     "barrel-solid": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
@@ -480,6 +486,9 @@ IMPORTED_PCURVE_REL_TOL = {
     "profiled-cylinder-two-cuts": 5e-6,
     "profiled-cylinder-translated": 5e-6,
     "profiled-cylinder-mantle": 5e-6,
+    # The importer's own parameter curves of circles around another axis than
+    # that of the sphere deviate by up to 7e-3.
+    "sphere-band-small-hole": 3e-5,
 }
 
 def check_source_spline(name, shape):

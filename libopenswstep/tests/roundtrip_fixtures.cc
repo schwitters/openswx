@@ -1443,6 +1443,11 @@ int main(int argc, char** argv) {
                                                                                              false,
                                                                                              false,
                                                                                              1.8)},
+                                                                                        {"sphere-band-small-hole", test::SphericalBand(0, 5 - 1e-8, false, false, false, true)},
+                                                                                        {"pointed-disk-cone", test::PointedDisk(false)},
+                                                                                        {"pointed-disk-cone-oblique", test::RotateAndTranslate(test::PointedDisk(false))},
+                                                                                        {"pointed-disk-sphere", test::PointedDisk(true)},
+                                                                                        {"pointed-disk-sphere-oblique", test::RotateAndTranslate(test::PointedDisk(true))},
                                                                                         {"surface-curve-sector", test::SurfaceCurveSector()},
                                                                                         {"swept-cube", test::SweptCube()},
                                                                                         {"barrel-solid", test::NonringToroidalBand(

@@ -251,7 +251,7 @@ Curve Straight(const std::array<double, 2>& a, const std::array<double, 2>& c) {
 Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
                              NurbsSurfaceGeometry surface, bool natural_sense,
                              Vector3 volume_origin, double tolerance, bool band,
-                             uint64_t& checks) {
+                             uint64_t& checks, unsigned refinement) {
   using Return = Result<NurbsRegion>;
   const double conic = tolerance / 64;
   std::vector<std::vector<Curve>> curves;
@@ -366,7 +366,8 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
   // Bands can have several turns along V.
   const auto rows = static_cast<unsigned>(surface.v.knots.size() - 1);
   const std::array<unsigned, 2> cells{
-      32, band ? std::clamp(4 * rows, 32u, 256u) : 32u};
+      32 * refinement,
+      refinement * (band ? std::clamp(4 * rows, 32u, 256u) : 32u)};
   auto flux = Flux::Prepare(surface, r, volume_origin, cells, checks);
   if (!flux.ok()) return Return::Err(flux.error());
   auto integral = std::move(flux).value();
@@ -499,7 +500,8 @@ bool Unfold(NurbsSurfaceGeometry& s, bool along_u, double limit) {
 Result<NurbsRegion> ValidateNurbsRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,
-    Vector3 volume_origin, double tolerance, uint64_t& checks) {
+    Vector3 volume_origin, double tolerance, uint64_t& checks,
+    unsigned refinement) {
   auto surface = PrepareNurbsSurface(source, tolerance);
   if (!surface.ok()) return Result<NurbsRegion>::Err(surface.error());
   // The loops must close without crossing a seam.
@@ -507,20 +509,21 @@ Result<NurbsRegion> ValidateNurbsRegion(
   open.u.periodic = open.v.periodic = false;
   open.u.closed = open.v.closed = false;
   auto region = Validate(loops, open, natural_sense, volume_origin, tolerance,
-                         false, checks);
+                         false, checks, refinement);
   if (region.ok() || region.error().code == ErrorCode::kResourceLimit)
     return region;
   const bool u = Unfold(open, true, tolerance / 4),
              v = Unfold(open, false, tolerance / 4);
   if (!u && !v) return region;
   auto unfolded = Validate(loops, std::move(open), natural_sense, volume_origin,
-                           tolerance, false, checks);
+                           tolerance, false, checks, refinement);
   return unfolded.ok() ? std::move(unfolded) : std::move(region);
 }
 Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,
-    Vector3 volume_origin, double tolerance, uint64_t& checks) {
+    Vector3 volume_origin, double tolerance, uint64_t& checks,
+    unsigned refinement) {
   using Return = Result<NurbsRegion>;
   auto prepared = PrepareNurbsSurface(source, tolerance);
   if (!prepared.ok()) return Return::Err(prepared.error());
@@ -674,7 +677,7 @@ Result<NurbsRegion> ValidateNurbsBand(
   // Swapping the parameters turns the natural normal around.
   auto region =
       Validate(parts, std::move(turn).value(), natural_sense != transposed,
-               volume_origin, tolerance, true, checks);
+               volume_origin, tolerance, true, checks, refinement);
   if (!region.ok()) return region;
   auto patch = std::move(region).value().patch;
   if (transposed) patch.volume6 = b::Mul(patch.volume6, b::Exact(-1));

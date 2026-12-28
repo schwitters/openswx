@@ -2805,6 +2805,66 @@ inline ModelFixture SplitToroidalBand() {
          ByteValue("sense", '+', FieldType::kCharacter)});
   return f;
 }
+// A disk of three arcs under a cone with its apex or under a sphere. The apex
+// is the origin of the cone. A pole of the sphere is a vertex of the disk. The
+// apex or the top of the sphere is an isolated vertex, which `lift` moves.
+inline ModelFixture PointedDisk(bool sphere, double lift = 0) {
+  const double radius = sphere ? 4 : 1, z = sphere ? -3 : 0,
+               top = sphere ? 5 : 1, half = std::sqrt(3.) / 2 * radius;
+  auto f = Polyhedron(
+      {{radius, 0, z}, {-radius / 2, half, z}, {-radius / 2, -half, z}},
+      {{0, 2, 1}, {0, 1, 2}}, true);
+  struct Arc {
+    uint32_t curve;
+    char sense;
+  };
+  std::vector<Arc> arcs;
+  for (const auto& node : f.report.nodes) {
+    if (node.node_type != 16) continue;
+    const auto fin = PointerValue(f, node.index, "halfedge");
+    const auto first = PointerValue(f, PointerValue(f, fin, "other"), "vertex"),
+               last = PointerValue(f, fin, "vertex");
+    arcs.push_back(
+        {PointerValue(f, node.index, "curve"), last - first == 1 ? '+' : '-'});
+  }
+  for (const auto& arc : arcs)
+    CircleBasis(f, arc.curve, {0, 0, z}, radius, arc.sense);
+  RemoveNode(f, 701);
+  if (sphere) {
+    f.Add(53, 701,
+          {Numbers("center", {0, 0, 0}, FieldType::kVector),
+           Numbers("radius", {5}),
+           Numbers("axis", {.8, 0, -.6}, FieldType::kVector),
+           Numbers("x_axis", {.6, 0, .8}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  } else {
+    f.Add(52, 701,
+          {Numbers("origin", {0, 0, 1}, FieldType::kVector),
+           Numbers("axis", {0, 0, -1}, FieldType::kVector),
+           Numbers("radius", {0}), Numbers("sin_half_angle", {std::sqrt(.5)}),
+           Numbers("cos_half_angle", {std::sqrt(.5)}),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  }
+  f.Add(29, 8000,
+        {Numbers("position", {0, 0, top + lift}, FieldType::kVector)});
+  f.Add(18, 8001,
+        {Pointer("owner", 1, 1029), Pointer("halfedge", 8002, 17),
+         Pointer("previous", 202, 18), Pointer("next", 0, 18),
+         Pointer("point", 8000, 29)});
+  f.Add(17, 8002,
+        {Pointer("edge", 0, 16), Pointer("vertex", 8001, 18),
+         Pointer("other", 0, 17), Pointer("loop", 8003, 15),
+         Pointer("forward", 8002, 17), Pointer("backward", 8002, 17),
+         Pointer("curve", 0, 1008), Pointer("next_at_vx", 0, 17),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(15, 8003,
+        {Pointer("face", 301, 14), Pointer("halfedge", 8002, 17),
+         Pointer("next", 0, 15)});
+  Set(f, 202, "next", 8001);
+  Set(f, 601, "next", 8003);
+  return f;
+}
 // Independent synthetic polynomial circle approximation. The 3D master is
 // supplied by the exact constant-profile rotational use, not fitted to
 // controls.

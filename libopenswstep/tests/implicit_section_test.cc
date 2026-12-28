@@ -880,9 +880,115 @@ TEST(AnalyticRegion, IntegratesASphereOctantAwayFromThePoles) {
   EXPECT_LE(region.value().patch.volume6.low, expected);
   EXPECT_GE(region.value().patch.volume6.high, expected);
   checks = 10000000;
+  // The other side of the same loop needs an axis through the octant.
+  checks = 10000000;
   EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, sphere, false, {}, 1e-7,
                                                 checks)
                    .ok());
+  // Either side is a cap around one pole. The whole flux of the sphere is three
+  // times its volume. The normal of the surface counts in both cases.
+  for (const double direction : {1., -1.})
+    for (const bool natural : {false, true}) {
+      const double k = direction * third;
+      const SphereGeometry turned{{1, 2, 3}, 2, {k, k, k}, {half, -half, 0}};
+      checks = 10000000;
+      const auto cap = internal::ValidateAnalyticRegion(loops, turned, natural,
+                                                        {}, 1e-7, checks);
+      ASSERT_TRUE(cap.ok()) << cap.error().message;
+      EXPECT_FALSE(cap.value().outer_loop);
+      const double flux =
+          natural ? expected : 2 * 4 * std::numbers::pi * 8 - expected;
+      EXPECT_LE(cap.value().patch.volume6.low, flux);
+      EXPECT_GE(cap.value().patch.volume6.high, flux);
+    }
+  // The whole sphere without this octant and the opposite one.
+  std::vector<GeometryPayload> opposite;
+  for (unsigned i = 0; i < 3; ++i)
+    opposite.push_back(
+        CircleGeometry{{1, 2, 3},
+                       corner[(i + 2) % 3],
+                       {-corner[i].x, -corner[i].y, -corner[i].z},
+                       2});
+  loops.emplace_back();
+  for (const auto& arc : opposite)
+    loops[1].push_back({&arc, 0, std::numbers::pi / 2});
+  std::swap(loops[0][0], loops[0][2]);
+  for (auto& curve : loops[0]) std::swap(curve.start, curve.end);
+  checks = 10000000;
+  const auto whole =
+      internal::ValidateAnalyticRegion(loops, sphere, true, {}, 1e-7, checks);
+  ASSERT_TRUE(whole.ok()) << whole.error().message;
+  // The octants have the fluxes 4 pi + 6 pi and 4 pi - 6 pi.
+  const double flux = 2 * (32 - 8) * std::numbers::pi;
+  EXPECT_LE(whole.value().patch.volume6.low, flux);
+  EXPECT_GE(whole.value().patch.volume6.high, flux);
+}
+TEST(AnalyticRegion, IntegratesConesUpToTheirApex) {
+  // The apex of z = r - 1 or z = 1 - r, cut by the plane z = x / 4 + 1 / 2 or
+  // its reflection. The cut is an ellipse, given by its four quarters.
+  const double half = std::sqrt(.5);
+  for (const bool narrowing : {false, true})
+    for (const bool natural : {false, true}) {
+      const double side = narrowing ? -1 : 1;
+      const ConeGeometry cone{{0, 0, 0},   {0, 0, 1}, 1,
+                              side * half, half,      {1, 0, 0}};
+      // r = 3 / 2 + x / 4 from the axis of the cone: a focus of the ellipse.
+      const double e = .25, p = 1.5, major = p / (1 - e * e),
+                   minor = p / std::sqrt(1 - e * e), middle = major * e;
+      const Vector3 center{middle, 0, side * (middle / 4 + .5)};
+      const double tilt = std::hypot(1., .25);
+      const EllipseGeometry cut{center,
+                                {-side * .25 / tilt, 0, 1 / tilt},
+                                {1 / tilt, 0, side * .25 / tilt},
+                                major * tilt,
+                                minor};
+      const GeometryPayload geometry{cut};
+      const bool forward = natural == narrowing;
+      std::vector<std::vector<internal::PlanarCurve>> loops(1);
+      for (unsigned i = 0; i < 4; ++i) {
+        const double a = i * std::numbers::pi / 2,
+                     b = (i + 1) * std::numbers::pi / 2;
+        loops[0].push_back(
+            forward ? internal::PlanarCurve{&geometry, a, b}
+                    : internal::PlanarCurve{&geometry, 2 * std::numbers::pi - a,
+                                            2 * std::numbers::pi - b});
+      }
+      // From the apex, only the plane of the cut has a flux: three times the
+      // volume of the cone. The distance of the apex along Z is 3 / 2 at the
+      // axis, and the cut covers the area of the ellipse seen along Z.
+      const Vector3 apex{0, 0, -side};
+      uint64_t checks = 10000000;
+      const auto at_apex = internal::ValidateAnalyticRegion(
+          loops, cone, natural, apex, 1e-7, checks, nullptr, true);
+      ASSERT_TRUE(at_apex.ok()) << at_apex.error().message;
+      EXPECT_LE(at_apex.value().patch.volume6.low, 1e-12);
+      EXPECT_GE(at_apex.value().patch.volume6.high, -1e-12);
+      // Moving the origin by h along the axis changes the flux by h times the
+      // projected area, with the sign of the normal along Z.
+      const double h = 2, area = std::numbers::pi * major * minor;
+      const Vector3 origin{0, 0, apex.z + h};
+      checks = 10000000;
+      const auto region = internal::ValidateAnalyticRegion(
+          loops, cone, natural, origin, 1e-7, checks, nullptr, true);
+      ASSERT_TRUE(region.ok()) << region.error().message;
+      const double expected = 2 * side * h * area;
+      EXPECT_LE(region.value().patch.volume6.low, expected);
+      EXPECT_GE(region.value().patch.volume6.high, expected);
+      EXPECT_LT(
+          region.value().patch.volume6.high - region.value().patch.volume6.low,
+          .1);
+      // The other direction leaves the outer part, which has no end.
+      checks = 10000000;
+      EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, cone, !natural,
+                                                    origin, 1e-7, checks,
+                                                    nullptr, true)
+                       .ok());
+      // One loop is not enough without the apex.
+      checks = 10000000;
+      EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, cone, natural,
+                                                    origin, 1e-7, checks)
+                       .ok());
+    }
 }
 }  // namespace
 }  // namespace openswstep

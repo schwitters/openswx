@@ -124,7 +124,6 @@ struct FaceData {
   std::optional<CylinderPatch> cylinder_patch;
   std::optional<CylinderBand> cylinder_band;
   std::optional<ConePatch> cone_patch;
-  std::optional<std::size_t> apex_loop;
   std::optional<SplineSweepPatch> spline_sweep;
   std::optional<AnalyticPatch> analytic_patch;
   std::optional<NurbsPatch> nurbs_patch;
@@ -158,12 +157,14 @@ class BodyWriter {
   BodyWriter(const Model& model, const BodyGeometryBinding& body,
              const ExportOptions& options,
              std::span<const CircularEdgeRecovery> recoveries, uint64_t checks,
-             std::span<const IntersectionCurveRecovery> intersections = {})
+             std::span<const IntersectionCurveRecovery> intersections = {},
+             unsigned refinement = 1)
       : model_(model),
         body_(body),
         options_(options),
         writer_(options),
-        polygon_checks_remaining_(checks) {
+        polygon_checks_remaining_(checks),
+        refinement_(refinement) {
     for (const auto& recovery : intersections)
       recovered_curves_.emplace(
           recovery.edge.value,
@@ -184,6 +185,8 @@ class BodyWriter {
                                       loop.isolated_vertex->vertex);
   }
   Result<BodyShape> Build();
+  // Whether Build() failed only because the bounds of the volume are too wide.
+  bool unresolved_volume() const { return unresolved_volume_; }
 
  private:
   Result<const GeometryObject*> Geometry(NodeId id) const;
@@ -209,6 +212,8 @@ class BodyWriter {
   Result<bool> PrepareAnalyticPatchFace(FaceData& face);
   Result<bool> PrepareAnalyticRegionFace(FaceData& face);
   Result<bool> PrepareRotationalFace(FaceData& face);
+  Result<Vector3> IsolatedPoint(const FaceTrimLoop& loop) const;
+  Result<bool> AddSingularVertex(const FaceTrimLoop& loop);
   Result<ConicBoundary> ReadConicLoop(NodeId face, const FaceTrimLoop& loop);
   Result<std::vector<ConicBoundary>> ConicLoops(const FaceData& face);
   Result<bool> CheckVertexLinks();
@@ -252,6 +257,8 @@ class BodyWriter {
   std::vector<FaceComponent> components_;
   std::vector<std::size_t> shell_of_;  // of each face of a solid
   uint64_t polygon_checks_remaining_;
+  unsigned refinement_;  // of the volumes of B-surfaces
+  bool unresolved_volume_ = false;
   bool solid_ = false;
   // Common origin of the volume integrals of analytic patches.
   Vector3 volume_origin_;
@@ -1081,6 +1088,26 @@ Result<bool> BodyWriter::PrepareRuledPatchFace(FaceData& face) {
   face.outer_loop = 0;
   return Result<bool>::Ok(true);
 }
+Result<Vector3> BodyWriter::IsolatedPoint(const FaceTrimLoop& loop) const {
+  const auto isolated = isolated_loops_.find(loop.loop.value);
+  if (isolated == isolated_loops_.end())
+    return Result<Vector3>::Err(Error(loop.loop, ErrorCode::kInvalidRecord,
+                                      "Isolated vertex is unavailable"));
+  const auto point = points_.find(isolated->second.value);
+  if (point == points_.end())
+    return Result<Vector3>::Err(Error(isolated->second,
+                                      ErrorCode::kInvalidRecord,
+                                      "Isolated point is unavailable"));
+  return Result<Vector3>::Ok(point->second);
+}
+Result<bool> BodyWriter::AddSingularVertex(const FaceTrimLoop& loop) {
+  const auto vertex = isolated_loops_.at(loop.loop.value);
+  if (!singular_vertices_.insert(vertex.value).second)
+    return Result<bool>::Err(
+        Error(vertex, ErrorCode::kUnsupportedFormat,
+              "Isolated vertex is shared by multiple faces"));
+  return Result<bool>::Ok(true);
+}
 Result<bool> BodyWriter::PrepareConeApexFace(FaceData& face) {
   if (face.source->loops.size() != 2)
     return Result<bool>::Err(
@@ -1092,29 +1119,19 @@ Result<bool> BodyWriter::PrepareConeApexFace(FaceData& face) {
     return Result<bool>::Err(
         Error(face.source->face, ErrorCode::kUnsupportedFormat,
               "Cone apex face requires one isolated vertex loop"));
-  const auto isolated = isolated_loops_.find(apex.loop.value);
-  if (isolated == isolated_loops_.end())
-    return Result<bool>::Err(Error(apex.loop, ErrorCode::kInvalidRecord,
-                                   "Cone apex topology is unavailable"));
-  const auto vertex = isolated->second;
-  const auto point = points_.find(vertex.value);
-  if (point == points_.end())
-    return Result<bool>::Err(Error(vertex, ErrorCode::kInvalidRecord,
-                                   "Cone apex point is unavailable"));
+  const auto point = IsolatedPoint(apex);
+  if (!point.ok()) return Result<bool>::Err(point.error());
   const auto circle =
       ReadConicLoop(face.source->face, face.source->loops[1 - apex_index]);
   if (!circle.ok()) return Result<bool>::Err(circle.error());
-  const auto band = ValidateConeApex(circle.value(), point->second, *face.cone,
+  const auto band = ValidateConeApex(circle.value(), point.value(), *face.cone,
                                      face.natural_sense, options_.tolerance,
                                      polygon_checks_remaining_);
   if (!band.ok())
     return Result<bool>::Err(Error(face.source->face, band.error().code,
                                    band.error().message.c_str()));
-  if (!singular_vertices_.insert(point->first).second)
-    return Result<bool>::Err(
-        Error(vertex, ErrorCode::kUnsupportedFormat,
-              "Cone apex vertex is shared by multiple faces"));
-  face.apex_loop = apex_index;
+  const auto singular = AddSingularVertex(apex);
+  if (!singular.ok()) return singular;
   face.outer_loop = 1 - apex_index;
   face.cone_band = band.value();
   face.reference_point = band.value().lower_center;
@@ -1206,13 +1223,112 @@ Result<bool> BodyWriter::PrepareRotationalFace(FaceData& face) {
   }
   return PrepareConicFace(face);
 }
+// A few different axes of a sphere, each with a perpendicular direction. The
+// first ones pass the middle of a loop, so that one pole is in a hole. The
+// poles of the others are farthest from the boundary; the distances are only
+// sampled.
+Result<std::vector<std::pair<Vector3, Vector3>>> PolesAwayFrom(
+    const std::vector<std::vector<PlanarCurve>>& loops, Vector3 center) {
+  using Return = Result<std::vector<std::pair<Vector3, Vector3>>>;
+  constexpr unsigned kSamples = 16, kDirections = 200;
+  constexpr std::size_t kMaxAxes = 8;
+  constexpr double kSameAxis = .85;  // cosine
+  const auto dot = [](Vector3 a, Vector3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+  };
+  std::vector<Vector3> boundary, middles;
+  for (const auto& loop : loops) {
+    const auto begin = boundary.size();
+    for (const auto& curve : loop)
+      for (unsigned i = 0; i < kSamples; ++i) {
+        const auto point = EvaluateCurve(
+            *curve.geometry, std::lerp(curve.start, curve.end,
+                                       static_cast<double>(i) / kSamples));
+        if (!point.ok()) return Return::Err(point.error());
+        const auto d = Difference(point.value().position, center);
+        const double length = std::hypot(d.x, d.y, d.z);
+        if (length > 0)
+          boundary.push_back({d.x / length, d.y / length, d.z / length});
+      }
+    Vector3 sum;
+    for (std::size_t i = begin; i < boundary.size(); ++i)
+      sum = {sum.x + boundary[i].x, sum.y + boundary[i].y,
+             sum.z + boundary[i].z};
+    if (std::hypot(sum.x, sum.y, sum.z) > 0) middles.push_back(sum);
+  }
+  // Evenly spread over a half sphere. The first value is the greatest cosine to
+  // a point of the boundary.
+  std::vector<std::pair<double, Vector3>> axes;
+  for (unsigned i = 0; i < kDirections; ++i) {
+    const double z = (i + .5) / kDirections, r = std::sqrt(1 - z * z),
+                 angle = i * std::numbers::pi * (3 - std::sqrt(5.));
+    const Vector3 axis{r * std::cos(angle), r * std::sin(angle), z};
+    double nearest = 0;
+    for (const auto& p : boundary)
+      nearest = std::max(nearest, std::abs(dot(axis, p)));
+    axes.emplace_back(nearest, axis);
+  }
+  std::stable_sort(axes.begin(), axes.end(), [](const auto& a, const auto& b) {
+    return a.first < b.first;
+  });
+  for (const auto& [nearest, axis] : axes) middles.push_back(axis);
+  std::vector<std::pair<Vector3, Vector3>> out;
+  for (const auto& raw : middles) {
+    if (out.size() == kMaxAxes) break;
+    const double length = std::hypot(raw.x, raw.y, raw.z);
+    const Vector3 n{raw.x / length, raw.y / length, raw.z / length};
+    if (std::any_of(out.begin(), out.end(), [&](const auto& other) {
+          return std::abs(dot(n, other.first)) > kSameAxis;
+        }))
+      continue;
+    // n x (1, 0, 0) or n x (0, 1, 0)
+    Vector3 x =
+        std::abs(n.x) < .6 ? Vector3{0, n.z, -n.y} : Vector3{-n.z, 0, n.x};
+    const double scale = std::hypot(x.x, x.y, x.z);
+    out.emplace_back(n, Vector3{x.x / scale, x.y / scale, x.z / scale});
+  }
+  return Return::Ok(std::move(out));
+}
 Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
   std::vector<std::vector<PlanarCurve>> loops;
+  std::vector<std::size_t> loop_indices;
+  std::vector<const FaceTrimLoop*> points;
+  bool apex = false;
   for (const auto& loop : face.source->loops) {
+    if (loop.isolated_vertex && loop.fins.empty() &&
+        (face.sphere || (face.cone && !apex))) {
+      // The apex of a cone, or a point of a sphere, usually its pole. The
+      // latter has no influence on the face.
+      const auto point = IsolatedPoint(loop);
+      if (!point.ok()) return Result<bool>::Err(point.error());
+      const auto& p = point.value();
+      double distance = 0;
+      if (face.sphere) {
+        const auto d = Difference(p, face.sphere->center);
+        distance = std::abs(std::hypot(d.x, d.y, d.z) - face.sphere->radius);
+      } else {
+        const auto& cone = *face.cone;
+        const double level =
+            -cone.radius * cone.cos_half_angle / cone.sin_half_angle;
+        const auto d = Difference(p, cone.origin);
+        distance =
+            std::hypot(d.x - level * cone.axis.x, d.y - level * cone.axis.y,
+                       d.z - level * cone.axis.z);
+        apex = true;
+      }
+      if (!(distance <= options_.tolerance))
+        return Result<bool>::Err(
+            Error(face.source->face, ErrorCode::kUnsupportedFormat,
+                  "Isolated vertex is not at the cone apex or on the sphere"));
+      points.push_back(&loop);
+      continue;
+    }
     if (loop.isolated_vertex || loop.fins.empty())
       return Result<bool>::Err(Error(face.source->face,
                                      ErrorCode::kUnsupportedFormat,
                                      "Analytic region needs edge loops"));
+    loop_indices.push_back(
+        static_cast<std::size_t>(&loop - face.source->loops.data()));
     std::vector<PlanarCurve> curves;
     for (const auto& fin : loop.fins) {
       if (fin.use.fin_curve.value ||
@@ -1223,21 +1339,43 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
                   "Analytic region needs accurate edges with vertices"));
       const auto basis = Basis(fin.curve);
       if (!basis.ok()) return Result<bool>::Err(basis.error());
+      const auto* circle = std::get_if<CircleGeometry>(&basis.value()->payload);
+      if (circle && loop.fins.size() == 1 &&
+          !(circle->radius > options_.tolerance))
+        return Result<bool>::Err(
+            Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                  "Analytic region has a circle within the tolerance"));
       curves.push_back({&basis.value()->payload, fin.start, fin.end});
     }
     loops.push_back(std::move(curves));
   }
-  const GeometryPayload support = face.cone ? GeometryPayload{*face.cone}
+  std::optional<ConeGeometry> cone;
+  if (face.cone) cone = *face.cone;
+  if (apex && !loops.empty()) {
+    // The origin can be the apex. The certificate needs one with a radius, so
+    // it takes that of the first boundary point.
+    const auto& curve = loops.front().front();
+    const auto point = EvaluateCurve(*curve.geometry, curve.start);
+    if (!point.ok()) return Result<bool>::Err(point.error());
+    const auto d = Difference(point.value().position, cone->origin);
+    const auto& n = cone->axis;
+    const double level = d.x * n.x + d.y * n.y + d.z * n.z;
+    cone->origin = {cone->origin.x + level * n.x, cone->origin.y + level * n.y,
+                    cone->origin.z + level * n.z};
+    cone->radius += level * cone->sin_half_angle / cone->cos_half_angle;
+  }
+  const GeometryPayload support = cone ? GeometryPayload{*cone}
                                   : face.cylinder
                                       ? GeometryPayload{*face.cylinder}
-                                  : face.sphere
-                                      ? GeometryPayload{*face.sphere}
-                                      : GeometryPayload{*face.torus};
+                                  : face.sphere ? GeometryPayload{*face.sphere}
+                                                : GeometryPayload{*face.torus};
   auto region = ValidateAnalyticRegion(
       loops, support, face.natural_sense, volume_origin_, options_.tolerance,
-      polygon_checks_remaining_, face.ring ? &*face.ring : nullptr);
+      polygon_checks_remaining_, face.ring ? &*face.ring : nullptr, apex);
   if (!region.ok() && face.sphere &&
       region.error().code != ErrorCode::kResourceLimit) {
+    // Errors in the other frames would hide the one in the source frame.
+    const auto source_error = region.error();
     // The certificate may use any frame of the sphere. Turn its poles away
     // from the boundary; the exported surface keeps the source frame.
     Vector3 sum;
@@ -1270,15 +1408,46 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
         region = ValidateAnalyticRegion(
             loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
             options_.tolerance, polygon_checks_remaining_);
-        if (region.ok()) break;
+        if (region.ok()) {
+          // Readers only find the right side of a cap in its own frame.
+          if (!region.value().outer_loop) face.sphere = turned;
+          break;
+        }
       }
     }
+    if (!region.ok() && region.error().code != ErrorCode::kResourceLimit) {
+      const auto poles = PolesAwayFrom(loops, face.sphere->center);
+      if (!poles.ok()) return Result<bool>::Err(poles.error());
+      for (const auto& [pole, x] : poles.value()) {
+        auto turned = *face.sphere;
+        turned.axis = pole;
+        turned.x_axis = x;
+        region = ValidateAnalyticRegion(
+            loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
+            options_.tolerance, polygon_checks_remaining_);
+        if (region.ok()) {
+          if (!region.value().outer_loop) face.sphere = turned;
+          break;
+        }
+        if (region.error().code == ErrorCode::kResourceLimit) break;
+      }
+    }
+    if (!region.ok() && region.error().code != ErrorCode::kResourceLimit)
+      region = Result<AnalyticRegion>::Err(source_error);
   }
   if (!region.ok())
     return Result<bool>::Err(Error(face.source->face, region.error().code,
                                    region.error().message.c_str()));
+  for (const auto* loop : points) {
+    const auto singular = AddSingularVertex(*loop);
+    if (!singular.ok()) return singular;
+  }
   face.analytic_patch = region.value().patch;
-  face.outer_loop = region.value().outer_loop;
+  face.outer_loop = std::nullopt;
+  if (region.value().outer_loop)
+    face.outer_loop = loop_indices[*region.value().outer_loop];
+  else if (apex && loop_indices.size() == 1)
+    face.outer_loop = loop_indices.front();
   face.reference_point = volume_origin_;
   for (const auto& loop : face.source->loops)
     for (const auto& fin : loop.fins) {
@@ -1324,12 +1493,12 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
       // Other edges than parameter lines need the general proof.
       auto region = ValidateNurbsRegion(loops, surface, face.natural_sense,
                                         volume_origin_, options_.tolerance,
-                                        polygon_checks_remaining_);
+                                        polygon_checks_remaining_, refinement_);
       if (!region.ok() && loops.size() == 2 &&
           region.error().code != ErrorCode::kResourceLimit) {
         auto band = ValidateNurbsBand(loops, surface, face.natural_sense,
                                       volume_origin_, options_.tolerance,
-                                      polygon_checks_remaining_);
+                                      polygon_checks_remaining_, refinement_);
         if (!band.ok()) error.message += "; band: " + band.error().message;
         if (band.ok()) region = std::move(band);
       }
@@ -1528,15 +1697,6 @@ Result<bool> BodyWriter::PrepareFaces() {
       faces_.push_back(std::move(face));
       continue;
     }
-    if (cone && std::any_of(source.loops.begin(), source.loops.end(),
-                            [](const auto& loop) {
-                              return loop.isolated_vertex.has_value();
-                            })) {
-      const auto apex = PrepareConeApexFace(face);
-      if (!apex.ok()) return apex;
-      faces_.push_back(std::move(face));
-      continue;
-    }
     // Only planar faces whose loops all are complete conics.
     const bool all_conic =
         plane && std::all_of(source.loops.begin(), source.loops.end(),
@@ -1549,7 +1709,13 @@ Result<bool> BodyWriter::PrepareFaces() {
                                           basis.value()->payload);
                              });
     if (!plane || all_conic) {
-      auto prepared = PrepareRotationalFace(face);
+      const bool apex =
+          cone && std::any_of(source.loops.begin(), source.loops.end(),
+                              [](const auto& loop) {
+                                return loop.isolated_vertex.has_value();
+                              });
+      auto prepared =
+          apex ? PrepareConeApexFace(face) : PrepareRotationalFace(face);
       if (!prepared.ok() &&
           prepared.error().code != ErrorCode::kResourceLimit && !plane) {
         // The special cases above keep closed-form areas. Try the general
@@ -1709,7 +1875,7 @@ Result<bool> BodyWriter::CheckVertexLinks() {
     if (singular_vertices_.contains(vertex))
       return Result<bool>::Err(
           Error(NodeId{vertex}, ErrorCode::kUnsupportedFormat,
-                "Cone apex vertex is also incident to another face boundary"));
+                "Isolated vertex is also incident to another face boundary"));
     unsigned ends = 0;
     for (const auto& [edge, adjacent] : link) {
       (void)edge;
@@ -1957,11 +2123,13 @@ Result<bool> BodyWriter::CheckSolid() {
       return Result<bool>::Err(
           Error(body, ErrorCode::kInvalidRecord,
                 "Closed shell has zero or unrepresentable signed volume"));
-    if (std::abs(value) <= error)
+    if (std::abs(value) <= error) {
+      unresolved_volume_ = true;
       return Result<bool>::Err(
           Error(body, ErrorCode::kUnsupportedFormat,
                 "Closed shell signed volume is unresolved within rational "
                 "integral bounds"));
+    }
     if (value > 0) {
       if (outer)
         return Result<bool>::Err(
@@ -2200,7 +2368,8 @@ Result<Id> BodyWriter::Face(std::size_t index) {
     // A certified apex is the cone's singularity, not a regular STEP bound.
     // Keep the exact conical support and its circular FACE_OUTER_BOUND, as in
     // native SolidWorks AP214 output. No face or source edge is removed.
-    if (face.apex_loop && i == *face.apex_loop) continue;
+    // The same holds for points on spheres.
+    if (face.source->loops[i].isolated_vertex) continue;
     std::vector<Id> uses;
     for (const auto& fin : face.source->loops[i].fins) {
       const bool forward = fin.use.sense == TopologySense::kForward;
@@ -2494,8 +2663,17 @@ Result<BodyShape> BuildBody(const Model &model,
                 surface_curves.value().end());
   curves.insert(curves.end(), blend_edges.value().begin(),
                 blend_edges.value().end());
-  if (recovered.value().empty() && curves.empty())
-    return BodyWriter(model, body, options, {}, remaining).Build();
+  const auto build = [&](const BodyGeometryBinding& binding) {
+    BodyWriter writer(model, binding, options, recovered.value(), remaining,
+                      curves);
+    auto shape = writer.Build();
+    if (shape.ok() || !writer.unresolved_volume()) return shape;
+    constexpr unsigned kRefinement = 4;
+    return BodyWriter(model, binding, options, recovered.value(), remaining,
+                      curves, kRefinement)
+        .Build();
+  };
+  if (recovered.value().empty() && curves.empty()) return build(body);
   auto normalized = body;
   std::map<uint32_t, std::pair<NodeId, const FinParameterInterval*>>
       intersection_uses;
@@ -2526,8 +2704,6 @@ Result<BodyShape> BuildBody(const Model &model,
         fin.end = found->second.second->last;
         fin.use.fin_curve = {};
       }
-  return BodyWriter(model, normalized, options, recovered.value(), remaining,
-                    curves)
-      .Build();
+  return build(normalized);
 }
 }  // namespace openswstep::internal
