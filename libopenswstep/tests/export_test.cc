@@ -2543,6 +2543,33 @@ TEST(OpenSwStep, ExportsStraightSweepsAsPlanes) {
   CheckReferences(result.value());
   EXPECT_FALSE(Export(test::SweptCube(1e-3)).ok());
 }
+TEST(OpenSwStep, ExportsSweptEllipsesAsBSurfaces) {
+  const auto tube = [](double major) {
+    auto f = test::EllipticProfile(test::Cylinder());
+    test::RemoveNode(f, 702);
+    f.Add(32, 9000,
+          {test::Numbers("center", {0, 0, .5}, FieldType::kVector),
+           test::Numbers("normal", {0, 0, 1}, FieldType::kVector),
+           test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           test::Numbers("major_radius", {major}),
+           test::Numbers("minor_radius", {3}),
+           test::ByteValue("sense", '+', FieldType::kCharacter)});
+    f.Add(67, 702,
+          {test::Pointer("section", 9000, 1008), test::Numbers("scale", {1}),
+           test::Numbers("sweep", {0, 0, 1}, FieldType::kVector),
+           test::ByteValue("sense", '+', FieldType::kCharacter)});
+    return Export(f);
+  };
+  const auto result = tube(6);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 3u);
+  EXPECT_EQ(result.value().statistics.solids, 1u);
+  EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE"),
+            std::string::npos);
+  CheckReferences(result.value());
+  // The edges leave the surface.
+  EXPECT_FALSE(tube(6.001).ok());
+}
 TEST(OpenSwStep, ExportsBarrelBandsAsSurfacesOfRevolution) {
   for (const bool named : {false, true}) {
     const auto fixture = test::NonringToroidalBand(-.5, true, named, false, .8);
@@ -2679,16 +2706,16 @@ TEST(OpenSwStep, BoundsAnnularChecksAndRejectsInconsistentRadialGeometry) {
   const auto limited = Export(test::AnnularSector(), options);
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
-  const auto offset =
-      Export(test::AnnularSector(std::numbers::pi / 2, false, 0, .2));
-  ASSERT_FALSE(offset.ok());
-  EXPECT_EQ(offset.error().code, ErrorCode::kUnsupportedFormat);
-  EXPECT_NE(offset.error().message.find("concentric"), std::string::npos);
-  const auto twisted =
-      Export(test::AnnularSector(std::numbers::pi / 2, false, .1));
-  ASSERT_FALSE(twisted.ok());
-  EXPECT_EQ(twisted.error().code, ErrorCode::kUnsupportedFormat);
-  EXPECT_NE(twisted.error().message.find("radial"), std::string::npos);
+  // Other shapes with the same kinds of edges need the general proof.
+  for (const auto& [phase, shift] : {std::pair{0., .2}, std::pair{.1, 0.}}) {
+    const auto other =
+        Export(test::AnnularSector(std::numbers::pi / 2, false, phase, shift));
+    ASSERT_TRUE(other.ok()) << other.error().message;
+    EXPECT_EQ(other.value().statistics.faces, 1u);
+  }
+  // The arcs cross.
+  EXPECT_FALSE(
+      Export(test::AnnularSector(std::numbers::pi / 2, false, 0, 2.5)).ok());
   EXPECT_TRUE(Export(test::ConcaveArcFace()).ok());
   EXPECT_FALSE(Export(test::AnnularSector(1.5e-7)).ok());
   EXPECT_FALSE(

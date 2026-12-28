@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -333,40 +334,45 @@ std::optional<CylinderLine> OnCylinder(const CylinderGeometry& cylinder,
   return out;
 }
 
-// The curve of a fin in space as cubic pieces through its points, with its
-// tangents. The distance is only sampled between the points; the checks of the
-// faces must prove that the edge stays on their surfaces.
-Result<std::optional<NurbsCurveGeometry>>
-Trace(const Model &model, const BoundFinGeometry &fin,
-      const NurbsCurveGeometry &source, double allowance, uint64_t &checks) {
+// Both ends of an interval and the knots between them, in ascending order.
+std::vector<double> Breaks(const std::vector<double>& knots, double start,
+                           double end) {
+  const auto [low, high] = std::minmax(start, end);
+  std::vector<double> out{low};
+  for (const double knot : knots)
+    if (knot > low && knot < high) out.push_back(knot);
+  out.push_back(high);
+  return out;
+}
+// The part of a curve over the parameters `knots` in ascending order as cubic
+// pieces through its points, with its tangents. The speed can jump at the
+// parameters with `may_jump`. The distance is only sampled between the points.
+Result<std::optional<NurbsCurveGeometry>> TracePieces(
+    const std::vector<double>& knots,
+    const std::function<Result<CurveEvaluation>(double)>& curve,
+    const std::function<bool(double)>& may_jump, double allowance,
+    uint64_t& checks) {
   using Return = Result<std::optional<NurbsCurveGeometry>>;
   constexpr unsigned kMaxDepth = 16;
   constexpr uint64_t kCost = 128;
-  const double low = std::min(fin.start, fin.end),
-               high = std::max(fin.start, fin.end);
   const auto evaluate = [&](double t) -> Result<CurveEvaluation> {
     if (checks < kCost)
       return Result<CurveEvaluation>::Err(
           {ErrorCode::kResourceLimit, 0,
            "Tolerant edge work budget exhausted"});
     checks -= kCost;
-    return EvaluateCurve(model, fin.curve, t);
+    return curve(t);
   };
   const auto along = [](const CurveEvaluation &at, double h) {
     const auto &p = at.position, &d = at.first_derivative;
     return Vector3{p.x + h * d.x, p.y + h * d.y, p.z + h * d.z};
   };
-  // The speed can jump at a knot of the source. Each piece then needs the
+  // Where the speed jumps, each piece needs the
   // tangent of its own side; that of the other side can turn a short one back.
   const auto from_inside = [&](CurveEvaluation at, double end,
                                double other) -> Result<CurveEvaluation> {
     constexpr double kInside = 1. / (1 << 20), kJump = 1e-3;
-    const auto& axis = source.axis;
-    const auto knot = std::ranges::find(axis.knots, end);
-    if (knot == axis.knots.end() ||
-        axis.multiplicities[static_cast<std::size_t>(
-            knot - axis.knots.begin())] < axis.degree)
-      return Result<CurveEvaluation>::Ok(at);
+    if (!may_jump(end)) return Result<CurveEvaluation>::Ok(at);
     const auto near = evaluate(std::lerp(end, other, kInside));
     if (!near.ok()) return near;
     const auto& d = near.value().first_derivative;
@@ -374,21 +380,16 @@ Trace(const Model &model, const BoundFinGeometry &fin,
       at.first_derivative = d;
     return Result<CurveEvaluation>::Ok(at);
   };
-  std::vector<double> knots{low};
-  for (const double knot : source.axis.knots)
-    if (knot > low && knot < high)
-      knots.push_back(knot);
-  knots.push_back(high);
   NurbsCurveGeometry out;
   out.axis.degree = 3;
-  out.axis.knots = {low};
+  out.axis.knots = {knots.front()};
   out.axis.multiplicities = {4};
   out.controls.dimension = 3;
   auto &values = out.controls.values;
   const auto append = [&](Vector3 p) {
     values.insert(values.end(), {p.x, p.y, p.z});
   };
-  auto left = evaluate(low);
+  auto left = evaluate(knots.front());
   if (!left.ok())
     return Return::Err(left.error());
   append(left.value().position);
@@ -450,6 +451,23 @@ Trace(const Model &model, const BoundFinGeometry &fin,
   out.axis.multiplicities.back() = 4;
   out.axis.control_count = static_cast<uint32_t>(values.size() / 3);
   return Return::Ok(std::move(out));
+}
+// The curve of a fin in space. The checks of the faces must prove that the edge
+// stays on their surfaces.
+Result<std::optional<NurbsCurveGeometry>> Trace(
+    const Model& model, const BoundFinGeometry& fin,
+    const NurbsCurveGeometry& source, double allowance, uint64_t& checks) {
+  const auto& axis = source.axis;
+  return TracePieces(
+      Breaks(axis.knots, fin.start, fin.end),
+      [&](double t) { return EvaluateCurve(model, fin.curve, t); },
+      [&](double t) {
+        const auto knot = std::ranges::find(axis.knots, t);
+        return knot != axis.knots.end() &&
+               axis.multiplicities[static_cast<std::size_t>(
+                   knot - axis.knots.begin())] >= axis.degree;
+      },
+      allowance, checks);
 }
 
 struct Use {
@@ -662,6 +680,24 @@ Result<std::optional<LiftedCurve>> LiftParameterCurve(
   if (!use.value()) return Return::Ok(std::nullopt);
   return Return::Ok(LiftedCurve{std::move(use.value()->curve),
                                 use.value()->first > use.value()->last});
+}
+Result<std::optional<NurbsCurveGeometry>> TraceIntersection(
+    const Model& model, const BoundFinGeometry& fin, double allowance,
+    uint64_t& checks) {
+  using Return = Result<std::optional<NurbsCurveGeometry>>;
+  if (!fin.intersection) return Return::Ok(std::nullopt);
+  const auto chart = EvaluateIntersectionChart(
+      model, fin.curve, fin.intersection->chart_tolerance,
+      fin.intersection->solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  // The speed depends on the chord between two chart points.
+  return TracePieces(
+      Breaks(chart.value().parameterization.parameters, fin.start, fin.end),
+      [&](double t) {
+        return EvaluateIntersectionCurve(model, fin.curve, t,
+                                         *fin.intersection);
+      },
+      [](double) { return true; }, allowance, checks);
 }
 Result<std::vector<IntersectionCurveRecovery>>
 RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,

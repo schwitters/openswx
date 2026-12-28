@@ -315,4 +315,102 @@ Result<long double> SplineSweepVolume6(const SplineSweepPatch& patch,
         Unsupported("Spline sweep surface flux is unrepresentable"));
   return Return::Ok(value);
 }
+Result<NurbsSurfaceGeometry> SweepAsNurbs(
+    const SweptSurfaceGeometry& sweep, const GeometryPayload& section,
+    std::span<const std::vector<PlanarCurve>> loops, double tolerance) {
+  using Return = Result<NurbsSurfaceGeometry>;
+  const auto failure = [](const char* message) {
+    return Return::Err({ErrorCode::kUnsupportedFormat, 0, message});
+  };
+  NurbsCurveGeometry curve;
+  if (const auto* spline = std::get_if<NurbsCurveGeometry>(&section)) {
+    curve = *spline;
+  } else if (const auto* ellipse = std::get_if<EllipseGeometry>(&section)) {
+    // Four quarters, each with the corner of its tangents.
+    const auto &c = ellipse->center, &n = ellipse->normal, &x = ellipse->x_axis;
+    const Vector3 y{n.y * x.z - n.z * x.y, n.z * x.x - n.x * x.z,
+                    n.x * x.y - n.y * x.x};
+    const double a = ellipse->major_radius, b = ellipse->minor_radius;
+    constexpr std::array<std::array<int, 2>, 9> kCorners{{{1, 0},
+                                                          {1, 1},
+                                                          {0, 1},
+                                                          {-1, 1},
+                                                          {-1, 0},
+                                                          {-1, -1},
+                                                          {0, -1},
+                                                          {1, -1},
+                                                          {1, 0}}};
+    curve.axis.degree = 2;
+    curve.axis.control_count = 9;
+    curve.axis.knots = {0, 1, 2, 3, 4};
+    curve.axis.multiplicities = {3, 2, 2, 2, 3};
+    curve.controls.dimension = 4;
+    curve.controls.rational = true;
+    for (std::size_t i = 0; i < kCorners.size(); ++i) {
+      const double w = i % 2 ? std::numbers::sqrt2 / 2 : 1,
+                   p = a * kCorners[i][0], q = b * kCorners[i][1];
+      curve.controls.values.insert(
+          curve.controls.values.end(),
+          {w * (c.x + p * x.x + q * y.x), w * (c.y + p * x.y + q * y.y),
+           w * (c.z + p * x.z + q * y.z), w});
+    }
+  } else {
+    return failure("Sweep section has no B-spline form");
+  }
+  const std::size_t dimension = curve.controls.dimension,
+                    count = curve.axis.control_count;
+  if (dimension != (curve.controls.rational ? 4u : 3u) ||
+      curve.controls.values.size() != count * dimension ||
+      curve.axis.knots.size() < 2)
+    return failure("Sweep section is invalid");
+  // The heights along the sweep are only sampled. A boundary that leaves the
+  // surface fails the check of the face.
+  const auto& d = sweep.sweep;
+  const auto heights = [&](const GeometryPayload& geometry, double start,
+                           double end, std::array<double, 2>& range) {
+    constexpr unsigned kSamples = 256;
+    for (unsigned i = 0; i <= kSamples; ++i) {
+      const auto at = EvaluateCurve(
+          geometry, std::lerp(start, end, static_cast<double>(i) / kSamples));
+      if (!at.ok()) return false;
+      const auto& p = at.value().position;
+      const double height = p.x * d.x + p.y * d.y + p.z * d.z;
+      range = {std::min(range[0], height), std::max(range[1], height)};
+    }
+    return true;
+  };
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  std::array<double, 2> base{kInfinity, -kInfinity}, top = base;
+  if (!heights(GeometryPayload{curve}, curve.axis.knots.front(),
+               curve.axis.knots.back(), base))
+    return failure("Sweep section cannot be evaluated");
+  for (const auto& loop : loops)
+    for (const auto& edge : loop)
+      if (!heights(*edge.geometry, edge.start, edge.end, top))
+        return failure("Sweep boundary cannot be evaluated");
+  const double margin = (top[1] - top[0]) / 16 + 4 * tolerance,
+               low = top[0] - base[1] - margin,
+               high = top[1] - base[0] + margin;
+  if (!std::isfinite(low) || !std::isfinite(high) || !(low < high))
+    return failure("Sweep boundary has no extent");
+  NurbsSurfaceGeometry out;
+  out.u = curve.axis;
+  out.v.degree = 1;
+  out.v.control_count = 2;
+  out.v.knots = {low, high};
+  out.v.multiplicities = {2, 2};
+  out.controls.dimension = curve.controls.dimension;
+  out.controls.rational = curve.controls.rational;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto* p = &curve.controls.values[i * dimension];
+    const double w = curve.controls.rational ? p[3] : 1;
+    for (const double v : {low, high}) {
+      out.controls.values.insert(
+          out.controls.values.end(),
+          {p[0] + w * v * d.x, p[1] + w * v * d.y, p[2] + w * v * d.z});
+      if (curve.controls.rational) out.controls.values.push_back(w);
+    }
+  }
+  return Return::Ok(std::move(out));
+}
 }  // namespace openswstep::internal

@@ -205,6 +205,8 @@ class BodyWriter {
   Result<bool> PrepareNurbsPatchFace(FaceData& face,
                                      const NurbsSurfaceGeometry& surface);
   Result<bool> PrepareBlendFace(FaceData& face);
+  Result<bool> PrepareSweepAsNurbsFace(FaceData& face,
+                                       const SweptSurfaceGeometry& sweep);
   Result<bool> PrepareConicFace(FaceData& face);
   Result<bool> PrepareConeApexFace(FaceData& face);
   Result<bool> PrepareCurvedPlanarFace(FaceData& face);
@@ -1067,13 +1069,11 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     const auto boundary =
         ValidateAnnularSector(curves, *face.plane, face.natural_sense,
                               options_.tolerance, polygon_checks_remaining_);
-    if (!boundary.ok() && boundary.error().message ==
-                              "Annular sector arc winding or spans disagree")
-      return PrepareSimplePlanarFace(face);
+    // Four edges with a reversed arc can have any other shape, too.
     if (!boundary.ok() &&
-        boundary.error().code == ErrorCode::kUnsupportedFormat &&
-        (spline || boundary.error().message ==
-                       "Annular sector arcs and radial edges must alternate"))
+        (boundary.error().code == ErrorCode::kUnsupportedFormat ||
+         boundary.error().message ==
+             "Annular sector arc winding or spans disagree"))
       return PrepareSimplePlanarFace(face);
     if (!boundary.ok())
       return Result<bool>::Err(Error(face.source->face, boundary.error().code,
@@ -1308,8 +1308,6 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
     const auto basis = Basis(fin.curve);
     if (!basis.ok()) return Result<bool>::Err(basis.error());
     curves.push_back({&basis.value()->payload, fin.start, fin.end});
-    uses_[fin.use.edge.value].push_back(
-        {faces_.size(), fin.use.sense == TopologySense::kForward});
   }
   auto patch = RecognizeSplineSweepPatch(model_, face.source->surface, curves,
                                          face.natural_sense, options_.tolerance,
@@ -1318,6 +1316,7 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
     return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                    patch.error().message.c_str()));
   face.spline_sweep = std::move(patch).value();
+  std::vector<std::pair<uint32_t, NurbsCurveGeometry>> strips;
   if (face.spline_sweep->profile.controls.rational &&
       !face.spline_sweep->height_controls.empty()) {
     for (const auto& fin : face.source->loops.front().fins) {
@@ -1330,7 +1329,7 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
                                                options_.tolerance,
                                                polygon_checks_remaining_);
       if (!pc.ok()) return Result<bool>::Err(pc.error());
-      strip_pcurves_[fin.use.edge.value].push_back({faces_.size(), pc.value()});
+      strips.emplace_back(fin.use.edge.value, pc.value());
     }
   }
   const auto point = EvaluateSurface(
@@ -1338,6 +1337,11 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
       face.spline_sweep->profile.axis.knots.front(), face.spline_sweep->lower);
   if (!point.ok()) return Result<bool>::Err(point.error());
   face.reference_point = point.value().position;
+  for (const auto& fin : face.source->loops.front().fins)
+    uses_[fin.use.edge.value].push_back(
+        {faces_.size(), fin.use.sense == TopologySense::kForward});
+  for (auto& [edge, curve] : strips)
+    strip_pcurves_[edge].push_back({faces_.size(), std::move(curve)});
   return Result<bool>::Ok(true);
 }
 // Special cases of cylinder, cone, torus, sphere and round planar faces.
@@ -1695,6 +1699,27 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
                                    blend.error().message.c_str()));
   return PrepareNurbsPatchFace(face, blend.value());
 }
+Result<bool> BodyWriter::PrepareSweepAsNurbsFace(
+    FaceData& face, const SweptSurfaceGeometry& sweep) {
+  face.spline_sweep.reset();
+  std::vector<std::vector<PlanarCurve>> loops;
+  for (const auto& loop : face.source->loops) {
+    auto& curves = loops.emplace_back();
+    for (const auto& fin : loop.fins) {
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+    }
+  }
+  const auto section = Basis(sweep.section);
+  if (!section.ok()) return Result<bool>::Err(section.error());
+  const auto surface =
+      SweepAsNurbs(sweep, section.value()->payload, loops, options_.tolerance);
+  if (!surface.ok())
+    return Result<bool>::Err(Error(face.source->face, surface.error().code,
+                                   surface.error().message.c_str()));
+  return PrepareNurbsPatchFace(face, surface.value());
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
     const auto surface = Geometry(source.surface);
@@ -1850,7 +1875,17 @@ Result<bool> BodyWriter::PrepareFaces() {
     }
     if (swept) {
       const auto prepared = PrepareSplineSweepFace(face);
-      if (!prepared.ok()) return prepared;
+      if (!prepared.ok()) {
+        if (prepared.error().code == ErrorCode::kResourceLimit) return prepared;
+        // Any other boundary needs the general proof of a B-surface.
+        const auto general = PrepareSweepAsNurbsFace(face, *swept);
+        if (!general.ok()) {
+          auto error = prepared.error();
+          error.code = general.error().code;
+          error.message += "; as B-surface: " + general.error().message;
+          return Result<bool>::Err(std::move(error));
+        }
+      }
       faces_.push_back(std::move(face));
       continue;
     }

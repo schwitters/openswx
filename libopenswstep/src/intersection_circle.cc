@@ -15,6 +15,7 @@
 #include "openparasolid/evaluate.h"
 #include "spun_sphere.h"
 #include "swept_intersection.h"
+#include "tolerant_spline.h"
 namespace openswstep::internal {
 namespace {
 using namespace openparasolid;
@@ -200,6 +201,39 @@ std::optional<BoundFinGeometry> OtherSide(const Model& model,
   other.surface = surfaces[1 - *own];
   return other;
 }
+// Open intersections of other surfaces.
+Result<IntersectionCurveRecovery> RecoverOpenIntersection(
+    const Model& model, const std::vector<const BoundFinGeometry*>& uses,
+    const std::vector<BoundBodyVertex>& vertices, double tolerance,
+    uint64_t& checks) {
+  using Return = Result<IntersectionCurveRecovery>;
+  const auto &a = *uses[0], &b = *uses[1];
+  if (a.curve != b.curve || a.use.sense == b.use.sense || a.start != b.end ||
+      a.end != b.start)
+    return Return::Err(
+        Unsupported("Open intersection requires paired accurate fins"));
+  auto curve = TraceIntersection(model, a, tolerance / 64, checks);
+  if (!curve.ok()) return Return::Err(curve.error());
+  if (!curve.value())
+    return Return::Err(Unsupported("Open intersection cannot be traced"));
+  IntersectionCurveRecovery out{a.use.edge, std::move(*curve.value()), {}};
+  for (const auto& [vertex, parameter] :
+       {std::pair{a.use.start_vertex, a.start},
+        std::pair{a.use.end_vertex, a.end}}) {
+    const auto at = EvaluateCurve(out.geometry, parameter);
+    if (!at.ok()) return Return::Err(at.error());
+    const auto& p = at.value().position;
+    if (std::none_of(vertices.begin(), vertices.end(), [&](const auto& v) {
+          return v.vertex == vertex &&
+                 std::hypot(p.x - v.position.x, p.y - v.position.y,
+                            p.z - v.position.z) <= tolerance;
+        }))
+      return Return::Err(Unsupported("Open intersection misses its vertices"));
+  }
+  for (const auto* use : uses)
+    out.uses.push_back({use->use.fin, use->start, use->end});
+  return Return::Ok(std::move(out));
+}
 }  // namespace
 Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
@@ -223,7 +257,7 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     }
     return !(plane && round);
   };
-  std::set<uint32_t> general;
+  std::set<uint32_t> general, other;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
   std::deque<BoundFinGeometry> untrimmed;  // keeps its elements in place
   for (const auto& face : body.faces)
@@ -259,9 +293,13 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
         if ((!IsSweptPlaneIntersection(model, *geometry.value()) &&
              !IsImplicitPlaneSection(model, *geometry.value()) &&
              loop.fins.size() != 1) ||
-            fin.use.fin_curve.value || !fin.intersection)
-          return Return::Err(Unsupported(
-              "Intersection circle requires complete accurate ring loops"));
+            fin.use.fin_curve.value || !fin.intersection) {
+          if (fin.use.fin_curve.value || !fin.intersection ||
+              fin.use.start_vertex == fin.use.end_vertex)
+            return Return::Err(Unsupported(
+                "Intersection circle requires complete accurate ring loops"));
+          other.insert(fin.use.edge.value);
+        }
         edges[fin.use.edge.value].push_back(&fin);
       }
   std::vector<IntersectionCurveRecovery> result;
@@ -279,6 +317,13 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
           Unsupported("Intersection circle requires two paired face uses"));
     const auto source = Geometry(model, uses[0]->curve);
     if (!source.ok()) return Return::Err(source.error());
+    if (other.contains(edge)) {
+      const auto recovered = RecoverOpenIntersection(
+          model, uses, body.vertices, tolerance, remaining_checks);
+      if (!recovered.ok()) return Return::Err(recovered.error());
+      result.push_back(recovered.value());
+      continue;
+    }
     if (general.contains(edge)) {
       const auto recovered = RecoverImplicitIntersection(
           model, *source.value(), uses, tolerance, remaining_checks);
@@ -294,9 +339,16 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
       continue;
     }
     if (IsSweptPlaneIntersection(model, *source.value())) {
-      const auto recovered = RecoverSweptPlaneIntersection(
+      auto recovered = RecoverSweptPlaneIntersection(
           model, *source.value(), uses, body.vertices, tolerance,
           remaining_checks);
+      // Sections with several spans have no exact procedure.
+      if (!recovered.ok() &&
+          recovered.error().code == ErrorCode::kUnsupportedFormat) {
+        auto traced = RecoverOpenIntersection(model, uses, body.vertices,
+                                              tolerance, remaining_checks);
+        if (traced.ok()) recovered = std::move(traced);
+      }
       if (!recovered.ok()) return Return::Err(recovered.error());
       result.push_back(recovered.value());
       continue;

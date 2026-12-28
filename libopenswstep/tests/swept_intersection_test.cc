@@ -4,11 +4,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "../../libopenparasolid/tests/model_test_helpers.h"
+#include "../src/spline_sweep.h"
+#include "../src/tolerant_spline.h"
 namespace openswstep {
 namespace {
 using namespace openparasolid;
@@ -262,6 +266,159 @@ TEST(OpenSwStepSweptIntersection, RejectsParallelAndUnrepresentablePlaneCuts) {
       }
     uint64_t checks = 100000;
     EXPECT_FALSE(Recover(fixture, checks).ok());
+  }
+}
+// Two faces with the only edge of the fixture, y = x^2 and z = 2 + x. The
+// second surface is the plane, or a straight sweep in the same place.
+Result<std::vector<internal::IntersectionCurveRecovery>> RecoverInBody(
+    bool two_spans, bool straight_sweep, double end = 1) {
+  using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
+  auto f = SweptPlaneFixture();
+  if (two_spans) {
+    for (auto& node : f.report.nodes) {
+      if (node.index != 2) continue;
+      const auto& fields =
+          f.report.schemas[node.schema_index].definition.fields;
+      for (auto& field : node.fields) {
+        const auto& name = fields[field.definition_index].name;
+        if (name == "n_vertices") field.values = {int64_t{4}};
+        if (name == "n_knots") field.values = {int64_t{3}};
+      }
+    }
+    std::erase_if(f.report.nodes, [](const auto& node) {
+      return node.index >= 3 && node.index <= 5;
+    });
+    f.Add(45, 3,
+          {Array("vertices", FieldType::kDouble,
+                 {0., 0., 0., .25, 0., 0., .75, .5, 0., 1., 1., 0.})});
+    f.Add(128, 4, {Array("knots", FieldType::kDouble, {0., .5, 1.})});
+    f.Add(127, 5,
+          {Array("multiplicities", FieldType::kShort,
+                 {int64_t{3}, int64_t{1}, int64_t{3}})});
+  }
+  if (straight_sweep) {
+    std::erase_if(f.report.nodes,
+                  [](const auto& node) { return node.index == 21; });
+    const double w = std::sqrt(.5);
+    f.Add(30, 22,
+          {Numbers("origin", {0, 0, 2}, FieldType::kVector),
+           Numbers("direction", {w, 0, w}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    f.Add(67, 21,
+          {Pointer("section", 22, 1008), Numbers("scale", {1}),
+           Numbers("sweep", {0, 1, 0}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  }
+  const auto model = ModelBuilder::Build(f.report);
+  if (!model.ok()) return Return::Err(model.error());
+  const IntersectionEvaluationOptions options{1e-7, 1e-10};
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{30},
+                                               options.chart_tolerance,
+                                               options.solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  const auto& range = chart.value().parameterization.parameters;
+  BodyGeometryBinding body;
+  body.vertices = {{NodeId{60}, {}, {0, 0, 2}}, {NodeId{61}, {}, {end, 1, 3}}};
+  for (const bool second : {false, true}) {
+    BoundFinGeometry fin;
+    fin.use = {NodeId{second ? 51u : 50u},
+               NodeId{40},
+               NodeId{second ? 61u : 60u},
+               NodeId{second ? 60u : 61u},
+               NodeId{30},
+               {},
+               second ? TopologySense::kReverse : TopologySense::kForward};
+    fin.face = NodeId{second ? 71u : 70u};
+    fin.surface = NodeId{second ? 21u : 20u};
+    fin.curve = NodeId{30};
+    fin.start = second ? range.back() : range.front();
+    fin.end = second ? range.front() : range.back();
+    fin.intersection = options;
+    // Any other edge, so that the loop is no ring.
+    BoundFinGeometry other;
+    other.use.edge = NodeId{41};
+    other.curve = NodeId{1};
+    body.faces.push_back(
+        {fin.face, fin.surface, '+', {{NodeId{80}, {fin, other}, {}}}});
+  }
+  uint64_t checks = 1000000;
+  return internal::RecoverIntersectionCurves(model.value(), body, 1e-6, checks);
+}
+TEST(OpenSwStepSweptIntersection, TracesOpenIntersectionsOfOtherSurfaces) {
+  for (const auto& [two_spans, straight_sweep] :
+       {std::pair{true, false}, std::pair{false, true},
+        std::pair{true, true}}) {
+    const auto result = RecoverInBody(two_spans, straight_sweep);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    ASSERT_EQ(result.value().size(), 1u);
+    const auto& edge = result.value().front();
+    ASSERT_EQ(edge.uses.size(), 2u);
+    EXPECT_EQ(edge.uses[0].start, edge.uses[1].end);
+    EXPECT_EQ(edge.uses[0].end, edge.uses[1].start);
+    for (unsigned i = 0; i <= 200; ++i) {
+      const auto at = EvaluateCurve(
+          edge.geometry,
+          std::lerp(edge.uses[0].start, edge.uses[0].end, i / 200.));
+      ASSERT_TRUE(at.ok());
+      const auto& p = at.value().position;
+      EXPECT_NEAR(p.y, p.x * p.x, 1e-7);
+      EXPECT_NEAR(p.z, 2 + p.x, 1e-7);
+    }
+    // A vertex is beside the end of the curve.
+    EXPECT_FALSE(RecoverInBody(two_spans, straight_sweep, 1.001).ok());
+  }
+}
+TEST(OpenSwStepSweptIntersection, WritesSweepsAsExactBSurfaces) {
+  for (const bool ellipse : {false, true}) {
+    ModelFixture f;
+    f.Spline(true);
+    if (ellipse)
+      f.Add(32, 10,
+            {Numbers("center", {1, 2, 3}, FieldType::kVector),
+             Numbers("normal", {0, 0, 1}, FieldType::kVector),
+             Numbers("x_axis", {.6, .8, 0}, FieldType::kVector),
+             Numbers("major_radius", {5}), Numbers("minor_radius", {2}),
+             ByteValue("sense", '+', FieldType::kCharacter)});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto* node = model.value().FindNode(NodeId{ellipse ? 10u : 1u});
+    ASSERT_TRUE(node && node->geometry);
+    const auto& section = model.value().geometry()[*node->geometry].payload;
+    const SweptSurfaceGeometry sweep{NodeId{ellipse ? 10u : 1u}, {0, 0, 1}, {}};
+    const GeometryPayload edge{LineGeometry{{1, 1, 5}, {0, 0, 1}}};
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        {{&edge, 0, 4}}};
+    const auto surface = internal::SweepAsNurbs(sweep, section, loops, 1e-6);
+    ASSERT_TRUE(surface.ok()) << surface.error().message;
+    const auto& u = surface.value().u.knots;
+    const auto& v = surface.value().v.knots;
+    for (unsigned i = 0; i <= 40; ++i) {
+      const double at = std::lerp(u.front(), u.back(), i / 40.);
+      const auto low = EvaluateSurface(GeometryPayload{surface.value()}, at,
+                                       v.front()),
+                 high = EvaluateSurface(GeometryPayload{surface.value()}, at,
+                                        v.back());
+      ASSERT_TRUE(low.ok() && high.ok());
+      const auto &p = low.value().position, &q = high.value().position;
+      EXPECT_NEAR(p.x, q.x, 1e-12);
+      EXPECT_NEAR(p.y, q.y, 1e-12);
+      EXPECT_NEAR(q.z - p.z, v.back() - v.front(), 1e-12);
+      // The surface covers the heights of the edge.
+      EXPECT_LT(p.z, 5);
+      EXPECT_GT(q.z, 9);
+      if (ellipse) {
+        const double x = .6 * (p.x - 1) + .8 * (p.y - 2),
+                     y = -.8 * (p.x - 1) + .6 * (p.y - 2);
+        EXPECT_NEAR(x * x / 25 + y * y / 4, 1, 1e-12);
+      } else {
+        const auto same = EvaluateCurve(section, at);
+        ASSERT_TRUE(same.ok());
+        EXPECT_NEAR(p.x, same.value().position.x, 1e-12);
+        EXPECT_NEAR(p.y, same.value().position.y, 1e-12);
+        EXPECT_NEAR(p.z, same.value().position.z + v.front(), 1e-12);
+      }
+    }
+    EXPECT_FALSE(internal::SweepAsNurbs(sweep, edge, loops, 1e-6).ok());
   }
 }
 }  // namespace

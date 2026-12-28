@@ -22,6 +22,8 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Rectangular SWEPT_SURF patches with matching open clamped polynomial B_CURVE profiles and straight generators | Exact degree-(p,1) B-spline surfaces, original profile knots, signed sweep parameters and analytic surface flux |
 | Open limited PLANE/CONE and PLANE/ring-TORUS intersection edges | Tolerance-bounded cubic B-splines, support-equation trace checks and unchanged source topology |
 | Transversal intersections of two PLANE/CYLINDER/CONE/SPHERE/ring-TORUS supports, open or as complete rings | Cubic B-splines within half the tolerance of the exact curve, certified by an interval Newton test |
+| Other open intersections, for example of a SPUN_SURF with a B_SURF or of a SWEPT_SURF with several spans | Cubic B-splines through solved points, whose distance is sampled; the proofs of the adjacent faces must show that they stay on both surfaces |
+| SWEPT_SURF faces with a spline or an ellipse as section and any other boundary than four matching edges | Exact B-spline surface with the proofs of B_SURF faces |
 | CYLINDER/CONE/SPHERE/ring-TORUS faces with holes, and bands between two loops around a cylinder, cone or sphere | Analytic supports; interval checks of every loop, of the distances between loops and of their nesting, bounded surface flux |
 | Single contractible CYLINDER/CONE/ring-TORUS loops with conic or degree-one-to-three spline bounds | Analytic supports, interval UV simplicity/periodicity checks and bounded surface flux |
 | Certified single-span polynomial/rational SWEPT_SURF graph strips and direct transverse plane intersections | Exact intersection curves and tensor supports, rational UV bounds, whole-region gap checks and bounded flux |

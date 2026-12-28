@@ -40,6 +40,14 @@ RecoverTolerantSplines(const openparasolid::Model &model,
                        const openparasolid::BodyGeometryBinding &body,
                        double tolerance, uint64_t &remaining_checks,
                        const std::set<uint32_t> *traced_edges = nullptr);
+// Replaces an open intersection of any two surfaces by cubic pieces within
+// `allowance`, which is only sampled. The checks of the faces must prove that
+// the curve stays on their surfaces. Returns nothing if this fails.
+[[nodiscard]] openparasolid::Result<
+    std::optional<openparasolid::NurbsCurveGeometry>>
+TraceIntersection(const openparasolid::Model& model,
+                  const openparasolid::BoundFinGeometry& fin, double allowance,
+                  uint64_t& checks);
 // Accurate edges can store their curve in the parameter space of a surface,
 // which need not belong to one of their faces. Replaces it by a curve in space
 // within a small part of the tolerance. The checks of the faces must prove that
