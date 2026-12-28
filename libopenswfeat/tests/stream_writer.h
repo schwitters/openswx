@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "modern_file_builder.h"
 
@@ -107,9 +108,18 @@ struct StoredTolerance {
   double lower = 0;
 };
 
+struct SharedDimension {
+  std::string parameter_class;
+  std::string name;
+  double value = 0;
+};
+
 class DimensionWriter : public FeatureWriter {
  public:
   using FeatureWriter::FeatureWriter;
+
+  // Of the parameters that follow. Its meaning is not known.
+  uint32_t state = 0;
 
   void Dimension(const std::string& dimension_class,
                  const std::string& parameter_class, std::string_view name,
@@ -135,6 +145,11 @@ class DimensionWriter : public FeatureWriter {
     Parameter([&] { Object(parameter_class); }, name);
     AppendF64(value);
     End({}, number);
+  }
+  void Shared(const SharedDimension& dimension) {
+    Parameter([&] { Object(dimension.parameter_class); }, dimension.name);
+    AppendF64(dimension.value);
+    AppendZeros(out, 1);
   }
   // With a class that another stream declares.
   void WithTag(uint32_t tag, std::string_view name, double value,
@@ -166,7 +181,7 @@ class DimensionWriter : public FeatureWriter {
     AppendU32(out, 0);
     AppendU32(out, 0x40000000);
     AppendU32(out, 0xffffffff);
-    AppendU32(out, 0);
+    AppendU32(out, state);
     AppendText(out, "");
     AppendU16(out, 0);
   }
@@ -191,6 +206,19 @@ class DimensionWriter : public FeatureWriter {
     AppendZeros(out, 8);
   }
 };
+
+// The part of the stream Contents/Config-N that lists the shared dimensions.
+inline Bytes SharedDimensions(const std::vector<SharedDimension>& dimensions,
+                              std::size_t count) {
+  DimensionWriter in;
+  in.Object("moConfiguration_c");
+  AppendZeros(in.out, 8);
+  AppendU16(in.out, count);
+  for (const auto& dimension : dimensions) in.Shared(dimension);
+  in.Object("moEnvFolder_c");
+  AppendZeros(in.out, 8);
+  return in.out;
+}
 
 }  // namespace openswfeat::test
 #endif  // OPENSWFEAT_TESTS_STREAM_WRITER_H_

@@ -40,6 +40,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Lights and cameras | Not read. They are stored elsewhere |
 | Features of a face | Read, including those behind patterns, mirrors and shells |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
+| Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Other dimensions of sketches, sketches | Not read |
 | End conditions, such as blind or through all | Not read |
@@ -92,7 +93,7 @@ A parameter consists of its class, an object with the name and its data:
 | 0 | u32, zero |
 | 4 | u32, flags |
 | 8 | u32, `ffffffff` instead of an object number |
-| 12 | u32 zero, text, u16 zero |
+| 12 | u32 zero or one, text, u16 zero |
 | after the text | The value: u32 for `moIntegerParameter_c`, else f64 in metres or radians |
 | after the value | u8, tolerance, u32 number |
 
@@ -108,6 +109,12 @@ A dimension belongs to the last feature before it. If that one is stored inside
 another feature, the numbers tell them apart: a feature gets its number after its
 dimensions. Dimensions behind a sketch belong to an object that is not
 recognised. They are only counted.
+
+Features can share a dimension, such as the thickness of sheet metal. SolidWorks
+shows it at each of them, but stores it once in `Contents/Config-N`: directly in
+front of the first `moEnvFolder_c`, a number (u16) is followed by as many
+parameters. They end with the u8 behind the value. The list can also have entries
+with a name like `D1`. Their use is not known, so they are left out.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions.

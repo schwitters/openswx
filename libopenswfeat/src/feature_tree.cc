@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "configuration_states.h"
+#include "dimension_stream.h"
 #include "feature_stream.h"
 #include "internal/cmgrhdr_reader.h"
 #include "internal/stream_store.h"
@@ -53,6 +54,19 @@ std::vector<ConfigurationFeatures> ReadConfigurations(
   for (auto& [position, configuration] : found)
     result.push_back(std::move(configuration));
   return result;
+}
+
+void ReadShared(const openswx::ContainerInspection& inspection,
+                ConfigurationFeatures& configuration,
+                std::vector<Limitation>& limitations) {
+  const auto* data = FindStream(
+      inspection, "Contents/Config-" + std::to_string(configuration.index));
+  if (data == nullptr) return;
+  if (auto dimensions = internal::ReadSharedDimensions(*data))
+    configuration.shared_dimensions = std::move(*dimensions);
+  else
+    limitations.push_back(
+        {LimitationCode::kUnreadableSharedDimensions, configuration.index});
 }
 
 void ReadFeatures(const openswx::ContainerInspection& inspection,
@@ -118,6 +132,7 @@ openswx::Result<FeatureTree> ReadFeatureTree(
   bool has_features = false;
   for (auto& configuration : tree.configurations) {
     ReadFeatures(inspection, configuration, tree.limitations);
+    ReadShared(inspection, configuration, tree.limitations);
     has_features = has_features || configuration.features;
     ApplyStates(configuration);
   }
@@ -160,6 +175,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable features";
     case LimitationCode::kDimensionsWithoutFeature:
       return "dimensions without feature";
+    case LimitationCode::kUnreadableSharedDimensions:
+      return "unreadable shared dimensions";
   }
   return "invalid";
 }

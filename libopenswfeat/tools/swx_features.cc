@@ -76,21 +76,33 @@ struct ValueText {
   }
 };
 
+// Prints the fields from the name on.
+void PrintDimension(const openswfeat::Dimension& dimension) {
+  std::cout << dimension.name << "\t"
+            << std::visit(ValueText{}, dimension.value) << "\t"
+            << ToString(dimension.form);
+  if (const auto& tolerance = dimension.tolerance)
+    std::cout << "\t" << ToString(tolerance->type) << "\t"
+              << NumberText(tolerance->upper) << "\t"
+              << NumberText(tolerance->lower) << "\t" << tolerance->hole_fit
+              << "\t" << tolerance->shaft_fit;
+  std::cout << "\n";
+}
+
 void PrintDimensions(const Feature& feature) {
   for (const auto& dimension : feature.dimensions) {
-    std::cout << "dimension\t" << feature.id.value << "\t" << dimension.name
-              << "\t" << std::visit(ValueText{}, dimension.value) << "\t"
-              << ToString(dimension.form);
-    if (const auto& tolerance = dimension.tolerance)
-      std::cout << "\t" << ToString(tolerance->type) << "\t"
-                << NumberText(tolerance->upper) << "\t"
-                << NumberText(tolerance->lower) << "\t" << tolerance->hole_fit
-                << "\t" << tolerance->shaft_fit;
-    std::cout << "\n";
+    std::cout << "dimension\t" << feature.id.value << "\t";
+    PrintDimension(dimension);
   }
   for (const auto& name : feature.unreadable_dimensions)
     std::cout << "unreadable dimension\t" << feature.id.value << "\t" << name
               << "\n";
+}
+
+bool ConcernsDimensions(openswfeat::LimitationCode code) {
+  using openswfeat::LimitationCode;
+  return code == LimitationCode::kDimensionsWithoutFeature ||
+         code == LimitationCode::kUnreadableSharedDimensions;
 }
 
 void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
@@ -183,14 +195,17 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
   if (!tree.ok()) return tree.error();
   std::cout << "file\t" << path.string() << "\n";
   for (const auto& limitation : tree.value().limitations)
-    if (options.dimensions ||
-        limitation.code !=
-            openswfeat::LimitationCode::kDimensionsWithoutFeature)
+    if (options.dimensions || !ConcernsDimensions(limitation.code))
       PrintLimitation(limitation);
   for (const auto& configuration : tree.value().configurations) {
     std::cout << "configuration\t" << configuration.index << "\t"
               << configuration.configuration << "\t"
               << (configuration.features ? "features" : "no features") << "\n";
+    if (options.dimensions)
+      for (const auto& dimension : configuration.shared_dimensions) {
+        std::cout << "shared dimension\t";
+        PrintDimension(dimension);
+      }
     if (configuration.features) {
       PrintFeatures(*configuration.features, options.dimensions);
       if (!options.faces) continue;

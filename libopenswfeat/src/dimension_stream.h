@@ -72,5 +72,12 @@ struct DimensionStream {
     const std::vector<Parameter>& parameters,
     const std::vector<DimensionOwner>& owners, std::size_t feature_count);
 
+/// Reads the dimensions that features share from the stream
+/// `Contents/Config-N`. Entries with a name like D1 are left out.
+///
+/// @return Nothing if they cannot be read for certain.
+[[nodiscard]] std::optional<std::vector<Dimension>> ReadSharedDimensions(
+    std::span<const uint8_t> configuration_data);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_DIMENSION_STREAM_H_

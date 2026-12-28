@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "dimension_stream.h"
 #include "feature_stream.h"
 #include "stream_writer.h"
 
@@ -236,6 +237,54 @@ TEST(DimensionTest, ReportsInvalidValues) {
   EXPECT_EQ(Names(stream->features.at(1)), Strings{"D4"});
   EXPECT_EQ(stream->features[1].unreadable_dimensions,
             (Strings{"D1", "D2", "D3"}));
+}
+
+TEST(DimensionTest, ReadsBothStatesOfAParameter) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.state = 1;
+  in.Dimension(kDistance, kLength, "D1", 0.01, 33);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), Strings{"D1"});
+}
+
+TEST(SharedDimensionTest, ReadsTheListOfTheConfiguration) {
+  const auto dimensions = internal::ReadSharedDimensions(SharedDimensions(
+      {{kLength, "Thickness", 0.002}, {kLength, "D1", 1}, {kLength, "s", 0.1}},
+      3));
+  ASSERT_TRUE(dimensions);
+  const std::vector<Dimension> expected{
+      {"Thickness", Length{0.002}, DimensionForm::kUnknown, {}},
+      {"s", Length{0.1}, DimensionForm::kUnknown, {}},
+  };
+  EXPECT_EQ(*dimensions, expected);
+}
+
+TEST(SharedDimensionTest, EmptyList) {
+  const auto dimensions =
+      internal::ReadSharedDimensions(SharedDimensions({}, 0));
+  ASSERT_TRUE(dimensions);
+  EXPECT_TRUE(dimensions->empty());
+}
+
+TEST(SharedDimensionTest, Unreadable) {
+  const SharedDimension thickness{kLength, "Thickness", 0.002};
+  // An entry is stored elsewhere.
+  EXPECT_FALSE(internal::ReadSharedDimensions(SharedDimensions({}, 1)));
+  EXPECT_FALSE(
+      internal::ReadSharedDimensions(SharedDimensions({thickness}, 2)));
+  // The number of the second class can be that of the length or of the angle.
+  EXPECT_FALSE(internal::ReadSharedDimensions(SharedDimensions(
+      {thickness, {kAngle, "Slope", 0.5}, {kAngle, "Other", 0.5}}, 3)));
+  EXPECT_FALSE(internal::ReadSharedDimensions(SharedDimensions(
+      {{kLength, "Thickness", std::numeric_limits<double>::quiet_NaN()}}, 1)));
+  EXPECT_FALSE(internal::ReadSharedDimensions({}));
+  // Without the end of the list, nothing is known.
+  const Bytes data = SharedDimensions({thickness}, 1);
+  ASSERT_TRUE(internal::ReadSharedDimensions(data));
+  for (std::size_t size = 0; size + 8 < data.size(); ++size)
+    EXPECT_FALSE(internal::ReadSharedDimensions(std::span(data).first(size)));
 }
 
 TEST(DimensionTest, DamagedStreams) {

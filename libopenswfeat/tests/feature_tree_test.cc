@@ -348,6 +348,42 @@ TEST(FeatureTreeTest, ListOfTheDocumentWins) {
   EXPECT_EQ(c.states->front().suppression, Suppression::kActive);
 }
 
+// They also exist for configurations without features.
+TEST(FeatureTreeTest, SharedDimensions) {
+  const std::vector<SharedDimension> thickness{
+      {"moLengthParameter_c", "Thickness", 0.002}};
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 0}, {"B", 1}})},
+      {"Contents/Config-0", SharedDimensions(thickness, 1)},
+      {"Contents/Config-0-ResolvedFeatures", TwoFeatures(false)},
+      {"Contents/Config-1", SharedDimensions(thickness, 1)},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& configurations = result.value().configurations;
+  ASSERT_EQ(configurations.size(), 2);
+  EXPECT_FALSE(configurations[1].features);
+  for (const auto& configuration : configurations) {
+    ASSERT_EQ(configuration.shared_dimensions.size(), 1);
+    EXPECT_EQ(configuration.shared_dimensions[0].name, "Thickness");
+  }
+}
+
+TEST(FeatureTreeTest, ReportsUnreadableSharedDimensions) {
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 3}})},
+      {"Contents/Config-3", SharedDimensions({}, 1)},
+      {"Contents/Config-3-ResolvedFeatures", TwoFeatures(false)},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& limitations = result.value().limitations;
+  EXPECT_EQ(std::count_if(limitations.begin(), limitations.end(),
+                          [](const Limitation& limitation) {
+                            return limitation.code ==
+                                   LimitationCode::kUnreadableSharedDimensions;
+                          }),
+            1);
+}
+
 TEST(FeatureTreeTest, ReportsDimensionsWithoutFeature) {
   DimensionWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");

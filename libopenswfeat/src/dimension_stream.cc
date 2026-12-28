@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -17,11 +18,15 @@
 //
 // and a parameter as
 //
-//   object, name, u32 zero, u32 flags, u32 ffffffff, u32 zero, text, u16 zero,
-//   value (f64, or u32 for a count), u8, tolerance, u32 number
+//   object, name, u32 zero, u32 flags, u32 ffffffff, u32 zero or one, text,
+//   u16 zero, value (f64, or u32 for a count), u8, tolerance, u32 number
 //
 // In a sketch, the first two are missing and the number of uses is zero. There
 // it also keeps the earlier states of each parameter.
+//
+// The dimensions that features share are parameters without tolerance and
+// number. The stream of the configuration lists them behind their count (u16),
+// directly in front of the first moEnvFolder_c.
 
 namespace openswfeat::internal {
 namespace {
@@ -245,6 +250,21 @@ std::optional<Tolerance> ReadTolerance(Cursor& in) {
   return tolerance;
 }
 
+std::optional<DimensionValue> ToValue(double value, Quantity quantity) {
+  if (!std::isfinite(value)) return {};
+  switch (quantity) {
+    case Quantity::kLength:
+      return Length{value};
+    case Quantity::kAngle:
+      return Angle{value};
+    case Quantity::kFactor:
+      return Factor{value};
+    case Quantity::kCount:
+      break;  // not stored as a floating-point number
+  }
+  return {};
+}
+
 std::optional<Dimension> ReadDimension(std::span<const uint8_t> data,
                                        const Parameter& parameter,
                                        const ValueClass& value_class) {
@@ -256,14 +276,9 @@ std::optional<Dimension> ReadDimension(std::span<const uint8_t> data,
   if (value_class.quantity == Quantity::kCount) {
     result.value = Count{in.U32()};
   } else {
-    const double value = in.F64();
-    if (!std::isfinite(value)) return {};
-    if (value_class.quantity == Quantity::kLength)
-      result.value = Length{value};
-    else if (value_class.quantity == Quantity::kAngle)
-      result.value = Angle{value};
-    else
-      result.value = Factor{value};
+    const auto value = ToValue(in.F64(), value_class.quantity);
+    if (!value) return {};
+    result.value = *value;
   }
   in.Skip(1);
   result.tolerance = ReadTolerance(in);
@@ -342,6 +357,23 @@ void Add(OwnedDimensions& owner, const std::string& name,
   owner.unreadable.push_back(name);
 }
 
+// Without the class numbers of the stream, the class of an object is only
+// certain if a single one is possible.
+std::optional<Quantity> FindSharedQuantity(
+    const std::vector<ClassDeclaration>& declarations,
+    const KnownObject& object) {
+  std::set<Quantity> quantities;
+  for (std::size_t i = 0; i < declarations.size(); ++i) {
+    const bool is_possible = object.class_number == 0
+                                 ? i == object.declaration
+                                 : declarations[i].begin < object.begin;
+    const auto* found = Find(kParameterClasses, declarations[i].name);
+    if (is_possible && found != nullptr) quantities.insert(found->quantity);
+  }
+  if (quantities.size() != 1) return {};
+  return *quantities.begin();
+}
+
 }  // namespace
 
 bool IsDimensionClass(std::string_view name) {
@@ -352,6 +384,7 @@ std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
                                        const TagFinder& tags,
                                        std::size_t name_at) {
   constexpr uint32_t kMaxUses = 64;
+  constexpr uint32_t kMaxState = 1;  // not interpreted
   auto object = tags.EndingAt(name_at);
   if (!object) return {};
   Cursor in(data, name_at + kTagSize);
@@ -361,7 +394,7 @@ std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
   in.Skip(kFlagsSize);
   if (in.U32() != kNoFeature) return {};
   const std::size_t end = in.at();
-  in.Zeros(4);
+  if (in.U32() > kMaxState) return {};
   in.Text();
   in.Zeros(2);
   if (!in.ok()) return {};
@@ -433,6 +466,48 @@ DimensionStream ReadDimensions(
     Add(result.features[feature], parameter->name,
         known ? ReadDimension(data, *parameter, value_class) : std::nullopt);
   }
+  return result;
+}
+
+std::optional<std::vector<Dimension>> ReadSharedDimensions(
+    std::span<const uint8_t> configuration_data) {
+  constexpr std::size_t kValueSize = sizeof(double) + 1;
+  constexpr std::size_t kCountSize = 2;
+  const auto declarations = FindDeclarations(configuration_data);
+  const auto list_end =
+      std::find_if(declarations.begin(), declarations.end(),
+                   [](const ClassDeclaration& declaration) {
+                     return declaration.name == "moEnvFolder_c";
+                   });
+  if (list_end == declarations.end() || list_end->begin < kCountSize) return {};
+
+  // The start of the list is not known, so it is read from back to front.
+  const TagFinder tags(configuration_data, declarations);
+  std::map<std::size_t, Parameter> by_end;
+  for (std::size_t at = 0; at + kTagSize < list_end->begin; ++at)
+    if (configuration_data[at + kTagSize] == 0xff)
+      if (auto parameter = ReadParameter(configuration_data, tags, at))
+        by_end[parameter->value_at + kValueSize] = std::move(*parameter);
+  std::vector<Dimension> result;
+  std::size_t begin = list_end->begin;
+  std::size_t count = 0;
+  for (auto entry = by_end.find(begin); entry != by_end.end();
+       entry = by_end.find(begin)) {
+    const auto& parameter = entry->second;
+    begin = parameter.object.begin;
+    ++count;
+    if (HasDefaultName(parameter.name)) continue;
+    const auto quantity = FindSharedQuantity(declarations, parameter.object);
+    if (!quantity) return {};
+    const auto value = ToValue(
+        Cursor(configuration_data, parameter.value_at).F64(), *quantity);
+    if (!value) return {};
+    result.push_back({parameter.name, *value, DimensionForm::kUnknown, {}});
+  }
+  if (begin < kCountSize ||
+      U16At(configuration_data, begin - kCountSize) != count)
+    return {};
+  std::reverse(result.begin(), result.end());
   return result;
 }
 

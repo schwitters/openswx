@@ -85,6 +85,12 @@ struct ConfigurationFeatures {
   /// of this configuration, as usual if it has never been active, or if they
   /// cannot be read.
   std::optional<std::vector<Feature>> features;
+  /// Dimensions that features share, such as the thickness of sheet metal.
+  /// SolidWorks shows them at each feature that uses them, but which ones do is
+  /// not read. The names depend on the language of SolidWorks. Entries that
+  /// have a name like D1 are left out, because their use is not known. Also
+  /// exists for configurations without `features`.
+  std::vector<Dimension> shared_dimensions;
   /// The list of the document, in its order. It also exists for configurations
   /// without `features`. Absent if it cannot be read.
   std::optional<std::vector<ObjectState>> states;
@@ -99,6 +105,8 @@ enum class LimitationCode {
   kUnreadableFeatures,
   /// Some dimensions of a configuration belong to an unknown feature.
   kDimensionsWithoutFeature,
+  /// The shared dimensions of a configuration are stored, but cannot be read.
+  kUnreadableSharedDimensions,
 };
 
 /// Something that could not be read.
