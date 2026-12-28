@@ -472,6 +472,12 @@ struct ModelNode {
   /// with the display mesh of the face, too. Absent if there is none, or if
   /// several attributes contradict each other.
   std::optional<uint32_t> display_key = std::nullopt;
+  /// Integer lists of the attributes FACE_ID_2001 of a FACE. SolidWorks finds
+  /// the face again by them, for example for the dimensions of a drawing. A
+  /// list names the feature that made the face and tells the faces of the
+  /// feature apart. Merged faces have several lists, and the pieces of a split
+  /// face have the same one.
+  std::vector<std::vector<uint32_t>> face_ids = {};
 };
 /// @brief Library semantic findings recorded while building the model.
 ///

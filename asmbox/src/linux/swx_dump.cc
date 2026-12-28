@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "openswx/container.h"
+#include "openswx/dimension_references.h"
 #include "openswx/document.h"
 #include "openswx/drawing_geometry.h"
 #include "openswx/drawing_probe.h"
@@ -944,6 +945,62 @@ bool PrintMates(const std::filesystem::path& path) {
   return found;
 }
 
+json SerializeFace(const openswx::FaceIdentity& face) {
+  json out{{"steps", json::array()}};
+  for (const auto& step : face.steps) {
+    json entry{{"feature", step.feature},
+               {"time_stamp", step.time_stamp},
+               {"numbers", step.numbers}};
+    if (!step.class_name.empty()) entry["class"] = step.class_name;
+    out["steps"].push_back(std::move(entry));
+  }
+  if (face.document_number) out["document_number"] = *face.document_number;
+  if (!face.document.empty()) out["document"] = face.document;
+  if (!face.configuration.empty()) out["configuration"] = face.configuration;
+  if (face.is_section_cut) out["section_cut"] = true;
+  return out;
+}
+
+// Prints the model edges that the dimensions of a drawing refer to.
+bool PrintDimensionReferences(const std::filesystem::path& path) {
+  const auto document = openswx::SwxDocument::Open(path);
+  if (!document.ok()) {
+    std::cerr << "Error: " << document.error() << "\n";
+    return false;
+  }
+  const auto inspection = openswx::InspectContainer(path);
+  if (!inspection.ok()) {
+    std::cerr << "Error: " << inspection.error() << "\n";
+    return false;
+  }
+  const auto dimensions = openswx::ReadDimensionReferences(
+      inspection.value(), document.value().doc());
+  if (!dimensions.ok()) {
+    std::cerr << "Error: " << dimensions.error() << "\n";
+    return false;
+  }
+  json out{{"source_file", path.string()}, {"dimensions", json::array()}};
+  for (const auto& dimension : dimensions.value()) {
+    json entry{{"name", dimension.name},
+               {"value", dimension.value},
+               {"source_offset", dimension.source_offset},
+               {"complete", dimension.complete},
+               {"edges", json::array()}};
+    if (!dimension.view.empty()) entry["view"] = dimension.view;
+    for (const auto& edge : dimension.edges) {
+      json item{{"faces", json::array()}, {"end_faces", json::array()}};
+      for (const auto& face : edge.faces)
+        item["faces"].push_back(SerializeFace(face));
+      for (const auto& face : edge.end_faces)
+        item["end_faces"].push_back(SerializeFace(face));
+      entry["edges"].push_back(std::move(item));
+    }
+    out["dimensions"].push_back(std::move(entry));
+  }
+  std::cout << out.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
+  return true;
+}
+
 struct Options {
   std::filesystem::path input;
   bool list_streams = false;
@@ -959,6 +1016,7 @@ struct Options {
   std::optional<std::string> view;
   bool probe_drawing_geometry = false;
   bool mates = false;
+  bool dimension_references = false;
 };
 
 std::optional<Options> ParseOptions(int argc, char* argv[]) {
@@ -999,6 +1057,8 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
       options.probe_drawing_geometry = true;
     } else if (argument == "--mates") {
       options.mates = true;
+    } else if (argument == "--dimension-references") {
+      options.dimension_references = true;
     } else if (argument == "--sheet") {
       if (++i >= argc) return std::nullopt;
       options.sheet = argv[i];
@@ -1014,14 +1074,14 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
     }
   }
   if (options.input.empty()) return std::nullopt;
-  const int exclusive_actions = (options.resolve_saved_geometry ? 1 : 0) +
-                                (options.extract_parasolid ? 1 : 0) +
-                                (options.export_tables_svg ? 1 : 0) +
-                                (options.export_view_svg ? 1 : 0) +
-                                (options.export_sheet_svg ? 1 : 0) +
-                                (options.export_sheet_preview_png ? 1 : 0) +
-                                (options.probe_drawing_geometry ? 1 : 0) +
-                                (options.mates ? 1 : 0);
+  const int exclusive_actions =
+      (options.resolve_saved_geometry ? 1 : 0) +
+      (options.extract_parasolid ? 1 : 0) +
+      (options.export_tables_svg ? 1 : 0) + (options.export_view_svg ? 1 : 0) +
+      (options.export_sheet_svg ? 1 : 0) +
+      (options.export_sheet_preview_png ? 1 : 0) +
+      (options.probe_drawing_geometry ? 1 : 0) + (options.mates ? 1 : 0) +
+      (options.dimension_references ? 1 : 0);
   if (exclusive_actions > 1) return std::nullopt;
   if (options.sheet && !options.export_tables_svg &&
       !options.export_sheet_preview_png && !options.export_sheet_svg) {
@@ -1048,6 +1108,7 @@ int main(int argc, char* argv[]) {
                  "[--export-sheet-svg FILE [--sheet NAME]] "
                  "[--export-sheet-preview-png FILE "
                  "[--sheet NAME]] [--probe-drawing-geometry] [--mates] "
+                 "[--dimension-references] "
                  "<SolidWorks file>\n";
     return 1;
   }
@@ -1066,6 +1127,8 @@ int main(int argc, char* argv[]) {
   }
 
   if (options->mates) return PrintMates(options->input) ? 0 : 1;
+  if (options->dimension_references)
+    return PrintDimensionReferences(options->input) ? 0 : 1;
 
   if (options->extract_parasolid) {
     auto inspection = openswx::InspectContainer(options->input);

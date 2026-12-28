@@ -723,6 +723,57 @@ void ModelAssembler::ReadDisplayKeys() {
   for (const auto id : contradictory)
     model_.nodes_[model_.positions_.at(id)].display_key.reset();
 }
+void ModelAssembler::ReadFaceIds() {
+  constexpr uint16_t kFace = 14;
+  constexpr uint16_t kIdentifier = 79, kDefinition = 80, kAttribute = 81,
+                     kIntegerValues = 82;
+  const GeometryContext context{report_, model_.positions_, 0};
+  std::unordered_set<uint32_t> definitions;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kDefinition) continue;
+    NodeId id;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("identifier", id)) continue;
+    const auto* identifier = context.Resolve(id, kIdentifier);
+    if (identifier && ReadText(context.Fields(*identifier)) == "FACE_ID_2001")
+      definitions.insert(node.index);
+  }
+  if (definitions.empty()) return;
+  for (const auto& node : report_.nodes) {
+    if (node.node_type != kAttribute) continue;
+    NodeId definition, owner;
+    auto fields = context.Fields(node);
+    if (!fields.Reference("definition", definition) ||
+        !fields.Reference("owner", owner) ||
+        !definitions.contains(definition.value))
+      continue;
+    const auto position = model_.positions_.find(owner.value);
+    if (position == model_.positions_.end()) continue;
+    auto& target = model_.nodes_[position->second];
+    if (target.node_type != kFace) continue;
+    const auto* values = fields.Find("fields", FieldType::kPointer);
+    if (!values) continue;
+    // The first list identifies the face. It is not always the first field.
+    for (const auto& value : values->values) {
+      const auto* pointer = std::get_if<uint64_t>(&value);
+      const auto* integers =
+          pointer ? context.Resolve(NodeId{static_cast<uint32_t>(*pointer)},
+                                    kIntegerValues)
+                  : nullptr;
+      if (!integers) continue;
+      const auto integer_fields = context.Fields(*integers);
+      const auto* list = integer_fields.Find("values", FieldType::kInteger);
+      if (!list) break;
+      std::vector<uint32_t> face_id;
+      for (const auto& entry : list->values)
+        if (const auto* integer = std::get_if<int64_t>(&entry))
+          face_id.push_back(static_cast<uint32_t>(*integer));
+      if (face_id.size() == list->values.size() && !face_id.empty())
+        target.face_ids.push_back(std::move(face_id));
+      break;
+    }
+  }
+}
 std::optional<ParseError> ModelAssembler::BuildGeometry() {
   uint64_t copied_values = 0;
   for (std::size_t i = 0; i < report_.nodes.size(); ++i) {
@@ -818,6 +869,7 @@ Result<Model> ModelAssembler::Build() {
   LinkReferences();
   ReadColours();
   ReadDisplayKeys();
+  ReadFaceIds();
   if (auto error = BuildGeometry())
     return Result<Model>::Err(std::move(*error));
   NormalizeTrims();

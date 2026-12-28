@@ -326,5 +326,27 @@ TEST(ParasolidModel, ReadsDisplayKeys) {
   EXPECT_EQ(key(1), 0x89abcdef);
   for (uint32_t id = 2; id <= 5; ++id) EXPECT_EQ(key(id), std::nullopt) << id;
 }
+TEST(ParasolidModel, ReadsFaceIds) {
+  ModelFixture f;
+  for (uint32_t id = 1; id <= 4; ++id)
+    f.Add(14, id, {ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(16, 5, {});
+  f.FaceId(100, 1, {74, 31, 1700000000, 0, -1});
+  f.FaceId(110, 2, {40, 31, 7, 0, 2, 0});
+  f.FaceId(120, 2, {74, 32, 8, 0, 1});
+  f.FaceId(130, 3, {74, 31, 7, 0, 1}, "Other");
+  f.FaceId(140, 4, {});
+  f.FaceId(150, 5, {74, 31, 7, 0, 1});
+  f.FaceId(160, 9999, {74, 31, 7, 0, 1});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  using Lists = std::vector<std::vector<uint32_t>>;
+  const auto ids = [&](uint32_t id) {
+    return model.value().FindNode(NodeId{id})->face_ids;
+  };
+  EXPECT_EQ(ids(1), (Lists{{74, 31, 1700000000, 0, 0xffffffff}}));
+  EXPECT_EQ(ids(2), (Lists{{40, 31, 7, 0, 2, 0}, {74, 32, 8, 0, 1}}));
+  for (uint32_t id = 3; id <= 5; ++id) EXPECT_TRUE(ids(id).empty()) << id;
+}
 }  // namespace
 }  // namespace openparasolid

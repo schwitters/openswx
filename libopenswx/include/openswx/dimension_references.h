@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWX_DIMENSION_REFERENCES_H_
+#define OPENSWX_DIMENSION_REFERENCES_H_
+
+/// @file
+/// @brief Reads the model edges that the dimensions of a drawing refer to.
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "openswx/container.h"
+#include "openswx/drawing_geometry.h"
+#include "openswx/types.h"
+
+namespace openswx {
+
+/// One step in the history of a face.
+struct FaceIdentityStep {
+  /// Class name used by SolidWorks, such as "moFromSktEntSurfIdRep_c". Empty if
+  /// the file does not show it unambiguously.
+  std::string class_name;
+  /// Object number of the feature that made the face.
+  uint32_t feature = 0;
+  /// Time of that feature in seconds since 1970.
+  uint32_t time_stamp = 0;
+  /// Tell the faces of the feature apart. Their meaning depends on the class.
+  std::vector<uint32_t> numbers;
+};
+
+/// How SolidWorks finds a face again after the model has changed.
+struct FaceIdentity {
+  /// The feature that made the face. If this is a pattern, a mirror or the
+  /// like, the face that it repeats follows.
+  std::vector<FaceIdentityStep> steps;
+  /// Object number of the document within the drawing. The same number is the
+  /// same document. Absent if it is not known.
+  std::optional<uint32_t> document_number;
+  /// Name of the document without its extension. Empty if it is not stored with
+  /// the references, as usual for the model of the drawing.
+  std::string document;
+  /// Empty if it is not known.
+  std::string configuration;
+  /// The face is the cut of a section view and does not exist in the model.
+  bool is_section_cut = false;
+};
+
+/// An edge, described by the faces around it.
+struct EdgeReference {
+  /// The edge lies between these faces.
+  std::array<FaceIdentity, 2> faces;
+  /// The faces at the ends of the edge, as far as there are any.
+  std::vector<FaceIdentity> end_faces;
+};
+
+/// The edges that a dimension refers to.
+struct DimensionReferences {
+  /// Name of the dimension without the view, such as "RD1".
+  std::string name;
+  /// Original name of the drawing view, which can differ from the title that
+  /// the user sees, for example in section views. Empty if it is not known.
+  std::string view;
+  /// Distance in metres or angle in radians.
+  double value = 0;
+  /// Position in Contents/Definition.
+  uint64_t source_offset = 0;
+  std::vector<EdgeReference> edges;
+  /// False if there are edges that could not be read.
+  bool complete = true;
+};
+
+/// Reads the references of all dimensions that are attached to model edges.
+/// Vertices, silhouettes, sketches and ordinate dimensions are not read, so a
+/// dimension between an edge and a vertex has one edge here.
+///
+/// @param inspection Complete result of InspectContainer().
+/// @param document The same drawing.
+/// @return The dimensions in the order of the file. Files before model version
+/// 10000 are an error.
+[[nodiscard]] Result<std::vector<DimensionReferences>> ReadDimensionReferences(
+    const ContainerInspection& inspection, const Document& document);
+
+/// Reads the decoded stream `Contents/Definition`.
+///
+/// @param version Document::version.
+/// @param view_names Names of all drawing views, see SheetView::name. Without
+/// them, DimensionReferences::view remains empty.
+[[nodiscard]] Result<std::vector<DimensionReferences>> ParseDimensionReferences(
+    std::span<const uint8_t> definition, int version,
+    std::span<const std::string> view_names = {});
+
+/// Whether a face of a part has this identity.
+///
+/// @param face_id One list of openparasolid::ModelNode::face_ids. Merged faces
+/// have several lists, and each of them identifies the face. The pieces of a
+/// split face have the same list.
+[[nodiscard]] bool IsSameFace(const FaceIdentity& identity,
+                              std::span<const uint32_t> face_id) noexcept;
+
+}  // namespace openswx
+#endif  // OPENSWX_DIMENSION_REFERENCES_H_

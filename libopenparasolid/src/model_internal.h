@@ -58,6 +58,7 @@ class ModelAssembler {
   void LinkReferences();
   void ReadColours();
   void ReadDisplayKeys();
+  void ReadFaceIds();
   void NormalizeTrims();
   std::optional<ParseError> BuildGeometry();
   void Issue(ModelIssueCode code, const DecodedNode& node, std::string field,

@@ -55,6 +55,7 @@ Extracted data per document:
 - Per **configuration**: name, custom properties, mass properties (CoG, volume, surface area, mass, inertia tensor), preview PNG, cut-list items (weldments), assembly component references
 - **Mates** of assemblies per configuration: type, components, suppression, alignment and dimension
 - Per **drawing sheet**: name, preview PNG, view references
+- **Dimensions** of drawings: the model edges and faces that they refer to
 
 ### libopenswstep
 
@@ -457,6 +458,47 @@ a `minimum` and a `maximum`. The mated faces and the options of width, slot and
 path mates are not read. Component names are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.
 
+`swx_dump --dimension-references drawing.SLDDRW` lists the model edges that the
+dimensions of a drawing are attached to:
+
+```json
+{
+  "name": "RD1",
+  "view": "Drawing View1",
+  "value": 0.025,
+  "complete": true,
+  "edges": [
+    {
+      "faces": [
+        {
+          "steps": [
+            {
+              "class": "moFromSktEntSurfIdRep_c",
+              "feature": 31,
+              "time_stamp": 1700000000,
+              "numbers": [1]
+            }
+          ],
+          "document_number": 812
+        },
+        {"steps": [{"feature": 45, "time_stamp": 1700000100, "numbers": [2, 0]}],
+         "document_number": 812}
+      ],
+      "end_faces": []
+    }
+  ]
+}
+```
+
+An edge is described by the two faces beside it and the faces at its ends, and a
+face by the features that made it. The same steps are stored with the face in the
+part, see `ModelNode::face_ids` in `libopenparasolid`, and `openswx::IsSameFace()`
+compares them. Faces with `section_cut` are the cut of a section view and do not
+exist in the part. The class is left out if the file does not show it
+unambiguously, and `complete` is false if some edges could not be read. Vertices,
+silhouettes, sketches and ordinate dimensions are not listed, and neither are
+drawings before model version 10000.
+
 ---
 
 ### 2. Run the asmbox web server
@@ -627,6 +669,25 @@ auto mates = openswx::ReadMates(inspection.value(), 0);  // configuration index
 if (!mates.ok()) return 1;
 for (const auto& mate : mates.value())
   std::cout << mate.name << ": " << openswx::ToString(mate.type) << "\n";
+```
+
+Find the faces that a dimension of a drawing refers to:
+
+```cpp
+#include "openswx/dimension_references.h"
+
+auto drawing = openswx::SwxDocument::Open("drawing.SLDDRW");
+auto inspection = openswx::InspectContainer("drawing.SLDDRW");
+if (!drawing.ok() || !inspection.ok()) return 1;
+auto dimensions = openswx::ReadDimensionReferences(inspection.value(),
+                                                   drawing.value().doc());
+if (!dimensions.ok()) return 1;
+for (const auto& dimension : dimensions.value())
+  for (const auto& edge : dimension.edges)
+    for (const auto& node : model.nodes())  // openparasolid::Model of the part
+      for (const auto& face_id : node.face_ids)
+        if (openswx::IsSameFace(edge.faces[0], face_id))
+          std::cout << dimension.name << ": face " << node.id.value << "\n";
 ```
 
 Replace, add or remove streams in modern files with the container editor:

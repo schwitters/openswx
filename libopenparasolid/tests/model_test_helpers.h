@@ -110,6 +110,21 @@ class ModelFixture {
         {Pointer("definition", id + 1, 80), Pointer("owner", owner, 1015),
          Array("fields", FieldType::kPointer, {uint64_t{id + 2}})});
   }
+  // The identity of a face. Uses the four node numbers from id.
+  void FaceId(uint32_t id, uint32_t owner, const std::vector<int64_t>& list,
+              const std::string& name = "FACE_ID_2001") {
+    std::vector<ScalarValue> text;
+    for (const char ch : name) text.emplace_back(uint64_t(uint8_t(ch)));
+    Add(79, id, {Array("string", FieldType::kCharacter, std::move(text))});
+    Add(80, id + 1, {Pointer("identifier", id, 79)});
+    Add(82, id + 2,
+        {Array("values", FieldType::kInteger, {list.begin(), list.end()})});
+    // The list is not the first field, and the last one repeats it.
+    Add(81, id + 3,
+        {Pointer("definition", id + 1, 80), Pointer("owner", owner, 1015),
+         Array("fields", FieldType::kPointer,
+               {uint64_t{0}, uint64_t{id + 2}, uint64_t{id + 2}})});
+  }
   void Point(uint32_t id) {
     Add(29, id, {Numbers("position", {1., -2., 3.}, FieldType::kVector)});
   }
