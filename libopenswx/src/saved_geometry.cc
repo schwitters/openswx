@@ -10,6 +10,7 @@
 #include <set>
 #include <utility>
 
+#include "internal/byte_reader.h"
 #include "internal/cmgrhdr_reader.h"
 #include "internal/stream_store.h"
 #include "openparasolid/model.h"
@@ -303,8 +304,78 @@ GeometrySourceRole Role(const ParasolidPayload& payload,
     return GeometrySourceRole::kBodyStream;
   return GeometrySourceRole::kOther;
 }
+// Reads which bodies of a stream "Config-N-FeatureBodies/LocalBodies" are
+// bodies of the finished part. The other ones belong to a suppressed feature or
+// were changed by a later feature, whose result is in the partition. The keys
+// are the offsets of the Parasolid wrappers. Returns no value unless the whole
+// stream has the known structure:
+//   uint32 number of features, then for each of them
+//     a name: FF FE FF, uint8 length (FF: uint16 follows), UTF-16LE
+//     uint32 0, uint32 number of bodies; absent in old files with one body
+//     for each body: uint32 (0: body of the part, 1: not), uint8 0,
+//       uint32 size, uint8 0, uint32 size - 5, the wrapper of this size
+std::optional<std::map<uint64_t, bool>> ReadLocalBodies(
+    std::span<const uint8_t> data) {
+  constexpr std::size_t kHead = 14;
+  constexpr uint32_t kMarker = 0x71d51d23;
+  const auto u32 = [&](std::size_t at) {
+    return internal::ReadU32LeAt(data, at);
+  };
+  const auto is_body = [&](std::size_t at) {
+    return data.size() - at >= kHead + 4 && u32(at) <= 1 && data[at + 4] == 0 &&
+           data[at + 9] == 0 && u32(at + kHead) == kMarker &&
+           u32(at + 5) >= 5 && u32(at + 5) - 5 == u32(at + 10) &&
+           u32(at + 10) <= data.size() - at - kHead;
+  };
+  if (data.size() < 4) return {};
+  std::map<uint64_t, bool> bodies;
+  std::size_t at = 4;
+  for (uint32_t feature = u32(0); feature > 0; --feature) {
+    if (data.size() - at < 4 || data[at] != 0xff || data[at + 1] != 0xfe ||
+        data[at + 2] != 0xff)
+      return {};
+    std::size_t length = data[at + 3];
+    at += 4;
+    if (length == 0xff) {
+      if (data.size() - at < 2) return {};
+      length = data[at] | static_cast<std::size_t>(data[at + 1]) << 8;
+      at += 2;
+    }
+    if (length * 2 > data.size() - at) return {};
+    at += length * 2;
+    uint32_t count = 1;
+    if (!is_body(at)) {
+      if (data.size() - at < 8 || u32(at) != 0) return {};
+      count = u32(at + 4);
+      at += 8;
+    }
+    for (; count > 0; --count) {
+      if (!is_body(at)) return {};
+      bodies[at + kHead] = u32(at) == 0;
+      at += kHead + u32(at + 10);
+    }
+  }
+  if (at != data.size()) return {};
+  return bodies;
+}
+// Tells whether an imported body is a body of the finished part, if known.
+std::optional<bool> IsFinalBody(const ContainerInspection& inspection,
+                                const SavedGeometryCandidate& candidate) {
+  for (const auto& stream : inspection.streams) {
+    if (stream.name != candidate.source.stream ||
+        stream.marker_offset != candidate.source.container_offset)
+      continue;
+    const auto bodies = ReadLocalBodies(stream.decoded_data);
+    if (!bodies) return {};
+    const auto body = bodies->find(candidate.source.payload_offset);
+    if (body == bodies->end()) return {};
+    return body->second;
+  }
+  return {};
+}
 // Finds the payloads with the bodies of the configuration.
-void SelectBodySource(SavedGeometryResolution& result) {
+void SelectBodySource(const ContainerInspection& inspection,
+                      SavedGeometryResolution& result) {
   const SavedGeometryCandidate* partition = nullptr;
   for (auto& candidate : result.candidates) {
     if (!candidate.selected_partition) continue;
@@ -313,8 +384,8 @@ void SelectBodySource(SavedGeometryResolution& result) {
     if (!candidate.bodies.empty()) {
       candidate.selected_body_source = true;
       result.body_source = SavedBodySource::kPartition;
-      return;
     }
+    break;
   }
   const auto index =
       partition != nullptr ? partition->stream_index : result.partition_index;
@@ -329,6 +400,9 @@ void SelectBodySource(SavedGeometryResolution& result) {
     return;
   const auto source = partition != nullptr ? SavedBodySource::kImportedFeatures
                                            : SavedBodySource::kBodyStream;
+  const bool has_partition_bodies =
+      result.body_source == SavedBodySource::kPartition;
+  bool unused = false;
   std::vector<SavedGeometryCandidate*> selected;
   for (auto& candidate : result.candidates) {
     std::optional<uint32_t> slot;
@@ -339,6 +413,13 @@ void SelectBodySource(SavedGeometryResolution& result) {
             : suffix.starts_with("FeatureBodies/") &&
                   candidate.kind != ParasolidPayloadKind::kDeltas;
     if (!matches || slot != index) continue;
+    if (source == SavedBodySource::kImportedFeatures) {
+      const auto final_body = IsFinalBody(inspection, candidate);
+      if (!final_body.value_or(!has_partition_bodies)) {
+        unused = true;
+        continue;
+      }
+    }
     if (!candidate.decoded_complete) {
       result.limitations.push_back(
           "Stored bodies outside the partition could not be decoded");
@@ -346,8 +427,19 @@ void SelectBodySource(SavedGeometryResolution& result) {
     }
     if (!candidate.bodies.empty()) selected.push_back(&candidate);
   }
-  if (selected.empty()) return;
+  if (selected.empty()) {
+    if (unused && !has_partition_bodies)
+      result.limitations.push_back(
+          "The partition has no bodies, and no body of an imported feature "
+          "belongs to the finished part");
+    return;
+  }
   for (auto* candidate : selected) candidate->selected_body_source = true;
+  if (has_partition_bodies) {
+    result.limitations.push_back(
+        "Bodies of imported features are used in addition to the partition");
+    return;
+  }
   result.body_source = source;
   if (source == SavedBodySource::kImportedFeatures)
     result.limitations.push_back(
@@ -554,7 +646,7 @@ Result<SavedGeometryResolution> ResolveSavedGeometry(
     result.limitations.push_back(
         "Multiple partition payloads match the selector; no physical-order "
         "choice was made");
-  if (!duplicate_partition) SelectBodySource(result);
+  if (!duplicate_partition) SelectBodySource(inspection, result);
   for (const auto& candidate : result.candidates)
     if (candidate.selected_partition) {
       const bool delta =

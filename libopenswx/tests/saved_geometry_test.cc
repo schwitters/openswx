@@ -396,6 +396,90 @@ TEST(SavedGeometry, UsesImportedBodiesOnlyIfThePartitionIsEmpty) {
   EXPECT_EQ(resolve({empty, damaged}), none);
   EXPECT_EQ(resolve({empty, empty, sheet}), none);
 }
+TEST(SavedGeometry, UsesImportedBodiesOfTheFinishedPart) {
+  struct Import {
+    std::vector<uint32_t> states;  // One for each body.
+    bool has_count = true;
+    std::size_t name_length = 5;
+  };
+  const std::string partition = "Contents/Config-5-Partition";
+  const auto local_bodies = [](const std::vector<Import>& imports) {
+    auto stream = Xml("Config-5-FeatureBodies/LocalBodies", "");
+    auto& data = stream.decoded_data;
+    test::AppendU32Le(&data, static_cast<uint32_t>(imports.size()));
+    for (const auto& import : imports) {
+      data.insert(data.end(), {0xff, 0xfe, 0xff});
+      if (import.name_length < 0xff) {
+        data.push_back(static_cast<uint8_t>(import.name_length));
+      } else {
+        data.push_back(0xff);
+        data.push_back(static_cast<uint8_t>(import.name_length));
+        data.push_back(static_cast<uint8_t>(import.name_length >> 8));
+      }
+      for (std::size_t i = 0; i < import.name_length; ++i)
+        data.insert(data.end(), {'a', 0});
+      if (import.has_count) {
+        test::AppendU32Le(&data, 0);
+        test::AppendU32Le(&data, static_cast<uint32_t>(import.states.size()));
+      }
+      for (const uint32_t state : import.states) {
+        StreamInfo wrapper;
+        AppendBytes(wrapper, Body("", 3));
+        const auto size = static_cast<uint32_t>(wrapper.decoded_data.size());
+        test::AppendU32Le(&data, state);
+        data.push_back(0);
+        test::AppendU32Le(&data, size + 5);
+        data.push_back(0);
+        test::AppendU32Le(&data, size);
+        data.insert(data.end(), wrapper.decoded_data.begin(),
+                    wrapper.decoded_data.end());
+      }
+    }
+    return stream;
+  };
+  // Returns the source and one character for each imported body.
+  const auto resolve = [&](const std::vector<uint8_t>& body,
+                           const StreamInfo& imported) {
+    ContainerInspection input;
+    input.streams = {Keyword(), Stream(partition, body), imported};
+    const auto result = ResolveSavedGeometry(input, "Target");
+    EXPECT_TRUE(result.ok());
+    std::string used;
+    for (const auto& candidate : result.value().candidates)
+      if (candidate.source.stream != partition)
+        used += candidate.selected_body_source ? '+' : '-';
+      else
+        EXPECT_EQ(candidate.selected_body_source, !candidate.bodies.empty());
+    return std::pair(result.value().body_source, used);
+  };
+  const auto empty = World(1);
+  const auto full = Body("partition");
+  constexpr auto kImported = SavedBodySource::kImportedFeatures;
+  constexpr auto kPartition = SavedBodySource::kPartition;
+  // One of two features is suppressed.
+  EXPECT_EQ(resolve(empty, local_bodies({{{0}}, {{1}}})),
+            std::pair(kImported, std::string("+-")));
+  EXPECT_EQ(resolve(empty, local_bodies({{{1}}, {{0}}})),
+            std::pair(kImported, std::string("-+")));
+  // Several bodies, a long name, an old file.
+  EXPECT_EQ(
+      resolve(empty, local_bodies({{{0, 1, 0}, true, 300}, {{0}, false}})),
+      std::pair(kImported, std::string("+-++")));
+  EXPECT_EQ(resolve(empty, local_bodies({{{1}}})),
+            std::pair(SavedBodySource::kNone, std::string("-")));
+  // Later features changed some of the bodies only.
+  EXPECT_EQ(resolve(full, local_bodies({{{1}}, {{0}}, {{1}}})),
+            std::pair(kPartition, std::string("-+-")));
+  EXPECT_EQ(resolve(full, local_bodies({{{1}}})),
+            std::pair(kPartition, std::string("-")));
+  // An unknown structure tells nothing about the bodies.
+  auto longer = local_bodies({{{0}}, {{1}}});
+  longer.decoded_data.push_back(0);
+  for (const auto& unknown : {local_bodies({{{0}}, {{2}}}), longer}) {
+    EXPECT_EQ(resolve(empty, unknown), std::pair(kImported, std::string("++")));
+    EXPECT_EQ(resolve(full, unknown), std::pair(kPartition, std::string("--")));
+  }
+}
 TEST(SavedGeometry, ReadsImplodedStreamsOfOldVersions) {
   const auto block = [](const std::vector<uint8_t>& payload) {
     const auto imploded = test::Implode(payload);

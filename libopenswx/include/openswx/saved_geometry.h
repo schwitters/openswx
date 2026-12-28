@@ -34,8 +34,10 @@ enum class GeometrySourceRole {
 };
 /// Where the bodies of the requested configuration are stored.
 enum class SavedBodySource {
-  kNone,              ///< No bodies found, or their location is ambiguous.
-  kPartition,         ///< The selected partition.
+  kNone,  ///< No bodies found, or their location is ambiguous.
+  /// The selected partition. Imported bodies that no later feature changed are
+  /// stored outside of it; their candidates are marked, too.
+  kPartition,
   kImportedFeatures,  ///< Imported features; the partition has no bodies.
   kBodyStream         ///< The body stream of SolidWorks 2003 and earlier.
 };

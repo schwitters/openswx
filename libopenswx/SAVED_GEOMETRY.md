@@ -82,13 +82,20 @@ export success and geometric measures do not select the current model.
 
 | Value | Meaning |
 | --- | --- |
-| `partition` | The selected partition contains bodies. |
+| `partition` | The selected partition contains bodies. Imported bodies that no later feature changed are marked in addition. |
 | `imported_features` | The selected partition was decoded and has no body. The transmits in `Config-N-FeatureBodies/` of the same index are used. |
 | `body_stream` | There is no partition for the index, but a `Config-N-Body` stream (SolidWorks 2003 and earlier). |
 | `none` | No bodies, or a damaged, duplicate or ambiguous source. |
 
-Parts that only consist of imported bodies store them in `FeatureBodies`: this
-holds for all 14 sample parts with bodies there and an empty partition. The value
+Parts that only consist of imported bodies store them in
+`Config-N-FeatureBodies/LocalBodies`. A uint32 before each body tells whether it
+is a body of the finished part (0) or not (1). A body with the value 1 belongs to
+a suppressed feature, or a later feature changed it and the partition contains
+the result. Such bodies are not marked. In all 36 sample parts with these streams
+that could be exported and compared, the bodies of the partition and the imported
+bodies with the value 0 together are the bodies that SolidWorks exports. If the
+structure of the stream is not known, its bodies are used only if the partition is
+empty. The value
 describes the location only. It does not change `state_status` or
 `body_membership_status`: deltas are not applied, and the list of bodies is not
 certified.
