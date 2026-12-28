@@ -418,6 +418,30 @@ class MaterialTable {
 constexpr std::array<uint8_t, 8> kMaterialMark = {1u,    0u,    0u,    0u,
                                                   0xFFu, 0xFFu, 0xFFu, 0xFFu};
 
+/// Returns the offset behind the next mark that ends before `limit`. The header
+/// of a face can contain the same bytes. Its first list then follows them at a
+/// fixed distance.
+std::optional<std::size_t> FindMaterialReference(std::span<const uint8_t> data,
+                                                 std::size_t offset,
+                                                 std::size_t limit) {
+  constexpr std::size_t kListOffset = 12u;
+  constexpr std::array<uint8_t, 16> kFirstList = {
+      1u, 0u, 0u, 0u, 8u, 0u, 0u, 0u, 100u, 0u, 0u, 0u, 2u, 0u, 0u, 0u};
+  const auto end = data.begin() + static_cast<std::ptrdiff_t>(limit);
+  auto cursor = data.begin() + static_cast<std::ptrdiff_t>(offset);
+  while (true) {
+    cursor =
+        std::search(cursor, end, kMaterialMark.begin(), kMaterialMark.end());
+    if (cursor == end) return std::nullopt;
+    cursor += static_cast<std::ptrdiff_t>(kMaterialMark.size());
+    const auto at = static_cast<std::size_t>(cursor - data.begin());
+    if (!Has(data, at + kListOffset, kFirstList.size()) ||
+        !std::equal(kFirstList.begin(), kFirstList.end(),
+                    cursor + static_cast<std::ptrdiff_t>(kListOffset)))
+      return at;
+  }
+}
+
 /// Up to version 3800, the material of a face directly follows its data. That
 /// of the body follows its last face. The arguments are those of ReadMaterials.
 void ReadOldMaterials(std::span<const uint8_t> data, std::size_t offset,
@@ -483,14 +507,8 @@ void ReadMaterials(std::span<const uint8_t> data, std::size_t offset,
   constexpr std::size_t kMaximumBytes = 8192u;
   limit = std::min(limit, offset + kMaximumBytes);
   enum class Next { kFace, kOther, kBody } next = Next::kFace;
-  const auto end = data.begin() + static_cast<std::ptrdiff_t>(limit);
-  auto cursor = data.begin() + static_cast<std::ptrdiff_t>(offset);
-  while (true) {
-    cursor =
-        std::search(cursor, end, kMaterialMark.begin(), kMaterialMark.end());
-    if (cursor == end) return;
-    cursor += static_cast<std::ptrdiff_t>(kMaterialMark.size());
-    const auto at = static_cast<std::size_t>(cursor - data.begin());
+  while (const auto reference = FindMaterialReference(data, offset, limit)) {
+    const std::size_t at = offset = *reference;
     if (!Has(data, at, 2u) || at + 2u > limit) return;
     const uint16_t tag = ReadU16Le(data, at);
     std::optional<DrawingMaterial> material;
@@ -498,7 +516,8 @@ void ReadMaterials(std::span<const uint8_t> data, std::size_t offset,
     if (tag == 0xFFFFu) {
       other_object =
           Has(data, at + 6u, kBodyClass.size()) &&
-          std::equal(kBodyClass.begin(), kBodyClass.end(), cursor + 6);
+          std::equal(kBodyClass.begin(), kBodyClass.end(),
+                     data.begin() + static_cast<std::ptrdiff_t>(at + 6u));
     } else if ((tag & 0x8000u) != 0u) {
       if (const auto stored = internal::ReadMaterial(data, at + 2u)) {
         material = stored->material;
@@ -572,12 +591,7 @@ DrawingGeometryReader::ReadFaceTessellations(
     std::size_t end = first->end;
     std::size_t body = meshes.size();
     MaterialTable materials;
-    const auto limit_position =
-        data.begin() + static_cast<std::ptrdiff_t>(limit);
-    const bool old_materials =
-        std::search(data.begin() + static_cast<std::ptrdiff_t>(first->end),
-                    limit_position, kMaterialMark.begin(),
-                    kMaterialMark.end()) == limit_position;
+    const bool old_materials = !FindMaterialReference(data, first->end, limit);
     const auto read_materials =
         old_materials ? ReadOldMaterials : ReadMaterials;
     meshes.push_back(std::move(first->mesh));

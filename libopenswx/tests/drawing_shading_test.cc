@@ -377,6 +377,48 @@ void ReadsOldMaterials(std::size_t zeros) {
                                             0x0000C8u}));
 }
 
+/// The end of the header of a face that contains the bytes of a mark.
+void AppendHeaderLikeMark(Bytes& data, uint32_t value) {
+  AppendReferenceMark(data);
+  for (const uint32_t entry : {value, 22u, 22u, 1u}) Append(data, entry);
+  AppendDescriptor(data, 8u, 100u, 0u);
+}
+
+TEST(DrawingShadingTest, IgnoresHeaderThatLooksLikeMaterialReference) {
+  // Read as a reference, the header would be the properties of the body or
+  // the material of the face.
+  for (const uint32_t value : {0xBC47C647u, 0x11u}) {
+    Bytes data;
+    AppendFaceClass(data);
+    AppendSquare(data, 0.F);
+    AppendReferenceMark(data);
+    AppendRaw(data, {0, 0});
+    AppendSquare(data, 1.F);
+    AppendReferenceMark(data);
+    AppendMaterial(data, kRed);
+    AppendSquare(data, 2.F);
+    AppendHeaderLikeMark(data, value);
+    AppendReferenceMark(data);
+    AppendRaw(data, {0x68, 0});
+    AppendSquare(data, 3.F);
+    AppendReferenceMark(data);
+    AppendRaw(data, {0, 0});
+    AppendBodyProperties(data);
+    AppendReferenceMark(data);
+    AppendMaterial(data, kGreen);
+
+    const auto meshes = DrawingGeometryReader::ReadFaceTessellations(data);
+    ASSERT_TRUE(meshes.ok()) << meshes.error();
+    ASSERT_EQ(meshes.value().size(), 4u);
+    std::vector<uint32_t> colours;
+    for (const FaceTessellation& face : meshes.value())
+      colours.push_back(face.material ? face.material->rgb : 0u);
+    EXPECT_EQ(colours, (std::vector<uint32_t>{0x00C800u, 0xC80000u, 0xC80000u,
+                                              0x00C800u}))
+        << value;
+  }
+}
+
 TEST(DrawingShadingTest, FindsMaterialBeforeKnownOne) {
   Bytes data;
   AppendFaceClass(data);
