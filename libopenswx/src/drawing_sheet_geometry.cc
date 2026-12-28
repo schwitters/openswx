@@ -704,25 +704,46 @@ GroupComponents(std::span<const DrawingComponent> components) {
   return states;
 }
 
+Vec3 Turned(Vec3 p, const DrawingComponent &component) {
+  const auto &m = component.rotation;
+  return {p.x * m[0] + p.y * m[3] + p.z * m[6],
+          p.x * m[1] + p.y * m[4] + p.z * m[7],
+          p.x * m[2] + p.y * m[5] + p.z * m[8]};
+}
+
+Vec3 Placed(Vec3 point, const DrawingComponent &component) {
+  const Vec3 p = Turned(point, component);
+  return {p.x * component.scale + component.translation.x,
+          p.y * component.scale + component.translation.y,
+          p.z * component.scale + component.translation.z};
+}
+
+/// The box around the stored boxes of all components, if all have one.
+Bounds3 StoredBounds(const AssemblyState &state) {
+  Bounds3 bounds;
+  for (const DrawingComponent *component : state.components) {
+    if (!component->box)
+      return {};
+    const auto &box = *component->box;
+    for (unsigned corner = 0u; corner < 8u; ++corner) {
+      const Vec3 point = {box[corner & 1u].x, box[(corner >> 1u) & 1u].y,
+                          box[(corner >> 2u) & 1u].z};
+      ExtendBounds(bounds, Placed(point, *component));
+    }
+  }
+  return bounds;
+}
+
 FaceTessellation Placed(const FaceTessellation &face,
                         const DrawingComponent &component) {
   FaceTessellation out = face;
   if (component.material)
     out.material = component.material;
   const auto &m = component.rotation;
-  const auto turn = [&m](Vec3 p) {
-    return Vec3{p.x * m[0] + p.y * m[3] + p.z * m[6],
-                p.x * m[1] + p.y * m[4] + p.z * m[7],
-                p.x * m[2] + p.y * m[5] + p.z * m[8]};
-  };
-  for (Vec3 &vertex : out.vertices) {
-    const Vec3 p = turn(vertex);
-    vertex = {p.x * component.scale + component.translation.x,
-              p.y * component.scale + component.translation.y,
-              p.z * component.scale + component.translation.z};
-  }
+  for (Vec3 &vertex : out.vertices)
+    vertex = Placed(vertex, component);
   for (Vec3 &normal : out.normals)
-    normal = turn(normal);
+    normal = Turned(normal, component);
   const double determinant = m[0] * (m[4] * m[8] - m[5] * m[7]) -
                              m[1] * (m[3] * m[8] - m[5] * m[6]) +
                              m[2] * (m[3] * m[7] - m[4] * m[6]);
@@ -1450,6 +1471,9 @@ ModelsFillingView(const DrawingViewPlacement &placement,
   // In version 3100, the rectangle is larger than the model.
   constexpr double kOldEnlargement = 1.2;
   std::vector<std::vector<FaceTessellation>> models;
+  // SolidWorks derives the rectangle of an assembly from the boxes of its
+  // components. They can be larger than the mesh, but are not always known.
+  std::vector<Bounds3> stored_bounds;
   std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
   for (const FaceTessellation &face : faces)
     groups[face.source_group_offset].push_back(&face);
@@ -1476,25 +1500,34 @@ ModelsFillingView(const DrawingViewPlacement &placement,
     }
     for (const AssemblyState &state : GroupComponents(components)) {
       auto &model = models.emplace_back();
+      bool complete = true;
       for (const DrawingComponent *component : state.components) {
         const auto mesh = meshes.find(
             {component->referenced_document, component->configuration});
-        if (mesh == meshes.end())
+        if (mesh == meshes.end()) {
+          complete = false;
           continue;
+        }
         for (const FaceTessellation *face : groups[mesh->second])
           model.push_back(Placed(*face, *component));
       }
+      stored_bounds.resize(models.size());
+      if (complete)
+        stored_bounds.back() = StoredBounds(state);
     }
   }
+  stored_bounds.resize(models.size());
   std::vector<std::vector<FaceTessellation>> found;
-  for (std::vector<FaceTessellation> &model : models) {
+  for (std::size_t index = 0u; index < models.size(); ++index) {
+    std::vector<FaceTessellation> &model = models[index];
     Bounds3 bounds;
     for (const FaceTessellation &face : model) {
       for (const Vec3 &vertex : face.vertices)
         ExtendBounds(bounds, vertex);
     }
     if (!FillsClipBounds(placement, bounds, kToleranceM) &&
-        !FillsClipBounds(placement, bounds, kToleranceM, kOldEnlargement))
+        !FillsClipBounds(placement, bounds, kToleranceM, kOldEnlargement) &&
+        !FillsClipBounds(placement, stored_bounds[index], kToleranceM))
       continue;
     // The same model can be stored again for another view.
     const auto is_same = [&](const std::vector<FaceTessellation> &other) {

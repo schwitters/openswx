@@ -103,6 +103,7 @@ struct Component {
   std::optional<Rgb> colour;
   /// The record of the top assembly in this configuration precedes it.
   std::string_view top_configuration = {};
+  std::optional<std::array<Vec3, 2>> box = {};
 };
 
 void AppendComponent(Bytes& data, const Component& component) {
@@ -114,7 +115,21 @@ void AppendComponent(Bytes& data, const Component& component) {
   for (const double value : {component.translation.x, component.translation.y,
                              component.translation.z, component.scale})
     Append(data, value);
+  const std::size_t box = data.size() + 1u;
   data.resize(data.size() + 81u, 0u);
+  if (component.box) {
+    const auto& [a, b] = *component.box;
+    const std::array<double, 9> values = {(a.x + b.x) / 2,
+                                          (a.y + b.y) / 2,
+                                          (a.z + b.z) / 2,
+                                          a.x,
+                                          a.y,
+                                          a.z,
+                                          b.x,
+                                          b.y,
+                                          b.z};
+    std::memcpy(data.data() + box, values.data(), sizeof(values));
+  }
   if (component.colour)
     AppendMaterial(data, *component.colour);
   else
@@ -362,6 +377,41 @@ void ReadsOldMaterials(std::size_t zeros) {
                                             0x0000C8u}));
 }
 
+TEST(DrawingShadingTest, FindsMaterialBeforeKnownOne) {
+  Bytes data;
+  AppendFaceClass(data);
+  auto face = [&data, x = 0.F](std::optional<Rgb> rgb,
+                               uint16_t number) mutable {
+    AppendSquare(data, x++);
+    AppendReferenceMark(data);
+    if (rgb)
+      AppendMaterial(data, *rgb);
+    else
+      Append(data, number);
+  };
+  face(kRed, 0);
+  face(kGreen, 0);
+  face({}, 22);
+  face({}, 20);
+  face({}, 20);
+  // Nothing tells which one of these two the number 24 means.
+  face(kRed, 0);
+  face(kGreen, 0);
+  face(kBlue, 0);
+  face({}, 28);
+  face({}, 24);
+
+  const auto faces = DrawingGeometryReader::ReadFaceTessellations(data);
+
+  ASSERT_TRUE(faces.ok()) << faces.error();
+  ASSERT_EQ(faces.value().size(), 10u);
+  EXPECT_EQ(faces.value()[2].material->rgb, 0x00C800u);
+  EXPECT_EQ(faces.value()[3].material->rgb, 0xC80000u);
+  EXPECT_EQ(faces.value()[4].material->rgb, 0xC80000u);
+  EXPECT_EQ(faces.value()[8].material->rgb, 0x0000C8u);
+  EXPECT_FALSE(faces.value()[9].material);
+}
+
 TEST(DrawingShadingTest, ReadsMaterialsOfVersion3800) { ReadsOldMaterials(0u); }
 
 TEST(DrawingShadingTest, ReadsMaterialsOfVersion3100) { ReadsOldMaterials(2u); }
@@ -498,6 +548,35 @@ TEST(DrawingShadingTest, ShadesViewWithoutComponentNamesByConfiguration) {
   EXPECT_FALSE(ColourAt(open, 0.25, -0.45));
   EXPECT_FALSE(ColourAt(shade(cache({0.5, 0, 0}), "Open"), 0.5, 0.5));
   EXPECT_FALSE(ColourAt(shade(cache({}), "Other"), 0.5, 0.5));
+}
+
+TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {
+  // The view is much larger than the mesh, but the boxes fill it: it shows
+  // -0.7 to 2.4 and -0.8 to 1.6 of the model.
+  const auto shade = [](double right) {
+    const std::array components = {
+        Component{"part-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{right, 1.6, 0.1}, Vec3{0, 0, 0}}},
+        Component{"part-2@asm",
+                  kQuarterTurn,
+                  {0, 0, 0},
+                  0.5,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{0, 1.4, 0}, Vec3{-1.6, 0, 0}}}};
+    const Bytes cache = AssemblyCache(components, {});
+    const auto read = DrawingGeometryReader::ReadComponents(cache);
+    EXPECT_EQ(read.size(), 2u);
+    EXPECT_TRUE(read.front().box);
+    return ColourAt(Sheet(cache), 0.5, 0.5);
+  };
+  EXPECT_TRUE(shade(2.4));
+  EXPECT_FALSE(shade(2.0));
 }
 
 }  // namespace

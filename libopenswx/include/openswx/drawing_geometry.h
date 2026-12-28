@@ -89,6 +89,9 @@ struct DrawingComponent {
   std::array<double, 9> rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   Vec3 translation;
   double scale = 1.0;
+  /// Opposite corners of the box that SolidWorks uses for the component, before
+  /// it is placed. It can be larger than the mesh.
+  std::optional<std::array<Vec3, 2>> box;
   /// Replaces the materials of all faces.
   std::optional<DrawingMaterial> material;
 };

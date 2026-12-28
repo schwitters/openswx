@@ -209,6 +209,30 @@ std::optional<std::size_t> ReadPlacement(std::span<const uint8_t> data,
   return offset;
 }
 
+/// Reads the box of a component: its centre, two opposite corners and radius.
+std::optional<std::array<Vec3, 2>> ReadBox(std::span<const uint8_t> data,
+                                           std::size_t offset) {
+  constexpr double kToleranceM = 1e-6;
+  std::array<double, 9> values{};
+  if (!Has(data, offset, values.size() * sizeof(double))) return std::nullopt;
+  for (double& value : values) {
+    value = ReadF64Le(data, offset);
+    if (!std::isfinite(value)) return std::nullopt;
+    offset += sizeof(double);
+  }
+  for (std::size_t axis = 0; axis < 3u; ++axis) {
+    const double middle = (values[3u + axis] + values[6u + axis]) / 2.0;
+    if (std::abs(values[axis] - middle) > kToleranceM) return std::nullopt;
+  }
+  const std::array<Vec3, 2> box = {Vec3{values[3], values[4], values[5]},
+                                   Vec3{values[6], values[7], values[8]}};
+  const double size =
+      std::max({std::abs(box[0].x - box[1].x), std::abs(box[0].y - box[1].y),
+                std::abs(box[0].z - box[1].z)});
+  if (!(size > kToleranceM)) return std::nullopt;
+  return box;
+}
+
 const ModelReference* ModelReferenceAt(
     std::span<const ModelReference> references,
     std::size_t offset) {
@@ -352,25 +376,42 @@ std::vector<std::size_t> FindClassOffsets(std::span<const uint8_t> data) {
 }
 
 /// Materials are written in full once and referred to by number afterwards. The
-/// numbers count all objects of the archive and are not known in advance, but
-/// the first reference always follows the material that it means.
+/// numbers count all objects of the archive in their order, but are not stored
+/// with the materials.
 class MaterialTable {
  public:
-  void Add(const DrawingMaterial& material) { latest_ = material; }
+  void Add(const DrawingMaterial& material) {
+    entries_.push_back({material, std::nullopt});
+  }
+
   std::optional<DrawingMaterial> Find(uint16_t number) {
-    for (const auto& [known, material] : known_) {
-      if (known == number) return material;
+    // The material is between those with the next smaller and larger number.
+    std::size_t begin = 0;
+    std::size_t end = entries_.size();
+    for (std::size_t index = 0; index < entries_.size(); ++index) {
+      const auto& known = entries_[index].number;
+      if (!known) continue;
+      if (*known == number) return entries_[index].material;
+      if (*known > number) {
+        end = index;
+        break;
+      }
+      begin = index + 1u;
     }
-    if (!latest_ || (!known_.empty() && number < known_.back().first))
-      return std::nullopt;
-    known_.emplace_back(number, *latest_);
-    latest_.reset();
-    return known_.back().second;
+    if (begin == end) return std::nullopt;
+    // The first reference to the latest material usually follows it at once.
+    // Between two known ones, only a single one is certain.
+    if (end != entries_.size() && end - begin != 1u) return std::nullopt;
+    entries_[end - 1u].number = number;
+    return entries_[end - 1u].material;
   }
 
  private:
-  std::vector<std::pair<uint16_t, DrawingMaterial>> known_;
-  std::optional<DrawingMaterial> latest_;
+  struct Entry {
+    DrawingMaterial material;
+    std::optional<uint16_t> number;
+  };
+  std::vector<Entry> entries_;
 };
 
 /// Precedes each reference to a material in versions after 3800.
@@ -625,8 +666,9 @@ std::vector<DrawingComponent> DrawingGeometryReader::ReadComponents(
       component.top_configuration = found->second;
     const auto placement = ReadPlacement(data, start + name.end, component);
     if (!placement) continue;
-    // Some numbers about its size precede a material of its own.
+    // A byte and its box with the radius precede a material of its own.
     constexpr std::size_t kSizeBytes = 81u;
+    component.box = ReadBox(data, *placement + 1u);
     const std::size_t material = *placement + kSizeBytes;
     if (Has(data, material, 2u) && (data[material + 1u] & 0x80u) != 0u) {
       if (const auto stored = internal::ReadMaterial(data, material + 2u))
