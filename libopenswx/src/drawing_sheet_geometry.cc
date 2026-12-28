@@ -1478,6 +1478,22 @@ bool IsWithinHull(std::span<const Vec2> points, Vec2 point) {
   return gap <= std::numbers::pi;
 }
 
+// The document or configuration of a view. KeyWords can list a detail view by
+// its title only. It has those of its parent, which are known if all views have
+// the same ones.
+std::string_view ValueOfView(const std::map<std::string, std::string> &values,
+                             const DrawingViewPlacement &placement) {
+  const auto found = values.find(placement.name);
+  if (found != values.end())
+    return found->second;
+  if (!placement.renamed || values.empty() ||
+      std::any_of(values.begin(), values.end(), [&](const auto &value) {
+        return value.second != values.begin()->second;
+      }))
+    return {};
+  return values.begin()->second;
+}
+
 // The complete models that fill the clip rectangle of the view, each one once.
 std::vector<std::vector<FaceTessellation>>
 ModelsFillingView(const DrawingViewPlacement &placement,
@@ -2665,8 +2681,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<CachedDrawingView> buckets;
   std::vector<std::string> views_by_order;
   std::map<std::string, internal::BrokenView> broken_views;
-  // Whether the view shows all of its outline.
-  std::map<std::string, bool> outlined_views;
+  std::map<std::string, internal::DetailOutline> outlined_views;
   std::vector<FaceTessellation> face_tessellations;
   std::vector<DrawingComponent> components;
   std::optional<DrawingMaterial> model_material;
@@ -2707,10 +2722,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       views_by_order.insert(views_by_order.end(), more.begin(), more.end());
     }
     const auto outlines = internal::ReadDetailOutlines(definition);
-    for (DrawingViewPlacement &placement : placements) {
-      const auto outline = internal::ClipToOutline(outlines, placement);
+    const auto cropped = internal::ClipCroppedViews(outlines, placements);
+    for (std::size_t index = 0u; index < placements.size(); ++index) {
+      DrawingViewPlacement &placement = placements[index];
+      const auto outline = cropped[index]
+                               ? cropped[index]
+                               : internal::ClipToOutline(outlines, placement);
       if (outline && !outline->hidden)
-        outlined_views.emplace(placement.name, outline->whole);
+        outlined_views.emplace(placement.name, *outline);
     }
     auto parsed_faces = ReadFaceTessellations(vb_lists);
     if (parsed_faces.ok()) {
@@ -2745,7 +2764,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<Line2D> section_hatch_lines;
   struct OutlinedView {
     DrawingViewPlacement placement;
-    bool whole = false;
+    internal::DetailOutline outline;
     /// Empty when they are not known.
     std::vector<FaceTessellation> faces;
   };
@@ -2836,6 +2855,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           clip.max.x > 0.0 && clip.max.y > 0.0 && clip.min.x < width &&
           clip.min.y < height)
         model_faces = faces_filling_view();
+      // A model never fills the rectangle of a detail or cropped view.
+      if (model_faces.empty() &&
+          placement.display_mode == DrawingDisplayMode::kShaded &&
+          outlined_views.contains(placement.name))
+        model_faces = FacesOfConfiguration(
+            face_tessellations, components,
+            ValueOfView(keyword_views->documents, placement),
+            ValueOfView(keyword_views->configurations, placement));
       if (model_faces.empty()) {
         report(sheet.views_without_edges, placement.name);
         continue;
@@ -4019,6 +4046,18 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     for (const OutlinedView &detail : drawn_outlined_views) {
       const std::span<const DrawingEntity> cached(
           sheet.entities.begin() + cached_begin, sheet.entities.end());
+      // The cache never contains the outline of a cropped view.
+      if (detail.outline.cropped) {
+        LineStyle style;
+        if (border)
+          style = {0u, internal::LinePatternNamed(border->pattern), 0,
+                   border->weight};
+        const auto pieces = internal::DrawOutline(
+            detail.placement, detail.faces, style, detail.outline.whole);
+        detail_outlines.insert(detail_outlines.end(), pieces.begin(),
+                               pieces.end());
+        continue;
+      }
       for (const DrawingViewPlacement &parent : placements) {
         if (parent.name == detail.placement.name ||
             parent.model_to_view != detail.placement.model_to_view)
@@ -4039,7 +4078,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                                  : std::string_view());
         const auto pieces = internal::DrawOutline(
             detail.placement, faces.empty() ? detail.faces : faces, *style,
-            detail.whole);
+            detail.outline.whole);
         detail_outlines.insert(detail_outlines.end(), pieces.begin(),
                                pieces.end());
         break;

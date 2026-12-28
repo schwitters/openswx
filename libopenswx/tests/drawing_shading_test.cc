@@ -550,6 +550,71 @@ TEST(DrawingShadingTest, ShadesViewWithoutComponentNamesByConfiguration) {
   EXPECT_FALSE(ColourAt(shade(cache({}), "Other"), 0.5, 0.5));
 }
 
+/// The definition of a view that is cropped to the square from (0.25, 0.25) to
+/// (0.75, 0.75).
+Bytes CroppedDefinition() {
+  Bytes data = Definition(DrawingDisplayMode::kShaded, kIdentity);
+  for (const double value : {0.25, 0.25, 0.75, 0.75, 0.25, 0.75, 0.75, 0.25})
+    Append(data, value);
+  constexpr std::string_view kClass = "moDetailCircle_c";
+  AppendRaw(data, {0xFF, 0xFF, 1, 0, kClass.size(), 0});
+  AppendText(data, kClass);
+  AppendRaw(data, {0x12, 0x82});
+  AppendString(data, "Crop");
+  AppendRaw(data, {4, 0});
+  for (uint8_t entity = 0; entity < 4u; ++entity)
+    AppendRaw(data,
+              {0x73, 0x82, entity, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0});
+  for (const double value : {0.5, 0.5, 0.0, 0.75, 0.5, 0.0})
+    Append(data, value);
+  Append(data, uint32_t{2});
+  data.resize(data.size() + 64u, 0u);
+  return data;
+}
+
+TEST(DrawingShadingTest, ShadesCroppedViewOfKnownConfiguration) {
+  const std::array components = {
+      Component{"part-1@asm", {}, {}, 1.0, {}, "Closed"}};
+  const auto read = [&](std::string_view configuration) {
+    const std::string keywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\" Description=\"" +
+        std::string(configuration) +
+        "\">C:\\models\\asm.SLDASM</View></Sheet></Keywords>";
+    Bytes cache = AssemblyCache(components, {});
+    // The edge belongs to another view with another scale.
+    Bytes name;
+    AppendString(name, "asm@View1");
+    const auto found =
+        std::search(cache.begin(), cache.end(), name.begin(), name.end());
+    EXPECT_NE(found, cache.end());
+    *(found + static_cast<std::ptrdiff_t>(name.size()) - 2) = '2';
+    const double scale = 20.0;
+    constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
+    std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+        CroppedDefinition(), cache, {}, "List1", Bytes(64u));
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  };
+  const DrawingSheetGeometry sheet = read("Closed");
+  EXPECT_TRUE(ColourAt(sheet, 0.5, 0.5));
+  EXPECT_FALSE(ColourAt(sheet, 0.1, 0.1));
+  // The model is behind the whole outline.
+  const auto outline_lines = std::count_if(
+      sheet.entities.begin(), sheet.entities.end(),
+      [](const DrawingEntity& entity) {
+        const auto* line = std::get_if<Line2D>(&entity);
+        return line != nullptr &&
+               line->source_table.find("moDetailCircle_c") != std::string::npos;
+      });
+  EXPECT_EQ(outline_lines, 4);
+  EXPECT_TRUE(sheet.views_without_edges.empty());
+
+  // Nothing else is on the sheet.
+  EXPECT_TRUE(read("Open").entities.empty());
+}
+
 TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {
   // The view is much larger than the mesh, but the boxes fill it: it shows
   // -0.7 to 2.4 and -0.8 to 1.6 of the model.

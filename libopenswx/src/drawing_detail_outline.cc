@@ -78,6 +78,7 @@ struct Shape {
   Vec2 border;
   bool hidden = false;
   bool whole = false;
+  bool cropped = false;
 };
 
 // SolidWorks 2015 and later write an option after the points: the intensity of
@@ -105,6 +106,14 @@ bool IsWhole(std::span<const uint8_t> data, std::size_t points) {
          ReadU16(data, points + kWhole + 2u) == 0u;
 }
 
+// The kind is 0 or 1 for a detail and 2 for a cropped view.
+bool IsCropped(std::span<const uint8_t> data, std::size_t points) {
+  constexpr std::size_t kKind = 48u;
+  return data.size() - points >= kKind + 4u &&
+         ReadU16(data, points + kKind) == 2u &&
+         ReadU16(data, points + kKind + 2u) == 0u;
+}
+
 // The number of entities, the entities, the center and a point of the border.
 std::optional<Shape> ReadShape(std::span<const uint8_t> data,
                                std::size_t offset,
@@ -128,6 +137,7 @@ std::optional<Shape> ReadShape(std::span<const uint8_t> data,
   shape.border = {values[3], values[4]};
   shape.hidden = IsHidden(data, *points);
   shape.whole = IsWhole(data, *points);
+  shape.cropped = IsCropped(data, *points);
   return shape;
 }
 
@@ -188,6 +198,17 @@ std::optional<DetailOutline> FindRectangle(std::span<const uint8_t> sketch,
                        horizontal ? *half : known,
                        shape.hidden,
                        shape.whole};
+}
+
+// Returns the rectangle around the outline on the sheet.
+Rect2 OutlineBounds(const DetailOutline& outline,
+                    const DrawingViewPlacement& placement) {
+  const Vec2 center{placement.center.x + placement.scale * outline.center.x,
+                    placement.center.y + placement.scale * outline.center.y};
+  const double width = placement.scale * outline.half_width;
+  const double height = placement.scale * outline.half_height;
+  return {{center.x - width, center.y - height},
+          {center.x + width, center.y + height}};
 }
 
 std::optional<DetailOutline> FindOutline(std::span<const uint8_t> sketch,
@@ -376,7 +397,9 @@ std::vector<DetailOutline> ReadDetailOutlines(
                                      std::span(kEntityEnd).first(end_bytes));
         if (!shape) continue;
         found_shape = true;
-        if (const auto outline = FindOutline(sketch, *shape)) {
+        if (auto outline = FindOutline(sketch, *shape)) {
+          outline->cropped = shape->cropped;
+          outline->offset = offset;
           outlines.push_back(*outline);
           break;
         }
@@ -386,12 +409,51 @@ std::vector<DetailOutline> ReadDetailOutlines(
   return outlines;
 }
 
+std::vector<std::optional<DetailOutline>> ClipCroppedViews(
+    std::span<const DetailOutline> outlines,
+    std::span<DrawingViewPlacement> placements) {
+  constexpr double kToleranceM = 1e-6;
+  std::vector<std::optional<DetailOutline>> found(placements.size());
+  std::vector<std::size_t> counts(placements.size());
+  for (const DetailOutline& outline : outlines) {
+    if (!outline.cropped) continue;
+    std::optional<std::size_t> owner;
+    for (std::size_t index = 0; index < placements.size(); ++index) {
+      const uint64_t name = placements[index].name_offset;
+      if (name < outline.offset &&
+          (!owner || name > placements[*owner].name_offset))
+        owner = index;
+    }
+    if (!owner) continue;
+    const Rect2& clip = placements[*owner].clip_bounds;
+    const Rect2 bounds = OutlineBounds(outline, placements[*owner]);
+    if (bounds.min.x < clip.min.x - kToleranceM ||
+        bounds.min.y < clip.min.y - kToleranceM ||
+        bounds.max.x > clip.max.x + kToleranceM ||
+        bounds.max.y > clip.max.y + kToleranceM)
+      continue;
+    ++counts[*owner];
+    found[*owner] = outline;
+  }
+  for (std::size_t index = 0; index < placements.size(); ++index) {
+    if (counts[index] != 1u) {
+      found[index].reset();
+      continue;
+    }
+    placements[index].clip_bounds =
+        OutlineBounds(*found[index], placements[index]);
+    placements[index].round_clip = found[index]->round;
+  }
+  return found;
+}
+
 std::optional<DetailOutline> ClipToOutline(
     std::span<const DetailOutline> outlines, DrawingViewPlacement& placement) {
   constexpr double kMargin = 1.2;
   constexpr double kToleranceM = 1e-7;
   constexpr double kRelativeTolerance = 0.005;
   constexpr double kMinimumReach = 0.9;
+  constexpr double kMaximumReach = 1.25;
   const Rect2 clip = placement.clip_bounds;
   const auto equal = [](double a, double b) {
     return std::abs(a - b) < kToleranceM;
@@ -404,8 +466,7 @@ std::optional<DetailOutline> ClipToOutline(
     const double width = placement.scale * outline.half_width;
     const double height = placement.scale * outline.half_height;
     if (!(width > 0.0) || !(height > 0.0)) continue;
-    const Rect2 bounds{{center.x - width, center.y - height},
-                       {center.x + width, center.y + height}};
+    const Rect2 bounds = OutlineBounds(outline, placement);
     // The model can end on every side before the margin does, but it must be
     // larger than the outline somewhere. The distances are relative to the
     // margin.
@@ -415,8 +476,16 @@ std::optional<DetailOutline> ClipToOutline(
         (center.y - clip.min.y) / (kMargin * height),
         (clip.max.y - center.y) / (kMargin * height)};
     const auto [least, most] = std::minmax_element(reach.begin(), reach.end());
-    if (*least < -1.0 || *most > 1.0 + kRelativeTolerance ||
-        *most < kMinimumReach)
+    // The margin can also be larger. It then has the same width on opposite
+    // sides, unless the model ends before.
+    const auto is_symmetric = [&](double low, double high, double half) {
+      return low > 1.0 && std::abs(low - high) * kMargin * half < kToleranceM;
+    };
+    const bool larger =
+        *most < kMaximumReach && (is_symmetric(reach[0], reach[1], width) ||
+                                  is_symmetric(reach[2], reach[3], height));
+    if (*least < -1.0 || *most < kMinimumReach ||
+        (*most > 1.0 + kRelativeTolerance && !larger))
       continue;
     if (found &&
         (result->round != outline.round || !equal(found->min.x, bounds.min.x) ||

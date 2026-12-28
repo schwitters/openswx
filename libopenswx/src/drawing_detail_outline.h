@@ -29,6 +29,11 @@ struct DetailOutline {
   /// The detail view shows all of the outline, not only the part above the
   /// model.
   bool whole = false;
+  /// A view is cropped to this outline. Otherwise, a detail view enlarges it.
+  bool cropped = false;
+  /// Offset in Contents/Definition. The view that contains the outline precedes
+  /// it: the one that is cropped, or the parent of the detail view.
+  uint64_t offset = 0;
 };
 
 /// Reads the circles whose center and the rectangles whose corners are in the
@@ -36,6 +41,12 @@ struct DetailOutline {
 /// Leaves out all others.
 [[nodiscard]] std::vector<DetailOutline> ReadDetailOutlines(
     std::span<const uint8_t> definition);
+
+/// Limits the clip rectangles of cropped views to their outlines. Returns the
+/// outline of each view that has exactly one within its rectangle.
+std::vector<std::optional<DetailOutline>> ClipCroppedViews(
+    std::span<const DetailOutline> outlines,
+    std::span<DrawingViewPlacement> placements);
 
 /// Limits the clip rectangle of a view to its outline. This is the one whose
 /// margin contains the rectangle and nearly ends with it on at least one side.

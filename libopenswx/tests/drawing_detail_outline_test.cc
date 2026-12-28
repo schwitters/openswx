@@ -192,6 +192,60 @@ TEST(DrawingDetailOutlineTest, ClipsViewToItsOutline) {
   EXPECT_NEAR(view.clip_bounds.max.y, 0.30, 1e-12);
 }
 
+TEST(DrawingDetailOutlineTest, AcceptsLargerMarginOnOppositeSides) {
+  const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5}};
+  // 1.4 times as high as the circle, while the model ends on the left.
+  auto view = Placement({{0.57, 0.18}, {0.65, 0.32}});
+  EXPECT_TRUE(ClipToOutline(outlines, view));
+  EXPECT_NEAR(view.clip_bounds.min.y, 0.20, 1e-12);
+  // The margins differ, or are too large.
+  view = Placement({{0.57, 0.18}, {0.65, 0.315}});
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+  view = Placement({{0.57, 0.17}, {0.65, 0.33}});
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+}
+
+TEST(DrawingDetailOutlineTest, ClipsCroppedViewToTheOutlineItContains) {
+  Bytes data;
+  AppendNumbers(data, {1, 2});
+  AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
+  Append(data, {2, 0, 0, 0});
+  AppendOutline(data, false, 1, {1, 2}, {1.5, 2});
+  Append(data, {1, 0, 0, 0});
+  auto outlines = ReadDetailOutlines(data);
+  ASSERT_EQ(outlines.size(), 2u);
+  EXPECT_TRUE(outlines[0].cropped);
+  EXPECT_FALSE(outlines[1].cropped);
+  EXPECT_LT(outlines[0].offset, outlines[1].offset);
+
+  // Three views with the same rectangle. The second one contains the outline.
+  std::vector<DrawingViewPlacement> views(3,
+                                          Placement({{0.5, 0.3}, {0.7, 0.6}}));
+  views[0].name_offset = 10;
+  views[1].name_offset = 100;
+  views[2].name_offset = 1000;
+  outlines[0].offset = 500;
+  auto found = ClipCroppedViews(outlines, views);
+  ASSERT_EQ(found.size(), 3u);
+  EXPECT_FALSE(found[0]);
+  EXPECT_TRUE(found[1]);
+  EXPECT_FALSE(found[2]);
+  EXPECT_TRUE(views[1].round_clip);
+  EXPECT_NEAR(views[1].clip_bounds.min.x, 0.55, 1e-12);
+  EXPECT_NEAR(views[1].clip_bounds.max.y, 0.50, 1e-12);
+  EXPECT_EQ(views[2].clip_bounds.max.y, 0.6);
+
+  // The outline is not within the rectangle.
+  views[1] = Placement({{0.5, 0.3}, {0.58, 0.6}});
+  views[1].name_offset = 100;
+  EXPECT_FALSE(ClipCroppedViews(outlines, views)[1]);
+  // Two outlines contradict each other.
+  views[1] = Placement({{0.5, 0.3}, {0.7, 0.6}});
+  views[1].name_offset = 100;
+  outlines[1] = outlines[0];
+  EXPECT_FALSE(ClipCroppedViews(outlines, views)[1]);
+}
+
 TEST(DrawingDetailOutlineTest, KeepsViewWithoutOutlineOfItsOwn) {
   const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5}};
   // It contains the circle of a detail.
