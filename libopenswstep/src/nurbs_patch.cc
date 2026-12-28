@@ -597,6 +597,26 @@ struct Cell {
   Jet jet;
   Vector3 center, du, dv;
 };
+// Whether a side along V makes more than one turn, as that of a spring. Ruled
+// surfaces have a simpler proof.
+bool IsCoil(const NurbsSurfaceGeometry& s) {
+  if (s.u.degree < 2 || s.v.degree < 2) return false;
+  for (const unsigned side : {1u, 3u}) {
+    const auto points = Points(Side(s, side), false);
+    double turn = 0;
+    std::optional<Vector3> last;
+    for (std::size_t i = 1; i < points.size(); ++i) {
+      const auto leg = Sub(points[i], points[i - 1]);
+      if (!(Length(leg) > 0)) continue;
+      if (last)
+        turn += std::acos(std::clamp(
+            Dot(*last, leg) / (Length(*last) * Length(leg)), -1., 1.));
+      last = leg;
+    }
+    if (turn > 2 * std::numbers::pi) return true;
+  }
+  return false;
+}
 // The patch is split into cells. Two cells are either separated by a plane, or
 // the projection of their common parameter rectangle to a plane, followed by a
 // fixed linear map, has a Jacobian with a positive definite symmetric part
@@ -1262,6 +1282,10 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
       if (apex_side) regular = Restrict(patch.value(), simple.value(), checks);
       if (!regular.ok()) return Return::Err(regular.error());
       injective = Injective(regular.value(), simple.value(), checks);
+      if (!injective.ok() && IsCoil(regular.value()) &&
+          injective.error().code == ErrorCode::kUnsupportedFormat)
+        injective =
+            Injective(regular.value(), simple.value(), checks, false, true);
     }
     if (!injective.ok()) return Return::Err(injective.error());
     const auto flux = Flux(patch.value(), volume_origin, checks);

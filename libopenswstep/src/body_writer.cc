@@ -728,6 +728,30 @@ std::optional<PlaneGeometry> FlatSweep(const SweptSurfaceGeometry& swept,
   }
   return PlaneGeometry{origin, *unit(across), *along};
 }
+// A line that is stored as a spline of the first degree, with the same
+// parameters as one of the second degree.
+std::optional<NurbsCurveGeometry> RaisedLine(const NurbsCurveGeometry& line) {
+  if (line.axis.degree != 1 || line.axis.control_count != 2 ||
+      line.axis.closed || line.axis.periodic || line.controls.rational ||
+      line.controls.dimension != 3 || line.controls.values.size() != 6 ||
+      line.axis.multiplicities != std::vector<uint16_t>{2, 2})
+    return std::nullopt;
+  auto out = line;
+  out.axis.degree = 2;
+  out.axis.control_count = 3;
+  out.axis.multiplicities = {3, 3};
+  const auto& p = line.controls.values;
+  out.controls.values = {p[0],
+                         p[1],
+                         p[2],
+                         std::midpoint(p[0], p[3]),
+                         std::midpoint(p[1], p[4]),
+                         std::midpoint(p[2], p[5]),
+                         p[3],
+                         p[4],
+                         p[5]};
+  return out;
+}
 Result<bool> BodyWriter::PrepareSimplePlanarFace(
     FaceData& face, const std::map<uint32_t, GeometryPayload>& replaced) {
   std::deque<GeometryPayload> polynomials; // keeps its elements in place
@@ -753,6 +777,11 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(
       if (spline)
         if (auto plain = WithoutEqualWeights(*spline)) {
           payload = &polynomials.emplace_back(std::move(*plain));
+          spline = std::get_if<NurbsCurveGeometry>(payload);
+        }
+      if (spline)
+        if (auto raised = RaisedLine(*spline)) {
+          payload = &polynomials.emplace_back(std::move(*raised));
           spline = std::get_if<NurbsCurveGeometry>(payload);
         }
       if (spline && (spline->controls.rational ||
@@ -1820,16 +1849,25 @@ Result<bool> BodyWriter::PrepareFaces() {
     if (spun_torus && !spun_torus->same_normal)
       face.natural_sense = !face.natural_sense;
     if (ring && !ring->same_normal) face.natural_sense = !face.natural_sense;
-    if (source.loops.empty() && sphere) {
+    // Loops without edges only mark points of the surface, usually its poles.
+    if (face.sphere && std::all_of(source.loops.begin(), source.loops.end(),
+                                   [](const auto& loop) {
+                                     return loop.isolated_vertex &&
+                                            loop.fins.empty();
+                                   })) {
       // A complete sphere. Validate the frame like every other support.
-      const auto sample = EvaluateSurface(surface.value()->payload, 0, 0);
+      const auto sample = EvaluateSurface(GeometryPayload{*face.sphere}, 0, 0);
       if (!sample.ok()) return Result<bool>::Err(sample.error());
-      if (sphere->radius <= options_.tolerance)
+      if (face.sphere->radius <= options_.tolerance)
         return Result<bool>::Err(Error(source.face,
                                        ErrorCode::kUnsupportedFormat,
                                        "Complete sphere is degenerate"));
       face.complete_sphere = true;
-      face.reference_point = sphere->center;
+      for (const auto& loop : source.loops) {
+        const auto added = AddSingularVertex(loop);
+        if (!added.ok()) return added;
+      }
+      face.reference_point = face.sphere->center;
       face.outer_loop = std::nullopt;
       faces_.push_back(std::move(face));
       continue;

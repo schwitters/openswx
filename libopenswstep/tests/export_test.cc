@@ -603,6 +603,38 @@ TEST(OpenSwStep, RejectsIncorrectlyWoundSplineHoles) {
       EXPECT_EQ(result.error().code, ErrorCode::kUnsupportedFormat);
     }
 }
+TEST(OpenSwStep, ExportsPlanarFacesWithLinesThatAreStoredAsSplines) {
+  auto f = test::QuadraticSplineFace();
+  test::RemoveNode(f, 4000);
+  f.Add(134, 4000,
+        {test::Pointer("nurbs", 8100, 136),
+         test::ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(136, 8100,
+        {test::Integer("degree", 1, FieldType::kShort),
+         test::Integer("n_vertices", 2),
+         test::Integer("vertex_dim", 3, FieldType::kShort),
+         test::Integer("n_knots", 2), test::ByteValue("knot_type", 0),
+         test::Logical("periodic", false), test::Logical("closed", false),
+         test::Logical("rational", false), test::ByteValue("curve_form", 0),
+         test::Pointer("bspline_vertices", 8101, 45),
+         test::Pointer("knots", 8102, 128),
+         test::Pointer("knot_mult", 8103, 127)});
+  f.Add(
+      45, 8101,
+      {test::Array("vertices", FieldType::kDouble, {-1., 0., 0., 1., 0., 0.})});
+  f.Add(128, 8102, {test::Array("knots", FieldType::kDouble, {0., 1.})});
+  f.Add(127, 8103,
+        {test::Array("multiplicities", FieldType::kShort,
+                     {int64_t{2}, int64_t{2}})});
+  const auto result = Export(f);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 1);
+  EXPECT_EQ(result.value().statistics.edges, 2);
+  // The curve itself is written as it is stored.
+  EXPECT_NE(result.value().text.find("=B_SPLINE_CURVE_WITH_KNOTS('',1,"),
+            std::string::npos);
+  CheckReferences(result.value());
+}
 TEST(OpenSwStep, SupportsRationalAndRejectsHigherDegreeSplineFaceBounds) {
   for (unsigned kind : {0u, 1u}) {
     auto fixture = test::QuadraticSplineFace();
@@ -3234,6 +3266,48 @@ TEST(OpenSwStep, ExportsCompleteToriThatAreStoredAsSpunCircles) {
                 std::string::npos);
       CheckReferences(result.value());
     }
+}
+TEST(OpenSwStep, ExportsCompleteSpheresWithMarkedPoles) {
+  for (const double height : {5., 4.9}) {
+    auto f = test::CompleteSphere();
+    // Both poles are loops of a single vertex.
+    for (const uint32_t i : {0u, 1u}) {
+      const uint32_t point = 8000 + i, vertex = 8010 + i, fin = 8020 + i,
+                     loop = 8030 + i;
+      f.Add(29, point,
+            {test::Numbers("position", {1, 2, i ? 1. : height},
+                           FieldType::kVector)});
+      f.Add(
+          18, vertex,
+          {test::Pointer("owner", 1, 1029), test::Pointer("halfedge", fin, 17),
+           test::Pointer("previous", i ? 8010 : 0, 18),
+           test::Pointer("next", i ? 0 : 8011, 18),
+           test::Pointer("point", point, 29)});
+      f.Add(
+          17, fin,
+          {test::Pointer("edge", 0, 16), test::Pointer("vertex", vertex, 18),
+           test::Pointer("other", 0, 17), test::Pointer("loop", loop, 15),
+           test::Pointer("forward", fin, 17),
+           test::Pointer("backward", fin, 17), test::Pointer("curve", 0, 1008),
+           test::Pointer("next_at_vx", 0, 17),
+           test::ByteValue("sense", '+', FieldType::kCharacter)});
+      f.Add(15, loop,
+            {test::Pointer("face", 302, 14), test::Pointer("halfedge", fin, 17),
+             test::Pointer("next", i ? 0 : 8031, 15)});
+    }
+    test::Set(f, 1, "vertex", 8010);
+    test::Set(f, 302, "loop", 8030);
+    const auto result = Export(f);
+    // A mark beside the sphere is an error.
+    ASSERT_EQ(result.ok(), height == 5)
+        << (result.ok() ? "" : result.error().message);
+    if (!result.ok()) continue;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+    EXPECT_EQ(result.value().statistics.edges, 0);
+    EXPECT_EQ(result.value().statistics.vertices, 1);
+    EXPECT_EQ(result.value().statistics.solids, 1);
+    CheckReferences(result.value());
+  }
 }
 TEST(OpenSwStep, ExportsCompleteSpheres) {
   for (const bool solid : {false, true}) {

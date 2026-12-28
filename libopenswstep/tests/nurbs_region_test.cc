@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "../src/nurbs_patch.h"
+
 namespace openswstep {
 namespace {
 using namespace openparasolid;
@@ -213,6 +215,36 @@ TEST(NurbsRegion, SeparatesTheTurnsOfThreads) {
   EXPECT_TRUE(certify(.69e-3, true));
   // All turns lie on each other.
   EXPECT_FALSE(certify(0, true));
+}
+TEST(NurbsRegion, AcceptsSpringsAsPatches) {
+  const auto spring = Thread(.8e-3, 3);
+  const std::size_t nu = spring.u.control_count, nv = spring.v.control_count;
+  // The sides in the order of the loop: along U, V, and back.
+  std::vector<GeometryPayload> sides;
+  std::vector<internal::PlanarCurve> loop;
+  for (const auto& [along_u, at] :
+       {std::pair{true, std::size_t{0}}, std::pair{false, nu - 1},
+        std::pair{true, nv - 1}, std::pair{false, std::size_t{0}}}) {
+    NurbsCurveGeometry side;
+    side.axis = along_u ? spring.u : spring.v;
+    side.controls.dimension = 3;
+    for (std::size_t i = 0; i < (along_u ? nu : nv); ++i) {
+      const auto from = spring.controls.values.begin() +
+                        static_cast<std::ptrdiff_t>(
+                            3 * (along_u ? i * nv + at : at * nv + i));
+      side.controls.values.insert(side.controls.values.end(), from, from + 3);
+    }
+    sides.push_back(side);
+  }
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto& knots = std::get<NurbsCurveGeometry>(sides[i]).axis.knots;
+    loop.push_back({&sides[i], i < 2 ? knots.front() : knots.back(),
+                    i < 2 ? knots.back() : knots.front()});
+  }
+  uint64_t checks = 200000000;
+  const auto patch =
+      internal::ValidateNurbsPatch(loop, spring, true, {}, kTolerance, checks);
+  EXPECT_TRUE(patch.ok()) << patch.error().message;
 }
 TEST(NurbsRegion, SubtractsHolesInAnyOrder) {
   const auto outer = Outer(), first = Hole(1), second = Hole(1.9);
