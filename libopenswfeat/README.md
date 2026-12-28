@@ -15,7 +15,12 @@ for (const auto& configuration : tree.value().configurations)
       std::cout << feature.name << ' ' << feature.class_name << '\n';
 ```
 
-`swx_features PART.SLDPRT...` prints the same as tab-separated text.
+`swx_features PART.SLDPRT...` prints the same as tab-separated text. With
+`--faces` it also prints the features of each face. The environment variable
+`SWX_FEATURES_FACES=1` does the same, and `--faces=0` overrides it.
+
+`ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
+takes a list of `face_ids` from the `libopenparasolid` model of the part.
 
 ## Scope
 
@@ -27,7 +32,8 @@ for (const auto& configuration : tree.value().configurations)
 | Suppression in each configuration | Read, with its source. Unknown for some features, mostly holes and sheet metal |
 | Folders | Start only. What a folder contains is not read |
 | Lights and cameras | Not read. They are stored elsewhere |
-| Dimensions, sketches, faces of a feature | Not read |
+| Features of a face | Read, including those behind patterns, mirrors and shells |
+| Dimensions, sketches | Not read |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -64,3 +70,15 @@ neither is then the place of the last field.
 
 Only the first object of a class has the name of the class. The others have its
 number. How the numbers are found is described in `src/feature_stream.cc`.
+
+## Faces
+
+Each face of a Parasolid body has the attribute `FACE_ID_2001` with a list of
+numbers. A list consists of steps: kind, object number of the feature, time, zero
+and up to three numbers that tell the faces of the feature apart. Patterns,
+mirrors, shells and the like are followed by a step for the face that they repeat
+or change. A merged face has several attributes.
+
+In a derived part, the steps behind the derived one belong to the source part.
+Their object numbers must not be looked up in the tree, because it can have other
+features with the same numbers.

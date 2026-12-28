@@ -117,7 +117,7 @@ TEST(FeatureStreamTest, ReadsNamesOrderAndFlags) {
   ASSERT_EQ(features->size(), 4);
   const auto& boss = (*features)[2];
   EXPECT_EQ(boss.name, "Boss");
-  EXPECT_EQ(boss.id, 32);
+  EXPECT_EQ(boss.id, FeatureId{32});
   EXPECT_EQ(boss.class_name, "moExtrusion_c");
   EXPECT_EQ(boss.suppression, Suppression::kSuppressed);
   EXPECT_EQ(boss.suppression_source, SuppressionSource::kConfiguration);
@@ -315,9 +315,9 @@ TEST_P(ConfigurationStatesTest, ReadsAllConfigurations) {
   ASSERT_TRUE(states);
   ASSERT_EQ(states->size(), 3);
   ASSERT_EQ((*states)[0].size(), 2);
-  EXPECT_EQ((*states)[0][0].id, 32);
+  EXPECT_EQ((*states)[0][0].id, FeatureId{32});
   EXPECT_EQ((*states)[0][0].suppression, Suppression::kActive);
-  EXPECT_EQ((*states)[0][1].id, 40);
+  EXPECT_EQ((*states)[0][1].id, FeatureId{40});
   EXPECT_EQ((*states)[0][1].suppression, Suppression::kSuppressed);
   EXPECT_TRUE((*states)[1].empty());
   EXPECT_EQ((*states)[2][0].suppression, Suppression::kSuppressed);
@@ -423,7 +423,12 @@ TEST(FeatureTreeTest, ReportsWhatCannotBeRead) {
       {"Contents/Config-1-ResolvedFeatures", Bytes(9, 1)},
   });
   ASSERT_TRUE(result.ok()) << result.error();
-  EXPECT_EQ(result.value().limitations.size(), 2);
+  const auto& limitations = result.value().limitations;
+  ASSERT_EQ(limitations.size(), 2);
+  EXPECT_EQ(limitations[0].code, LimitationCode::kUnreadableStates);
+  EXPECT_FALSE(limitations[0].configuration_index);
+  EXPECT_EQ(limitations[1].code, LimitationCode::kUnreadableFeatures);
+  EXPECT_EQ(limitations[1].configuration_index, 1);
   EXPECT_FALSE(result.value().configurations[0].states);
   EXPECT_FALSE(result.value().configurations[1].features);
 

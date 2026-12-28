@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "options.h"
+
+#include <gtest/gtest.h>
+
+#include <vector>
+
+namespace swx_features {
+namespace {
+
+openswx::Result<Options> Parse(std::vector<std::string_view> arguments,
+                               std::optional<std::string_view> faces = {}) {
+  return ParseOptions(arguments, faces);
+}
+
+TEST(OptionsTest, FilesAndDefaults) {
+  const auto options = Parse({"a.SLDPRT", "b.SLDPRT"});
+  ASSERT_TRUE(options.ok());
+  EXPECT_FALSE(options.value().faces);
+  EXPECT_FALSE(options.value().help);
+  EXPECT_EQ(options.value().files.size(), 2);
+}
+
+TEST(OptionsTest, ArgumentsWinOverTheEnvironment) {
+  EXPECT_TRUE(Parse({"a"}, "1").value().faces);
+  EXPECT_FALSE(Parse({"a"}, "0").value().faces);
+  EXPECT_TRUE(Parse({"--faces", "a"}, "0").value().faces);
+  EXPECT_FALSE(Parse({"--faces=0", "a"}, "1").value().faces);
+}
+
+TEST(OptionsTest, Errors) {
+  EXPECT_FALSE(Parse({}).ok());
+  EXPECT_FALSE(Parse({"--faces"}).ok());
+  EXPECT_FALSE(Parse({"--faces=yes", "a"}).ok());
+  EXPECT_FALSE(Parse({"--face", "a"}).ok());
+  EXPECT_FALSE(Parse({"a"}, "yes").ok());
+  EXPECT_FALSE(Parse({"a"}, "").ok());
+  EXPECT_TRUE(Parse({"--help"}).ok());
+}
+
+}  // namespace
+}  // namespace swx_features

@@ -29,6 +29,10 @@ namespace openswfeat::internal {
 namespace {
 
 constexpr std::size_t kFirstClass = 6;  // if the stream shows its number
+constexpr std::size_t kTagSize = 2;
+constexpr std::size_t kLongTagSize = 6;
+constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
+constexpr std::size_t kReservedSize = 4;  // in front of the text of a feature
 
 struct ClassDeclaration {
   std::size_t begin = 0;
@@ -96,7 +100,7 @@ std::optional<uint32_t> FindNameTag(
   std::map<uint32_t, uint32_t> uses;
   for (const auto& declaration : declarations)
     if (declaration.name.ends_with("Folder_c") &&
-        HasTextAt(data, declaration.end + 2)) {
+        HasTextAt(data, declaration.end + kTagSize)) {
       const uint32_t tag = U16At(data, declaration.end);
       if ((tag & kClassFlag) != 0 && tag != kNewClass) ++uses[tag];
     }
@@ -110,15 +114,16 @@ std::optional<uint32_t> FindNameTag(
 // Reads the flag that follows the text and the inputs of a feature.
 Suppression ReadSuppression(Cursor in) {
   constexpr uint32_t kMaxInputs = 64;
+  constexpr std::size_t kZeros = 4, kUnknown = 2;
   in.Text();
-  in.Zeros(4);
-  in.Skip(2);
+  in.Zeros(kZeros);
+  in.Skip(kUnknown);
   const uint32_t inputs = in.U16();
   if (inputs > kMaxInputs) return Suppression::kUnknown;
   // An input that is stored here and not elsewhere has an unknown size.
   for (uint32_t i = 0; i < inputs; ++i)
     if (in.U16() >= kLongIndex) return Suppression::kUnknown;
-  in.Zeros(4);
+  in.Zeros(kZeros);
   const uint32_t flag = in.U16();
   if (!in.ok() || flag > 1) return Suppression::kUnknown;
   return flag == 1 ? Suppression::kSuppressed : Suppression::kActive;
@@ -132,35 +137,37 @@ std::vector<Node> FindNodes(std::span<const uint8_t> data,
   for (std::size_t i = 0; i < declarations.size(); ++i)
     by_end[declarations[i].end] = i;
   std::vector<Node> result;
-  for (std::size_t at = 2; at + 6 <= data.size(); ++at) {
-    if (U16At(data, at) != name_tag || !HasTextAt(data, at + 2)) continue;
+  for (std::size_t at = kTagSize; at + kTagSize <= data.size(); ++at) {
+    if (U16At(data, at) != name_tag || !HasTextAt(data, at + kTagSize))
+      continue;
     Node node;
     node.name_object = at;
     if (const auto declared = by_end.find(at); declared != by_end.end()) {
       node.declaration = declared->second;
       node.begin = declarations[declared->second].begin;
-    } else if (at >= 6 && U16At(data, at - 6) == kLongIndex &&
+    } else if (at >= kLongTagSize &&
+               U16At(data, at - kLongTagSize) == kLongIndex &&
                (U32At(data, at - 4) & kLongClassFlag) != 0) {
-      node.begin = at - 6;
+      node.begin = at - kLongTagSize;
       node.class_number = U32At(data, at - 4) & ~kLongClassFlag;
-    } else if ((U16At(data, at - 2) & kClassFlag) != 0) {
-      node.begin = at - 2;
-      node.class_number = U16At(data, at - 2) & ~kClassFlag;
+    } else if ((U16At(data, at - kTagSize) & kClassFlag) != 0) {
+      node.begin = at - kTagSize;
+      node.class_number = U16At(data, at - kTagSize) & ~kClassFlag;
     } else {
       continue;
     }
-    Cursor in(data, at + 2);
+    Cursor in(data, at + kTagSize);
     auto& feature = node.feature;
     feature.name = in.Text();
     const uint32_t rolled_back = in.U32();
-    in.Skip(4);
-    feature.id = in.U32();
-    if (!in.ok() || rolled_back > 1 || feature.id > kMaxId) continue;
+    in.Skip(kFlagsSize);
+    feature.id = FeatureId{in.U32()};
+    if (!in.ok() || rolled_back > 1 || feature.id.value > kMaxId) continue;
     node.end = in.at();
     feature.rolled_back = rolled_back == 1;
     feature.is_folder_end = feature.name.ends_with("___EndTag___");
-    feature.source_offset = at + 2;
-    in.Skip(4);
+    feature.source_offset = at + kTagSize;
+    in.Skip(kReservedSize);
     feature.suppression = ReadSuppression(in);
     if (feature.suppression != Suppression::kUnknown)
       feature.suppression_source = SuppressionSource::kConfiguration;
@@ -224,16 +231,16 @@ class ClassNumbers {
     for (const auto& node : nodes) known.push_back({node.begin, node.end});
     std::sort(known.begin(), known.end());
     auto skip = known.begin();
-    for (std::size_t at = 0; at + 2 <= data.size(); ++at) {
+    for (std::size_t at = 0; at + kTagSize <= data.size(); ++at) {
       while (skip != known.end() && skip->second <= at) ++skip;
       if (skip != known.end() && skip->first <= at) {
         at = skip->second - 1;
         continue;
       }
       const uint32_t tag = U16At(data, at);
-      if (tag == kLongIndex && at + 6 <= data.size() &&
-          (U32At(data, at + 2) & kLongClassFlag) != 0)
-        tags_.push_back({at, U32At(data, at + 2) & ~kLongClassFlag});
+      if (tag == kLongIndex && at + kLongTagSize <= data.size() &&
+          (U32At(data, at + kTagSize) & kLongClassFlag) != 0)
+        tags_.push_back({at, U32At(data, at + kTagSize) & ~kLongClassFlag});
       else if (tag > kClassFlag && tag != kNewClass)
         tags_.push_back({at, tag & ~kClassFlag});
     }
@@ -241,9 +248,10 @@ class ClassNumbers {
   void CountCertainObjects(const std::vector<Node>& nodes) {
     // A class and its object take two numbers, the name of a feature one, and a
     // feature of a known class one.
+    constexpr int64_t kClassAndObject = 2;
     std::vector<std::pair<std::size_t, int64_t>> objects;
     for (const auto& declaration : declarations_)
-      objects.push_back({declaration.begin, 2});
+      objects.push_back({declaration.begin, kClassAndObject});
     for (const auto& node : nodes) {
       objects.push_back({node.name_object, 1});
       if (node.class_number != 0) objects.push_back({node.begin, 1});
@@ -364,7 +372,7 @@ std::optional<std::vector<Feature>> ReadFeatureStream(
   }
   // Flat patterns can be stored several times.
   std::vector<Feature> result;
-  std::set<std::pair<uint32_t, std::string>> seen;
+  std::set<std::pair<FeatureId, std::string>> seen;
   for (auto& node : nodes)
     if (seen.insert({node.feature.id, node.feature.name}).second)
       result.push_back(std::move(node.feature));

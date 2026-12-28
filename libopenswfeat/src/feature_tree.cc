@@ -56,7 +56,7 @@ std::vector<ConfigurationFeatures> ReadConfigurations(
 // The list of the document replaces what the configuration has stored.
 void ApplyStates(ConfigurationFeatures& configuration) {
   if (!configuration.features || !configuration.states) return;
-  std::map<uint32_t, Suppression> states;
+  std::map<FeatureId, Suppression> states;
   for (const auto& state : *configuration.states)
     states[state.id] = state.suppression;
   for (auto& feature : *configuration.features) {
@@ -85,10 +85,9 @@ openswx::Result<FeatureTree> ReadFeatureTree(
       for (std::size_t i = 0; i < states->size(); ++i)
         tree.configurations[i].states = std::move((*states)[i]);
     else
-      tree.limitations.push_back(
-          "The suppression list of the document cannot be read");
+      tree.limitations.push_back({LimitationCode::kUnreadableStates, {}});
   } else {
-    tree.limitations.push_back("The document has no suppression list");
+    tree.limitations.push_back({LimitationCode::kNoStates, {}});
   }
 
   bool has_features = false;
@@ -99,9 +98,8 @@ openswx::Result<FeatureTree> ReadFeatureTree(
     if (const auto* data = FindStream(inspection, name)) {
       configuration.features = internal::ReadFeatureStream(*data);
       if (!configuration.features)
-        tree.limitations.push_back("The features of configuration \"" +
-                                   configuration.configuration +
-                                   "\" cannot be read");
+        tree.limitations.push_back(
+            {LimitationCode::kUnreadableFeatures, configuration.index});
     }
     has_features = has_features || configuration.features;
     ApplyStates(configuration);
@@ -109,6 +107,42 @@ openswx::Result<FeatureTree> ReadFeatureTree(
   if (!has_features)
     return Return::Err("The features of no configuration can be read");
   return Return::Ok(std::move(tree));
+}
+
+const char* ToString(Suppression suppression) noexcept {
+  switch (suppression) {
+    case Suppression::kUnknown:
+      return "unknown";
+    case Suppression::kActive:
+      return "active";
+    case Suppression::kSuppressed:
+      return "suppressed";
+  }
+  return "invalid";
+}
+
+const char* ToString(SuppressionSource source) noexcept {
+  switch (source) {
+    case SuppressionSource::kNone:
+      return "none";
+    case SuppressionSource::kDocument:
+      return "document";
+    case SuppressionSource::kConfiguration:
+      return "configuration";
+  }
+  return "invalid";
+}
+
+const char* ToString(LimitationCode code) noexcept {
+  switch (code) {
+    case LimitationCode::kNoStates:
+      return "no suppression list";
+    case LimitationCode::kUnreadableStates:
+      return "unreadable suppression list";
+    case LimitationCode::kUnreadableFeatures:
+      return "unreadable features";
+  }
+  return "invalid";
 }
 
 }  // namespace openswfeat

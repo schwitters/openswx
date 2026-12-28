@@ -8,6 +8,7 @@
 ///
 /// Everything here comes from the binary object streams. The XML summary that
 /// SolidWorks stores as well is not used, because it can be outdated.
+#include <compare>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -17,6 +18,13 @@
 #include "openswx/document.h"
 
 namespace openswfeat {
+
+/// Object number of a feature. It is the same in all configurations of a part,
+/// but means nothing in another part.
+struct FeatureId {
+  uint32_t value = 0;
+  auto operator<=>(const FeatureId&) const = default;
+};
 
 enum class Suppression {
   kUnknown,
@@ -36,8 +44,7 @@ enum class SuppressionSource {
 
 /// One entry of the tree. This includes folders, planes and sketches.
 struct Feature {
-  /// Object number, the same in all configurations.
-  uint32_t id = 0;
+  FeatureId id;
   /// Name that the user sees.
   std::string name;
   /// Class name used by SolidWorks, such as "moExtrusion_c". Empty if the file
@@ -58,7 +65,7 @@ struct Feature {
 
 /// Suppression of an object of which only the number is known.
 struct ObjectState {
-  uint32_t id = 0;
+  FeatureId id;
   Suppression suppression = Suppression::kUnknown;
 };
 
@@ -75,11 +82,26 @@ struct ConfigurationFeatures {
   std::optional<std::vector<ObjectState>> states;
 };
 
+enum class LimitationCode {
+  /// The document has no suppression list.
+  kNoStates,
+  /// The suppression list of the document has an unknown layout.
+  kUnreadableStates,
+  /// The features of a configuration are stored, but cannot be read.
+  kUnreadableFeatures,
+};
+
+/// Something that could not be read.
+struct Limitation {
+  LimitationCode code = LimitationCode::kNoStates;
+  /// ConfigurationFeatures::index. Absent if it concerns the whole document.
+  std::optional<uint32_t> configuration_index;
+};
+
 struct FeatureTree {
   /// In the order in which SolidWorks stores the configurations.
   std::vector<ConfigurationFeatures> configurations;
-  /// What could not be read, in plain words.
-  std::vector<std::string> limitations;
+  std::vector<Limitation> limitations;
 };
 
 /// Reads the feature tree of a part.
@@ -89,6 +111,10 @@ struct FeatureTree {
 /// features of no configuration can be read.
 [[nodiscard]] openswx::Result<FeatureTree> ReadFeatureTree(
     const openswx::ContainerInspection& inspection);
+
+[[nodiscard]] const char* ToString(Suppression suppression) noexcept;
+[[nodiscard]] const char* ToString(SuppressionSource source) noexcept;
+[[nodiscard]] const char* ToString(LimitationCode code) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_FEATURE_TREE_H_

@@ -31,6 +31,24 @@ constexpr std::array<Layout, 8> kLayouts{{{false, false, 8},
                                           {true, true, 12},
                                           {true, false, 12}}};
 
+// Sizes in bytes of the fields that are not interpreted.
+constexpr std::size_t kReferenceTail = 4;
+constexpr std::size_t kParameterValue = 24;
+constexpr std::size_t kZerosBehindParameters = 10;
+constexpr std::size_t kWrapperHead = 4;
+constexpr std::size_t kWrapperTail = 6;
+constexpr std::size_t kZerosBehindWrappers = 6;
+constexpr std::size_t kZerosBehindTexts = 2;
+constexpr std::size_t kToleranceValues = 20;
+constexpr std::size_t kToleranceTail = 2;
+constexpr std::size_t kObjectTail = 14;
+constexpr std::size_t kZerosBehindObjects = 2;
+// The same for the colours, where a text follows each field.
+constexpr std::array<std::size_t, 7> kColourFields{12, 0, 72, 16, 81, 12, 76};
+constexpr std::array<std::size_t, 4> kLongColourFields{4, 0, 0, 92};
+constexpr std::array<std::size_t, 2> kLastColourFields{8, 8};
+constexpr std::size_t kColourTail = 12;
+
 class Reader {
  public:
   Reader(std::span<const uint8_t> data, const Layout& layout)
@@ -51,7 +69,7 @@ class Reader {
     std::vector<ObjectState> result;
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i)
       result.push_back(ReadObject());
-    in_.Zeros(2);
+    in_.Zeros(kZerosBehindObjects);
     in_.Text();
     if (layout_.second_text) in_.Text();
     return result;
@@ -61,52 +79,52 @@ class Reader {
     Expect("moPartConfigObject_c");
     const uint32_t state = in_.U32();
     ObjectState result;
-    result.id = in_.U32();
+    result.id = FeatureId{in_.U32()};
     // Other values are rare, and their meaning is not known.
     if (state == 0) result.suppression = Suppression::kActive;
     if (state == kSuppressed) result.suppression = Suppression::kSuppressed;
     if (ExpectOrNone("moReferencedConfiguration_c")) {
       in_.Text();
-      in_.Skip(4);
+      in_.Skip(kReferenceTail);
     }
     if (ExpectOrNone("moVisualProperties_c")) SkipColours();
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i) {
       Expect("moParameterNameValuePair");
       in_.Text();
-      in_.Skip(24);
+      in_.Skip(kParameterValue);
     }
-    in_.Zeros(10);
+    in_.Zeros(kZerosBehindParameters);
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i) {
       Expect("moRefWrapperConfigData_c");
-      in_.Skip(4);
+      in_.Skip(kWrapperHead);
       in_.Text();
-      in_.Skip(6);
+      in_.Skip(kWrapperTail);
     }
-    in_.Zeros(6);
+    in_.Zeros(kZerosBehindWrappers);
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i) in_.Text();
-    in_.Zeros(2);
+    in_.Zeros(kZerosBehindTexts);
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i) {
       Expect("moParameterToleranceData_c");
       in_.Text();
-      in_.Skip(20);
+      in_.Skip(kToleranceValues);
       in_.Text();
       in_.Text();
-      in_.Skip(2);
+      in_.Skip(kToleranceTail);
     }
-    in_.Skip(14);
+    in_.Skip(kObjectTail);
     return result;
   }
   void SkipColours() {
-    const auto skip = [this](std::initializer_list<std::size_t> sizes) {
+    const auto skip = [this](std::span<const std::size_t> sizes) {
       for (const std::size_t size : sizes) {
         in_.Skip(size);
         in_.Text();
       }
     };
-    skip({12, 0, 72, 16, 81, 12, 76});
-    if (layout_.long_colours) skip({4, 0, 0, 92});
-    skip({8, 8});
-    in_.Skip(12 + layout_.padding);
+    skip(kColourFields);
+    if (layout_.long_colours) skip(kLongColourFields);
+    skip(kLastColourFields);
+    in_.Skip(kColourTail + layout_.padding);
   }
   void Expect(std::string_view name) {
     if (!ExpectOrNone(name)) in_.Fail();

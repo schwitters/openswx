@@ -16,6 +16,7 @@ endif()
 # ── openswfeat static library ───────────────────────────────────────────────────
 add_library(openswfeat STATIC
   src/configuration_states.cc
+  src/face_history.cc
   src/feature_stream.cc
   src/feature_tree.cc
 )
@@ -45,8 +46,8 @@ target_compile_options(openswfeat PRIVATE
 # ── Command-line tool ─────────────────────────────────────────────────────────
 option(OPENSWFEAT_BUILD_TOOLS "Build the swx_features command-line tool" ON)
 if(OPENSWFEAT_BUILD_TOOLS)
-  add_executable(swx_features tools/swx_features.cc)
-  target_link_libraries(swx_features PRIVATE openswfeat)
+  add_executable(swx_features tools/options.cc tools/swx_features.cc)
+  target_link_libraries(swx_features PRIVATE openswfeat openparasolid)
   install(TARGETS swx_features RUNTIME DESTINATION bin)
 endif()
 
@@ -56,9 +57,15 @@ if(BUILD_TESTING)
     find_package(GTest REQUIRED)
   endif()
   find_package(ZLIB REQUIRED)
-  add_executable(libopenswfeat_tests tests/feature_tree_test.cc)
+  add_executable(libopenswfeat_tests
+    tests/face_history_test.cc
+    tests/feature_tree_test.cc
+    tests/options_test.cc
+    tools/options.cc
+  )
   target_include_directories(libopenswfeat_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools
     ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx/src
     # Builders for SolidWorks files
     ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx/tests
@@ -70,6 +77,14 @@ if(BUILD_TESTING)
   )
   include(GoogleTest)
   gtest_discover_tests(libopenswfeat_tests)
+  if(OPENSWFEAT_BUILD_TOOLS)
+    add_test(NAME swx_features_smoke COMMAND swx_features --help)
+    set_tests_properties(swx_features_smoke PROPERTIES
+      PASS_REGULAR_EXPRESSION "Usage: swx_features")
+    add_test(NAME swx_features_missing_file COMMAND swx_features missing.SLDPRT)
+    set_tests_properties(swx_features_missing_file PROPERTIES
+      PASS_REGULAR_EXPRESSION "Error: missing.SLDPRT: ")
+  endif()
 endif()
 
 # ── Optional: install ─────────────────────────────────────────────────────────
