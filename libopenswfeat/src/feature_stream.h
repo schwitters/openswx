@@ -3,6 +3,7 @@
 #ifndef OPENSWFEAT_SRC_FEATURE_STREAM_H_
 #define OPENSWFEAT_SRC_FEATURE_STREAM_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -12,11 +13,20 @@
 
 namespace openswfeat::internal {
 
+struct FeatureStream {
+  std::vector<Feature> features;
+  /// Number of the dimensions of which the feature is unknown.
+  std::size_t dimensions_without_feature = 0;
+};
+
 /// Reads `Contents/Config-N-ResolvedFeatures`.
 ///
+/// @param configuration_data The stream `Contents/Config-N`. It declares
+/// classes that `data` uses. Without it, some dimensions cannot be read.
 /// @return Nothing if there are no features.
-[[nodiscard]] std::optional<std::vector<Feature>> ReadFeatureStream(
-    std::span<const uint8_t> data);
+[[nodiscard]] std::optional<FeatureStream> ReadFeatureStream(
+    std::span<const uint8_t> data,
+    std::span<const uint8_t> configuration_data = {});
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_FEATURE_STREAM_H_

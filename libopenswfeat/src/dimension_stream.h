@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_SRC_DIMENSION_STREAM_H_
+#define OPENSWFEAT_SRC_DIMENSION_STREAM_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "class_numbers.h"
+#include "openswfeat/dimension.h"
+#include "openswfeat/feature_tree.h"
+
+namespace openswfeat::internal {
+
+/// A stored value with a name.
+struct Parameter {
+  KnownObject object;
+  std::string name;
+  std::size_t value_at = 0;
+  /// The object in front of it if it is a dimension of a feature. Sketches
+  /// store their parameters without.
+  std::optional<KnownObject> dimension;
+};
+
+/// Whether objects of the class are dimensions of features.
+[[nodiscard]] bool IsDimensionClass(std::string_view name);
+
+/// @param name_at Position of the object with the name.
+/// @return Nothing if the object is not a parameter.
+[[nodiscard]] std::optional<Parameter> ReadParameter(
+    std::span<const uint8_t> data, const TagFinder& tags, std::size_t name_at);
+
+/// A feature that can have dimensions.
+struct DimensionOwner {
+  std::size_t begin = 0;
+  FeatureId id;
+  /// Index of the feature in the result. A feature can be stored several times.
+  std::size_t feature_index = 0;
+  bool is_folder = false;
+  bool is_sketch = false;
+  bool is_shell = false;
+};
+
+struct OwnedDimensions {
+  std::vector<Dimension> dimensions;
+  /// Names of the dimensions that cannot be read.
+  std::vector<std::string> unreadable;
+};
+
+struct DimensionStream {
+  /// For each feature.
+  std::vector<OwnedDimensions> features;
+  /// Number of the dimensions of which the feature is unknown.
+  std::size_t without_feature = 0;
+};
+
+/// @param classes Result of ResolveClassNumbers().
+/// @param earlier_classes Declarations of the stream `Contents/Config-N`.
+/// @param owners In the order of the stream.
+/// @param feature_count Greater than the index of each feature.
+[[nodiscard]] DimensionStream ReadDimensions(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const std::map<uint32_t, std::vector<std::size_t>>& classes,
+    const std::vector<ClassDeclaration>& earlier_classes,
+    const std::vector<Parameter>& parameters,
+    const std::vector<DimensionOwner>& owners, std::size_t feature_count);
+
+}  // namespace openswfeat::internal
+#endif  // OPENSWFEAT_SRC_DIMENSION_STREAM_H_

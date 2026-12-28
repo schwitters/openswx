@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswfeat/dimension.h"
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "feature_stream.h"
+#include "stream_writer.h"
+
+namespace openswfeat {
+namespace {
+
+using namespace test;  // NOLINT: the writers are only for tests
+
+constexpr const char* kLength = "moLengthParameter_c";
+constexpr const char* kAngle = "moAngleParameter_c";
+constexpr const char* kDistance = "ParallelPlaneDistanceDim_c";
+
+DimensionWriter Start() {
+  DimensionWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  return in;
+}
+
+std::vector<std::string> Names(const Feature& feature) {
+  std::vector<std::string> result;
+  for (const auto& dimension : feature.dimensions)
+    result.push_back(dimension.name);
+  return result;
+}
+
+using Strings = std::vector<std::string>;
+
+TEST(DimensionTest, ReadsValuesOfAllKinds) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.Dimension(kDistance, kLength, "D1", 0.012, 33);
+  in.Dimension("AngleDim_c", kAngle, "D2", 0.5, 34);
+  in.Count("D3", 7, 35);
+  in.Dimension("moScalerDim_c", "moScalerParameter_c", "D4", 0.45, 36);
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D5", 0.003, 37);
+  in.Dimension("ThreeDdiameterDim_c", kLength, "D6", 0.005, 38);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->dimensions_without_feature, 0);
+  const auto& boss = stream->features.at(1);
+  EXPECT_TRUE(boss.unreadable_dimensions.empty());
+  using Form = DimensionForm;
+  const std::vector<Dimension> expected{
+      {"D1", Length{0.012}, Form::kDistance, {}},
+      {"D2", Angle{0.5}, Form::kUnknown, {}},
+      {"D3", Count{7}, Form::kUnknown, {}},
+      {"D4", Factor{0.45}, Form::kUnknown, {}},
+      {"D5", Length{0.003}, Form::kRadius, {}},
+      {"D6", Length{0.005}, Form::kDiameter, {}},
+  };
+  EXPECT_EQ(boss.dimensions, expected);
+}
+
+TEST(DimensionTest, LaterDimensionsHaveOnlyTheNumberOfTheClass) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.Dimension(kDistance, kLength, "D1", 0.01, 33);
+  in.Feature("moExtrusion_c", 50, "Other");
+  in.Dimension(kDistance, kLength, "D1", 0.02, 43);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.at(2).dimensions.size(), 1);
+  EXPECT_EQ(stream->features[2].dimensions[0].value,
+            DimensionValue(Length{0.02}));
+}
+
+TEST(DimensionTest, ThicknessOfAShellIsADistance) {
+  auto in = Start();
+  in.Feature("moShell_c", 40, "Shell");
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D1", 0.002, 33);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.at(1).dimensions.size(), 1);
+  EXPECT_EQ(stream->features[1].dimensions[0].form, DimensionForm::kDistance);
+}
+
+struct ToleranceCase {
+  uint32_t stored_type;
+  std::optional<Tolerance> expected;
+};
+class ToleranceTest : public testing::TestWithParam<ToleranceCase> {};
+
+// The stream also keeps values that the type does not use.
+TEST_P(ToleranceTest, ReadsWhatTheTypeUses) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.WithTolerance("D1", 0.01, {GetParam().stored_type, 0.0003, -0.0001}, 33);
+  in.Dimension(kDistance, kLength, "D2", 0.02, 34);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& dimensions = stream->features.at(1).dimensions;
+  ASSERT_EQ(dimensions.size(), 2);
+  EXPECT_EQ(dimensions[0].tolerance, GetParam().expected);
+  EXPECT_FALSE(dimensions[1].tolerance);
+}
+INSTANTIATE_TEST_SUITE_P(
+    Types, ToleranceTest,
+    testing::Values(
+        ToleranceCase{0, {}},
+        ToleranceCase{1, Tolerance{ToleranceType::kBasic, 0, 0, "", ""}},
+        ToleranceCase{
+            2, Tolerance{ToleranceType::kBilateral, 0.0003, -0.0001, "", ""}},
+        ToleranceCase{
+            3, Tolerance{ToleranceType::kLimit, 0.0003, -0.0001, "", ""}},
+        ToleranceCase{
+            4, Tolerance{ToleranceType::kSymmetric, 0.0003, -0.0003, "", ""}},
+        ToleranceCase{5, Tolerance{ToleranceType::kMin, 0, 0, "", ""}},
+        ToleranceCase{7, Tolerance{ToleranceType::kFit, 0, 0, "H7", "g6"}},
+        ToleranceCase{8, Tolerance{ToleranceType::kFitWithTolerance, 0.0003,
+                                   -0.0001, "H7", "g6"}},
+        ToleranceCase{11, Tolerance{ToleranceType::kGeneral, 0, 0, "", ""}},
+        ToleranceCase{12, Tolerance{ToleranceType::kUnknown, 0, 0, "", ""}}));
+
+// A cosmetic thread is stored inside its hole, whose dimensions follow it.
+TEST(DimensionTest, FindsTheFeatureAroundAnotherOne) {
+  auto in = Start();
+  in.Feature("moCut_c", 40, "Hole");
+  in.Feature("moCosmeticThread_c", 50, "Thread");
+  in.Dimension(kDistance, kLength, "D1", 0.01, 43);
+  in.Dimension(kDistance, kLength, "D2", 0.02, 33);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), Strings{"D2"});
+  EXPECT_EQ(Names(stream->features.at(2)), Strings{"D1"});
+}
+
+TEST(DimensionTest, CountsDimensionsOfUnknownFeatures) {
+  auto in = Start();
+  in.Dimension(kDistance, kLength, "D1", 0.01, 21);
+  in.Feature("moProfileFeature_c", 40, "Sketch");
+  in.Dimension(kDistance, kLength, "D1", 0.02, 33);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->dimensions_without_feature, 2);
+  for (const auto& feature : stream->features)
+    EXPECT_TRUE(feature.dimensions.empty());
+}
+
+TEST(DimensionTest, DoesNotChooseBetweenDifferentValues) {
+  auto in = Start();
+  in.Feature("moFlatPattern_c", 40, "Flat");
+  in.Dimension(kDistance, kLength, "D1", 0.01, 33);
+  in.Dimension(kDistance, kLength, "D2", 0.01, 34);
+  in.Feature("moFlatPattern_c", 40, "Flat");
+  in.Dimension(kDistance, kLength, "D1", 0.01, 33);
+  in.Dimension(kDistance, kLength, "D2", 0.02, 34);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 2);
+  EXPECT_EQ(Names(stream->features[1]), Strings{"D1"});
+  EXPECT_EQ(stream->features[1].unreadable_dimensions, Strings{"D2"});
+}
+
+TEST(DimensionTest, OfSketchesOnlyReadsUniqueNames) {
+  auto in = Start();
+  in.Feature("moProfileFeature_c", 40, "Sketch");
+  in.OfSketch(kLength, "D1", 0.01, 33);
+  in.OfSketch(kLength, "Drill Depth", 0.02, 34);
+  in.OfSketch(kLength, "Changed", 0.03, 35);
+  in.OfSketch(kLength, "Changed", 0.04, 36);
+  in.Feature("moExtrusion_c", 50, "Boss");
+  in.OfSketch(kLength, "Of no sketch", 0.05, 43);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& sketch = stream->features.at(1);
+  EXPECT_EQ(Names(sketch), Strings{"Drill Depth"});
+  EXPECT_EQ(sketch.dimensions[0].form, DimensionForm::kUnknown);
+  EXPECT_EQ(sketch.unreadable_dimensions, Strings{"Changed"});
+  EXPECT_TRUE(stream->features.at(2).dimensions.empty());
+}
+
+// Classes that the stream of the configuration declares.
+TEST(DimensionTest, ClassesOfTheConfiguration) {
+  constexpr uint32_t kFirst = kStart - 20, kSecond = kStart - 10;
+  const auto declare = [](const std::vector<std::string>& names) {
+    ObjectWriter in(1);
+    for (const auto& name : names) in.Object(name);
+    return in.out;
+  };
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.WithTag(kFirst, "D1", 0.01, 33);
+  auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_TRUE(stream->features.at(1).dimensions.empty());
+  EXPECT_EQ(stream->features[1].unreadable_dimensions, Strings{"D1"});
+
+  stream = internal::ReadFeatureStream(in.out, declare({kLength}));
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.at(1).dimensions.size(), 1);
+  EXPECT_EQ(stream->features[1].dimensions[0].value,
+            DimensionValue(Length{0.01}));
+
+  // It could be either class, but the dimension is a distance.
+  stream = internal::ReadFeatureStream(in.out, declare({kLength, kAngle}));
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.at(1).dimensions.size(), 1);
+  EXPECT_EQ(stream->features[1].dimensions[0].value,
+            DimensionValue(Length{0.01}));
+
+  // The second number is an angle, which contradicts the distance.
+  in.WithTag(kSecond, "D2", 0.02, 34);
+  stream = internal::ReadFeatureStream(in.out, declare({kLength, kAngle}));
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), Strings{"D1"});
+  EXPECT_EQ(stream->features[1].unreadable_dimensions, Strings{"D2"});
+}
+
+TEST(DimensionTest, ReportsInvalidValues) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.Dimension(kDistance, kLength, "D1",
+               std::numeric_limits<double>::quiet_NaN(), 33);
+  in.Dimension(kDistance, kLength, "D2", 0.01, 0);  // no number
+  in.WithTolerance("D3", 0.01, {2, std::numeric_limits<double>::infinity(), 0},
+                   35);
+  in.Dimension(kDistance, kLength, "D4", 0.01, 36);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), Strings{"D4"});
+  EXPECT_EQ(stream->features[1].unreadable_dimensions,
+            (Strings{"D1", "D2", "D3"}));
+}
+
+TEST(DimensionTest, DamagedStreams) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.WithTolerance("D1", 0.01, {8, 0.1, -0.1}, 33);
+  in.Count("D2", 3, 34);
+  in.Dimension(kDistance, kLength, "D3", 0.02, 35);
+  const auto count = [](std::span<const uint8_t> data) {
+    const auto stream = internal::ReadFeatureStream(data);
+    std::size_t result = 0;
+    if (stream)
+      for (const auto& feature : stream->features)
+        result += feature.dimensions.size();
+    return result;
+  };
+  EXPECT_EQ(count(in.out), 3);
+  for (std::size_t size = 0; size < in.out.size(); ++size)
+    EXPECT_LE(count(std::span(in.out).first(size)), 3);
+  for (std::size_t i = 0; i < in.out.size(); ++i) {
+    Bytes data = in.out;
+    data[i] ^= 0xff;
+    EXPECT_LE(count(data), 3);
+  }
+}
+
+}  // namespace
+}  // namespace openswfeat

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_SRC_CLASS_NUMBERS_H_
+#define OPENSWFEAT_SRC_CLASS_NUMBERS_H_
+
+// Finds the classes of objects.
+//
+// Only the first object of a class shows the name of the class. The others
+// have its number, but the number is not stored with the name. It is found by
+// counting. The stream starts with the number of its first class, and every
+// class and every object takes the next one. What can be recognised for certain
+// gives a lower bound for the number of a class. An upper bound also counts
+// everything that could be the start of an object by chance. A class is only
+// certain if these bounds leave exactly one.
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace openswfeat::internal {
+
+inline constexpr std::size_t kTagSize = 2;
+inline constexpr std::size_t kLongTagSize = 6;
+
+/// The caller has to check the size.
+[[nodiscard]] uint32_t U16At(std::span<const uint8_t> data, std::size_t at);
+[[nodiscard]] uint32_t U32At(std::span<const uint8_t> data, std::size_t at);
+
+/// Objects are only compared with classes of their own kind.
+enum class ObjectKind {
+  kOther,
+  kFeature,
+  kParameter,
+  kDimension,
+};
+
+struct ClassDeclaration {
+  std::size_t begin = 0;
+  std::size_t end = 0;
+  std::string_view name;
+  ObjectKind kind = ObjectKind::kOther;
+};
+
+/// An object of which the start is known.
+struct KnownObject {
+  ObjectKind kind = ObjectKind::kOther;
+  std::size_t begin = 0;
+  std::size_t end = 0;  // of the fields that are known
+  /// Position of the object with its name, if it has one.
+  std::optional<std::size_t> name_object;
+  /// Zero if the class is declared here.
+  uint32_t class_number = 0;
+  std::size_t declaration = 0;  // only if the class is declared here
+};
+
+/// Finds the declarations in a stream. Their names point into `data`.
+[[nodiscard]] std::vector<ClassDeclaration> FindDeclarations(
+    std::span<const uint8_t> data);
+
+/// Finds the tag of an object that ends at `end`.
+class TagFinder {
+ public:
+  TagFinder(std::span<const uint8_t> data,
+            const std::vector<ClassDeclaration>& declarations);
+  /// @return The object with `begin`, `class_number` and `declaration`.
+  [[nodiscard]] std::optional<KnownObject> EndingAt(std::size_t end) const;
+
+ private:
+  std::span<const uint8_t> data_;
+  const std::vector<ClassDeclaration>& declarations_;
+  std::map<std::size_t, std::size_t> by_end_;
+};
+
+/// Whether the stream shows the number of its first class.
+[[nodiscard]] bool HasFirstNumber(
+    const std::vector<ClassDeclaration>& declarations);
+
+/// Finds for each class number the declarations that it can belong to. Numbers
+/// of classes from other streams are missing.
+[[nodiscard]] std::map<uint32_t, std::vector<std::size_t>> ResolveClassNumbers(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const std::vector<KnownObject>& objects);
+
+}  // namespace openswfeat::internal
+#endif  // OPENSWFEAT_SRC_CLASS_NUMBERS_H_

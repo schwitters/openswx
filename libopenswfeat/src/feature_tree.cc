@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <map>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -53,6 +55,29 @@ std::vector<ConfigurationFeatures> ReadConfigurations(
   return result;
 }
 
+void ReadFeatures(const openswx::ContainerInspection& inspection,
+                  ConfigurationFeatures& configuration,
+                  std::vector<Limitation>& limitations) {
+  const std::string name =
+      "Contents/Config-" + std::to_string(configuration.index);
+  const auto* data = FindStream(inspection, name + "-ResolvedFeatures");
+  if (data == nullptr) return;
+  const auto* configuration_data = FindStream(inspection, name);
+  auto stream = internal::ReadFeatureStream(
+      *data, configuration_data == nullptr
+                 ? std::span<const uint8_t>{}
+                 : std::span<const uint8_t>(*configuration_data));
+  if (!stream) {
+    limitations.push_back(
+        {LimitationCode::kUnreadableFeatures, configuration.index});
+    return;
+  }
+  configuration.features = std::move(stream->features);
+  if (stream->dimensions_without_feature > 0)
+    limitations.push_back(
+        {LimitationCode::kDimensionsWithoutFeature, configuration.index});
+}
+
 // The list of the document replaces what the configuration has stored.
 void ApplyStates(ConfigurationFeatures& configuration) {
   if (!configuration.features || !configuration.states) return;
@@ -92,15 +117,7 @@ openswx::Result<FeatureTree> ReadFeatureTree(
 
   bool has_features = false;
   for (auto& configuration : tree.configurations) {
-    const std::string name = "Contents/Config-" +
-                             std::to_string(configuration.index) +
-                             "-ResolvedFeatures";
-    if (const auto* data = FindStream(inspection, name)) {
-      configuration.features = internal::ReadFeatureStream(*data);
-      if (!configuration.features)
-        tree.limitations.push_back(
-            {LimitationCode::kUnreadableFeatures, configuration.index});
-    }
+    ReadFeatures(inspection, configuration, tree.limitations);
     has_features = has_features || configuration.features;
     ApplyStates(configuration);
   }
@@ -141,6 +158,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable suppression list";
     case LimitationCode::kUnreadableFeatures:
       return "unreadable features";
+    case LimitationCode::kDimensionsWithoutFeature:
+      return "dimensions without feature";
   }
   return "invalid";
 }

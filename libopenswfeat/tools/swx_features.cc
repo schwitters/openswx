@@ -2,12 +2,16 @@
 // Copyright (c) 2026 openswx contributors
 
 // Prints the feature tree of SolidWorks parts as tab-separated text.
+#include <array>
+#include <charconv>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "openparasolid/model.h"
@@ -27,10 +31,13 @@ constexpr int kError = 1;
 constexpr int kUsage = 2;
 
 void PrintUsage(std::ostream& out) {
-  out << "Usage: swx_features [--faces[=0|1]] PART.SLDPRT...\n"
-         "  --faces  Print the features of each face, too. The environment\n"
-         "           variable "
-      << swx_features::kFacesVariable << " sets the default.\n";
+  out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
+         "PART.SLDPRT...\n"
+         "  --dimensions  Print the dimensions of each feature, too.\n"
+         "  --faces       Print the features of each face, too.\n"
+         "The environment variables "
+      << swx_features::kDimensionsVariable << " and "
+      << swx_features::kFacesVariable << " set the defaults.\n";
 }
 
 void PrintError(const std::filesystem::path& path, std::string_view message) {
@@ -45,12 +52,55 @@ std::string ClassText(const Feature& feature) {
   return text;
 }
 
-void PrintFeatures(const std::vector<Feature>& features) {
-  for (const auto& feature : features)
+// Writes a number so that it can be read back without a loss.
+std::string NumberText(double value) {
+  constexpr std::size_t kMaxSize = 32;
+  std::array<char, kMaxSize> text;
+  const auto end =
+      std::to_chars(text.data(), text.data() + text.size(), value).ptr;
+  return {text.data(), end};
+}
+
+struct ValueText {
+  std::string operator()(const openswfeat::Length& value) const {
+    return NumberText(value.metres) + "\tm";
+  }
+  std::string operator()(const openswfeat::Angle& value) const {
+    return NumberText(value.radians) + "\trad";
+  }
+  std::string operator()(const openswfeat::Count& value) const {
+    return std::to_string(value.value) + "\tcount";
+  }
+  std::string operator()(const openswfeat::Factor& value) const {
+    return NumberText(value.value) + "\tfactor";
+  }
+};
+
+void PrintDimensions(const Feature& feature) {
+  for (const auto& dimension : feature.dimensions) {
+    std::cout << "dimension\t" << feature.id.value << "\t" << dimension.name
+              << "\t" << std::visit(ValueText{}, dimension.value) << "\t"
+              << ToString(dimension.form);
+    if (const auto& tolerance = dimension.tolerance)
+      std::cout << "\t" << ToString(tolerance->type) << "\t"
+                << NumberText(tolerance->upper) << "\t"
+                << NumberText(tolerance->lower) << "\t" << tolerance->hole_fit
+                << "\t" << tolerance->shaft_fit;
+    std::cout << "\n";
+  }
+  for (const auto& name : feature.unreadable_dimensions)
+    std::cout << "unreadable dimension\t" << feature.id.value << "\t" << name
+              << "\n";
+}
+
+void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
+  for (const auto& feature : features) {
     std::cout << "feature\t" << feature.id.value << "\t" << feature.name << "\t"
               << ClassText(feature) << "\t" << ToString(feature.suppression)
               << "\t" << ToString(feature.suppression_source) << "\t"
               << (feature.rolled_back ? "rolled back" : "-") << "\n";
+    if (with_dimensions) PrintDimensions(feature);
+  }
 }
 
 std::string_view StepText(const openswfeat::FaceStep& step,
@@ -126,21 +176,24 @@ void PrintLimitation(const openswfeat::Limitation& limitation) {
 
 // Returns the message of an error.
 std::optional<std::string> PrintPart(const std::filesystem::path& path,
-                                     bool with_faces) {
+                                     const swx_features::Options& options) {
   const auto inspection = openswx::InspectContainer(path);
   if (!inspection.ok()) return inspection.error();
   const auto tree = openswfeat::ReadFeatureTree(inspection.value());
   if (!tree.ok()) return tree.error();
   std::cout << "file\t" << path.string() << "\n";
   for (const auto& limitation : tree.value().limitations)
-    PrintLimitation(limitation);
+    if (options.dimensions ||
+        limitation.code !=
+            openswfeat::LimitationCode::kDimensionsWithoutFeature)
+      PrintLimitation(limitation);
   for (const auto& configuration : tree.value().configurations) {
     std::cout << "configuration\t" << configuration.index << "\t"
               << configuration.configuration << "\t"
               << (configuration.features ? "features" : "no features") << "\n";
     if (configuration.features) {
-      PrintFeatures(*configuration.features);
-      if (!with_faces) continue;
+      PrintFeatures(*configuration.features, options.dimensions);
+      if (!options.faces) continue;
       if (auto error =
               PrintFaces(inspection.value(), configuration.configuration,
                          *configuration.features))
@@ -154,14 +207,19 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
   return std::nullopt;
 }
 
+std::optional<std::string_view> ReadVariable(const char* name) {
+  const char* value = std::getenv(name);
+  if (value == nullptr) return std::nullopt;
+  return value;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   const std::vector<std::string_view> arguments(argv + 1, argv + argc);
-  const char* faces = std::getenv(swx_features::kFacesVariable);
   const auto options = swx_features::ParseOptions(
-      arguments,
-      faces == nullptr ? std::nullopt : std::optional<std::string_view>(faces));
+      arguments, {ReadVariable(swx_features::kFacesVariable),
+                  ReadVariable(swx_features::kDimensionsVariable)});
   if (!options.ok()) {
     std::cerr << "Error: " << options.error() << "\n";
     PrintUsage(std::cerr);
@@ -173,7 +231,7 @@ int main(int argc, char* argv[]) {
   }
   int result = 0;
   for (const auto& path : options.value().files)
-    if (const auto error = PrintPart(path, options.value().faces)) {
+    if (const auto error = PrintPart(path, options.value())) {
       PrintError(path, *error);
       result = kError;
     }

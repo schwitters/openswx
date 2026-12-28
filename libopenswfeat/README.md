@@ -15,9 +15,15 @@ for (const auto& configuration : tree.value().configurations)
       std::cout << feature.name << ' ' << feature.class_name << '\n';
 ```
 
-`swx_features PART.SLDPRT...` prints the same as tab-separated text. With
-`--faces` it also prints the features of each face. The environment variable
-`SWX_FEATURES_FACES=1` does the same, and `--faces=0` overrides it.
+`swx_features PART.SLDPRT...` prints the same as tab-separated text. Options add
+more:
+
+| Option | Environment variable | Prints |
+| --- | --- | --- |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions of each feature |
+| `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
+
+An option overrides its variable, also with `=0`.
 
 `ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
 takes a list of `face_ids` from the `libopenparasolid` model of the part.
@@ -33,7 +39,10 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Folders | Start only. What a folder contains is not read |
 | Lights and cameras | Not read. They are stored elsewhere |
 | Features of a face | Read, including those behind patterns, mirrors and shells |
-| Dimensions, sketches | Not read |
+| Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
+| Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
+| Other dimensions of sketches, sketches | Not read |
+| End conditions, such as blind or through all | Not read |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -58,7 +67,7 @@ A feature consists of its class, an object with the name and its data:
 
 | Bytes after the name | Contents |
 | --- | --- |
-| 0 | u32, 1 if it is below the rollback bar |
+| 0 | u32, bit 0 is set if it is below the rollback bar. The other bits are not known |
 | 4 | u32, flags |
 | 8 | u32, object number |
 | 12 | u32, zero |
@@ -70,6 +79,38 @@ neither is then the place of the last field.
 
 Only the first object of a class has the name of the class. The others have its
 number. How the numbers are found is described in `src/feature_stream.cc`.
+
+## Dimensions
+
+A dimension of a feature is an object of a class such as
+`ParallelPlaneDistanceDim_c` or `ThreeDRadiusDim_c`, the number of its uses (u32)
+and a parameter. The parameters of a sketch have zero instead of the first two.
+A parameter consists of its class, an object with the name and its data:
+
+| Bytes after the name | Contents |
+| --- | --- |
+| 0 | u32, zero |
+| 4 | u32, flags |
+| 8 | u32, `ffffffff` instead of an object number |
+| 12 | u32 zero, text, u16 zero |
+| after the text | The value: u32 for `moIntegerParameter_c`, else f64 in metres or radians |
+| after the value | u8, tolerance, u32 number |
+
+The tolerance is zero (u16) or an object `moDimTolerance_c`: type (u32, as in
+`swTolType_e`), u32 zero, upper and lower deviation (f64), 25 bytes, the fits of
+the hole and the shaft (text), 36 bytes, three texts and u32 zero. The stream
+also keeps values that the type does not use. They are left out.
+
+The class of the parameter can be declared in `Contents/Config-N`, whose class
+numbers precede those of the features.
+
+A dimension belongs to the last feature before it. If that one is stored inside
+another feature, the numbers tell them apart: a feature gets its number after its
+dimensions. Dimensions behind a sketch belong to an object that is not
+recognised. They are only counted.
+
+SolidWorks also stores dimensions that it does not show. A sketch also keeps the
+earlier states of its dimensions.
 
 ## Faces
 

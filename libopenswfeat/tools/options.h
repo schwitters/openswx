@@ -14,22 +14,29 @@
 namespace swx_features {
 
 inline constexpr const char* kFacesVariable = "SWX_FEATURES_FACES";
+inline constexpr const char* kDimensionsVariable = "SWX_FEATURES_DIMENSIONS";
+
+/// Values of the environment variables that are set.
+struct Environment {
+  std::optional<std::string_view> faces;
+  std::optional<std::string_view> dimensions;
+};
 
 struct Options {
   bool help = false;
   /// Print the features of each face, too.
   bool faces = false;
+  /// Print the dimensions of each feature, too.
+  bool dimensions = false;
   /// Not empty unless `help` is set.
   std::vector<std::filesystem::path> files;
 };
 
 /// @param arguments Without the name of the program. They take precedence over
 /// the environment.
-/// @param faces Value of the environment variable `kFacesVariable`, if it is
-/// set.
 [[nodiscard]] openswx::Result<Options> ParseOptions(
     std::span<const std::string_view> arguments,
-    std::optional<std::string_view> faces);
+    const Environment& environment);
 
 }  // namespace swx_features
 #endif  // OPENSWFEAT_TOOLS_OPTIONS_H_

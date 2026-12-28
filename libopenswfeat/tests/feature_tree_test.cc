@@ -4,7 +4,8 @@
 
 #include <gtest/gtest.h>
 
-#include <map>
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,92 +14,12 @@
 #include "configuration_states.h"
 #include "feature_stream.h"
 #include "modern_file_builder.h"
+#include "stream_writer.h"
 
 namespace openswfeat {
 namespace {
 
-using openswx::test::AppendU16;
-using openswx::test::AppendU32;
-using openswx::test::Bytes;
-
-constexpr uint32_t kStart = 100;   // number of the first class of a stream
-constexpr uint32_t kNameTag = 4;   // class of the names, known from elsewhere
-constexpr uint32_t kOtherTag = 7;  // any other class from elsewhere
-
-void AppendText(Bytes& out, std::string_view text) {
-  out.insert(out.end(), {0xff, 0xfe, 0xff, static_cast<uint8_t>(text.size())});
-  for (const char c : text) AppendU16(out, static_cast<uint8_t>(c));
-}
-void AppendZeros(Bytes& out, std::size_t size) {
-  out.insert(out.end(), size, 0);
-}
-
-// Writes objects and counts them as SolidWorks does.
-class ObjectWriter {
- public:
-  explicit ObjectWriter(uint32_t next) : next_(next) {}
-
-  void Object(const std::string& name) {
-    if (const auto known = classes_.find(name); known != classes_.end()) {
-      Tag(known->second);
-      return;
-    }
-    AppendU16(out, 0xffff);
-    AppendU16(out, 1);
-    AppendU16(out, name.size());
-    out.insert(out.end(), name.begin(), name.end());
-    classes_[name] = next_;
-    next_ += 2;
-  }
-  void Tag(uint32_t number) {
-    if (number < 0x7fff) {
-      AppendU16(out, 0x8000 | number);
-    } else {
-      AppendU16(out, 0x7fff);
-      AppendU32(out, 0x80000000 | number);
-    }
-    ++next_;
-  }
-  [[nodiscard]] uint32_t next() const { return next_; }
-
-  Bytes out;
-
- private:
-  std::map<std::string, uint32_t> classes_;
-  uint32_t next_;
-};
-
-class FeatureWriter : public ObjectWriter {
- public:
-  explicit FeatureWriter(uint32_t start = kStart) : ObjectWriter(start) {
-    AppendU32(out, start);
-    AppendU16(out, 25);
-  }
-  void Feature(const std::string& class_name, uint32_t id,
-               std::string_view name, bool suppressed = false,
-               bool rolled_back = false, const Bytes& inputs = {0, 0}) {
-    Object(class_name);
-    Tag(kNameTag);
-    AppendText(out, name);
-    AppendU32(out, rolled_back ? 1 : 0);
-    AppendU32(out, 0xc0000000);
-    AppendU32(out, id);
-    AppendU32(out, 0);
-    AppendText(out, "");
-    AppendU32(out, 0);
-    AppendU16(out, 0);
-    openswx::test::AppendAll(out, inputs);
-    AppendU32(out, 0);
-    AppendU16(out, suppressed ? 1 : 0);
-    AppendZeros(out, 20);
-  }
-  void OtherObjects(uint32_t count) {
-    for (; count > 0; --count) {
-      Tag(kOtherTag);
-      AppendZeros(out, 4);
-    }
-  }
-};
+using namespace test;  // NOLINT: the writers are only for tests
 
 std::vector<std::string> Classes(const std::vector<Feature>& features) {
   std::vector<std::string> result;
@@ -111,19 +32,19 @@ TEST(FeatureStreamTest, ReadsNamesOrderAndFlags) {
   in.Feature("moSensorFolder_c", 22, "Sensors");
   in.Feature("moProfileFeature_c", 26, "Sketch1");
   in.Feature("moExtrusion_c", 32, "Boss", true);
-  in.Feature("moCut_c", 40, "Cut", false, true);
+  in.Feature("moCut_c", 40, "Cut", false, 1);
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 4);
-  const auto& boss = (*features)[2];
+  ASSERT_EQ(features->features.size(), 4);
+  const auto& boss = features->features[2];
   EXPECT_EQ(boss.name, "Boss");
   EXPECT_EQ(boss.id, FeatureId{32});
   EXPECT_EQ(boss.class_name, "moExtrusion_c");
   EXPECT_EQ(boss.suppression, Suppression::kSuppressed);
   EXPECT_EQ(boss.suppression_source, SuppressionSource::kConfiguration);
   EXPECT_FALSE(boss.rolled_back);
-  EXPECT_EQ((*features)[3].suppression, Suppression::kActive);
-  EXPECT_TRUE((*features)[3].rolled_back);
+  EXPECT_EQ(features->features[3].suppression, Suppression::kActive);
+  EXPECT_TRUE(features->features[3].rolled_back);
 }
 
 TEST(FeatureStreamTest, FindsTheClassesOfLaterFeatures) {
@@ -137,7 +58,7 @@ TEST(FeatureStreamTest, FindsTheClassesOfLaterFeatures) {
   in.Feature("moExtrusion_c", 40, "Boss2");
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  EXPECT_EQ(Classes(*features),
+  EXPECT_EQ(Classes(features->features),
             (std::vector<std::string>{"moSensorFolder_c", "moProfileFeature_c",
                                       "moExtrusion_c", "moProfileFeature_c",
                                       "moExtrusion_c"}));
@@ -150,8 +71,8 @@ TEST(FeatureStreamTest, ReadsLongClassNumbers) {
   in.Feature("moProfileFeature_c", 33, "Sketch2");
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 3);
-  EXPECT_EQ((*features)[2].class_name, "moProfileFeature_c");
+  ASSERT_EQ(features->features.size(), 3);
+  EXPECT_EQ(features->features[2].class_name, "moProfileFeature_c");
 }
 
 // The bytes between the features could be objects or not, so both classes are
@@ -173,9 +94,9 @@ TEST(FeatureStreamTest, DoesNotGuessTheClass) {
   AppendZeros(in.out, 40);
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 4);
-  EXPECT_EQ((*features)[3].class_name, "");
-  EXPECT_EQ((*features)[3].possible_classes,
+  ASSERT_EQ(features->features.size(), 4);
+  EXPECT_EQ(features->features[3].class_name, "");
+  EXPECT_EQ(features->features[3].possible_classes,
             (std::vector<std::string>{"moExtrusion_c", "moCut_c"}));
 }
 
@@ -187,24 +108,24 @@ TEST(FeatureStreamTest, LeavesTheClassOpenWithoutTheFirstNumber) {
   data.insert(data.begin(), {0, 0});
   const auto features = internal::ReadFeatureStream(data);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 2);
-  EXPECT_EQ((*features)[0].class_name, "moSensorFolder_c");
-  EXPECT_EQ((*features)[1].class_name, "");
-  EXPECT_TRUE((*features)[1].possible_classes.empty());
+  ASSERT_EQ(features->features.size(), 2);
+  EXPECT_EQ(features->features[0].class_name, "moSensorFolder_c");
+  EXPECT_EQ(features->features[1].class_name, "");
+  EXPECT_TRUE(features->features[1].possible_classes.empty());
 }
 
 TEST(FeatureStreamTest, SuppressionBehindInputs) {
   FeatureWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");
-  in.Feature("moExtrusion_c", 32, "Boss", true, false, {2, 0, 9, 0, 11, 0});
+  in.Feature("moExtrusion_c", 32, "Boss", true, 0, {2, 0, 9, 0, 11, 0});
   // The second input is stored in place, so the flag cannot be found.
-  in.Feature("moCut_c", 40, "Cut", true, false, {2, 0, 9, 0, 7, 0x80});
+  in.Feature("moCut_c", 40, "Cut", true, 0, {2, 0, 9, 0, 7, 0x80});
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 3);
-  EXPECT_EQ((*features)[1].suppression, Suppression::kSuppressed);
-  EXPECT_EQ((*features)[2].suppression, Suppression::kUnknown);
-  EXPECT_EQ((*features)[2].suppression_source, SuppressionSource::kNone);
+  ASSERT_EQ(features->features.size(), 3);
+  EXPECT_EQ(features->features[1].suppression, Suppression::kSuppressed);
+  EXPECT_EQ(features->features[2].suppression, Suppression::kUnknown);
+  EXPECT_EQ(features->features[2].suppression_source, SuppressionSource::kNone);
 }
 
 TEST(FeatureStreamTest, FoldersAndRepeatedFeatures) {
@@ -215,9 +136,22 @@ TEST(FeatureStreamTest, FoldersAndRepeatedFeatures) {
   in.Feature("moFlatPattern_c", 70, "Flat");
   const auto features = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(features);
-  ASSERT_EQ(features->size(), 3);
-  EXPECT_FALSE((*features)[0].is_folder_end);
-  EXPECT_TRUE((*features)[1].is_folder_end);
+  ASSERT_EQ(features->features.size(), 3);
+  EXPECT_FALSE(features->features[0].is_folder_end);
+  EXPECT_TRUE(features->features[1].is_folder_end);
+}
+
+// Only the first bit tells whether the feature is rolled back.
+TEST(FeatureStreamTest, OtherStateBits) {
+  FeatureWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moHoleWzd_c", 34, "Hole1", false, 4);
+  in.Feature("moHoleWzd_c", 35, "Hole2", false, 5);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 3);
+  EXPECT_FALSE(stream->features[1].rolled_back);
+  EXPECT_TRUE(stream->features[2].rolled_back);
 }
 
 TEST(FeatureStreamTest, DamagedStreams) {
@@ -231,7 +165,7 @@ TEST(FeatureStreamTest, DamagedStreams) {
   for (std::size_t size = 0; size < in.out.size(); ++size) {
     const auto features =
         internal::ReadFeatureStream(std::span(in.out).first(size));
-    if (features) EXPECT_LE(features->size(), 3);
+    if (features) EXPECT_LE(features->features.size(), 3);
   }
 }
 
@@ -412,6 +346,25 @@ TEST(FeatureTreeTest, ListOfTheDocumentWins) {
   EXPECT_FALSE(c.features);
   ASSERT_TRUE(c.states);
   EXPECT_EQ(c.states->front().suppression, Suppression::kActive);
+}
+
+TEST(FeatureTreeTest, ReportsDimensionsWithoutFeature) {
+  DimensionWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Dimension("ParallelPlaneDistanceDim_c", "moLengthParameter_c", "D1", 0.01,
+               21);
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 3}})},
+      {"Contents/Config-3-ResolvedFeatures", in.out},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& limitations = result.value().limitations;
+  const auto found = std::find_if(
+      limitations.begin(), limitations.end(), [](const Limitation& limitation) {
+        return limitation.code == LimitationCode::kDimensionsWithoutFeature;
+      });
+  ASSERT_NE(found, limitations.end());
+  EXPECT_EQ(found->configuration_index, 3);
 }
 
 TEST(FeatureTreeTest, ReportsWhatCannotBeRead) {

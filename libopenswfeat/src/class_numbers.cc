@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "class_numbers.h"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+#include "object_stream.h"
+
+namespace openswfeat::internal {
+namespace {
+
+constexpr std::size_t kFirstClass = 6;  // if the stream shows its number
+
+bool IsLetter(uint8_t c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+bool IsNameCharacter(uint8_t c) {
+  return IsLetter(c) || (c >= '0' && c <= '9') || c == '_';
+}
+
+class ClassNumbers {
+ public:
+  ClassNumbers(std::span<const uint8_t> data,
+               const std::vector<ClassDeclaration>& declarations,
+               const std::vector<KnownObject>& objects)
+      : declarations_(declarations), start_(U32At(data, 0)) {
+    FindTags(data, objects);
+    CountCertainObjects(objects);
+    for (const auto& object : objects)
+      if (object.class_number >= start_)
+        uses_.try_emplace(object.class_number, Use{object.begin, object.kind});
+  }
+
+  // For each number the declarations that it can belong to.
+  std::map<uint32_t, std::vector<std::size_t>> Resolve() {
+    constexpr int kMaxRounds = 8;
+    std::map<uint32_t, std::vector<std::size_t>> result;
+    for (const int64_t count : certain_) low_.push_back(start_ + count);
+    high_.assign(declarations_.size(), std::numeric_limits<int32_t>::max());
+    for (int round = 0; round < kMaxRounds; ++round) {
+      const auto old_low = low_;
+      const auto old_high = high_;
+      CountPossibleObjects();
+      Tighten();
+      // Bounds that exclude each other mean that a count is wrong.
+      for (std::size_t i = 0; i < low_.size(); ++i)
+        if (low_[i] > high_[i]) return {};
+      result = Candidates();
+      for (const auto& [number, candidates] : result)
+        if (candidates.size() == 1)
+          low_[candidates.front()] = high_[candidates.front()] = number;
+      if (low_ == old_low && high_ == old_high) break;
+    }
+    return result;
+  }
+
+ private:
+  struct Use {
+    std::size_t begin;
+    ObjectKind kind;
+  };
+  struct Tag {
+    std::size_t at;
+    int64_t number;
+  };
+
+  // Finds everything that looks like the start of an object of a known class,
+  // except where the bytes are known to be something else.
+  void FindTags(std::span<const uint8_t> data,
+                const std::vector<KnownObject>& objects) {
+    std::vector<std::pair<std::size_t, std::size_t>> known;
+    for (const auto& declaration : declarations_)
+      known.push_back({declaration.begin, declaration.end});
+    for (const auto& object : objects)
+      known.push_back({object.begin, object.end});
+    std::sort(known.begin(), known.end());
+    auto skip = known.begin();
+    for (std::size_t at = 0; at + kTagSize <= data.size(); ++at) {
+      while (skip != known.end() && skip->second <= at) ++skip;
+      if (skip != known.end() && skip->first <= at) {
+        at = skip->second - 1;
+        continue;
+      }
+      const uint32_t tag = U16At(data, at);
+      if (tag == kLongIndex && at + kLongTagSize <= data.size() &&
+          (U32At(data, at + kTagSize) & kLongClassFlag) != 0)
+        tags_.push_back({at, U32At(data, at + kTagSize) & ~kLongClassFlag});
+      else if (tag > kClassFlag && tag != kNewClass)
+        tags_.push_back({at, tag & ~kClassFlag});
+    }
+  }
+  void CountCertainObjects(const std::vector<KnownObject>& objects) {
+    // A class and its object take two numbers, the name of a feature one, and a
+    // feature of a known class one.
+    constexpr int64_t kClassAndObject = 2;
+    std::vector<std::pair<std::size_t, int64_t>> numbers;
+    for (const auto& declaration : declarations_)
+      numbers.push_back({declaration.begin, kClassAndObject});
+    for (const auto& object : objects) {
+      if (object.name_object) numbers.push_back({*object.name_object, 1});
+      if (object.class_number != 0) numbers.push_back({object.begin, 1});
+    }
+    std::sort(numbers.begin(), numbers.end());
+    int64_t count = 0;
+    auto next = numbers.begin();
+    for (const auto& declaration : declarations_) {
+      for (; next != numbers.end() && next->first < declaration.begin; ++next)
+        count += next->second;
+      certain_.push_back(count);
+    }
+  }
+  void CountPossibleObjects() {
+    possible_ = certain_;
+    int64_t count = 0;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < declarations_.size(); ++i) {
+      for (; next < tags_.size() && tags_[next].at < declarations_[i].begin;
+           ++next)
+        if (IsPossible(tags_[next].number, i)) ++count;
+      possible_[i] += count;
+    }
+  }
+  // Whether the number can be a class that is known before declaration `end`.
+  [[nodiscard]] bool IsPossible(int64_t number, std::size_t end) const {
+    if (number < start_) return true;  // declared in another stream
+    const auto last = std::upper_bound(
+        low_.begin(), low_.begin() + static_cast<std::ptrdiff_t>(end), number);
+    return last != low_.begin() &&
+           number <= high_[static_cast<std::size_t>(last - low_.begin()) - 1];
+  }
+  void Tighten() {
+    const std::size_t size = declarations_.size();
+    for (std::size_t i = 0; i < size; ++i)
+      high_[i] = std::min(high_[i], start_ + possible_[i]);
+    for (std::size_t i = 1; i < size; ++i) {
+      low_[i] = std::max(low_[i], low_[i - 1] + certain_[i] - certain_[i - 1]);
+      high_[i] =
+          std::min(high_[i], high_[i - 1] + possible_[i] - possible_[i - 1]);
+    }
+    for (std::size_t i = size - 1; i > 0; --i) {
+      low_[i - 1] =
+          std::max(low_[i - 1], low_[i] - (possible_[i] - possible_[i - 1]));
+      high_[i - 1] =
+          std::min(high_[i - 1], high_[i] - (certain_[i] - certain_[i - 1]));
+    }
+  }
+  [[nodiscard]] std::map<uint32_t, std::vector<std::size_t>> Candidates()
+      const {
+    std::map<uint32_t, std::vector<std::size_t>> result;
+    for (const auto& [number, first_use] : uses_) {
+      auto& candidates = result[number];
+      for (std::size_t i = 0; i < declarations_.size(); ++i)
+        if (declarations_[i].kind == first_use.kind &&
+            declarations_[i].begin < first_use.begin && low_[i] <= number &&
+            number <= high_[i])
+          candidates.push_back(i);
+      // The class is not declared where it can be recognised. This says nothing
+      // about the others.
+      if (candidates.empty()) result.erase(number);
+    }
+    // Neighbours have to fit together.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto a = result.begin(); a != result.end(); ++a) {
+        const auto b = std::next(a);
+        if (b == result.end()) break;
+        const int64_t distance = int64_t{b->first} - a->first;
+        const auto fits = [&](std::size_t i, std::size_t j) {
+          return i < j && certain_[j] - certain_[i] <= distance &&
+                 distance <= possible_[j] - possible_[i];
+        };
+        const auto removed =
+            std::erase_if(a->second,
+                          [&](std::size_t i) {
+                            return std::none_of(
+                                b->second.begin(), b->second.end(),
+                                [&](std::size_t j) { return fits(i, j); });
+                          }) +
+            std::erase_if(b->second, [&](std::size_t j) {
+              return std::none_of(a->second.begin(), a->second.end(),
+                                  [&](std::size_t i) { return fits(i, j); });
+            });
+        changed = changed || removed > 0;
+      }
+    }
+    return result;
+  }
+
+  const std::vector<ClassDeclaration>& declarations_;
+  int64_t start_;
+  std::vector<Tag> tags_;
+  std::map<uint32_t, Use> uses_;  // number of a class and first use
+  // Numbers taken between the start and each declaration, at least and at most.
+  std::vector<int64_t> certain_, possible_;
+  // Bounds for the number of each declaration, both in ascending order.
+  std::vector<int64_t> low_, high_;
+};
+
+}  // namespace
+
+uint32_t U16At(std::span<const uint8_t> data, std::size_t at) {
+  return data[at] | uint32_t{data[at + 1]} << 8;
+}
+uint32_t U32At(std::span<const uint8_t> data, std::size_t at) {
+  return U16At(data, at) | U16At(data, at + 2) << 16;
+}
+
+std::vector<ClassDeclaration> FindDeclarations(std::span<const uint8_t> data) {
+  constexpr std::size_t kHeader = 6, kMinName = 5, kMaxName = 128;
+  std::vector<ClassDeclaration> result;
+  for (std::size_t at = 0; at + kHeader < data.size();) {
+    const std::size_t size = U16At(data, at + 4);
+    const std::size_t name = at + kHeader;
+    if (U16At(data, at) != kNewClass || size < kMinName || size > kMaxName ||
+        size > data.size() - name || !IsLetter(data[name]) ||
+        !std::all_of(data.begin() + static_cast<std::ptrdiff_t>(name),
+                     data.begin() + static_cast<std::ptrdiff_t>(name + size),
+                     IsNameCharacter)) {
+      ++at;
+      continue;
+    }
+    result.push_back(
+        {at,
+         name + size,
+         {reinterpret_cast<const char*>(data.data()) + name, size}});
+    at = name + size;
+  }
+  return result;
+}
+
+TagFinder::TagFinder(std::span<const uint8_t> data,
+                     const std::vector<ClassDeclaration>& declarations)
+    : data_(data), declarations_(declarations) {
+  for (std::size_t i = 0; i < declarations.size(); ++i)
+    by_end_[declarations[i].end] = i;
+}
+
+std::optional<KnownObject> TagFinder::EndingAt(std::size_t end) const {
+  KnownObject object;
+  object.end = end;
+  if (const auto declared = by_end_.find(end); declared != by_end_.end()) {
+    object.declaration = declared->second;
+    object.begin = declarations_[declared->second].begin;
+    return object;
+  }
+  if (end > data_.size() || end < kTagSize) return {};
+  if (end >= kLongTagSize && U16At(data_, end - kLongTagSize) == kLongIndex &&
+      (U32At(data_, end - 4) & kLongClassFlag) != 0) {
+    object.begin = end - kLongTagSize;
+    object.class_number = U32At(data_, end - 4) & ~kLongClassFlag;
+    return object;
+  }
+  const uint32_t tag = U16At(data_, end - kTagSize);
+  if (tag <= kClassFlag || tag == kNewClass) return {};
+  object.begin = end - kTagSize;
+  object.class_number = tag & ~kClassFlag;
+  return object;
+}
+
+bool HasFirstNumber(const std::vector<ClassDeclaration>& declarations) {
+  return !declarations.empty() && declarations.front().begin == kFirstClass;
+}
+
+std::map<uint32_t, std::vector<std::size_t>> ResolveClassNumbers(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const std::vector<KnownObject>& objects) {
+  if (!HasFirstNumber(declarations)) return {};
+  return ClassNumbers(data, declarations, objects).Resolve();
+}
+
+}  // namespace openswfeat::internal

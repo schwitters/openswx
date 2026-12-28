@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_TESTS_STREAM_WRITER_H_
+#define OPENSWFEAT_TESTS_STREAM_WRITER_H_
+
+// Writers for artificial object streams.
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "modern_file_builder.h"
+
+namespace openswfeat::test {
+
+using openswx::test::AppendU16;
+using openswx::test::AppendU32;
+using openswx::test::Bytes;
+
+inline constexpr uint32_t kStart =
+    100;  // number of the first class of a stream
+inline constexpr uint32_t kNameTag =
+    4;  // class of the names, known from elsewhere
+inline constexpr uint32_t kOtherTag = 7;  // any other class from elsewhere
+
+inline void AppendText(Bytes& out, std::string_view text) {
+  out.insert(out.end(), {0xff, 0xfe, 0xff, static_cast<uint8_t>(text.size())});
+  for (const char c : text) AppendU16(out, static_cast<uint8_t>(c));
+}
+inline void AppendZeros(Bytes& out, std::size_t size) {
+  out.insert(out.end(), size, 0);
+}
+
+// Writes objects and counts them as SolidWorks does.
+class ObjectWriter {
+ public:
+  explicit ObjectWriter(uint32_t next) : next_(next) {}
+
+  void Object(const std::string& name) {
+    if (const auto known = classes_.find(name); known != classes_.end()) {
+      Tag(known->second);
+      return;
+    }
+    AppendU16(out, 0xffff);
+    AppendU16(out, 1);
+    AppendU16(out, name.size());
+    out.insert(out.end(), name.begin(), name.end());
+    classes_[name] = next_;
+    next_ += 2;
+  }
+  void Tag(uint32_t number) {
+    if (number < 0x7fff) {
+      AppendU16(out, 0x8000 | number);
+    } else {
+      AppendU16(out, 0x7fff);
+      AppendU32(out, 0x80000000 | number);
+    }
+    ++next_;
+  }
+  [[nodiscard]] uint32_t next() const { return next_; }
+
+  Bytes out;
+
+ private:
+  std::map<std::string, uint32_t> classes_;
+  uint32_t next_;
+};
+
+class FeatureWriter : public ObjectWriter {
+ public:
+  explicit FeatureWriter(uint32_t start = kStart) : ObjectWriter(start) {
+    AppendU32(out, start);
+    AppendU16(out, 25);
+  }
+  void Feature(const std::string& class_name, uint32_t id,
+               std::string_view name, bool suppressed = false,
+               uint32_t state = 0, const Bytes& inputs = {0, 0}) {
+    Object(class_name);
+    Tag(kNameTag);
+    AppendText(out, name);
+    AppendU32(out, state);
+    AppendU32(out, 0xc0000000);
+    AppendU32(out, id);
+    AppendU32(out, 0);
+    AppendText(out, "");
+    AppendU32(out, 0);
+    AppendU16(out, 0);
+    openswx::test::AppendAll(out, inputs);
+    AppendU32(out, 0);
+    AppendU16(out, suppressed ? 1 : 0);
+    AppendZeros(out, 20);
+  }
+  void OtherObjects(uint32_t count) {
+    for (; count > 0; --count) {
+      Tag(kOtherTag);
+      AppendZeros(out, 4);
+    }
+  }
+};
+
+struct StoredTolerance {
+  uint32_t type = 0;
+  double upper = 0;
+  double lower = 0;
+};
+
+class DimensionWriter : public FeatureWriter {
+ public:
+  using FeatureWriter::FeatureWriter;
+
+  void Dimension(const std::string& dimension_class,
+                 const std::string& parameter_class, std::string_view name,
+                 double value, uint32_t number) {
+    Begin(dimension_class, parameter_class, name);
+    AppendF64(value);
+    End({}, number);
+  }
+  void Count(std::string_view name, uint32_t value, uint32_t number) {
+    Begin("moNumberDim_c", "moIntegerParameter_c", name);
+    AppendU32(out, value);
+    End({}, number);
+  }
+  void WithTolerance(std::string_view name, double value,
+                     const StoredTolerance& tolerance, uint32_t number) {
+    Begin("ParallelPlaneDistanceDim_c", "moLengthParameter_c", name);
+    AppendF64(value);
+    End(tolerance, number);
+  }
+  void OfSketch(const std::string& parameter_class, std::string_view name,
+                double value, uint32_t number) {
+    AppendU32(out, 0);
+    Parameter([&] { Object(parameter_class); }, name);
+    AppendF64(value);
+    End({}, number);
+  }
+  // With a class that another stream declares.
+  void WithTag(uint32_t tag, std::string_view name, double value,
+               uint32_t number) {
+    Object("ParallelPlaneDistanceDim_c");
+    AppendU32(out, 1);
+    Parameter([&] { Tag(tag); }, name);
+    AppendF64(value);
+    End({}, number);
+  }
+
+ private:
+  void AppendF64(double value) {
+    const auto bits = std::bit_cast<uint64_t>(value);
+    AppendU32(out, static_cast<uint32_t>(bits));
+    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+  }
+  void Begin(const std::string& dimension_class,
+             const std::string& parameter_class, std::string_view name) {
+    Object(dimension_class);
+    AppendU32(out, 1);
+    Parameter([&] { Object(parameter_class); }, name);
+  }
+  template <typename AppendObject>
+  void Parameter(AppendObject append_object, std::string_view name) {
+    append_object();
+    Tag(kNameTag);
+    AppendText(out, name);
+    AppendU32(out, 0);
+    AppendU32(out, 0x40000000);
+    AppendU32(out, 0xffffffff);
+    AppendU32(out, 0);
+    AppendText(out, "");
+    AppendU16(out, 0);
+  }
+  void End(const std::optional<StoredTolerance>& tolerance, uint32_t number) {
+    AppendZeros(out, 1);
+    if (tolerance) {
+      Object("moDimTolerance_c");
+      AppendU32(out, tolerance->type);
+      AppendU32(out, 0);
+      AppendF64(tolerance->upper);
+      AppendF64(tolerance->lower);
+      AppendZeros(out, 25);
+      AppendText(out, "H7");
+      AppendText(out, "g6");
+      AppendZeros(out, 36);
+      for (int i = 0; i < 3; ++i) AppendText(out, "");
+      AppendU32(out, 0);
+    } else {
+      AppendU16(out, 0);
+    }
+    AppendU32(out, number);
+    AppendZeros(out, 8);
+  }
+};
+
+}  // namespace openswfeat::test
+#endif  // OPENSWFEAT_TESTS_STREAM_WRITER_H_

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "openswfeat/dimension.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -59,6 +60,13 @@ struct Feature {
   bool rolled_back = false;
   Suppression suppression = Suppression::kUnknown;
   SuppressionSource suppression_source = SuppressionSource::kNone;
+  /// In the order of the stream. SolidWorks also stores dimensions that it does
+  /// not show, such as those of the unused second direction of a pattern. Of a
+  /// sketch, only the dimensions with a name other than D1, D2 and so on are
+  /// read, as the hole wizard creates them.
+  std::vector<Dimension> dimensions;
+  /// Names of dimensions that are stored but cannot be read for certain.
+  std::vector<std::string> unreadable_dimensions;
   /// Position of the name in the stream of the configuration.
   uint64_t source_offset = 0;
 };
@@ -89,6 +97,8 @@ enum class LimitationCode {
   kUnreadableStates,
   /// The features of a configuration are stored, but cannot be read.
   kUnreadableFeatures,
+  /// Some dimensions of a configuration belong to an unknown feature.
+  kDimensionsWithoutFeature,
 };
 
 /// Something that could not be read.
