@@ -57,10 +57,11 @@ struct SurfaceBounds {
 // Proves that the surface is regular and does not intersect itself over a
 // parameter rectangle. With `closed_u`, the rectangle is one turn of a surface
 // whose U sides are the same curve; it must be regular across this seam, too.
+// `coils` only tries fine grids instead, for several turns of a thread.
 [[nodiscard]] openparasolid::Result<bool> CertifyRegularNurbsSurface(
     const openparasolid::NurbsSurfaceGeometry& surface,
     const std::array<double, 4>& rectangle, double tolerance, uint64_t& checks,
-    bool closed_u = false);
+    bool closed_u = false, bool coils = false);
 // The side of the surface that is a point: V low, U high, V high or U low.
 [[nodiscard]] std::optional<unsigned> CollapsedSide(
     const openparasolid::NurbsSurfaceGeometry& surface, double tolerance);

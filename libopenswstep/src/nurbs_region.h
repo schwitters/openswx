@@ -19,7 +19,7 @@ struct NurbsRegion {
 // Faces on B-surfaces inside one loop of any edges, with or without holes. The
 // edges may be lines, circles, ellipses or splines up to degree three. Proves
 // - with a parameter curve that every edge stays within a quarter of the
-//   tolerance of the surface;
+//   tolerance of the surface, or else within the tolerance;
 // - in the parameter plane that all loops are simple, separate, not nested and
 //   run in the direction of the face normal;
 // - that the surface is regular and does not intersect itself over the

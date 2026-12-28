@@ -333,6 +333,18 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
   auto& pieces = certificate.pieces;
   for (std::size_t i = 0; i < pieces.size(); ++i) pieces[i].parent = i;
   const auto originals = pieces;
+  // A short span can turn back by rounding or have no direction at all. Its
+  // course does not matter within the tolerance; its neighbors are still
+  // separated from each other.
+  std::vector<bool> tiny(originals.size());
+  for (std::size_t i = 0; i < originals.size(); ++i) {
+    const auto& piece = originals[i];
+    tiny[i] = true;
+    for (unsigned k = 1; k <= piece.degree; ++k)
+      tiny[i] = tiny[i] && Length(piece.p[k] - piece.p[0]) <= tolerance / 2;
+  }
+  if (std::all_of(tiny.begin(), tiny.end(), [](bool value) { return value; }))
+    return Return::Err(Unsupported("Simple planar loop has no extent"));
   const auto adjacent_proven = [&](const Piece& a, const Piece& b) {
     const auto& oa = originals[a.parent];
     const auto& ob = originals[b.parent];
@@ -375,7 +387,8 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
     return near(a, tolerance) || near(b, tolerance) || Separate(a, b, 0);
   };
   const auto proven = [&](const Piece& a, const Piece& b) {
-    if (a.parent == b.parent) return Monotone(originals[a.parent]);
+    if (a.parent == b.parent)
+      return tiny[a.parent] || Monotone(originals[a.parent]);
     if ((a.parent + 1) % originals.size() == b.parent)
       return adjacent_proven(a, b);
     if ((b.parent + 1) % originals.size() == a.parent)
@@ -387,7 +400,7 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
     std::string stage = "monotonicity";
     for (std::size_t i = 0; i < pieces.size() && !refine; ++i) {
       if (!Spend(remaining_checks)) return Return::Err(Limit());
-      if (!Monotone(pieces[i])) {
+      if (!tiny[pieces[i].parent] && !Monotone(pieces[i])) {
         refine = i;
         break;
       }
@@ -432,6 +445,58 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
               : Limit());
   }
   return Return::Ok(std::move(certificate));
+}
+// Subdivides the loops until all hulls of different ones are separated.
+Result<bool> SeparateLoops(std::vector<Certificate>& loops, double gap,
+                           uint64_t& remaining) {
+  using Return = Result<bool>;
+  bool refined;
+  do {
+    refined = false;
+    for (std::size_t i = 0; i < loops.size() && !refined; ++i)
+      for (std::size_t j = i + 1; j < loops.size() && !refined; ++j)
+        for (std::size_t a = 0; a < loops[i].pieces.size() && !refined; ++a)
+          for (std::size_t b = 0; b < loops[j].pieces.size(); ++b) {
+            if (!Spend(remaining)) return Return::Err(Limit());
+            auto& left = loops[i].pieces;
+            auto& right = loops[j].pieces;
+            if (Separate(left[a], right[b], gap)) continue;
+            const bool split_left =
+                left[a].degree > 1 &&
+                (right[b].degree == 1 || left[a].depth <= right[b].depth);
+            if (!(split_left ? Split(left, a, remaining)
+                             : Split(right, b, remaining)))
+              return Return::Err(
+                  remaining ? Unsupported("Simple planar loop hulls "
+                                          "touch or cannot be separated")
+                            : Limit());
+            refined = true;
+            break;
+          }
+  } while (refined);
+  return Return::Ok(true);
+}
+// Whether some point of a loop is farther than a distance from another loop.
+bool LeavesLoop(const Certificate& loop, const Certificate& other,
+                double distance, uint64_t& remaining) {
+  for (const auto& piece : loop.pieces) {
+    Piece point;
+    point.p.fill(piece.p[0]);
+    // Only the parts of the other loop next to the point need small hulls.
+    constexpr unsigned kMaxDepth = 12;
+    auto pending = other.pieces;
+    while (!pending.empty()) {
+      if (!Spend(remaining)) return false;
+      const auto last = pending.size() - 1;
+      if (Separate(point, pending[last], distance))
+        pending.pop_back();
+      else if (pending[last].depth >= kMaxDepth ||
+               !Split(pending, last, remaining))
+        break;
+    }
+    if (pending.empty()) return true;
+  }
+  return false;
 }
 bool Contains(const Certificate& loop, Point p, uint64_t& remaining) {
   bool inside = false;
@@ -513,31 +578,23 @@ Result<PlanarRegion> ValidateSimplePlanarRegion(
   // Separate complete control hulls across loops before testing containment.
   // Replacing a Bezier arc by its chord is then a homotopy avoiding every
   // other loop. Chord winding gives exact containment for these certificates.
-  bool refined;
-  do {
-    refined = false;
-    for (std::size_t i = 0; i < certificates.size() && !refined; ++i)
-      for (std::size_t j = i + 1; j < certificates.size() && !refined; ++j)
-        for (std::size_t a = 0; a < certificates[i].pieces.size() && !refined;
-             ++a)
-          for (std::size_t b = 0; b < certificates[j].pieces.size(); ++b) {
-            if (!Spend(remaining_checks)) return Return::Err(Limit());
-            auto& left = certificates[i].pieces;
-            auto& right = certificates[j].pieces;
-            if (Separate(left[a], right[b], tolerance)) continue;
-            const bool split_left =
-                left[a].degree > 1 &&
-                (right[b].degree == 1 || left[a].depth <= right[b].depth);
-            if (!(split_left ? Split(left, a, remaining_checks)
-                             : Split(right, b, remaining_checks)))
-              return Return::Err(
-                  remaining_checks ? Unsupported("Simple planar loop hulls "
-                                                 "touch or cannot be separated")
-                                   : Limit());
-            refined = true;
-            break;
-          }
-  } while (refined);
+  const auto originals = certificates;
+  auto separate = SeparateLoops(certificates, tolerance, remaining_checks);
+  if (!separate.ok() && remaining_checks) {
+    // Loops may come closer to each other in places, since the curves are
+    // written as they are. But no loop may accompany another one all along: the
+    // face would be nothing but a sliver.
+    certificates = originals;
+    bool apart = true;
+    for (std::size_t i = 0; i < certificates.size() && apart; ++i)
+      for (std::size_t j = 0; j < certificates.size() && apart; ++j)
+        apart = i == j || LeavesLoop(certificates[i], certificates[j],
+                                     tolerance, remaining_checks);
+    if (apart)
+      separate = SeparateLoops(certificates, tolerance / 8, remaining_checks);
+    if (!remaining_checks) return Return::Err(Limit());
+  }
+  if (!separate.ok()) return Return::Err(separate.error());
   for (std::size_t i = 0; i < certificates.size(); ++i) {
     if (i == *outer) continue;
     const auto p = certificates[i].pieces.front().p[0];

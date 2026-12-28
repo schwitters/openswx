@@ -140,6 +140,63 @@ TEST(OpenSwStepSplineBoundary, AcceptsSplineSpansBelowTheTolerance) {
   ASSERT_TRUE(simple.ok()) << simple.error().message;
   EXPECT_NEAR(simple.value().area, 4, 1e-9);
 }
+TEST(OpenSwStepSplineBoundary, IgnoresTheCourseOfTinySpans) {
+  // The upper side is a straight cubic spline. Its middle span turns back by
+  // `back` and has no direction at all if it is only a point.
+  for (const auto& [back, valid] :
+       {std::pair{0., true}, {1e-20, true}, {3e-8, true}, {1e-3, false}}) {
+    Contour contour;
+    contour.geometry = {
+        LineGeometry{{0, 0, 0}, {1, 0, 0}}, LineGeometry{{4, 0, 0}, {0, 1, 0}},
+        NurbsCurveGeometry{}, LineGeometry{{0, 1, 0}, {0, -1, 0}}};
+    contour.ends = {4, 1, 4, 1};
+    auto& spline = std::get<NurbsCurveGeometry>(contour.geometry[2]);
+    spline.axis.degree = 3;
+    spline.axis.control_count = 10;
+    spline.axis.knots = {0, 2, 2.5, 4};
+    spline.axis.multiplicities = {4, 3, 3, 4};
+    spline.controls.dimension = 3;
+    for (const double x :
+         {4., 3., 2.5, 2., 2 + back, 2 - back, 2., 1.5, 1., 0.})
+      spline.controls.values.insert(spline.controls.values.end(), {x, 1., 0.});
+    uint64_t checks = 1000000;
+    const auto result = internal::ValidateSimplePlanarLoop(
+        contour.Curves(), Plane(), true, 1e-7, checks);
+    EXPECT_EQ(result.ok(), valid)
+        << back << ": " << (result.ok() ? "" : result.error().message);
+    if (result.ok()) EXPECT_NEAR(result.value().area, 4, 1e-9);
+  }
+}
+TEST(OpenSwStepSplineBoundary, AcceptsLoopsThatComeCloseInPlaces) {
+  constexpr double kTolerance = 1e-7, kPi = std::numbers::pi;
+  const auto validate = [&](double radius, double x) {
+    const GeometryPayload outer =
+                              CircleGeometry{
+                                  {0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2},
+                          hole = CircleGeometry{
+                              {x, 0, 0}, {0, 0, 1}, {1, 0, 0}, radius};
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        {{&outer, 0, 2 * kPi}}, {{&hole, 2 * kPi, 0}}};
+    uint64_t checks = 10000000;
+    return internal::ValidateSimplePlanarRegion(loops, Plane(), true,
+                                                kTolerance, checks);
+  };
+  // The hole nearly reaches the outer circle at one side.
+  for (const double gap : {2., .5, .2}) {
+    const auto region = validate(1, 1 - gap * kTolerance);
+    ASSERT_TRUE(region.ok()) << gap << ": " << region.error().message;
+    EXPECT_NEAR(region.value().area, 3 * kPi, 1e-9);
+  }
+  for (const double gap : {.05, 0., -.5, -1e6})
+    EXPECT_FALSE(validate(1, 1 - gap * kTolerance).ok()) << gap;
+  // A ring that is narrower than the tolerance all around is no face.
+  for (const double gap : {.9, .5, .2}) {
+    const auto region = validate(2 - gap * kTolerance, 0);
+    ASSERT_FALSE(region.ok()) << gap;
+    EXPECT_EQ(region.error().code, ErrorCode::kUnsupportedFormat);
+  }
+  EXPECT_TRUE(validate(1.9, 0).ok());
+}
 TEST(OpenSwStepSplineBoundary,
      RejectsWrongWindingOutOfPlaneAndCrossingControls) {
   for (int bad = 0; bad < 4; ++bad) {

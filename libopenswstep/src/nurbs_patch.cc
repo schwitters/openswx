@@ -603,10 +603,13 @@ struct Cell {
 // everywhere. Such a map is injective on a convex domain.
 // With `closed_u`, rectangles may also lie across the seam. They are convex
 // parts of the unrolled domain.
+// With `coils`, only finer grids are tried, for threads: several turns of a
+// narrow groove.
 Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
-                       uint64_t& checks, bool closed_u = false) {
+                       uint64_t& checks, bool closed_u = false,
+                       bool coils = false) {
   using Return = Result<bool>;
-  constexpr std::array<std::array<unsigned, 2>, 13> kOpenGrids{{{4, 4},
+  constexpr std::array<std::array<unsigned, 2>, 15> kOpenGrids{{{4, 4},
                                                                 {8, 4},
                                                                 {4, 8},
                                                                 {16, 4},
@@ -618,13 +621,18 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
                                                                 {4, 64},
                                                                 {32, 32},
                                                                 {128, 4},
-                                                                {4, 128}}};
+                                                                {4, 128},
+                                                                {8, 256},
+                                                                {8, 512}}};
   // A turn needs several cells that see less than half of it.
   constexpr std::array<std::array<unsigned, 2>, 4> kClosedGrids{
       {{8, 8}, {16, 16}, {16, 64}, {16, 128}}};
-  const auto grids =
-      closed_u ? std::span<const std::array<unsigned, 2>>(kClosedGrids)
-               : std::span<const std::array<unsigned, 2>>(kOpenGrids);
+  constexpr std::size_t kCoilGrids = 2;
+  auto grids = closed_u ? std::span<const std::array<unsigned, 2>>(kClosedGrids)
+                        : std::span<const std::array<unsigned, 2>>(kOpenGrids);
+  if (!closed_u)
+    grids =
+        coils ? grids.last(kCoilGrids) : grids.first(grids.size() - kCoilGrids);
   const auto origin = Points(Side(s, 0), false).front();
   for (const auto& [nu, nv] : grids) {
     std::vector<Cell> cells;
@@ -1031,13 +1039,13 @@ Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
 Result<bool> CertifyRegularNurbsSurface(const NurbsSurfaceGeometry& surface,
                                         const std::array<double, 4>& r,
                                         double tolerance, uint64_t& checks,
-                                        bool closed_u) {
+                                        bool closed_u, bool coils) {
   const auto part = RestrictNurbsSurface(surface, r, checks);
   if (!part.ok()) return Result<bool>::Err(part.error());
   if (closed_u) return Injective(part.value(), r, checks, true);
   if (const auto side = CollapsedSide(part.value(), tolerance))
     return SimpleUpToApex(part.value(), *side, r, tolerance, checks);
-  return Injective(part.value(), r, checks);
+  return Injective(part.value(), r, checks, false, coils);
 }
 std::optional<unsigned> CollapsedSide(const NurbsSurfaceGeometry& surface,
                                       double tolerance) {

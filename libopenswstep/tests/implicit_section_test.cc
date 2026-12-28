@@ -633,6 +633,78 @@ TEST(AnalyticRegion, AcceptsShortStepsAcrossTheStartOfARing) {
                 16 * kPi, 1e-3);
   }
 }
+TEST(AnalyticRegion, AcceptsLoopsThatComeCloseInPlaces) {
+  constexpr double kPi = std::numbers::pi, kTolerance = 1e-7, kSlope = .1,
+                   kRadius = 2;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, kRadius, {1, 0, 0}};
+  // Between a circle and an oblique section that are `gap` apart on one side.
+  const auto validate = [&](double slope, double gap) {
+    const double length = std::hypot(1, slope);
+    const Loop bottom{
+        {CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, kRadius}},
+        {{0, 2 * kPi}}};
+    const Loop top{{EllipseGeometry{{0, 0, kRadius * slope + gap},
+                                    {-slope / length, 0, 1 / length},
+                                    {1 / length, 0, slope / length},
+                                    kRadius * length,
+                                    kRadius}},
+                   {{2 * kPi, 0}}};
+    const std::vector loops{bottom.Curves(), top.Curves()};
+    uint64_t checks = 100000000;
+    return internal::ValidateAnalyticRegion(loops, cylinder, true, {},
+                                            kTolerance, checks);
+  };
+  for (const double gap : {8., 2., .5}) {
+    const auto region = validate(kSlope, gap * kTolerance);
+    ASSERT_TRUE(region.ok()) << gap << ": " << region.error().message;
+    const double exact = 2 * kRadius * 2 * kPi * kRadius * kRadius * kSlope;
+    EXPECT_NEAR(static_cast<double>(region.value().patch.volume6.low), exact,
+                1e-2);
+  }
+  for (const double gap : {0., -1., -1e4})
+    EXPECT_FALSE(validate(kSlope, gap * kTolerance).ok()) << gap;
+  // A band that is this low all around is no face.
+  EXPECT_FALSE(validate(1e-9, 2 * kTolerance).ok());
+}
+TEST(AnalyticRegion, AcceptsCurvesThatStopInACusp) {
+  // The upper edge of a cylinder is a helix up and down again. At the ends of
+  // its spans, the curve rests: the control points there coincide.
+  constexpr double kPi = std::numbers::pi, kRadius = 2, kRise = .5;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, kRadius, {1, 0, 0}};
+  const Loop bottom{{CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, kRadius}},
+                    {{0, 2 * kPi}}};
+  // z = 1 + rise * s^2 with the angle s^3 on each side of the cusp at s = 0.
+  NurbsCurveGeometry cusp;
+  cusp.axis.degree = 3;
+  cusp.controls.dimension = 3;
+  constexpr unsigned kSpans = 128;
+  const double end = std::cbrt(kPi);
+  const auto add = [&](double s, double h) {
+    const double u = s * s * s, turn = 3 * s * s * h / 3, z = 1 + kRise * s * s,
+                 up = 2 * kRise * s * h / 3;
+    cusp.controls.values.insert(
+        cusp.controls.values.end(),
+        {kRadius * (std::cos(u) - turn * std::sin(u)),
+         kRadius * (std::sin(u) + turn * std::cos(u)), z + up});
+  };
+  const double step = 2 * end / kSpans;
+  for (unsigned i = 0; i <= kSpans; ++i) {
+    const double s = 2 * i == kSpans ? 0 : -end + step * i;
+    if (i) add(s, -step);
+    add(s, 0);
+    if (i < kSpans) add(s, step);
+    cusp.axis.knots.push_back(s);
+    cusp.axis.multiplicities.push_back(i % kSpans ? 3 : 4);
+  }
+  cusp.axis.control_count =
+      static_cast<uint32_t>(cusp.controls.values.size() / 3);
+  const Loop top{{cusp}, {{cusp.axis.knots.back(), cusp.axis.knots.front()}}};
+  const std::vector loops{bottom.Curves(), top.Curves()};
+  uint64_t checks = 100000000;
+  const auto region =
+      internal::ValidateAnalyticRegion(loops, cylinder, true, {}, 1e-4, checks);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+}
 struct RingFixture {
   ModelFixture f;
   std::vector<Vector3> points;

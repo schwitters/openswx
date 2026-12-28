@@ -151,6 +151,69 @@ TEST(NurbsRegion, EnclosesTheVolumeOfATrimmedFace) {
     EXPECT_LE(volume6.high - volume6.low, .25 * exact);
   }
 }
+TEST(NurbsRegion, AcceptsTolerantEdgesBesideTheSurface) {
+  // The lower circle has another radius than the cylinder.
+  for (const double off : {.2, .6, .9, -.9})
+    EXPECT_TRUE(Validate({Outer(off * kTolerance).Curves()}).ok()) << off;
+  for (const double off : {1.1, -1.1, 5.})
+    EXPECT_FALSE(Validate({Outer(off * kTolerance).Curves()}).ok()) << off;
+}
+// The groove of a thread: a half circle that moves along a helix.
+NurbsSurfaceGeometry Thread(double pitch, unsigned turns) {
+  constexpr unsigned kAround = 8, kArc = 4;  // spans of a turn and the profile
+  constexpr double kTube = .35e-3, kCenter = 4.65e-3;
+  NurbsSurfaceGeometry s;
+  s.u.degree = s.v.degree = 3;
+  s.controls.dimension = 3;
+  // Bezier controls of the arc, relative to the center: outwards and upwards.
+  std::vector<std::array<double, 2>> arc;
+  const double h = kPi / kArc, leg = 4. / 3 * std::tan(h / 4);
+  for (unsigned i = 0; i <= kArc; ++i) {
+    const double a = i * h, x = kTube * std::cos(a), z = -kTube * std::sin(a);
+    if (i) arc.push_back({x - leg * z, z + leg * x});
+    arc.push_back({x, z});
+    if (i < kArc) arc.push_back({x + leg * z, z - leg * x});
+    s.u.knots.push_back(a);
+    s.u.multiplicities.push_back(i % kArc ? 3 : 4);
+  }
+  const unsigned spans = kAround * turns;
+  const double g = 2 * kPi / kAround, turn = 4. / 3 * std::tan(g / 4);
+  for (const auto& [x, z] : arc)
+    for (unsigned j = 0; j <= spans; ++j) {
+      const double c = std::cos(j * g), d = std::sin(j * g), r = kCenter + x,
+                   up = z + pitch * j / kAround;
+      for (const int side : {-1, 0, 1}) {
+        if ((!j && side < 0) || (j == spans && side > 0)) continue;
+        s.controls.values.insert(
+            s.controls.values.end(),
+            {r * (c - side * turn * d), r * (d + side * turn * c),
+             up + side * pitch / kAround / 3});
+      }
+    }
+  for (unsigned j = 0; j <= spans; ++j) {
+    s.v.knots.push_back(j * g);
+    s.v.multiplicities.push_back(j % spans ? 3 : 4);
+  }
+  s.u.control_count = static_cast<uint32_t>(arc.size());
+  s.v.control_count = 3 * spans + 1;
+  return s;
+}
+TEST(NurbsRegion, SeparatesTheTurnsOfThreads) {
+  const auto certify = [](double pitch, bool coils) {
+    const auto thread = Thread(pitch, 3);
+    uint64_t checks = 1000000000;
+    return internal::CertifyRegularNurbsSurface(
+               thread,
+               {thread.u.knots.front(), thread.u.knots.back(),
+                thread.v.knots.front(), thread.v.knots.back()},
+               kTolerance, checks, false, coils)
+        .ok();
+  };
+  EXPECT_FALSE(certify(.69e-3, false));
+  EXPECT_TRUE(certify(.69e-3, true));
+  // All turns lie on each other.
+  EXPECT_FALSE(certify(0, true));
+}
 TEST(NurbsRegion, SubtractsHolesInAnyOrder) {
   const auto outer = Outer(), first = Hole(1), second = Hole(1.9);
   for (const bool outer_first : {true, false}) {

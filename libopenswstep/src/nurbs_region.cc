@@ -251,7 +251,8 @@ Curve Straight(const std::array<double, 2>& a, const std::array<double, 2>& c) {
 Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
                              NurbsSurfaceGeometry surface, bool natural_sense,
                              Vector3 volume_origin, double tolerance, bool band,
-                             uint64_t& checks, unsigned refinement) {
+                             uint64_t& checks, unsigned refinement,
+                             bool coils = false) {
   using Return = Result<NurbsRegion>;
   const double conic = tolerance / 64;
   std::vector<std::vector<Curve>> curves;
@@ -266,6 +267,12 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
       if (!edge.ok()) return Return::Err(edge.error());
       auto uv = FitSurfaceCurve(surface, edge.value().curve,
                                 tolerance / 4 - conic, checks, band);
+      // Tolerant edges can lie farther beside the surface, as on other
+      // surfaces. Two of them still use up only half of the distance demanded
+      // below.
+      if (!uv.ok() && checks >= 8)
+        uv = FitSurfaceCurve(surface, edge.value().curve, tolerance - conic,
+                             checks, band);
       if (!uv.ok()) return Return::Err(uv.error());
       const auto& values = uv.value().controls.values;
       for (std::size_t i = 0; i < values.size(); ++i) {
@@ -360,14 +367,19 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
   const auto region = ValidateSimplePlanarRegion(
       boundary, uv_plane, natural_sense, 4 * tolerance, checks);
   if (!region.ok()) return Return::Err(region.error());
-  const auto regular =
+  auto regular =
       CertifyRegularNurbsSurface(surface, r, tolerance, checks, band);
+  const bool coiled = !regular.ok() && coils &&
+                      regular.error().code != ErrorCode::kResourceLimit;
+  if (coiled)
+    regular =
+        CertifyRegularNurbsSurface(surface, r, tolerance, checks, band, true);
   if (!regular.ok()) return Return::Err(regular.error());
-  // Bands can have several turns along V.
+  // Bands and coils can have several turns along V.
   const auto rows = static_cast<unsigned>(surface.v.knots.size() - 1);
   const std::array<unsigned, 2> cells{
       32 * refinement,
-      refinement * (band ? std::clamp(4 * rows, 32u, 256u) : 32u)};
+      refinement * (band || coiled ? std::clamp(4 * rows, 32u, 256u) : 32u)};
   auto flux = Flux::Prepare(surface, r, volume_origin, cells, checks);
   if (!flux.ok()) return Return::Err(flux.error());
   auto integral = std::move(flux).value();
@@ -508,15 +520,19 @@ Result<NurbsRegion> ValidateNurbsRegion(
   auto open = std::move(surface).value();
   open.u.periodic = open.v.periodic = false;
   open.u.closed = open.v.closed = false;
-  auto region = Validate(loops, open, natural_sense, volume_origin, tolerance,
-                         false, checks, refinement);
-  if (region.ok() || region.error().code == ErrorCode::kResourceLimit)
+  auto smooth = open;
+  const bool u = Unfold(smooth, true, tolerance / 4),
+             v = Unfold(smooth, false, tolerance / 4);
+  // A surface that turns back is not searched thoroughly: without the turns it
+  // is better, even if it could be proven as it is.
+  auto region = Validate(loops, std::move(open), natural_sense, volume_origin,
+                         tolerance, false, checks, refinement, !u && !v);
+  if (region.ok() || region.error().code == ErrorCode::kResourceLimit ||
+      (!u && !v))
     return region;
-  const bool u = Unfold(open, true, tolerance / 4),
-             v = Unfold(open, false, tolerance / 4);
-  if (!u && !v) return region;
-  auto unfolded = Validate(loops, std::move(open), natural_sense, volume_origin,
-                           tolerance, false, checks, refinement);
+  auto unfolded =
+      Validate(loops, std::move(smooth), natural_sense, volume_origin,
+               tolerance, false, checks, refinement, true);
   return unfolded.ok() ? std::move(unfolded) : std::move(region);
 }
 Result<NurbsRegion> ValidateNurbsBand(

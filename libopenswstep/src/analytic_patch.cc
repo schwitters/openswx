@@ -536,6 +536,16 @@ bool Regular(const Surface& s, const Segment& p) {
   const auto d = Scaled(s, p.uv.derivative);
   return Projection(d, {c[0] - a[0], c[1] - a[1]}).low > 0;
 }
+// At a cusp, or where rounding turns a curve back, no piece has a direction.
+// Its course does not matter if it is this small; the segments next to it are
+// still separated from each other.
+bool Tiny(const Surface& s, const Segment& p, double tolerance) {
+  for (unsigned k = 0; k < 2; ++k)
+    if (!b::Valid(p.uv.box[k]) || !b::Valid(p.uv.derivative[k])) return false;
+  const auto box = Scaled(s, p.uv.box);
+  return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low) <=
+         tolerance / 2;
+}
 bool Join(const Surface& s, const Segment& a, const Segment& c,
           double tolerance) {
   const auto a0 = Scaled(s, a.a), a1 = Scaled(s, a.c), c0 = Scaled(s, c.a),
@@ -1054,7 +1064,8 @@ Result<std::vector<Segment>> Segments(std::span<const PlanarCurve> curves,
           (s.kind != Surface::Kind::kTorus ||
            (b::Valid(segment.uv.box[1]) &&
             segment.uv.box[1].high - segment.uv.box[1].low < .15L));
-      if (small && Regular(s, segment) && Membership(s, p, tolerance)) {
+      if (small && (Regular(s, segment) || Tiny(s, segment, tolerance)) &&
+          Membership(s, p, tolerance)) {
         if (segments.size() >= 100000) return Return::Err(Limit());
         segments.push_back(segment);
         anchor = c;
@@ -1127,6 +1138,38 @@ std::optional<bool> CrossesAbove(const Surface& s, const RegionLoop& loop,
     }
   }
   return odd;
+}
+// Whether some point of a loop is farther than a distance from another loop.
+bool LeavesLoop(const Surface& s, const RegionLoop& loop,
+                const RegionLoop& other, double distance, uint64_t& checks) {
+  const auto beside = [&](long double at, const I& box, double scale,
+                          bool periodic) {
+    long double out = std::max({box.low - at, at - box.high, 0.L});
+    if (periodic) {
+      const auto middle = std::midpoint(box.low, box.high),
+                 half = (box.high - box.low) / 2;
+      out =
+          std::max(std::abs(std::remainder(at - middle, 2 * kPi)) - half, 0.L);
+    }
+    return out * scale;
+  };
+  constexpr std::size_t kPoints = 64;
+  const auto step = std::max<std::size_t>(1, loop.segments.size() / kPoints);
+  for (std::size_t i = 0; i < loop.segments.size(); i += step) {
+    const auto& p = loop.segments[i].a;
+    if (!b::Spend(checks, other.segments.size())) return false;
+    if (std::all_of(other.segments.begin(), other.segments.end(),
+                    [&](const Segment& next) {
+                      const auto& box = next.uv.box;
+                      return std::hypot(
+                                 beside(p[0], box[0], s.u_scale, true),
+                                 beside(p[1], box[1], s.v_scale,
+                                        s.kind == Surface::Kind::kTorus)) >
+                             distance;
+                    }))
+      return true;
+  }
+  return false;
 }
 Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
                            const RegionLoop& y, double uv_tolerance,
@@ -1269,8 +1312,16 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                 "its axis"));
   for (std::size_t i = 0; i < region.size(); ++i)
     for (std::size_t j = i + 1; j < region.size(); ++j) {
-      const auto separate =
+      auto separate =
           SeparateLoops(s, region[i], region[j], uv_tolerance, checks);
+      // Loops may come closer to each other in places, since the curves are
+      // written as they are. But no loop may accompany the other one all along:
+      // the face would be nothing but a sliver.
+      if (!separate.ok() && checks >= 8 &&
+          LeavesLoop(s, region[i], region[j], uv_tolerance, checks) &&
+          LeavesLoop(s, region[j], region[i], uv_tolerance, checks))
+        separate =
+            SeparateLoops(s, region[i], region[j], tolerance / 8, checks);
       if (!separate.ok()) return Return::Err(separate.error());
     }
   // The loops are disjoint, so one point of a loop decides for all of it.
