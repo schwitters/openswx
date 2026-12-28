@@ -439,6 +439,9 @@ struct IntersectionChartEvaluation {
 /// @see @ref xt_intersection "XT 5.2.1.5: Intersection (p. 44)"
 struct IntersectionEvaluationOptions {
   /// Nonnegative absolute membership tolerance for the stored chart points.
+  /// Where the surfaces do not meet within `solve_tolerance`, such as beside
+  /// the border of a spline surface, the tangent at a stored point replaces the
+  /// curve up to this distance from the point.
   double chart_tolerance = 0;
   /// Positive absolute residual tolerance for interior coincidence/plane
   /// solves. Also requests this UV residual goal for chart normals; the

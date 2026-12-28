@@ -449,8 +449,7 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
       span <= 0)
     return Result<IntersectionCurveEvaluation>::Err(
         Invalid("Intersection chord or parameter span is not representable"));
-  if (parameter == parameters[index] || parameter == parameters[index + 1]) {
-    const auto knot = parameter == parameters[index] ? index : index + 1;
+  const auto at_point = [&](std::size_t knot) {
     Parameters uv{};
     for (std::size_t side = 0; side < 2; ++side) {
       const auto& pair = prepared.surface_parameters[knot][side];
@@ -459,7 +458,9 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
     }
     return Finish(model, intersection, uv, points[knot], normal, length, span,
                   options);
-  }
+  };
+  if (parameter == parameters[index]) return at_point(index);
+  if (parameter == parameters[index + 1]) return at_point(index + 1);
   const double fraction = static_cast<double>(
       (static_cast<long double>(parameter) - parameters[index]) / span);
   const Plane plane{{std::lerp(points[index].x, points[index + 1].x, fraction),
@@ -510,8 +511,29 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
   }
   const auto solved =
       Solve(model, intersection.surfaces, uv, plane, options.solve_tolerance);
-  if (!solved.ok())
+  if (!solved.ok()) {
+    // A stored point meets the surfaces only within the chart tolerance, and
+    // there can be no better one at the border of a spline surface. The tangent
+    // replaces the curve as long as the point itself is close enough.
+    for (const std::size_t knot : {index, index + 1}) {
+      const long double offset =
+          static_cast<long double>(parameter) - parameters[knot];
+      if (std::abs(offset) / span * length > options.chart_tolerance) continue;
+      auto out = at_point(knot);
+      if (!out.ok()) return out;
+      auto near = std::move(out).value();
+      const auto& rate = near.curve.first_derivative;
+      auto& position = near.curve.position;
+      const auto step = static_cast<double>(offset);
+      if (std::hypot(rate.x, rate.y, rate.z) * std::abs(step) >
+          options.chart_tolerance)
+        continue;
+      position = {position.x + step * rate.x, position.y + step * rate.y,
+                  position.z + step * rate.z};
+      return Result<IntersectionCurveEvaluation>::Ok(near);
+    }
     return Result<IntersectionCurveEvaluation>::Err(solved.error());
+  }
   return Finish(model, intersection, uv, solved.value().surfaces[0].position,
                 normal, length, span, options);
 }

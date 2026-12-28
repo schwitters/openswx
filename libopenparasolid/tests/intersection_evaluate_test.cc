@@ -662,6 +662,42 @@ TEST(ParasolidIntersectionEvaluate, StaysOnTheBorderOfASplineSurface) {
     EXPECT_NEAR(p.z, 2, 1e-12);
   }
 }
+TEST(ParasolidIntersectionEvaluate, FollowsTheTangentNextToAnInaccuratePoint) {
+  // The surfaces do not meet: the spline surface ends below the plane. Only the
+  // stored points are accepted, within the chart tolerance.
+  constexpr double kChart = 1e-10, kBeside = 1e-11;
+  auto f = RationalCylinder();
+  Definition(f, CirclePoints({1.2, .7, .2}, 1, 2));
+  Plane(f, 2 + kBeside);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  const auto chart =
+      EvaluateIntersectionChart(model.value(), NodeId{1}, kChart, 1e-12);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto& times = chart.value().parameterization.parameters;
+  const auto evaluate = [&](double t, double tolerance) {
+    return EvaluateIntersectionCurve(model.value(), NodeId{1}, t,
+                                     {tolerance, 1e-12});
+  };
+  for (const std::size_t knot : {0, 1, 2}) {
+    const auto point = evaluate(times[knot], kChart);
+    ASSERT_TRUE(point.ok()) << point.error().message;
+    const auto p = point.value().position;
+    const auto d = point.value().first_derivative;
+    const double speed = std::hypot(d.x, d.y, d.z);
+    for (const double beside : {-5e-11, 5e-11, -5e-10, 5e-10}) {
+      const double t = times[knot] + beside / speed;
+      if (t < times.front() || t > times.back()) continue;
+      const auto result = evaluate(t, kChart);
+      ASSERT_EQ(result.ok(), std::abs(beside) < kChart) << knot << beside;
+      if (!result.ok()) continue;
+      const auto q = result.value().position;
+      EXPECT_NEAR(q.x - p.x, beside * d.x / speed, 1e-15);
+      EXPECT_NEAR(q.y - p.y, beside * d.y / speed, 1e-15);
+      EXPECT_NEAR(q.z, 2, 1e-15);
+    }
+  }
+}
 TEST(ParasolidIntersectionEvaluate,
      RefinesChartNormalsBeforeReconstructingParameters) {
   auto f = RationalCylinder();
