@@ -300,9 +300,10 @@ Bytes ConfigurationList(
 }
 
 Bytes TwoFeatures(bool boss_suppressed) {
-  FeatureWriter in;
+  ExtrusionWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");
   in.Feature("moExtrusion_c", 32, "Boss", boss_suppressed);
+  in.Extrusion({});
   return in.out;
 }
 
@@ -380,6 +381,24 @@ TEST(FeatureTreeTest, ReportsUnreadableSharedDimensions) {
                           [](const Limitation& limitation) {
                             return limitation.code ==
                                    LimitationCode::kUnreadableSharedDimensions;
+                          }),
+            1);
+}
+
+TEST(FeatureTreeTest, ReportsUnreadableExtrusions) {
+  ExtrusionWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Extrusion({});
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 3}})},
+      {"Contents/Config-3-ResolvedFeatures", in.out},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& limitations = result.value().limitations;
+  EXPECT_EQ(std::count_if(limitations.begin(), limitations.end(),
+                          [](const Limitation& limitation) {
+                            return limitation.code ==
+                                   LimitationCode::kUnreadableExtrusions;
                           }),
             1);
 }

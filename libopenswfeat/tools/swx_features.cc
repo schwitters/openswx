@@ -33,7 +33,8 @@ constexpr int kUsage = 2;
 void PrintUsage(std::ostream& out) {
   out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
          "PART.SLDPRT...\n"
-         "  --dimensions  Print the dimensions of each feature, too.\n"
+         "  --dimensions  Print the dimensions and the end conditions of each\n"
+         "                feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "The environment variables "
       << swx_features::kDimensionsVariable << " and "
@@ -99,9 +100,20 @@ void PrintDimensions(const Feature& feature) {
               << "\n";
 }
 
+void PrintExtrusion(const Feature& feature) {
+  if (!feature.extrusion) return;
+  const auto& extrusion = *feature.extrusion;
+  std::cout << "extrusion\t" << feature.id.value << "\t"
+            << ToString(extrusion.end) << "\t"
+            << (extrusion.second_end ? ToString(*extrusion.second_end) : "-")
+            << "\t" << (extrusion.is_reversed ? "reversed" : "-") << "\t"
+            << (extrusion.cuts_outside ? "outside" : "-") << "\n";
+}
+
 bool ConcernsDimensions(openswfeat::LimitationCode code) {
   using openswfeat::LimitationCode;
   return code == LimitationCode::kDimensionsWithoutFeature ||
+         code == LimitationCode::kUnreadableExtrusions ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -111,7 +123,9 @@ void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
               << ClassText(feature) << "\t" << ToString(feature.suppression)
               << "\t" << ToString(feature.suppression_source) << "\t"
               << (feature.rolled_back ? "rolled back" : "-") << "\n";
-    if (with_dimensions) PrintDimensions(feature);
+    if (!with_dimensions) continue;
+    PrintExtrusion(feature);
+    PrintDimensions(feature);
   }
 }
 

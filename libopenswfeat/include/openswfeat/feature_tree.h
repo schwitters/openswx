@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "openswfeat/dimension.h"
+#include "openswfeat/extrusion.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -60,6 +61,10 @@ struct Feature {
   bool rolled_back = false;
   Suppression suppression = Suppression::kUnknown;
   SuppressionSource suppression_source = SuppressionSource::kNone;
+  /// How far an extruded boss or cut reaches. Absent for other features, and
+  /// for an extrusion if it cannot be read for certain. The latter is reported
+  /// as LimitationCode::kUnreadableExtrusions.
+  std::optional<Extrusion> extrusion;
   /// In the order of the stream. SolidWorks also stores dimensions that it does
   /// not show, such as those of the unused second direction of a pattern. Of a
   /// sketch, only the dimensions with a name other than D1, D2 and so on are
@@ -105,6 +110,9 @@ enum class LimitationCode {
   kUnreadableFeatures,
   /// Some dimensions of a configuration belong to an unknown feature.
   kDimensionsWithoutFeature,
+  /// Some extrusions of a configuration cannot be read, or their feature is not
+  /// known.
+  kUnreadableExtrusions,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
 };

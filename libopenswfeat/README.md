@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions and the end conditions of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 
 An option overrides its variable, also with `=0`.
@@ -43,7 +43,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Other dimensions of sketches, sketches | Not read |
-| End conditions, such as blind or through all | Not read |
+| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the start condition and the faces or vertices that they refer to |
+| End conditions of holes and revolutions | Not read |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -118,6 +119,24 @@ with a name like `D1`. Their use is not known, so they are left out.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions.
+
+## Extrusions
+
+An extruded boss or cut has an object `moEndSpec_c`:
+
+| Byte | Contents |
+| --- | --- |
+| 0 | u16, zero |
+| 2 | u32, 1 if it has a single direction |
+| 6 | u32, 1 if a cut removes what is outside of the sketch. Can also be set for a boss |
+| 10 | u32, 1 if the direction is reversed |
+| 14 | u16, zero |
+| 16 | u32, end condition as in `swEndConditions_e` |
+| 20 | u32, end condition of the second direction |
+
+The object has no name. It is recognised by the number of its class, and belongs
+to the last feature before it. Cosmetic threads in between are skipped, because
+they are stored inside the feature that they belong to.
 
 ## Faces
 

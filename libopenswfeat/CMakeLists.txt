@@ -18,6 +18,7 @@ add_library(openswfeat STATIC
   src/class_numbers.cc
   src/configuration_states.cc
   src/dimension_stream.cc
+  src/extrusion_stream.cc
   src/face_history.cc
   src/feature_stream.cc
   src/feature_tree.cc
@@ -61,6 +62,7 @@ if(BUILD_TESTING)
   find_package(ZLIB REQUIRED)
   add_executable(libopenswfeat_tests
     tests/dimension_test.cc
+    tests/extrusion_test.cc
     tests/face_history_test.cc
     tests/feature_tree_test.cc
     tests/options_test.cc

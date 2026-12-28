@@ -33,8 +33,7 @@ class ClassNumbers {
         uses_.try_emplace(object.class_number, Use{object.begin, object.kind});
   }
 
-  // For each number the declarations that it can belong to.
-  std::map<uint32_t, std::vector<std::size_t>> Resolve() {
+  ResolvedClasses Resolve() {
     constexpr int kMaxRounds = 8;
     std::map<uint32_t, std::vector<std::size_t>> result;
     for (const int64_t count : certain_) low_.push_back(start_ + count);
@@ -53,7 +52,10 @@ class ClassNumbers {
           low_[candidates.front()] = high_[candidates.front()] = number;
       if (low_ == old_low && high_ == old_high) break;
     }
-    return result;
+    ResolvedClasses resolved{std::move(result), {}};
+    for (std::size_t i = 0; i < low_.size(); ++i)
+      resolved.ranges.push_back({low_[i], high_[i]});
+    return resolved;
   }
 
  private:
@@ -263,7 +265,7 @@ bool HasFirstNumber(const std::vector<ClassDeclaration>& declarations) {
   return !declarations.empty() && declarations.front().begin == kFirstClass;
 }
 
-std::map<uint32_t, std::vector<std::size_t>> ResolveClassNumbers(
+ResolvedClasses ResolveClassNumbers(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects) {

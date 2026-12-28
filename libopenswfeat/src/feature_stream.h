@@ -17,6 +17,9 @@ struct FeatureStream {
   std::vector<Feature> features;
   /// Number of the dimensions of which the feature is unknown.
   std::size_t dimensions_without_feature = 0;
+  /// Number of the extrusions without a feature, and of the extruded features
+  /// without an extrusion.
+  std::size_t unreadable_extrusions = 0;
 };
 
 /// Reads `Contents/Config-N-ResolvedFeatures`.

@@ -79,9 +79,21 @@ class TagFinder {
 [[nodiscard]] bool HasFirstNumber(
     const std::vector<ClassDeclaration>& declarations);
 
-/// Finds for each class number the declarations that it can belong to. Numbers
-/// of classes from other streams are missing.
-[[nodiscard]] std::map<uint32_t, std::vector<std::size_t>> ResolveClassNumbers(
+/// Both limits are included.
+struct ClassNumberRange {
+  int64_t low = 0;
+  int64_t high = 0;
+};
+
+struct ResolvedClasses {
+  /// For each class number the declarations that it can belong to. Numbers of
+  /// classes from other streams are missing.
+  std::map<uint32_t, std::vector<std::size_t>> by_number;
+  /// The numbers that each declaration can have. Empty if they are not known.
+  std::vector<ClassNumberRange> ranges;
+};
+
+[[nodiscard]] ResolvedClasses ResolveClassNumbers(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects);

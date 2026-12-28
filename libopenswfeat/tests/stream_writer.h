@@ -102,6 +102,31 @@ class FeatureWriter : public ObjectWriter {
   }
 };
 
+struct StoredExtrusion {
+  uint32_t end = 0;
+  uint32_t second_end = 0;
+  bool is_single = true;
+  bool cuts_outside = false;
+  bool is_reversed = false;
+};
+
+class ExtrusionWriter : public FeatureWriter {
+ public:
+  using FeatureWriter::FeatureWriter;
+
+  void Extrusion(const StoredExtrusion& extrusion) {
+    Object("moEndSpec_c");
+    AppendU16(out, 0);
+    AppendU32(out, extrusion.is_single ? 1 : 0);
+    AppendU32(out, extrusion.cuts_outside ? 1 : 0);
+    AppendU32(out, extrusion.is_reversed ? 1 : 0);
+    AppendU16(out, 0);
+    AppendU32(out, extrusion.end);
+    AppendU32(out, extrusion.second_end);
+    AppendZeros(out, 8);
+  }
+};
+
 struct StoredTolerance {
   uint32_t type = 0;
   double upper = 0;

@@ -60,7 +60,7 @@ struct DimensionStream {
   std::size_t without_feature = 0;
 };
 
-/// @param classes Result of ResolveClassNumbers().
+/// @param classes ResolvedClasses::by_number.
 /// @param earlier_classes Declarations of the stream `Contents/Config-N`.
 /// @param owners In the order of the stream.
 /// @param feature_count Greater than the index of each feature.

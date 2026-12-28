@@ -3,6 +3,7 @@
 #include "feature_stream.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -12,6 +13,7 @@
 
 #include "class_numbers.h"
 #include "dimension_stream.h"
+#include "extrusion_stream.h"
 #include "object_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
@@ -170,6 +172,27 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
   return owner;
 }
 
+bool IsExtrusionClass(std::string_view name) {
+  constexpr std::array<std::string_view, 5> kNames{
+      "moExtrusion_c", "moExtruThin_c", "moBoss_c", "moCut_c", "moICE_c"};
+  return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
+}
+
+ExtrusionOwner ToExtrusionOwner(const Node& node, std::size_t feature_index) {
+  const auto& feature = node.feature;
+  const auto& possible = feature.possible_classes;
+  ExtrusionOwner owner;
+  owner.begin = node.object.begin;
+  owner.feature_index = feature_index;
+  owner.can_be_extruded =
+      feature.class_name.empty()
+          ? possible.empty() ||
+                std::any_of(possible.begin(), possible.end(), IsExtrusionClass)
+          : IsExtrusionClass(feature.class_name);
+  owner.is_thread = feature.class_name.ends_with("CosmeticThread_c");
+  return owner;
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -183,24 +206,34 @@ std::optional<FeatureStream> ReadFeatureStream(
   if (nodes.empty()) return {};
   const auto objects = CollectObjects(named, declarations);
   const auto classes = ResolveClassNumbers(data, declarations, objects);
-  for (auto& node : nodes) SetClass(node, declarations, classes);
+  for (auto& node : nodes) SetClass(node, declarations, classes.by_number);
 
   FeatureStream result;
   std::vector<DimensionOwner> owners;
+  std::vector<ExtrusionOwner> extrusion_owners;
   // Flat patterns can be stored several times.
   std::map<std::pair<FeatureId, std::string>, std::size_t> indices;
   for (auto& node : nodes) {
     const auto [known, is_new] = indices.try_emplace(
         {node.feature.id, node.feature.name}, result.features.size());
     owners.push_back(ToOwner(node, known->second));
+    extrusion_owners.push_back(ToExtrusionOwner(node, known->second));
     if (is_new) result.features.push_back(std::move(node.feature));
   }
-  auto dimensions = ReadDimensions(
-      data, declarations, classes, FindDeclarations(configuration_data),
-      named.parameters, owners, result.features.size());
+  auto dimensions =
+      ReadDimensions(data, declarations, classes.by_number,
+                     FindDeclarations(configuration_data), named.parameters,
+                     owners, result.features.size());
   result.dimensions_without_feature = dimensions.without_feature;
+  const auto extrusions = ReadExtrusions(
+      data, declarations, classes, extrusion_owners, result.features.size());
+  result.unreadable_extrusions = extrusions.without_feature;
   for (std::size_t i = 0; i < result.features.size(); ++i) {
     auto& [read, unreadable] = dimensions.features[i];
+    result.features[i].extrusion = extrusions.features[i];
+    if (!extrusions.features[i] &&
+        IsExtrusionClass(result.features[i].class_name))
+      ++result.unreadable_extrusions;
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
