@@ -53,6 +53,19 @@ const NurbsCurveGeometry* ParameterCurve(const Model& model,
   }
   return nullptr;
 }
+// The surface that a curve is stored on.
+std::optional<NodeId> CurveSupport(const Model& model, NodeId id) {
+  for (unsigned depth = 0; depth < kMaxTrimDepth; ++depth) {
+    const auto* object = Object(model, id);
+    if (!object) return std::nullopt;
+    if (const auto* curve = std::get_if<SurfaceCurveGeometry>(&object->payload))
+      return curve->surface;
+    const auto* trim = std::get_if<TrimmedCurveGeometry>(&object->payload);
+    if (!trim) return std::nullopt;
+    id = trim->basis_curve;
+  }
+  return std::nullopt;
+}
 double Length(Vector3 a, Vector3 b) {
   return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
@@ -633,6 +646,70 @@ RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,
                           "STEP tolerant edge " + std::to_string(id) +
                               ": Tolerant edge cannot be traced"});
     }
+  }
+  return Return::Ok(std::move(out));
+}
+Result<std::vector<IntersectionCurveRecovery>> RecoverSurfaceCurves(
+    const Model& model, const BodyGeometryBinding& body, double tolerance,
+    uint64_t& remaining_checks) {
+  using Return = Result<std::vector<IntersectionCurveRecovery>>;
+  const double allowance = tolerance / 1024;
+  std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
+  for (const auto& face : body.faces)
+    for (const auto& loop : face.loops)
+      for (const auto& fin : loop.fins)
+        edges[fin.use.edge.value].push_back(&fin);
+  std::map<uint32_t, Vector3> vertices;
+  for (const auto& vertex : body.vertices)
+    vertices.emplace(vertex.vertex.value, vertex.position);
+  std::vector<IntersectionCurveRecovery> out;
+  for (const auto& [id, fins] : edges) {
+    const auto& front = *fins.front();
+    const auto support = CurveSupport(model, front.curve);
+    if (!support || front.use.start_vertex == front.use.end_vertex) continue;
+    // All fins run along the same part of the same curve.
+    if (!std::all_of(fins.begin(), fins.end(), [&](const auto* fin) {
+          const bool same = fin->use.sense == front.use.sense;
+          return !fin->use.fin_curve.value && fin->curve == front.curve &&
+                 fin->start == (same ? front.start : front.end) &&
+                 fin->end == (same ? front.end : front.start);
+        }))
+      continue;
+    auto source = front;
+    source.surface = *support;
+    const auto* parameter = ParameterCurve(model, source);
+    if (!parameter) continue;
+    auto use = Lift(model, source, allowance, remaining_checks);
+    if (!use.ok()) return Return::Err(use.error());
+    if (!use.value()) {
+      auto traced =
+          Trace(model, source, *parameter, allowance, remaining_checks);
+      if (!traced.ok()) return Return::Err(traced.error());
+      if (!traced.value()) continue;
+      use = Result<std::optional<Use>>::Ok(
+          Use{&source, std::move(*traced.value()), std::nullopt, false, true,
+              source.start, source.end});
+    }
+    const auto master = AsMaster(*use.value());
+    if (!master.ok()) return Return::Err(master.error());
+    if (!master.value()) continue;
+    const auto& m = *master.value();
+    const auto meets = [&](NodeId vertex, double parameter_at) {
+      const auto found = vertices.find(vertex.value);
+      const auto point = EvaluateCurve(m.geometry, parameter_at);
+      return found != vertices.end() && point.ok() &&
+             Length(point.value().position, found->second) <= tolerance;
+    };
+    if (!meets(front.use.start_vertex, m.first) ||
+        !meets(front.use.end_vertex, m.last))
+      continue;
+    IntersectionCurveRecovery recovery{NodeId{id}, m.geometry, {}};
+    for (const auto* fin : fins) {
+      const bool same = fin->use.sense == front.use.sense;
+      recovery.uses.push_back(
+          {fin->use.fin, same ? m.first : m.last, same ? m.last : m.first});
+    }
+    out.push_back(std::move(recovery));
   }
   return Return::Ok(std::move(out));
 }

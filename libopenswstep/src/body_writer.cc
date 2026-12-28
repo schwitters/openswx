@@ -243,6 +243,7 @@ class BodyWriter {
   };
   std::map<uint32_t, std::vector<StripPcurveUse>> strip_pcurves_;
   std::map<uint32_t, GeometryObject> recovered_curves_;
+  std::deque<PlaneGeometry> flat_sweeps_;  // keeps its elements in place
   std::map<uint32_t, const CircularEdgeRecovery*> recovered_edges_;
   std::map<uint32_t, std::vector<EdgeUse>> uses_;
   std::set<uint32_t> analytic_boundary_edges_;
@@ -667,6 +668,49 @@ WithoutEqualWeights(const NurbsCurveGeometry &curve) {
                                from.begin() + static_cast<std::ptrdiff_t>(i) +
                                    3);
   return out;
+}
+// Files also store planes as sweeps of a straight polyline.
+std::optional<PlaneGeometry> FlatSweep(const SweptSurfaceGeometry& swept,
+                                       const GeometryPayload& section,
+                                       double allowance) {
+  const auto* line = std::get_if<NurbsCurveGeometry>(&section);
+  if (!line || line->axis.degree != 1 || line->axis.closed ||
+      line->axis.periodic || line->controls.rational ||
+      line->controls.dimension != 3 || line->controls.values.size() < 6 ||
+      line->controls.values.size() % 3)
+    return std::nullopt;
+  const auto& values = line->controls.values;
+  const auto point = [&](std::size_t i) {
+    return Vector3{values[i], values[i + 1], values[i + 2]};
+  };
+  const auto minus = [](Vector3 a, Vector3 b) {
+    return Vector3{a.x - b.x, a.y - b.y, a.z - b.z};
+  };
+  const auto dot = [](Vector3 a, Vector3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+  };
+  const auto cross = [](Vector3 a, Vector3 b) {
+    return Vector3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+                   a.x * b.y - a.y * b.x};
+  };
+  const auto unit = [&](Vector3 a) -> std::optional<Vector3> {
+    const double length = std::sqrt(dot(a, a));
+    if (!std::isfinite(length) || length <= 0) return std::nullopt;
+    return Vector3{a.x / length, a.y / length, a.z / length};
+  };
+  const auto origin = point(0);
+  const auto along = unit(minus(point(values.size() - 3), origin));
+  if (!along) return std::nullopt;
+  // A sweep nearly along the line would magnify its errors.
+  const auto across = cross(*along, swept.sweep);
+  if (!(dot(across, across) > .01)) return std::nullopt;
+  for (std::size_t i = 3; i < values.size(); i += 3) {
+    const auto away = cross(minus(point(i), origin), *along);
+    if (!(dot(minus(point(i), point(i - 3)), *along) > 0) ||
+        !(std::sqrt(dot(away, away)) <= allowance))
+      return std::nullopt;
+  }
+  return PlaneGeometry{origin, *unit(across), *along};
 }
 Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
   std::deque<GeometryPayload> polynomials; // keeps its elements in place
@@ -1338,6 +1382,15 @@ Result<bool> BodyWriter::PrepareFaces() {
     const auto* sphere = std::get_if<SphereGeometry>(&surface.value()->payload);
     const auto* swept =
         std::get_if<SweptSurfaceGeometry>(&surface.value()->payload);
+    if (swept) {
+      const auto section = Geometry(swept->section);
+      if (!section.ok()) return Result<bool>::Err(section.error());
+      if (const auto flat = FlatSweep(*swept, section.value()->payload,
+                                      options_.tolerance / 1024)) {
+        plane = &flat_sweeps_.emplace_back(*flat);
+        swept = nullptr;
+      }
+    }
     const auto* nurbs =
         std::get_if<NurbsSurfaceGeometry>(&surface.value()->payload);
     const bool blend =
@@ -2416,6 +2469,10 @@ Result<BodyShape> BuildBody(const Model &model,
   const auto knot_lines =
       RecoverSplineIntersections(model, body, options.tolerance, remaining);
   if (!knot_lines.ok()) return Result<BodyShape>::Err(knot_lines.error());
+  const auto surface_curves =
+      RecoverSurfaceCurves(model, body, options.tolerance, remaining);
+  if (!surface_curves.ok())
+    return Result<BodyShape>::Err(surface_curves.error());
   std::set<uint32_t> knot_edges;
   for (const auto& edge : knot_lines.value())
     knot_edges.insert(edge.edge.value);
@@ -2433,6 +2490,8 @@ Result<BodyShape> BuildBody(const Model &model,
   curves.insert(curves.end(), traces.begin(), traces.end());
   curves.insert(curves.end(), knot_lines.value().begin(),
                 knot_lines.value().end());
+  curves.insert(curves.end(), surface_curves.value().begin(),
+                surface_curves.value().end());
   curves.insert(curves.end(), blend_edges.value().begin(),
                 blend_edges.value().end());
   if (recovered.value().empty() && curves.empty())

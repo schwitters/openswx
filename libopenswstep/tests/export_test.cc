@@ -2484,6 +2484,28 @@ TEST(OpenSwStep, ExportsRegularSpindleAndHornBandsWithUnchangedTopology) {
       }
     }
 }
+TEST(OpenSwStep, ExportsAccurateEdgesStoredOnSurfaces) {
+  const auto fixture = test::SurfaceCurveSector();
+  for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 5u);
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    CheckReferences(result.value());
+  }
+  // The arcs leave their planes.
+  EXPECT_FALSE(Export(test::SurfaceCurveSector(1e-3)).ok());
+}
+TEST(OpenSwStep, ExportsStraightSweepsAsPlanes) {
+  const auto result = Export(test::SweptCube());
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 6u);
+  EXPECT_EQ(result.value().statistics.solids, 1u);
+  EXPECT_EQ(result.value().text.find("SURFACE_OF_LINEAR_EXTRUSION"),
+            std::string::npos);
+  CheckReferences(result.value());
+  EXPECT_FALSE(Export(test::SweptCube(1e-3)).ok());
+}
 TEST(OpenSwStep, ExportsBarrelBandsAsSurfacesOfRevolution) {
   for (const bool named : {false, true}) {
     const auto fixture = test::NonringToroidalBand(-.5, true, named, false, .8);

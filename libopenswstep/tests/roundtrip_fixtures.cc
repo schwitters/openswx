@@ -1443,6 +1443,8 @@ int main(int argc, char** argv) {
                                                                                              false,
                                                                                              false,
                                                                                              1.8)},
+                                                                                        {"surface-curve-sector", test::SurfaceCurveSector()},
+                                                                                        {"swept-cube", test::SweptCube()},
                                                                                         {"barrel-solid", test::NonringToroidalBand(
                                                                                                              -.5,
                                                                                                              true,

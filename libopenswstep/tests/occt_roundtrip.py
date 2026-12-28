@@ -70,6 +70,8 @@ CASES = {
     "spindle-small-major": (2,3,3,1,"volume",math.pi*(.0625**2+.03125*math.pi+2/3)),
     "spindle-solid-oblique": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
+    "surface-curve-sector": (6,9,5,1,"volume",math.pi/2),
+    "swept-cube": (8,12,6,1,"volume",1),
     "barrel-solid": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
     "barrel-solid-oblique": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
     "barrel-sheet": (2,3,1,0,"area",2*math.pi*(math.sin(.8)-.4)),

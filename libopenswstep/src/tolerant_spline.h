@@ -40,5 +40,14 @@ RecoverTolerantSplines(const openparasolid::Model &model,
                        const openparasolid::BodyGeometryBinding &body,
                        double tolerance, uint64_t &remaining_checks,
                        const std::set<uint32_t> *traced_edges = nullptr);
+// Accurate edges can store their curve in the parameter space of a surface,
+// which need not belong to one of their faces. Replaces it by a curve in space
+// within a small part of the tolerance. The checks of the faces must prove that
+// it stays on their surfaces. Edges whose curve cannot be replaced are left
+// out.
+[[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
+RecoverSurfaceCurves(const openparasolid::Model& model,
+                     const openparasolid::BodyGeometryBinding& body,
+                     double tolerance, uint64_t& remaining_checks);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_TOLERANT_SPLINE_H_

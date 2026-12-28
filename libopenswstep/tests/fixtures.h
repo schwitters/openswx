@@ -2205,6 +2205,100 @@ inline ModelFixture Cube() {
                      {3, 0, 4, 7}},
                     true);
 }
+// A plain B-curve with the simple knots `knots` and full ends. Uses the ids
+// `id` to `id` + 4.
+inline void AddBCurve(ModelFixture& f, uint32_t id, int degree, int dimension,
+                      std::vector<ScalarValue> vertices,
+                      std::vector<ScalarValue> knots) {
+  const auto count = static_cast<int64_t>(knots.size());
+  std::vector<ScalarValue> multiplicities(knots.size(), int64_t{1});
+  multiplicities.front() = multiplicities.back() = int64_t{degree + 1};
+  f.Add(134, id,
+        {Pointer("nurbs", id + 1, 136),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(
+      136, id + 1,
+      {Integer("degree", degree, FieldType::kShort),
+       Integer("n_vertices", static_cast<int64_t>(vertices.size()) / dimension),
+       Integer("vertex_dim", dimension, FieldType::kShort),
+       Integer("n_knots", count), ByteValue("knot_type", 0),
+       Logical("periodic", false), Logical("closed", false),
+       Logical("rational", false), ByteValue("curve_form", 0),
+       Pointer("bspline_vertices", id + 2, 45), Pointer("knots", id + 3, 128),
+       Pointer("knot_mult", id + 4, 127)});
+  f.Add(45, id + 2,
+        {Array("vertices", FieldType::kDouble, std::move(vertices))});
+  f.Add(128, id + 3, {Array("knots", FieldType::kDouble, std::move(knots))});
+  f.Add(
+      127, id + 4,
+      {Array("multiplicities", FieldType::kShort, std::move(multiplicities))});
+}
+// Replaces the curve `curve` of an edge from `a` to `b` by a quadratic one in
+// the parameter space of a surface. Uses the ids `id` to `id` + 5.
+inline void StoreOnSurface(ModelFixture& f, uint32_t curve, uint32_t id,
+                           uint32_t surface, std::array<double, 6> uv,
+                           Vector3 a, Vector3 b) {
+  RemoveNode(f, curve);
+  f.Add(133, curve,
+        {Pointer("basis_curve", id + 5, 1008),
+         Numbers("point_1", {a.x, a.y, a.z}, FieldType::kVector),
+         Numbers("point_2", {b.x, b.y, b.z}, FieldType::kVector),
+         Numbers("parm_1", {0}), Numbers("parm_2", {1}),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(137, id + 5,
+        {Pointer("surface", surface, 1006), Pointer("b_curve", id, 134),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  AddBCurve(f, id, 2, 2, {uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]}, {0., 1.});
+}
+// The arcs of a cylinder sector are stored on its cylinder. `lift` moves their
+// middle along the axis, out of the planes.
+inline ModelFixture SurfaceCurveSector(double lift = 0) {
+  auto f = CylinderSector();
+  std::vector<std::pair<uint32_t, double>> arcs;
+  for (const auto& node : f.report.nodes)
+    if (node.node_type == 31)
+      arcs.emplace_back(node.index, std::get<double>(node.fields[0].values[2]));
+  uint32_t id = 9000;
+  const double end = std::numbers::pi / 2;
+  for (const auto& [curve, z] : arcs) {
+    StoreOnSurface(f, curve, id, 704, {0, z, .7, z + lift, end, z}, {1, 0, z},
+                   {0, 1, z});
+    id += 10;
+  }
+  return f;
+}
+// One face of a cube is stored as the sweep of a polyline, whose middle point
+// is moved by `bend` along the normal. One edge is stored on a sweep that
+// belongs to no face.
+inline ModelFixture SweptCube(double bend = 0) {
+  auto f = Cube();
+  const auto sweep = [&](uint32_t id, uint32_t section, Vector3 direction) {
+    f.Add(67, id,
+          {Pointer("section", section, 1008), Numbers("scale", {1}),
+           Numbers("sweep", {direction.x, direction.y, direction.z},
+                   FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  };
+  // The face with z = 1.
+  RemoveNode(f, 701);
+  AddBCurve(f, 9000, 1, 3, {0., 0., 1., 2., 0., 1. + bend, 2.5, 0., 1.},
+            {0., 1., 1.01});
+  sweep(701, 9000, {0, 1, 0});
+  // The edge between the points 0 and 1, or its reverse.
+  for (const auto& node : f.report.nodes) {
+    if (node.node_type != 16) continue;
+    const auto fin = PointerValue(f, node.index, "halfedge");
+    const auto a = PointerValue(f, PointerValue(f, fin, "other"), "vertex"),
+               b = PointerValue(f, fin, "vertex");
+    if (a != 200 || b != 201) continue;
+    AddBCurve(f, 9010, 1, 3, {0., 0., 0., 1., 0., 0.}, {0., 1.});
+    sweep(9020, 9010, {0, 1, 0});
+    StoreOnSurface(f, PointerValue(f, node.index, "curve"), 9030, 9020,
+                   {0, 0, .4, 0, 1, 0}, {0, 0, 0}, {1, 0, 0});
+    break;
+  }
+  return f;
+}
 // An axis-parallel box. The material of an inward box is around it.
 inline ModelFixture Box(Vector3 low, Vector3 high, bool inward = false) {
   std::vector<std::vector<unsigned>> polygons{{0, 3, 2, 1}, {4, 5, 6, 7},
