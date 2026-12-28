@@ -636,6 +636,78 @@ TEST(AnalyticRegion, AcceptsShortStepsAcrossTheStartOfARing) {
                 16 * kPi, 1e-3);
   }
 }
+TEST(AnalyticRegion, AcceptsClosedEdgesThatTouchTheirCircle) {
+  constexpr double kPi = std::numbers::pi;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  const auto circle = [](double z) {
+    return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, 2};
+  };
+  // A closed curve on the cylinder, given by its angle and height.
+  const auto hole = [](const auto& at) {
+    constexpr unsigned kSpans = 400;
+    constexpr double kStep = 2 * std::numbers::pi / kSpans, kDelta = 1e-5;
+    const auto point = [&](double t) {
+      const auto [u, z] = at(t);
+      return std::array<double, 3>{2 * std::cos(u), 2 * std::sin(u), z};
+    };
+    NurbsCurveGeometry curve;
+    curve.axis.degree = 3;
+    curve.controls.dimension = 3;
+    auto& values = curve.controls.values;
+    for (unsigned i = 0; i <= kSpans; ++i) {
+      const double t = (i % kSpans) * kStep;
+      const auto p = point(t), a = point(t - kDelta), c = point(t + kDelta);
+      for (const int side : {-1, 0, 1}) {
+        if ((i == 0 && side < 0) || (i == kSpans && side > 0)) continue;
+        for (unsigned k = 0; k < 3; ++k)
+          values.push_back(p[k] +
+                           side * kStep / 3 * (c[k] - a[k]) / (2 * kDelta));
+      }
+      curve.axis.knots.push_back(i);
+      curve.axis.multiplicities.push_back(i % kSpans ? 3 : 4);
+    }
+    curve.axis.control_count = 3 * kSpans + 1;
+    return std::pair{curve, std::pair{0., double{kSpans}}};
+  };
+  // An oval below the circle, one that crosses it by a little, one above it,
+  // and a curve that touches the circle at another point, too.
+  for (const unsigned kind : {0u, 1u, 2u, 3u})
+    for (const bool arcs : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << kind << arcs);
+      const double from = kind == 3 ? .8 : 0;
+      const auto [curve, range] = hole([&](double t) {
+        const double c = std::cos(t), s = std::sin(t);
+        if (kind == 3)
+          return std::pair{.8 * c + .2 * s * c, 1 - (.3 + .2 * s) * s * s};
+        if (kind == 2) return std::pair{-.5 * s, 1.5 - .5 * c};
+        return std::pair{.5 * s, .6 + (kind == 1 ? 1e-5 : 0) + .4 * c};
+      });
+      Loop top{{circle(1)}, {{2 * kPi + from, from}}};
+      if (arcs)
+        top = {{circle(1), circle(1)},
+               {{2 * kPi + from, kPi + from}, {kPi + from, from}}};
+      top.geometry.push_back(curve);
+      top.intervals.push_back(range);
+      const Loop bottom{{circle(0)}, {{0, 2 * kPi}}};
+      const std::vector loops{bottom.Curves(), top.Curves()};
+      uint64_t checks = 100000000;
+      const auto region = internal::ValidateAnalyticRegion(
+          loops, cylinder, true, {}, 1e-7, checks);
+      EXPECT_EQ(region.ok(), kind == 0)
+          << (region.ok() ? "" : region.error().message);
+      if (!region.ok()) {
+        constexpr std::array kReasons{"", "crosses the circle", "holes",
+                                      "more than once"};
+        EXPECT_NE(region.error().message.find(kReasons[kind]),
+                  std::string::npos)
+            << region.error().message;
+        continue;
+      }
+      const auto& volume = region.value().patch.volume6;
+      EXPECT_NEAR(static_cast<double>(volume.low), 14.4 * kPi, .05);
+      EXPECT_NEAR(static_cast<double>(volume.high), 14.4 * kPi, .05);
+    }
+}
 TEST(AnalyticRegion, AcceptsLoopsThatComeCloseInPlaces) {
   constexpr double kPi = std::numbers::pi, kTolerance = 1e-7, kSlope = .1,
                    kRadius = 2;
@@ -753,8 +825,8 @@ double Residual(Pair pair, Vector3 p) {
 }
 // With `singular`, the two cylinders cross at the start of the open curve, and
 // the chart begins just behind this point.
-RingFixture Intersection(Pair pair, bool ring, bool swap,
-                         bool singular = false) {
+RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
+                         double base = 0) {
   RingFixture out;
   auto& f = out.f;
   const auto vector = [](const char* name, Vector3 v) {
@@ -843,7 +915,7 @@ RingFixture Intersection(Pair pair, bool ring, bool swap,
          Pointer("end", ring ? 32 : 33, 41),
          sense});
   f.Add(40, 31,
-        {Numbers("base_parameter", {0}),
+        {Numbers("base_parameter", {base}),
          Numbers("base_scale", {1}),
          Integer("chart_count", static_cast<int64_t>(out.points.size())),
          Numbers("chordal_error", {.2}),
@@ -870,9 +942,9 @@ RingFixture Intersection(Pair pair, bool ring, bool swap,
 }
 Result<internal::IntersectionCurveRecovery> RecoverPair(
     Pair pair, bool ring, uint64_t& checks, bool swap = false, double turn = 0,
-    bool singular = false, double beyond = 0) {
+    bool singular = false, double beyond = 0, double base = 0) {
   using Return = Result<internal::IntersectionCurveRecovery>;
-  const auto fixture = Intersection(pair, ring, swap, singular);
+  const auto fixture = Intersection(pair, ring, swap, singular, base);
   const auto model = ModelBuilder::Build(fixture.f.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-8, 1e-10};
@@ -881,7 +953,7 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(
                                                options.solve_tolerance);
   // The order of the supports determines the direction of the chart.
   if (!chart.ok() && !swap)
-    return RecoverPair(pair, ring, checks, true, turn, singular, beyond);
+    return RecoverPair(pair, ring, checks, true, turn, singular, beyond, base);
   if (!chart.ok()) return Return::Err(chart.error());
   double first = chart.value().parameterization.parameters.front(),
          last = chart.value().parameterization.parameters.back();
@@ -897,7 +969,8 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(
     first += .75 * period;
     last = first + turn * period;
   }
-  const NodeId a{complete ? 0u : 60u}, b{complete ? 0u : 61u};
+  // One whole turn returns to the vertex.
+  const NodeId a{complete ? 0u : 60u}, b{complete ? 0u : turn == 1 ? 60u : 61u};
   std::array<BoundFinGeometry, 2> fins{
       BoundFinGeometry{{NodeId{50}, NodeId{40}, a, b, NodeId{30}, {},
                         TopologySense::kForward},
@@ -964,6 +1037,42 @@ TEST(ImplicitIntersection, ContinuesRingsAcrossTheirHelpPoint) {
     EXPECT_FALSE(RecoverPair(pair, true, checks, false, 1.2).ok());
     EXPECT_FALSE(RecoverPair(pair, false, checks, false, .5).ok());
   }
+}
+TEST(ImplicitIntersection, ClosesRingsAtAnyVertex) {
+  for (const auto pair : {Pair::kCylinders, Pair::kSphere, Pair::kTorus}) {
+    uint64_t checks = 100000000;
+    const auto whole = RecoverPair(pair, true, checks),
+               result = RecoverPair(pair, true, checks, false, 1);
+    ASSERT_TRUE(whole.ok()) << whole.error().message;
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& curve = std::get<NurbsCurveGeometry>(result.value().geometry);
+    const auto& other = std::get<NurbsCurveGeometry>(whole.value().geometry);
+    const auto& c = curve.controls.values;
+    EXPECT_TRUE(std::equal(c.begin(), c.begin() + 3, c.end() - 3, c.end()));
+    EXPECT_GT(curve.axis.knots.front(), other.axis.knots.front());
+    EXPECT_NEAR(curve.axis.knots.back() - curve.axis.knots.front(),
+                other.axis.knots.back() - other.axis.knots.front(), 1e-12);
+    for (unsigned i = 0; i <= 1000; ++i) {
+      const auto at =
+          EvaluateCurve(curve, std::lerp(curve.axis.knots.front(),
+                                         curve.axis.knots.back(), i / 1000.));
+      ASSERT_TRUE(at.ok());
+      EXPECT_LT(Residual(pair, at.value().position), .5e-7);
+    }
+  }
+}
+TEST(ImplicitIntersection, ClosesRingsWithRoundedParameters) {
+  bool rounded = false;
+  for (unsigned i = 0; i < 20; ++i) {
+    uint64_t checks = 100000000;
+    const auto result = RecoverPair(Pair::kSphere, true, checks, false, 0,
+                                    false, 0, .1 - .37 * i);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& use = result.value().uses.front();
+    const auto [low, high] = std::minmax(use.start, use.end);
+    rounded = rounded || low + (high - low) != high;
+  }
+  EXPECT_TRUE(rounded);
 }
 TEST(ImplicitIntersection, ReachesTheSingularPointBehindTheChart) {
   uint64_t checks = 10000000;

@@ -1200,13 +1200,136 @@ Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
     }
   return Result<bool>::Ok(true);
 }
+// Like SeparateLoops(), for a loop that touches a circle around the axis at its
+// own first point. Next to this point, it only has to stay on one side.
+Result<bool> TouchesCircle(const Surface& s, const RegionLoop& circle,
+                           const RegionLoop& loop, double uv_tolerance,
+                           double tolerance, uint64_t& checks) {
+  using Return = Result<bool>;
+  const auto failure = [&](const char* message) {
+    return Return::Err(checks < 8 ? Limit() : Failure(message));
+  };
+  const auto on_side = [&](const Segment& segment, I level, bool below) {
+    std::vector<Segment> pending{segment};
+    while (!pending.empty()) {
+      if (!b::Spend(checks, 1)) return false;
+      const auto part = pending.back();
+      pending.pop_back();
+      const auto& v = part.uv.box[1];
+      if (b::Valid(v) &&
+          (below ? v.high - level.low : level.high - v.low) * s.v_scale <=
+              tolerance)
+        continue;
+      if (part.p.depth >= 40) return false;
+      const auto [left, right] = SplitSegment(s, part);
+      pending.push_back(left);
+      pending.push_back(right);
+    }
+    return true;
+  };
+  const auto count = loop.segments.size();
+  std::vector<bool> close(count);
+  const auto first = static_cast<int>(std::floor(
+                 (circle.box[0].low - loop.box[0].high) / (2 * kPi))),
+             last = static_cast<int>(
+                 std::ceil((circle.box[0].high - loop.box[0].low) / (2 * kPi)));
+  const BoxTree x(circle.segments), y(loop.segments);
+  for (int turns = first; turns <= last; ++turns) {
+    const auto separate = VisitClosePairs(
+        s, x, y, turns, 0, uv_tolerance, checks,
+        [&](std::size_t i, std::size_t j) -> Return {
+          const auto& level = circle.segments[i].p.fixed_v;
+          if (CertifySeparate(s, circle.segments[i],
+                              Shifted(loop.segments[j], turns, 0), uv_tolerance,
+                              checks))
+            return Return::Ok(true);
+          if (!level || !on_side(loop.segments[j], *level,
+                                 Middle(loop.box[1]) < Middle(*level)))
+            return failure(
+                "Analytic region loop crosses the circle that it "
+                "touches");
+          close[j] = true;
+          return Return::Ok(true);
+        });
+    if (!separate.ok()) return separate;
+  }
+  // The loop leaves the circle once and does not come back before its end.
+  std::size_t from = 0, to = count;
+  while (from < count && close[from]) ++from;
+  while (to > from && close[to - 1]) --to;
+  if (from == to ||
+      std::find(close.begin() + static_cast<std::ptrdiff_t>(from),
+                close.begin() + static_cast<std::ptrdiff_t>(to),
+                true) != close.begin() + static_cast<std::ptrdiff_t>(to))
+    return failure("Analytic region loop touches a circle more than once");
+  return Return::Ok(true);
+}
+// Edges that are closed on their own only touch the rest of their loop. They
+// are separate loops of the region. Returns the loops, with such edges at the
+// end, and the original loop of each of them.
+Result<
+    std::pair<std::vector<std::vector<PlanarCurve>>, std::vector<std::size_t>>>
+WithoutClosedEdges(std::span<const std::vector<PlanarCurve>> loops,
+                   const Surface& s, double tolerance, uint64_t& checks) {
+  using Return = Result<std::pair<std::vector<std::vector<PlanarCurve>>,
+                                  std::vector<std::size_t>>>;
+  std::pair<std::vector<std::vector<PlanarCurve>>, std::vector<std::size_t>>
+      out;
+  out.first.assign(loops.begin(), loops.end());
+  if (s.kind == Surface::Kind::kTorus) return Return::Ok(std::move(out));
+  for (std::size_t i = 0; i < loops.size(); ++i) {
+    if (loops[i].size() < 2) continue;
+    std::vector<PlanarCurve> rest;
+    std::vector<std::vector<PlanarCurve>> closed;
+    for (const auto& curve : loops[i]) {
+      const auto a = EvaluateCurve(*curve.geometry, curve.start),
+                 c = EvaluateCurve(*curve.geometry, curve.end);
+      bool separate = a.ok() && c.ok();
+      if (separate) {
+        const auto &p = a.value().position, &q = c.value().position;
+        separate = std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) <= tolerance;
+      }
+      if (separate) {
+        // Short edges are not closed, and circles around the axis bound bands
+        // together with their seam.
+        const std::vector<PlanarCurve> single{curve};
+        const auto segments = Segments(single, s, tolerance, checks);
+        if (!segments.ok() && checks < 8) return Return::Err(Limit());
+        separate =
+            segments.ok() && std::abs(segments.value().back().c[0] -
+                                      segments.value().front().a[0]) < kPi;
+        if (separate) {
+          const auto& all = segments.value();
+          auto box = Scaled(s, all.front().uv.box);
+          for (const auto& segment : all) {
+            const auto next = Scaled(s, segment.uv.box);
+            for (unsigned k = 0; k < 2; ++k) box[k] = Hull(box[k], next[k]);
+          }
+          separate = std::min(box[0].high - box[0].low,
+                              box[1].high - box[1].low) > 64 * tolerance;
+        }
+      }
+      if (separate)
+        closed.push_back({curve});
+      else
+        rest.push_back(curve);
+    }
+    if (closed.empty() || rest.empty()) continue;
+    out.first[i] = std::move(rest);
+    for (auto& loop : closed) {
+      out.first.push_back(std::move(loop));
+      out.second.push_back(i);
+    }
+  }
+  return Return::Ok(std::move(out));
+}
 }  // namespace
 Result<AnalyticRegion> ValidateAnalyticRegion(
-    std::span<const std::vector<PlanarCurve>> loops,
+    std::span<const std::vector<PlanarCurve>> source,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
     double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex) {
   using Return = Result<AnalyticRegion>;
-  if (!std::isfinite(tolerance) || tolerance <= 0 || loops.empty())
+  if (!std::isfinite(tolerance) || tolerance <= 0 || source.empty())
     return Return::Err(
         Failure("Analytic region needs finite positive tolerance and loops"));
   const auto prepared =
@@ -1218,6 +1341,9 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   if (apex && (s.kind != Surface::Kind::kCone || s.slope == 0))
     return Return::Err(Failure("Analytic region apex requires a cone"));
   const double uv_tolerance = 4 * tolerance;
+  const auto split = WithoutClosedEdges(source, s, tolerance, checks);
+  if (!split.ok()) return Return::Err(split.error());
+  const auto& [loops, touched] = split.value();
   std::vector<RegionLoop> region;
   std::vector<std::size_t> bands;
   std::optional<std::size_t> outer;
@@ -1298,6 +1424,9 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     }
     region.push_back(std::move(loop));
   }
+  if (outer && *outer >= source.size())
+    return Return::Err(
+        Failure("Analytic region is enclosed by a single edge of a loop"));
   // The loop around the axis of a sphere can be the border of a cap. Several
   // loops that enclose nothing are holes in a whole sphere. A single one would
   // be the border of a cap around another axis, which other readers need.
@@ -1312,6 +1441,18 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                 "its axis"));
   for (std::size_t i = 0; i < region.size(); ++i)
     for (std::size_t j = i + 1; j < region.size(); ++j) {
+      if (j >= source.size() && touched[j - source.size()] == i) {
+        const auto touches = TouchesCircle(s, region[i], region[j],
+                                           uv_tolerance, tolerance, checks);
+        if (!touches.ok()) return Return::Err(touches.error());
+        // Decide where this loop is far away from the circle.
+        auto& segments = region[j].segments;
+        std::rotate(
+            segments.begin(),
+            segments.begin() + static_cast<std::ptrdiff_t>(segments.size() / 2),
+            segments.end());
+        continue;
+      }
       auto separate =
           SeparateLoops(s, region[i], region[j], uv_tolerance, checks);
       // Loops may come closer to each other in places, since the curves are

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -768,9 +769,12 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
                      : std::min(options.solve_tolerance, 1e-6 * (high - low));
   if (!(first < last) || first < low - rounding ||
       last > high + period + rounding ||
-      (period > 0 && last - first > period) ||
-      (ring && (intersection.start.type != 'H' || first != parameters.front() ||
-                last != parameters.back())))
+      (period > 0 && !ring && last - first > period) ||
+      // Rings make one complete turn from any point, up to rounding.
+      (ring && (intersection.start.type != 'H' ||
+                std::abs(last - first - period) >
+                    4 * std::numeric_limits<double>::epsilon() *
+                        std::max(std::abs(first), std::abs(last)))))
     return Return::Err(
         Unsupported("Surface intersection trim leaves its chart"));
   const auto sample = [&](double parameter) -> Result<CurveEvaluation> {

@@ -325,6 +325,54 @@ Result<FinParameterInterval> ClosedChartInterval(
       {use.fin, increasing ? parameters.front() : parameters.back(),
        increasing ? parameters.back() : parameters.front()});
 }
+// A closed edge whose vertex does not have to be at the help point.
+Result<FinParameterInterval> ClosedEdgeInterval(
+    const Model& model, const GeometryObject& curve, const FinUse& use,
+    double tolerance, const IntersectionEvaluationOptions& options) {
+  using Return = Result<FinParameterInterval>;
+  auto period = ClosedChartInterval(model, curve, use, tolerance, options);
+  if (period.ok() || !use.start_vertex.value ||
+      use.start_vertex != use.end_vertex)
+    return period;
+  auto free = use;
+  free.start_vertex = free.end_vertex = {};
+  const auto complete =
+      ClosedChartInterval(model, curve, free, tolerance, options);
+  if (!complete.ok()) return period;
+  const auto vertex = Point(model, use.start_vertex);
+  if (!vertex.ok()) return Return::Err(vertex.error());
+  const auto chart = EvaluateIntersectionChart(
+      model, curve.source, options.chart_tolerance, options.solve_tolerance);
+  if (!chart.ok()) return Return::Err(chart.error());
+  const auto& positions =
+      std::get<IntersectionCurveGeometry>(curve.payload).chart.positions;
+  const auto& parameters = chart.value().parameterization.parameters;
+  // Close to the help point, both ends of the chart could be meant.
+  if (Distance(positions.front(), vertex.value()) <= tolerance ||
+      Distance(positions.back(), vertex.value()) <= tolerance)
+    return period;
+  std::optional<double> at;
+  for (std::size_t i = 1; i + 1 < positions.size(); ++i)
+    if (Distance(positions[i], vertex.value()) <= tolerance) {
+      if (at)
+        return Return::Err(Error("Ambiguous closed intersection vertex", 0,
+                                 ErrorCode::kUnsupportedFormat));
+      at = parameters[i];
+    }
+  if (!at) {
+    ChartRecoveryBudget budget;
+    const auto found =
+        RecoverChartParameter(model, curve, chart.value(), vertex.value(),
+                              tolerance, options, budget);
+    if (!found.ok()) return Return::Err(found.error());
+    at = found.value();
+  }
+  // The edge continues behind the help point, up to its vertex.
+  const double next = *at + (parameters.back() - parameters.front());
+  return complete.value().end > complete.value().start
+             ? Return::Ok({use.fin, *at, next})
+             : Return::Ok({use.fin, next, *at});
+}
 Result<FinParameterInterval> ChartInterval(
     const Model& model, const GeometryObject& curve, const FinUse& use,
     double tolerance,
@@ -335,7 +383,7 @@ Result<FinParameterInterval> ChartInterval(
               ErrorCode::kUnsupportedFormat));
   if (!use.start_vertex.value || !use.end_vertex.value ||
       use.start_vertex == use.end_vertex)
-    return ClosedChartInterval(model, curve, use, tolerance, *intersection);
+    return ClosedEdgeInterval(model, curve, use, tolerance, *intersection);
   if (!use.fin_curve.value &&
       (!curve.sense || (*curve.sense != '+' && *curve.sense != '-')))
     return Result<FinParameterInterval>::Err(

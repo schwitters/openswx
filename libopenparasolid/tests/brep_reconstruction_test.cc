@@ -429,6 +429,42 @@ TEST(ParasolidChartFinIntervals, BindsCompleteHelpClosedChartInSourceUnits) {
     }
   }
 }
+TEST(ParasolidChartFinIntervals, ClosesEdgesAtAVertexBesideTheHelpPoint) {
+  const double chord = 2 * std::sin(std::numbers::pi / 16) * 2.4;
+  // A vertex at a chart point, one between two points, and one off the curve.
+  for (const int kind : {0, 1, 2})
+    for (const bool negative : {false, true})
+      for (const bool reverse : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << kind << negative << reverse);
+        auto f = HelpClosedIntersectionFace(false, negative, reverse);
+        const double angle = std::numbers::pi / 8 * (kind == 0 ? 3 : 3.5),
+                     radius = kind == 2 ? 1.01 : 1;
+        for (auto& n : f.report.nodes)
+          if (n.index == 200)
+            n.fields[0].values = {radius * std::cos(angle),
+                                  radius * std::sin(angle), 0.};
+        const auto model = ModelBuilder::Build(f.report);
+        ASSERT_TRUE(model.ok()) << model.error().message;
+        const IntersectionEvaluationOptions options{1e-12, 1e-12};
+        const auto result =
+            BindFaceTrimming(model.value(), NodeId{30}, 1e-12, {}, options);
+        ASSERT_EQ(result.ok(), kind != 2)
+            << (result.ok() ? "" : result.error().message);
+        if (!result.ok()) continue;
+        const auto& fin = result.value().loops[0].fins[0];
+        const double low = 5.25 + chord * (kind == 0 ? 3 : 3.5);
+        const bool increasing = negative == reverse;
+        EXPECT_NEAR(increasing ? fin.start : fin.end, low, 1e-10);
+        EXPECT_NEAR(increasing ? fin.end : fin.start, low + 16 * chord, 1e-10);
+        for (const double fraction : {0., 1.}) {
+          const auto sample =
+              EvaluateBoundFin(model.value(), fin, fraction, 1e-12);
+          ASSERT_TRUE(sample.ok()) << sample.error().message;
+          EXPECT_NEAR(sample.value().curve.position.x, std::cos(angle), 1e-11);
+          EXPECT_NEAR(sample.value().curve.position.y, std::sin(angle), 1e-11);
+        }
+      }
+}
 TEST(ParasolidChartFinIntervals, AllowsForTheSolveToleranceAtTheSeam) {
   // A sphere that is stored as a spun half circle. The section passes close to
   // its poles, and the search for the last point stops at the solve tolerance.
