@@ -45,6 +45,19 @@ private:
   CellRange Cells(double low, double high, double origin, double size) const;
   bool EndsAt(std::size_t face, std::span<const Line3D> curve);
 
+  struct Box {
+    Vec3 low;
+    Vec3 high;
+  };
+  // The lines of a curve with the distances at which a corner is on them. The
+  // boxes are a binary tree over the lines in their order: box i contains the
+  // boxes 2i + 1 and 2i + 2.
+  struct CurveIndex {
+    std::vector<double> tolerances;
+    std::vector<Box> boxes;
+  };
+  static CurveIndex IndexCurve(std::span<const Line3D> curve);
+
   std::array<double, 9> model_to_view_;
   std::vector<std::array<Point, 3>> triangles_;
   // How far behind each triangle a line is still on its face.
@@ -52,6 +65,7 @@ private:
   std::span<const FaceTessellation> faces_;
   // The index of the face of each triangle.
   std::vector<std::size_t> triangle_faces_;
+  std::map<const Line3D *, CurveIndex> curves_;
   // The results of EndsAt by face and curve.
   std::map<std::pair<std::size_t, const Line3D *>, bool> ends_at_;
   std::size_t side_ = 1u;

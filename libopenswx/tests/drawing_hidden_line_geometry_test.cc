@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -75,6 +76,26 @@ TEST(DrawingHiddenLineGeometryTest, HollowFaceHidesEdgeCloselyBehindIt) {
   // Closer than the mesh is to the face, but not an edge of it.
   const auto edge = Arc(0.0, 0.1, 80u, 0.5, -1.0, 1.005);
   EXPECT_GT(HiddenPart(HalfCylinder(-1.0), edge, true), 0.9);
+}
+
+TEST(DrawingHiddenLineGeometryTest, TestsLongEdgesAgainstManyFacesQuickly) {
+  constexpr std::size_t kLines = 20000u;
+  const std::vector<FaceTessellation> faces(1000u, HalfCylinder(-1.0));
+  // One edge belongs to all the faces, the other one is closely behind them.
+  const auto own = Arc(0.0, 8.0 / kLines, kLines, 0.0, -1.0);
+  const auto behind = Arc(0.0, 8.0 / kLines, kLines, 0.5, -1.0, 1.005);
+  FaceOccluder occluder(faces, kIdentity);
+  const auto start = std::chrono::steady_clock::now();
+  for (std::size_t index = 1000u; index < kLines; index += 1000u) {
+    const auto visible = occluder.Split(own[index], own);
+    ASSERT_EQ(visible.size(), 1u);
+    EXPECT_FALSE(visible.front().hidden);
+    const auto hidden = occluder.Split(behind[index], behind);
+    ASSERT_EQ(hidden.size(), 1u);
+    EXPECT_TRUE(hidden.front().hidden);
+  }
+  // Comparing each corner with each line would take minutes.
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 }
 
 TEST(DrawingHiddenLineGeometryTest, BulgingFaceDoesNotHideCoarseEdge) {

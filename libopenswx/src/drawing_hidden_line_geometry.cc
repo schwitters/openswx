@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace openswx {
@@ -205,36 +207,101 @@ FaceOccluder::CellRange FaceOccluder::Cells(double low, double high,
   return {cell(low - kMarginM), cell(high + kMarginM)};
 }
 
+FaceOccluder::CurveIndex
+FaceOccluder::IndexCurve(std::span<const Line3D> curve) {
+  CurveIndex out;
+  std::vector<double> lengths(curve.size());
+  std::vector<Vec3> directions(curve.size());
+  for (std::size_t index = 0u; index < curve.size(); ++index) {
+    directions[index] = Difference(curve[index].end, curve[index].start);
+    lengths[index] = Length(directions[index]);
+  }
+  out.tolerances.assign(curve.size(), 1e-6);
+  for (std::size_t index = 0u; index < curve.size(); ++index) {
+    // The lines of the curve are chords, too.
+    double &tolerance = out.tolerances[index];
+    for (const std::size_t next : {index - 1u, index + 1u}) {
+      if (next >= curve.size())
+        continue;
+      const double product = lengths[index] * lengths[next];
+      if (product > 0.0)
+        tolerance =
+            std::max(tolerance,
+                     1e-6 + ArcHeight(lengths[index],
+                                      Dot(directions[index], directions[next]) /
+                                          product));
+    }
+  }
+
+  const std::size_t leaves = std::bit_ceil(curve.size());
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  out.boxes.assign(2u * leaves - 1u, {{kInfinity, kInfinity, kInfinity},
+                                      {-kInfinity, -kInfinity, -kInfinity}});
+  for (std::size_t index = 0u; index < curve.size(); ++index) {
+    // Slightly wider, so that rounding cannot exclude a corner.
+    const double margin = 1.001 * out.tolerances[index];
+    const Vec3 &a = curve[index].start, &b = curve[index].end;
+    out.boxes[leaves - 1u + index] = {
+        {std::min(a.x, b.x) - margin, std::min(a.y, b.y) - margin,
+         std::min(a.z, b.z) - margin},
+        {std::max(a.x, b.x) + margin, std::max(a.y, b.y) + margin,
+         std::max(a.z, b.z) + margin}};
+  }
+  for (std::size_t index = leaves - 1u; index-- > 0u;) {
+    const Box &a = out.boxes[2u * index + 1u], &b = out.boxes[2u * index + 2u];
+    out.boxes[index] = {{std::min(a.low.x, b.low.x), std::min(a.low.y, b.low.y),
+                         std::min(a.low.z, b.low.z)},
+                        {std::max(a.high.x, b.high.x),
+                         std::max(a.high.y, b.high.y),
+                         std::max(a.high.z, b.high.z)}};
+  }
+  return out;
+}
+
 // Returns whether at least two corners of the mesh are on the curve. Corners at
 // the end of a face are exactly on its edges.
 bool FaceOccluder::EndsAt(std::size_t face, std::span<const Line3D> curve) {
   const auto [known, added] = ends_at_.try_emplace({face, curve.data()}, false);
   if (!added)
     return known->second;
+  auto found = curves_.find(curve.data());
+  if (found == curves_.end())
+    found = curves_.emplace(curve.data(), IndexCurve(curve)).first;
+  const CurveIndex &index = found->second;
+  const std::size_t inner = index.boxes.size() / 2u;
+  // Returns the first line of the curve that the corner is on.
+  std::vector<std::size_t> pending;
+  const auto line_at = [&](const Vec3 &vertex) -> std::optional<std::size_t> {
+    pending.assign(1u, 0u);
+    while (!pending.empty()) {
+      const std::size_t node = pending.back();
+      pending.pop_back();
+      const auto &[low, high] = index.boxes[node];
+      if (vertex.x < low.x || vertex.x > high.x || vertex.y < low.y ||
+          vertex.y > high.y || vertex.z < low.z || vertex.z > high.z)
+        continue;
+      if (node < inner) {
+        pending.push_back(2u * node + 2u);
+        pending.push_back(2u * node + 1u);
+        continue;
+      }
+      const std::size_t line = node - inner;
+      if (line < curve.size() &&
+          !(DistanceToLine(vertex, curve[line]) > index.tolerances[line]))
+        return line;
+    }
+    return std::nullopt;
+  };
   std::optional<Vec3> first;
   for (const Vec3 &vertex : faces_[face].vertices) {
-    for (std::size_t index = 0u; index < curve.size(); ++index) {
-      // The lines of the curve are chords, too.
-      const Vec3 along = Difference(curve[index].end, curve[index].start);
-      const double length = Length(along);
-      double tolerance = 1e-6;
-      for (const std::size_t next : {index - 1u, index + 1u}) {
-        if (next >= curve.size())
-          continue;
-        const Vec3 other = Difference(curve[next].end, curve[next].start);
-        const double lengths = length * Length(other);
-        if (lengths > 0.0)
-          tolerance = std::max(
-              tolerance, 1e-6 + ArcHeight(length, Dot(along, other) / lengths));
-      }
-      if (DistanceToLine(vertex, curve[index]) > tolerance)
-        continue;
-      if (first && Length(Difference(vertex, *first)) > 2.0 * tolerance)
-        return known->second = true;
-      if (!first)
-        first = vertex;
-      break;
-    }
+    const auto line = line_at(vertex);
+    if (!line)
+      continue;
+    if (first &&
+        Length(Difference(vertex, *first)) > 2.0 * index.tolerances[*line])
+      return known->second = true;
+    if (!first)
+      first = vertex;
   }
   return false;
 }
