@@ -385,6 +385,8 @@ struct StepDocument {
 /// @param options Export and source decoding settings.
 /// @param catalog Optional matching reviewed schema catalog.
 /// @return Complete document or explicit failure. Extraction issues are errors.
+/// The body gets the same colours as from ExportModel(): its own ones or those
+/// of the part in the configuration that the payload belongs to.
 [[nodiscard]] openparasolid::Result<StepDocument> ExportSolidWorksFile(
     const std::filesystem::path& input, std::size_t payload_index,
     openparasolid::NodeId body, const ExportOptions& options,

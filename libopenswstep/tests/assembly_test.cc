@@ -478,15 +478,19 @@ Bytes Display(const std::vector<uint32_t>& keys) {
   return out;
 }
 // Gives a part the configurations "Default", which is exported, and "Other".
-void SetActive(Streams& streams, const std::string& active) {
+// If `swapped`, each one has the partition with the number of the other one.
+void SetActive(Streams& streams, const std::string& active,
+               bool swapped = false) {
   streams[0].second = Text(Tree({}, "PART", {"Default", "Other"}));
-  streams[1].second = Text(
-      "<Keywords><Configuration Name='Default' id='0' SourceIndex='0'/>"
-      "<Configuration Name='Other' id='1' SourceIndex='1'/></Keywords>");
+  streams[1].second =
+      Text(std::string("<Keywords><Configuration Name='Default' id='0' ") +
+           "SourceIndex='" + (swapped ? "1" : "0") +
+           "'/><Configuration Name='Other' id='1' SourceIndex='" +
+           (swapped ? "0" : "1") + "'/></Keywords>");
   streams.push_back({"Contents/Config-1", Text("data")});
   std::string models, configurations;
   for (const std::string name : {"Default", "Other"}) {
-    const std::string id = name == "Default" ? "0" : "1";
+    const std::string id = (name == "Default") != swapped ? "0" : "1";
     models += "<swModel id='m" + id + "' swConfigurationName='" + name +
               "' swConfigurationId='" + id + "'/>";
     configurations += "<swConfiguration swName='" + name + "' swID='" + id +
@@ -603,6 +607,52 @@ TEST_F(AssemblyTest, IgnoresFaceColoursThatAreNotDisplayed) {
   EXPECT_EQ(styles(display(keys, {})), (StyleSet{blue, red, black}));
   EXPECT_EQ(styles(display({102, 103, 104, 105, 106}, {0xff0000})),
             (StyleSet{blue, red}));
+}
+TEST_F(AssemblyTest, ExportsSelectedBodiesWithTheColoursOfThePart) {
+  auto body = Box();
+  AddDisplayKeys(body, 101);
+  std::vector<uint32_t> faces;
+  uint32_t solid = 0;
+  for (const auto& node : body.report.nodes) {
+    if (node.node_type == 14) faces.push_back(node.index);
+    if (node.node_type == 12) solid = node.index;
+  }
+  ASSERT_EQ(faces.size(), 6u);
+  body.Colour(30000, faces[0], "SDL/TYSA_COLOUR", {1, 0, 0});
+  const auto styles = [&](const std::string& active, bool shows_red,
+                          bool swapped = false) {
+    auto display = Display({101, 102, 103, 104, 105, 106});
+    AppendAll(display, PartHeader(0xff0000));
+    display.resize(display.size() - 4);  // the red colour of the last record
+    AppendU32(display, shows_red ? 0x0000ff : 0x00ff00);
+    for (const uint32_t value : {0u, 0xc0c0c0u}) AppendU32(display, value);
+    AppendAll(display, Bytes{0xff, 0xfe, 0xff, 0});
+    // Only a reference or the definition starts an appearance.
+    AppendAll(display, Bytes{0x34, 0x80});
+    AppendU32(display, shows_red ? 0x0000ff : 0x00ff00);
+    for (const uint32_t value : {0u, 0xc0c0c0u}) AppendU32(display, value);
+    AppendAll(display, Bytes{0xff, 0xfe, 0xff, 0});
+    auto streams = PartStreams(body);
+    SetActive(streams, active, swapped);
+    for (auto& [name, data] : streams)
+      if (name == "Contents/Config-1") data = PartHeader(0x00ff00);
+    streams.push_back({"Contents/Config-0", PartHeader(0xff0000)});
+    streams.push_back({"Contents/DisplayLists", display});
+    Write("part.sldprt", streams);
+    ModelExportOptions options;
+    const auto result = ExportSolidWorksFile(
+        root / "part.sldprt", 0, openparasolid::NodeId{solid}, options.body);
+    EXPECT_TRUE(result.ok());
+    return result.ok() ? Styles(result.value().text) : StyleSet{};
+  };
+  const std::string blue = "MANIFOLD_SOLID_BREP0.,0.,1.)";
+  const std::string green = "MANIFOLD_SOLID_BREP0.,1.,0.)";
+  const std::string red = "ADVANCED_FACE1.,0.,0.)";
+  EXPECT_EQ(styles("Default", true), (StyleSet{blue, red}));
+  EXPECT_EQ(styles("Default", false), StyleSet{blue});
+  EXPECT_EQ(styles("Other", false), (StyleSet{blue, red}));
+  // The partition belongs to the configuration with another number.
+  EXPECT_EQ(styles("Other", true, true), (StyleSet{green, red}));
 }
 TEST_F(AssemblyTest, KeepsTheColoursOfEachPart) {
   auto red = PartStreams(Box());

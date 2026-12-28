@@ -4,11 +4,14 @@
 #define OPENSWSTEP_PART_COLOUR_H_
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <vector>
 
 #include "openparasolid/model.h"
+#include "openswx/container.h"
+#include "step_writer.h"
 
 namespace openswstep::internal {
 // Reads the colour of a part from its stream "Contents/Config-N". It applies to
@@ -22,5 +25,31 @@ std::optional<openparasolid::Colour> ReadPartColour(
 // have the known structure.
 std::vector<openparasolid::Colour> ReadDisplayedColours(
     std::span<const uint8_t> data);
+struct PartAppearance {
+  std::map<uint32_t, openparasolid::Colour> colours;  // by configuration index
+  // Of the active configuration. Both are in ascending order.
+  std::vector<uint32_t> displayed_faces;
+  std::vector<openparasolid::Colour> displayed_colours;
+
+  std::optional<openparasolid::Colour> ColourOf(uint32_t configuration) const;
+};
+PartAppearance ReadPartAppearance(const openswx::ContainerInspection& part);
+// Faces from another part can keep their colours there, although this part
+// shows them with its own colour. Removes such colours from the displayed faces
+// of a body, which must come from the active configuration.
+void DropUnusedColours(const PartAppearance& appearance, BodyShape& body);
+// The colours that a body gets from its part.
+struct BodyAppearance {
+  std::optional<openparasolid::Colour> colour;
+  const PartAppearance* display = nullptr;  // see DropUnusedColours()
+};
+// Like the public functions with these names.
+[[nodiscard]] openparasolid::Result<StepDocument> ExportBody(
+    const openparasolid::Model& model, openparasolid::NodeId body,
+    const ExportOptions& options, const BodyAppearance& appearance);
+[[nodiscard]] openparasolid::Result<StepDocument> ExportParasolid(
+    std::span<const uint8_t> data, openparasolid::NodeId body,
+    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
+    const BodyAppearance& appearance);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_PART_COLOUR_H_

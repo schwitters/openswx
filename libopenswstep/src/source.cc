@@ -2,14 +2,20 @@
 // Copyright (c) 2026 openswx contributors
 #include <fstream>
 #include <limits>
+#include <string_view>
 
 #include "openswstep/export.h"
+#include "openswx/document.h"
+#include "openswx/saved_geometry.h"
+#include "part_colour.h"
 #include "step_writer.h"
 
 namespace openswstep {
+namespace {
 openparasolid::Result<StepDocument> ExportPayload(
     const openswx::ParasolidPayload& payload, openparasolid::NodeId body,
-    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog) {
+    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
+    const internal::BodyAppearance& appearance) {
   using namespace openparasolid;
   const auto valid = internal::ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
@@ -20,7 +26,41 @@ openparasolid::Result<StepDocument> ExportPayload(
         {ErrorCode::kUnsupportedFormat, 0,
          "STEP export requires an explicitly selected ordinary, non-ghost "
          "Parasolid payload"});
-  return ExportParasolid(payload.payload.data, body, options, catalog);
+  return internal::ExportParasolid(payload.payload.data, body, options, catalog,
+                                   appearance);
+}
+// The configuration with the partition of this index, or null if the metadata
+// does not tell it. The index can differ from that of the configuration itself.
+const openswx::Configuration* FindConfiguration(
+    const openswx::ContainerInspection& container,
+    const openswx::Document& document, uint32_t partition) {
+  // Only the metadata is needed. Bodies would be decoded each time.
+  openswx::ContainerInspection metadata;
+  metadata.kind = container.kind;
+  for (const auto& stream : container.streams) {
+    std::string_view name = stream.name;
+    if (name.starts_with("Contents/")) name.remove_prefix(9);
+    if (name.starts_with("CMgrHdr") || name.starts_with("_MO_VERSION_") ||
+        name.starts_with("swXmlContents/"))
+      metadata.streams.push_back(stream);
+  }
+  const openswx::Configuration* found = nullptr;
+  for (const auto& configuration : document.configurations) {
+    const auto resolved =
+        openswx::ResolveSavedGeometry(metadata, configuration.name);
+    if (!resolved.ok()) return nullptr;
+    if (resolved.value().partition_index != partition) continue;
+    if (configuration.name == document.active_configuration)
+      return &configuration;
+    if (!found) found = &configuration;
+  }
+  return found;
+}
+}  // namespace
+openparasolid::Result<StepDocument> ExportPayload(
+    const openswx::ParasolidPayload& payload, openparasolid::NodeId body,
+    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog) {
+  return ExportPayload(payload, body, options, catalog, {});
 }
 openparasolid::Result<StepDocument> ExportSolidWorksFile(
     const std::filesystem::path& input, std::size_t payload_index,
@@ -54,8 +94,24 @@ openparasolid::Result<StepDocument> ExportSolidWorksFile(
     return Result<StepDocument>::Err(
         {ErrorCode::kInvalidOptions, 0,
          "Selected Parasolid payload index is out of range"});
-  return ExportPayload(extraction.payloads[payload_index], body, options,
-                       catalog);
+  const auto& payload = extraction.payloads[payload_index];
+  // Colours are optional: without them, the body is exported all the same.
+  internal::PartAppearance part;
+  internal::BodyAppearance appearance;
+  const auto document = openswx::SwxDocument::Open(input);
+  if (document.ok() && payload.configuration_index &&
+      document.value().doc().type == openswx::DocumentType::kPart) {
+    const auto& content = document.value().doc();
+    if (const auto* configuration = FindConfiguration(
+            container.value(), content, *payload.configuration_index)) {
+      part = internal::ReadPartAppearance(container.value());
+      appearance.colour =
+          part.ColourOf(static_cast<uint32_t>(configuration->index));
+      if (configuration->name == content.active_configuration)
+        appearance.display = &part;
+    }
+  }
+  return ExportPayload(payload, body, options, catalog, appearance);
 }
 namespace internal {
 Result<uint64_t> WriteText(const std::string& text,

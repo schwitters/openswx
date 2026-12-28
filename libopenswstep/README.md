@@ -805,7 +805,8 @@ swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
   Parasolid attributes. Without a stored colour nothing is written. Faces of an
   inserted part can store a colour that SolidWorks does not show: for the active
   configuration, the colour of a displayed face is ignored if no appearance in
-  `Contents/DisplayLists` has it. Colours that
+  `Contents/DisplayLists` has it. `ExportSolidWorksFile` applies the same rules
+  to a single body if the metadata tells its configuration. Colours that
   an assembly assigns to a component are not exported; native STEP files do not
   keep them for each component either. Transparency and textures are missing as
   well. A body of an imported feature gets the colour of the part if only the

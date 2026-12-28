@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "part_colour.h"
 #include "step_writer.h"
 #include "tolerant_circle.h"
 
@@ -66,25 +67,26 @@ Result<BodyShape> ExportShape(const openparasolid::Model& model,
   if (!bound.ok()) return Result<BodyShape>::Err(bound.error());
   return build(bound.value(), options);
 }
-}  // namespace internal
 openparasolid::Result<StepDocument> ExportBody(
     const openparasolid::Model& model, openparasolid::NodeId body,
-    const ExportOptions& options) {
+    const ExportOptions& options, const BodyAppearance& appearance) {
   using openparasolid::Result;
-  const auto valid = internal::ValidateOptions(options);
+  const auto valid = ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
-  const auto shape = internal::ExportShape(model, body, options);
-  if (!shape.ok()) return Result<StepDocument>::Err(shape.error());
-  internal::StepWriter writer(options);
-  const auto items = writer.Append(shape.value());
-  return writer.Finish(shape.value().representation, items,
-                       shape.value().statistics);
+  auto exported = ExportShape(model, body, options);
+  if (!exported.ok()) return Result<StepDocument>::Err(exported.error());
+  auto shape = std::move(exported).value();
+  if (appearance.display) DropUnusedColours(*appearance.display, shape);
+  StepWriter writer(options);
+  const auto items = writer.Append(shape, appearance.colour);
+  return writer.Finish(shape.representation, items, shape.statistics);
 }
 openparasolid::Result<StepDocument> ExportParasolid(
     std::span<const uint8_t> data, openparasolid::NodeId body,
-    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog) {
+    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog,
+    const BodyAppearance& appearance) {
   using namespace openparasolid;
-  const auto valid = internal::ValidateOptions(options);
+  const auto valid = ValidateOptions(options);
   if (!valid.ok()) return Result<StepDocument>::Err(valid.error());
   const auto decoded = SchemaParser::Parse(data, catalog, options.parsing);
   if (!decoded.ok()) return Result<StepDocument>::Err(decoded.error());
@@ -104,6 +106,17 @@ openparasolid::Result<StepDocument> ExportParasolid(
   }
   auto model = ModelBuilder::Build(decoded.value(), options.model);
   if (!model.ok()) return Result<StepDocument>::Err(model.error());
-  return ExportBody(model.value(), body, options);
+  return ExportBody(model.value(), body, options, appearance);
+}
+}  // namespace internal
+openparasolid::Result<StepDocument> ExportBody(
+    const openparasolid::Model& model, openparasolid::NodeId body,
+    const ExportOptions& options) {
+  return internal::ExportBody(model, body, options, {});
+}
+openparasolid::Result<StepDocument> ExportParasolid(
+    std::span<const uint8_t> data, openparasolid::NodeId body,
+    const ExportOptions& options, const openparasolid::SchemaCatalog* catalog) {
+  return internal::ExportParasolid(data, body, options, catalog, {});
 }
 }  // namespace openswstep

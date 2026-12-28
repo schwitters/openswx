@@ -87,10 +87,7 @@ struct Source {
   openswx::DocumentType type = openswx::DocumentType::kPart;
   std::optional<openswx::Document> document;
   std::optional<openswx::ContainerInspection> container;
-  std::map<std::string, openparasolid::Colour> colours;  // by "Config-N"
-  // Of the active configuration.
-  std::vector<uint32_t> displayed_faces;
-  std::vector<openparasolid::Colour> displayed_colours;
+  internal::PartAppearance appearance;
   std::string error;
   bool is_virtual = false;
 };
@@ -223,34 +220,9 @@ class ModelExporter {
       configuration.preview_bmp = {};
     }
     source.container = std::move(container).value();
-    if (source.type == openswx::DocumentType::kPart) {
-      ReadColours(source);
-      ReadDisplay(source);
-    }
+    if (source.type == openswx::DocumentType::kPart)
+      source.appearance = internal::ReadPartAppearance(*source.container);
     KeepNeededStreams(*source.container);
-  }
-  static void ReadColours(Source& source) {
-    for (const auto& stream : source.container->streams) {
-      std::string_view name = stream.name;
-      if (name.starts_with("Contents/")) name.remove_prefix(9);
-      if (!name.starts_with("Config-") || !stream.selected_as_primary ||
-          name.find_first_not_of("0123456789", 7) != name.npos ||
-          stream.status != openswx::StreamDecodeStatus::kDecoded)
-        continue;
-      if (const auto colour = internal::ReadPartColour(stream.decoded_data))
-        source.colours.emplace(name, *colour);
-    }
-  }
-  static void ReadDisplay(Source& source) {
-    for (const auto& stream : source.container->streams)
-      if (stream.name == "Contents/DisplayLists" &&
-          stream.selected_as_primary &&
-          stream.status == openswx::StreamDecodeStatus::kDecoded) {
-        source.displayed_faces =
-            internal::ReadDisplayedFaces(stream.decoded_data);
-        source.displayed_colours =
-            internal::ReadDisplayedColours(stream.decoded_data);
-      }
   }
   // An assembly can have thousands of files. Keep only the bodies, the streams
   // that select them, and virtual components.
@@ -619,36 +591,6 @@ class ModelExporter {
     bodies = std::move(result);
     return true;
   }
-  // Faces from another part can keep their colours there, although this part
-  // shows them with its own colour. Removes such colours from displayed faces.
-  static void DropUnusedColours(const Source& source,
-                                std::vector<Body>& bodies) {
-    if (source.displayed_colours.empty()) return;
-    const auto is_displayed = [&](const openparasolid::Colour& colour) {
-      const auto same = [](double a, double b) {
-        return std::abs(a - b) < 0.5 / 255;
-      };
-      return std::any_of(source.displayed_colours.begin(),
-                         source.displayed_colours.end(),
-                         [&](const auto& other) {
-                           return same(colour.red, other.red) &&
-                                  same(colour.green, other.green) &&
-                                  same(colour.blue, other.blue);
-                         });
-    };
-    for (auto& body : bodies) {
-      if (!body.shape) continue;
-      auto& faces = body.shape->faces;
-      for (std::size_t i = 0; i < faces.size(); ++i) {
-        const auto& key = body.shape->face_keys[i];
-        if (faces[i].second && key &&
-            std::binary_search(source.displayed_faces.begin(),
-                               source.displayed_faces.end(), *key) &&
-            !is_displayed(*faces[i].second))
-          faces[i].second.reset();
-      }
-    }
-  }
   static std::size_t CommonVertices(const Body& a, const Body& b) {
     if (!a.shape || !b.shape) return 0;
     const auto& points = b.shape->vertices;
@@ -699,7 +641,7 @@ class ModelExporter {
     std::span<const uint32_t> displayed_faces;
     if (!options_.include_hidden_bodies &&
         configuration == source.document->active_configuration)
-      displayed_faces = source.displayed_faces;
+      displayed_faces = source.appearance.displayed_faces;
     std::vector<Body> bodies;
     for (const auto& candidate : geometry.candidates) {
       if (!candidate.selected_body_source) continue;
@@ -712,7 +654,9 @@ class ModelExporter {
               displayed_faces, bodies);
     }
     if (configuration == source.document->active_configuration)
-      DropUnusedColours(source, bodies);
+      for (auto& body : bodies)
+        if (body.shape)
+          internal::DropUnusedColours(source.appearance, *body.shape);
     // Another configuration of the part reads the file again.
     if (!source.is_virtual) source.container.reset();
     if (bodies.empty()) {
@@ -757,11 +701,8 @@ class ModelExporter {
     Product product;
     product.name = source.name;
     product.configuration = configuration;
-    const auto found =
-        source.colours.find("Config-" + std::to_string(stored.index));
-    const auto colour = found == source.colours.end()
-                            ? std::nullopt
-                            : std::optional(found->second);
+    const auto colour =
+        source.appearance.ColourOf(static_cast<uint32_t>(stored.index));
     for (const auto& shape : shapes) {
       auto kind = std::find_if(
           product.shapes.begin(), product.shapes.end(), [&](const auto& value) {

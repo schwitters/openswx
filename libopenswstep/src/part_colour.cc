@@ -3,9 +3,13 @@
 #include "part_colour.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <string_view>
+
+#include "hidden_bodies.h"
 
 namespace openswstep::internal {
 namespace {
@@ -72,5 +76,57 @@ std::vector<openparasolid::Colour> ReadDisplayedColours(
   std::sort(colours.begin(), colours.end());
   colours.erase(std::unique(colours.begin(), colours.end()), colours.end());
   return colours;
+}
+std::optional<openparasolid::Colour> PartAppearance::ColourOf(
+    uint32_t configuration) const {
+  const auto found = colours.find(configuration);
+  if (found == colours.end()) return std::nullopt;
+  return found->second;
+}
+PartAppearance ReadPartAppearance(const openswx::ContainerInspection& part) {
+  PartAppearance result;
+  for (const auto& stream : part.streams) {
+    if (!stream.selected_as_primary ||
+        stream.status != openswx::StreamDecodeStatus::kDecoded)
+      continue;
+    if (stream.name == "Contents/DisplayLists") {
+      result.displayed_faces = ReadDisplayedFaces(stream.decoded_data);
+      result.displayed_colours = ReadDisplayedColours(stream.decoded_data);
+      continue;
+    }
+    std::string_view name = stream.name;
+    if (name.starts_with("Contents/")) name.remove_prefix(9);
+    if (!name.starts_with("Config-")) continue;
+    name.remove_prefix(7);
+    uint32_t index = 0;
+    const auto* const end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data(), end, index);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) continue;
+    if (const auto colour = ReadPartColour(stream.decoded_data))
+      result.colours.emplace(index, *colour);
+  }
+  return result;
+}
+void DropUnusedColours(const PartAppearance& appearance, BodyShape& body) {
+  const auto& displayed = appearance.displayed_colours;
+  if (displayed.empty()) return;
+  const auto same = [](double a, double b) {
+    return std::abs(a - b) < 0.5 / 255;
+  };
+  for (std::size_t i = 0; i < body.faces.size(); ++i) {
+    auto& colour = body.faces[i].second;
+    const auto& key = body.face_keys[i];
+    if (!colour || !key ||
+        !std::binary_search(appearance.displayed_faces.begin(),
+                            appearance.displayed_faces.end(), *key))
+      continue;
+    if (std::none_of(displayed.begin(), displayed.end(),
+                     [&](const auto& other) {
+                       return same(colour->red, other.red) &&
+                              same(colour->green, other.green) &&
+                              same(colour->blue, other.blue);
+                     }))
+      colour.reset();
+  }
 }
 }  // namespace openswstep::internal
