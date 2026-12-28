@@ -113,17 +113,24 @@ constexpr SymbolStroke kPosition[] = {{{0.1, 0.5}, {1.22, 0.5}},
 constexpr SymbolStroke kSymmetry[] = {{{0.34, 0.78}, {1.14, 0.78}},
                                       {{0.1, 0.5}, {1.38, 0.5}},
                                       {{0.34, 0.22}, {1.14, 0.22}}};
+// No known drawing stores the following symmetry sign and the degree sign. They
+// are measured in drawings that SolidWorks exported.
+constexpr SymbolStroke kIsoSymmetry[] = {{{0.34, 0.74}, {0.98, 0.74}},
+                                         {{0.1, 0.5}, {1.22, 0.5}},
+                                         {{0.34, 0.26}, {0.98, 0.26}}};
 constexpr SymbolStroke kPlugWeld[] = {{{0.1, 0.1}, {0.1, 0.42}},
                                       {{0.9, 0.1}, {0.9, 0.42}},
                                       {{0.1, 0.42}, {0.9, 0.42}}};
 constexpr SymbolShape kSymbolShapes[] = {
     {"MOD", "DIAM", kDiameter, {0.5, 0.5}, 0.28},
     {"MOD", "PM", kPlusMinus, {}, 0.0},
+    {"MOD", "DEG", {}, {0.26, 0.74}, 0.08},
     {"HOLE", "DEPTH", kDepth, {}, 0.0},
     {"HOLE", "SPOT", kCounterbore, {}, 0.0},
     {"IGTOL", "PARA", kParallelism, {}, 0.0},
     {"IGTOL", "PERP", kPerpendicularity, {}, 0.0},
     {"IGTOL", "POSI", kPosition, {0.66, 0.5}, 0.32},
+    {"IGTOL", "SYMMETRY", kIsoSymmetry, {}, 0.0},
     {"GGTOL", "SYMMETRY", kSymmetry, {}, 0.0},
     {"WELD", "PLUG", kPlugWeld, {}, 0.0},
 };

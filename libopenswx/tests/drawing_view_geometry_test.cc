@@ -1165,6 +1165,29 @@ TEST(DrawingViewGeometryTest, DrawsNamedSymbols) {
   EXPECT_EQ(symbols.unknown, std::vector<std::string>{"WELD-FILL"});
 }
 
+TEST(DrawingViewGeometryTest, DrawsDegreeAndSymmetrySigns) {
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplaySymbol(display, "MOD", "DEG", {0.1, 0.2, 0.0}, 0.0, 0.01);
+  AppendDisplaySymbol(display, "IGTOL", "SYMMETRY", {0.2, 0.2, 0.0}, 0.0, 0.01);
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListSymbols(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  const DisplaySymbols &symbols = result.value();
+  EXPECT_TRUE(symbols.unknown.empty());
+  // A small circle at the top of the line.
+  ASSERT_EQ(symbols.arcs.size(), 1u);
+  EXPECT_NEAR(symbols.arcs[0].center.x, 0.1026, 1e-12);
+  EXPECT_NEAR(symbols.arcs[0].center.y, 0.2074, 1e-12);
+  EXPECT_NEAR(symbols.arcs[0].start.x, 0.1034, 1e-12);
+  // The line in the middle is longer than the other two.
+  ASSERT_EQ(symbols.lines.size(), 3u);
+  EXPECT_NEAR(symbols.lines[0].end.x - symbols.lines[0].start.x, 0.0064, 1e-12);
+  EXPECT_NEAR(symbols.lines[1].end.x - symbols.lines[1].start.x, 0.0112, 1e-12);
+  EXPECT_NEAR(symbols.lines[1].start.y, 0.205, 1e-12);
+}
+
 TEST(DrawingViewGeometryTest, ReadsNumberedStyleOfHiddenThreads) {
   const auto append_numbered = [](std::vector<uint8_t> &data, uint32_t number,
                                   uint32_t kind) {
