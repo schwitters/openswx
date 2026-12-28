@@ -338,22 +338,51 @@ bool Certified(const Implicit& implicit, const Cubic& p, Vector3 normal,
   }
   return true;
 }
-// Files can store the same plane twice with different origins, for the face and
-// for the intersection.
+// Files can store the same surface twice, for the face and for the
+// intersection, with rounded values and planes with different origins. The
+// direction of the reference axis does not change the surface.
 bool SameSupport(const Model& model, NodeId face, NodeId curve,
                  double tolerance) {
   if (face == curve) return true;
   const auto *f = Geometry(model, face), *c = Geometry(model, curve);
-  const auto* p = f ? std::get_if<PlaneGeometry>(&f->payload) : nullptr;
-  const auto* q = c ? std::get_if<PlaneGeometry>(&c->payload) : nullptr;
-  if (!p || !q) return false;
-  const auto &n = p->normal, &m = q->normal;
-  const Vector3 d{q->origin.x - p->origin.x, q->origin.y - p->origin.y,
-                  q->origin.z - p->origin.z};
-  constexpr double kRounding = 1e-15;
-  return std::abs(n.x - m.x) <= kRounding && std::abs(n.y - m.y) <= kRounding &&
-         std::abs(n.z - m.z) <= kRounding &&
-         std::abs(d.x * n.x + d.y * n.y + d.z * n.z) <= tolerance;
+  if (!f || !c || f->payload.index() != c->payload.index()) return false;
+  constexpr double kRounding = 1e-14;
+  const auto close = [](Vector3 a, Vector3 b, double limit) {
+    return std::abs(a.x - b.x) <= limit && std::abs(a.y - b.y) <= limit &&
+           std::abs(a.z - b.z) <= limit;
+  };
+  const auto near = [tolerance](double a, double b) {
+    return std::abs(a - b) <= tolerance;
+  };
+  if (const auto* p = std::get_if<PlaneGeometry>(&f->payload)) {
+    const auto& q = std::get<PlaneGeometry>(c->payload);
+    return close(p->normal, q.normal, kRounding) &&
+           std::abs(Dot(Sub(q.origin, p->origin), p->normal)) <= tolerance;
+  }
+  if (const auto* p = std::get_if<CylinderGeometry>(&f->payload)) {
+    const auto& q = std::get<CylinderGeometry>(c->payload);
+    return close(p->axis, q.axis, kRounding) &&
+           close(p->origin, q.origin, tolerance) && near(p->radius, q.radius);
+  }
+  if (const auto* p = std::get_if<ConeGeometry>(&f->payload)) {
+    const auto& q = std::get<ConeGeometry>(c->payload);
+    return close(p->axis, q.axis, kRounding) &&
+           close(p->origin, q.origin, tolerance) && near(p->radius, q.radius) &&
+           std::abs(p->sin_half_angle - q.sin_half_angle) <= kRounding &&
+           std::abs(p->cos_half_angle - q.cos_half_angle) <= kRounding;
+  }
+  if (const auto* p = std::get_if<SphereGeometry>(&f->payload)) {
+    const auto& q = std::get<SphereGeometry>(c->payload);
+    return close(p->center, q.center, tolerance) && near(p->radius, q.radius);
+  }
+  if (const auto* p = std::get_if<TorusGeometry>(&f->payload)) {
+    const auto& q = std::get<TorusGeometry>(c->payload);
+    return close(p->axis, q.axis, kRounding) &&
+           close(p->center, q.center, tolerance) &&
+           near(p->major_radius, q.major_radius) &&
+           near(p->minor_radius, q.minor_radius);
+  }
+  return false;
 }
 }  // namespace
 bool IsImplicitPlaneSection(const Model& model, const GeometryObject& curve) {

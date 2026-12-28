@@ -96,12 +96,13 @@ Result<TorusBand> ValidateTorusLoops(std::span<const ConicBoundary> loops,
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err({ErrorCode::kInvalidOptions, 0,
                         "Torus tolerance must be positive and finite"});
+  // A negative major radius is the sheet of a spindle torus around the axis,
+  // such as a barrel. The clearance from the axis is checked below.
   if (!std::isfinite(torus.major_radius) ||
-      !std::isfinite(torus.minor_radius) || torus.minor_radius <= tolerance ||
-      torus.major_radius <= 0)
-    return Return::Err(
-        {ErrorCode::kUnsupportedFormat, 0,
-         "Toroidal bands require positive finite major and minor radii"});
+      !std::isfinite(torus.minor_radius) || torus.minor_radius <= tolerance)
+    return Return::Err({ErrorCode::kUnsupportedFormat, 0,
+                        "Toroidal bands require finite radii and a positive "
+                        "minor radius"});
   if (loops.size() != 2)
     return Return::Err({ErrorCode::kUnsupportedFormat, 0,
                         "Toroidal band requires two full circular cuts"});

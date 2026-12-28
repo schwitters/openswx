@@ -2484,6 +2484,28 @@ TEST(OpenSwStep, ExportsRegularSpindleAndHornBandsWithUnchangedTopology) {
       }
     }
 }
+TEST(OpenSwStep, ExportsBarrelBandsAsSurfacesOfRevolution) {
+  for (const bool named : {false, true}) {
+    const auto fixture = test::NonringToroidalBand(-.5, true, named, false, .8);
+    for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
+      const auto result = Export(source);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      EXPECT_EQ(result.value().statistics.faces, 3u);
+      EXPECT_EQ(result.value().statistics.solids, 1u);
+      // STEP does not allow a negative major radius.
+      EXPECT_EQ(result.value().text.find("TOROIDAL_SURFACE"),
+                std::string::npos);
+      EXPECT_NE(result.value().text.find("=SURFACE_OF_REVOLUTION("),
+                std::string::npos);
+      CheckReferences(result.value());
+    }
+  }
+  // The other part of the circle crosses the axis.
+  const auto result =
+      Export(test::NonringToroidalBand(-.5, false, false, true, .8));
+  ASSERT_FALSE(result.ok());
+  EXPECT_NE(result.error().message.find("axis"), std::string::npos);
+}
 TEST(OpenSwStep, RejectsIntervalsCrossingAnAxisEvenWhenBothCutsAreRegular) {
   for (double major : {.5, 1., 1. + .5e-7}) {
     const auto result =

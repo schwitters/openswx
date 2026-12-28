@@ -14,662 +14,1887 @@ int main(int argc, char** argv) {
   if (argc != 2) return 1;
   using namespace openswstep;
   using openparasolid::NodeId;
-  const std::vector<std::pair<std::string, openparasolid::test::ModelFixture>>
-      fixtures{
-          {"rational-variable-wedge", test::RationalVariableWedge()},
-          {"rational-planar-segment", test::RationalSplineFace()},
-          {"rational-planar-inward", test::RationalSplineFace(true)},
-          {"rational-planar-oblique", test::ObliqueRationalSplineFace()},
-          {"simple-stadium-ellipse-hole", test::StadiumEllipticHole()},
-          {"simple-annular-circle-hole",
-           test::WithCircularHole(test::AnnularSector(), {1.5, 1.5, 0}, .1)},
-          {"simple-notch-spline", test::SimpleNotchSplineFace()},
-          {"simple-notch-spline-oblique",
-           test::ObliqueSplineFace(test::SimpleNotchSplineFace())},
-          {"simple-notch-spline-inward",
-           test::ClockwiseHole(test::SimpleNotchSplineFace())},
-          {"simple-notch-spline-hole",
-           test::WithSplineHole(test::SimpleNotchSplineFace(), {.top = 7})},
-          {"simple-tangential-cusp", test::SimpleNotchSplineFace(true)},
-          {"simple-concave-circle", test::ConcaveArcFace()},
-          {"simple-concave-ellipse",
-           test::EllipticProfile(test::ConcaveArcFace())},
-          {"simple-concave-minor-close", test::ConcaveMinorArcFace(1.8)},
-          {"simple-half-ellipse-hole",
-           test::WithCircularHole(test::HalfEllipse(), {0, .5, 0}, .1)},
-          {"simple-quadratic-hole",
-           test::WithCircularHole(test::QuadraticSplineFace(), {0, .5, 0}, .1)},
-          {"simple-inflected-cubic", test::InflectedCubicFace()},
-          {"simple-kinked-quadratic-low", test::KinkedQuadraticFace(.75)},
-          {"simple-kinked-quadratic-high", test::KinkedQuadraticFace(1.25)},
-          {"simple-curved-spline-region", test::CurvedSplineRegion()},
-          {"cone-apex", test::ApexCone()},
-          {"cone-apex-seam", test::ApexCone(false, true)},
-          {"cone-apex-narrowing", test::ApexCone(true)},
-          {"cone-apex-oblique", test::RotateAndTranslate(test::ApexCone())},
-          {"hole-spline-quadratic",
-           test::WithSplineHole(test::QuadraticSplineFace(), {})},
-          {"hole-spline-quadratic-partial",
-           test::WithSplineHole(test::QuadraticSplineFace(true), {})},
-          {"hole-spline-quadratic-reversed",
-           test::WithSplineHole(test::QuadraticSplineFace(false, true),
-                                {.hole_first = true})},
-          {"hole-spline-quadratic-partial-inward",
-           test::WithSplineHole(test::QuadraticSplineFace(true),
-                                {.inward = true})},
-          {"hole-spline-quadratic-circle",
-           test::WithSplineHole(test::QuadraticSplineFace(),
-                                {.circular_outer = true})},
-          {"hole-spline-quadratic-multi-repeated",
-           test::WithSplineHole(test::MultiSpanQuadraticSplineFace(), {})},
-          {"hole-spline-quadratic-multi-simple-partial-reversed",
-           test::WithSplineHole(
-               test::MultiSpanQuadraticSplineFace(false, true, true),
-               {.circular_outer = true, .hole_first = true})},
-          {"hole-spline-cubic",
-           test::WithSplineHole(test::CubicSplineFace(), {})},
-          {"hole-spline-cubic-partial-reversed",
-           test::WithSplineHole(test::CubicSplineFace(true, true),
-                                {.hole_first = true})},
-          {"hole-spline-cubic-inward",
-           test::WithSplineHole(test::CubicSplineFace(), {.inward = true})},
-          {"hole-spline-cubic-circle-partial",
-           test::WithSplineHole(test::CubicSplineFace(true),
-                                {.circular_outer = true})},
-          {"hole-spline-cubic-multi-three-partial",
-           test::WithSplineHole(
-               test::CubicSplineFace(true, false, false, false, 3), {})},
-          {"hole-spline-cubic-multi-two-reversed",
-           test::WithSplineHole(
-               test::CubicSplineFace(false, true, false, false, 2),
-               {.circular_outer = true, .inward = true})},
-          {"hole-spline-cubic-two-mixed",
-           test::WithSplineHole(
-               test::CubicSplineFace(),
-               {.hole_first = true, .second = true, .mixed = true})},
-          {"hole-spline-cubic-circle-two-mixed-partial-inward",
-           test::WithSplineHole(test::CubicSplineFace(true),
-                                {.circular_outer = true,
-                                 .hole_first = true,
-                                 .inward = true,
-                                 .second = true,
-                                 .mixed = true})},
-          {"hole-spline-quadratic-two",
-           test::WithSplineHole(test::QuadraticSplineFace(), {.second = true})},
-          {"hole-spline-cubic-two-mixed-oblique",
-           test::ObliqueSplineFace(test::WithSplineHole(
-               test::CubicSplineFace(), {.second = true, .mixed = true}))},
-          {"hole-spline-quadratic-circle-partial-oblique",
-           test::ObliqueSplineFace(test::WithSplineHole(
-               test::QuadraticSplineFace(true), {.circular_outer = true}))},
-          {"cubic-face-three-span", test::CubicThreeSpanFace()},
-          {"cubic-face-three-span-partial-reversed",
-           test::CubicThreeSpanFace(true, true)},
-          {"cubic-face-three-span-oblique",
-           test::ObliqueSplineFace(test::CubicThreeSpanFace())},
-          {"cubic-face", test::CubicSplineFace()},
-          {"cubic-face-partial", test::CubicSplineFace(true)},
-          {"cubic-face-reversed", test::CubicSplineFace(false, true)},
-          {"cubic-face-inward", test::CubicSplineFace(false, false, true)},
-          {"cubic-face-partial-reversed", test::CubicSplineFace(true, true)},
-          {"cubic-face-unclamped",
-           test::CubicSplineFace(false, false, false, true)},
-          {"cubic-face-partial-unclamped",
-           test::CubicSplineFace(true, false, false, true)},
-          {"cubic-face-elevated",
-           test::CubicSplineFace(false, false, false, false, 0, true)},
-          {"cubic-face-elevated-partial",
-           test::CubicSplineFace(true, false, false, false, 0, true)},
-          {"cubic-face-multi-one",
-           test::CubicSplineFace(false, false, false, false, 1)},
-          {"cubic-face-multi-two",
-           test::CubicSplineFace(false, false, false, false, 2)},
-          {"cubic-face-multi-three",
-           test::CubicSplineFace(false, false, false, false, 3)},
-          {"cubic-face-multi-one-partial",
-           test::CubicSplineFace(true, false, false, false, 1)},
-          {"cubic-face-multi-two-partial-reversed",
-           test::CubicSplineFace(true, true, false, false, 2)},
-          {"cubic-face-multi-three-partial-inward",
-           test::CubicSplineFace(true, false, true, false, 3)},
-          {"cubic-face-multi-two-nonuniform",
-           test::CubicSplineFace(false, false, false, false, 2, false, .3)},
-          {"cubic-face-multi-one-nonuniform-partial",
-           test::CubicSplineFace(true, false, false, false, 1, false, .3)},
-          {"cubic-face-multi-two-nonuniform-oblique",
-           test::ObliqueSplineFace(test::CubicSplineFace(false, false, false,
-                                                         false, 2, false, .3))},
-          {"cubic-face-partial-oblique",
-           test::ObliqueSplineFace(test::CubicSplineFace(true))},
-          {"cubic-face-middle-zero", test::CubicZeroMiddleFace()},
-          {"quadratic-face-multi-repeated",
-           test::MultiSpanQuadraticSplineFace()},
-          {"quadratic-face-multi-simple",
-           test::MultiSpanQuadraticSplineFace(false)},
-          {"quadratic-face-multi-repeated-partial",
-           test::MultiSpanQuadraticSplineFace(true, true)},
-          {"quadratic-face-multi-simple-partial",
-           test::MultiSpanQuadraticSplineFace(false, true)},
-          {"quadratic-face-multi-repeated-reversed",
-           test::MultiSpanQuadraticSplineFace(true, false, true)},
-          {"quadratic-face-multi-simple-reversed",
-           test::MultiSpanQuadraticSplineFace(false, false, true)},
-          {"quadratic-face-multi-repeated-inward",
-           test::MultiSpanQuadraticSplineFace(true, false, false, true)},
-          {"quadratic-face-multi-simple-inward",
-           test::MultiSpanQuadraticSplineFace(false, false, false, true)},
-          {"quadratic-face-multi-repeated-partial-reversed",
-           test::MultiSpanQuadraticSplineFace(true, true, true)},
-          {"quadratic-face-multi-simple-partial-inward",
-           test::MultiSpanQuadraticSplineFace(false, true, false, true)},
-          {"quadratic-face-multi-repeated-nonuniform",
-           test::MultiSpanQuadraticSplineFace(true, false, false, false, .3)},
-          {"quadratic-face-multi-simple-nonuniform-reversed",
-           test::MultiSpanQuadraticSplineFace(false, false, true, false, .3)},
-          {"quadratic-face-multi-repeated-partial-nonuniform",
-           test::MultiSpanQuadraticSplineFace(true, true, false, false, .3)},
-          {"quadratic-face-multi-simple-partial-nonuniform-reversed",
-           test::MultiSpanQuadraticSplineFace(false, true, true, false, .3)},
-          {"quadratic-face-multi-repeated-partial-oblique",
-           test::ObliqueSplineFace(
-               test::MultiSpanQuadraticSplineFace(true, true))},
-          {"quadratic-face-multi-simple-oblique",
-           test::ObliqueSplineFace(test::MultiSpanQuadraticSplineFace(false))},
-          {"quadratic-face-multi-repeated-partial-outside-knot",
-           test::MultiSpanQuadraticSplineFace(true, true, false, false, .05)},
-          {"quadratic-face-multi-simple-partial-outside-knot",
-           test::MultiSpanQuadraticSplineFace(false, true, false, false, .95)},
-          {"quadratic-face", test::QuadraticSplineFace()},
-          {"quadratic-face-reversed", test::QuadraticSplineFace(false, true)},
-          {"quadratic-face-inward",
-           test::QuadraticSplineFace(false, false, true)},
-          {"quadratic-face-reversed-inward",
-           test::QuadraticSplineFace(false, true, true)},
-          {"quadratic-face-unclamped",
-           test::QuadraticSplineFace(false, false, false, true)},
-          {"quadratic-face-partial", test::QuadraticSplineFace(true)},
-          {"quadratic-face-partial-reversed",
-           test::QuadraticSplineFace(true, true)},
-          {"quadratic-face-partial-inward",
-           test::QuadraticSplineFace(true, false, true)},
-          {"quadratic-face-partial-unclamped",
-           test::QuadraticSplineFace(true, false, false, true)},
-          {"quadratic-face-oblique", test::ObliqueQuadraticSplineFace()},
-          {"quadratic-face-partial-oblique",
-           test::ObliqueQuadraticSplineFace(true)},
-          {"quadratic-face-circle",
-           test::QuadraticSplineFace(false, false, false, false, true)},
-          {"spline-polynomial-unclamped", test::UnclampedSplineWire()},
-          {"spline-polynomial-unclamped-reversed",
-           test::UnclampedSplineWire(false, true)},
-          {"spline-rational-unclamped", test::UnclampedSplineWire(true)},
-          {"spline-rational-unclamped-reversed",
-           test::UnclampedSplineWire(true, true)},
-          {"spline-polynomial-unclamped-trimmed",
-           test::UnclampedSplineWire(false, false, true)},
-          {"spline-polynomial-unclamped-trimmed-reversed",
-           test::UnclampedSplineWire(false, true, true)},
-          {"spline-rational-unclamped-trimmed",
-           test::UnclampedSplineWire(true, false, true)},
-          {"spline-rational-unclamped-trimmed-reversed",
-           test::UnclampedSplineWire(true, true, true)},
-          {"spline-polynomial-unclamped-inactive",
-           test::UnclampedSplineWire(false, false, false, true)},
-          {"spline-polynomial-unclamped-inactive-reversed",
-           test::UnclampedSplineWire(false, true, false, true)},
-          {"spline-rational-unclamped-inactive",
-           test::UnclampedSplineWire(true, false, false, true)},
-          {"spline-rational-unclamped-inactive-reversed",
-           test::UnclampedSplineWire(true, true, false, true)},
-          {"spline-polynomial-unclamped-inactive-trimmed",
-           test::UnclampedSplineWire(false, false, true, true)},
-          {"spline-polynomial-unclamped-inactive-trimmed-reversed",
-           test::UnclampedSplineWire(false, true, true, true)},
-          {"spline-rational-unclamped-inactive-trimmed",
-           test::UnclampedSplineWire(true, false, true, true)},
-          {"spline-rational-unclamped-inactive-trimmed-reversed",
-           test::UnclampedSplineWire(true, true, true, true)},
-          {"spline-polynomial-trimmed", test::TrimmedSplineWire()},
-          {"spline-polynomial-trimmed-reversed",
-           test::TrimmedSplineWire(false, false, true)},
-          {"spline-rational-trimmed", test::TrimmedSplineWire(true)},
-          {"spline-rational-trimmed-nested",
-           test::TrimmedSplineWire(true, false, false, true)},
-          {"spline-polynomial-multi-trimmed",
-           test::TrimmedSplineWire(false, true)},
-          {"spline-rational-multi-trimmed",
-           test::TrimmedSplineWire(true, true)},
-          {"spline-rational-multi-trimmed-reversed",
-           test::TrimmedSplineWire(true, true, true)},
-          {"spline-rational-multi-trimmed-nested",
-           test::TrimmedSplineWire(true, true, false, true)},
-          {"spline-polynomial-multi-trimmed-knots",
-           test::TrimmedSplineWire(false, true, false, false, 3, 5)},
-          {"spline-rational-multi-trimmed-knots",
-           test::TrimmedSplineWire(true, true, false, true, 3, 5)},
-          {"spline-polynomial-multi-trimmed-pair", test::TwoSplineSections()},
-          {"spline-rational-multi-trimmed-pair", test::TwoSplineSections(true)},
-          {"spline-polynomial", test::SplineWire()},
-          {"spline-polynomial-reversed", test::SplineWire(false, false, true)},
-          {"spline-polynomial-wrapped",
-           test::SplineWire(false, false, false, true)},
-          {"spline-rational", test::SplineWire(true)},
-          {"spline-rational-reversed", test::SplineWire(true, false, true)},
-          {"spline-rational-translated",
-           test::SplineWire(true, false, false, false, true)},
-          {"spline-polynomial-multi", test::SplineWire(false, true)},
-          {"spline-rational-multi", test::SplineWire(true, true)},
-          {"spline-rational-multi-reversed",
-           test::SplineWire(true, true, true, true)},
-          {"spline-rational-multi-translated",
-           test::SplineWire(true, true, false, false, true)},
-          {"tetra", test::Tetrahedron()},
-          {"stadium", test::Stadium()},
-          {"annular-sector", test::AnnularSector()},
-          {"annular-half", test::AnnularSector(std::acos(-1.))},
-          {"annular-major", test::AnnularSector(1.5 * std::acos(-1.))},
-          {"annular-inward", test::AnnularSector(std::acos(-1.) / 2, true)},
-          {"annular-seam", test::PhaseShiftedAnnularSector()},
-          {"oblique-annular-sector",
-           test::RotateAndTranslate(test::AnnularSector())},
-          {"annular-solid", test::AnnularSectorSolid()},
-          {"annular-major-solid",
-           test::AnnularSectorSolid(1.5 * std::acos(-1.))},
-          {"oblique-annular-solid",
-           test::RotateAndTranslate(test::AnnularSectorSolid())},
-          {"elliptic-rounded-hole", test::EllipticRoundedHole()},
-          {"elliptic-rounded-hole-rotated",
-           test::EllipticRoundedHole(false, false, true)},
-          {"circle-outer-elliptic-hole",
-           test::EllipticRoundedHole(false, true)},
-          {"elliptic-rounded-mixed", test::EllipticRoundedHole(true)},
-          {"circle-outer-elliptic-mixed",
-           test::EllipticRoundedHole(true, true)},
-          {"elliptic-mixed-rotated",
-           test::EllipticRoundedHole(true, false, true)},
-          {"oblique-elliptic-hole",
-           test::RotateAndTranslate(test::EllipticRoundedHole())},
-          {"elliptic-disk-hole", test::EllipticDiskHole()},
-          {"oblique-elliptic-disk-hole",
-           test::RotateAndTranslate(test::EllipticDiskHole())},
-          {"half-elliptic-hole", test::EllipticSegmentHole()},
-          {"major-elliptic-hole", test::EllipticSegmentHole(true)},
-          {"major-elliptic-hole-rotated",
-           test::EllipticSegmentHole(true, true)},
-          {"eccentric-elliptic-hole",
-           test::EllipticSegmentHole(false, false, 100)},
-          {"eccentric-major-elliptic-hole",
-           test::EllipticSegmentHole(true, false, 100)},
-          {"eccentric-major-elliptic-hole-rotated",
-           test::EllipticSegmentHole(true, true, 100)},
-          {"convex-curved-hole", test::ConvexCurvedHoles()},
-          {"convex-curved-holes", test::ConvexCurvedHoles(true)},
-          {"convex-curved-hole-first",
-           test::ConvexCurvedHoles(false, false, true)},
-          {"convex-curved-mixed", test::ConvexCurvedHoles(true, true)},
-          {"convex-curved-mixed-first",
-           test::ConvexCurvedHoles(true, true, true)},
-          {"concave-outer-curved-holes",
-           test::ConvexCurvedHoles(true, true, true, true)},
-          {"oblique-convex-curved-holes",
-           test::RotateAndTranslate(test::ConvexCurvedHoles(true, true))},
-          {"circle-outer-curved-hole", test::CircularOuterCurvedHole()},
-          {"meridian-torus-solid", test::MeridianToroidalBand()},
-          {"meridian-torus-major", test::MeridianToroidalBand(true, false, true)},
-          {"meridian-torus-sheet", test::MeridianToroidalBand(false)},
-          {"meridian-torus-seams", test::MeridianToroidalBand(true, true)},
-          {"meridian-torus-oblique",
-           test::RotateAndTranslate(test::MeridianToroidalBand())},
-          {"meridian-native-minor",
-           test::MeridianToroidalBand(true, false, false, 20, 4)},
-          {"meridian-native-major",
-           test::MeridianToroidalBand(true, false, true, 20, 4)},
-          {"spline-cone-quarter", test::SplineConeQuarter(.005)},
-          {"spline-cone-transposed", test::SplineConeQuarter(.03, true)},
-          {"spline-cone-apex", test::SplineConeQuarter(0)},
-          {"twisted-loft", test::TwistedPrism()},
-          {"complete-sphere", test::CompleteSphere()},
-          {"elliptic-ring-flat", test::EllipticRingSector(.5)},
-          {"elliptic-ring-tall", test::EllipticRingSector(2, 0, true)},
-          {"elliptic-ring-offset", test::EllipticRingSector(.5, .2)},
-          {"elliptic-ring-major",
-           test::EllipticRingSector(2, -.2, true, true)},
-          {"elliptic-ring-oblique",
-           test::RotateAndTranslate(test::EllipticRingSector(2, .2))},
-          {"sphere-oblique-solid", test::ObliqueSphereCut()},
-          {"sphere-oblique-sheet-native", test::ObliqueSphereCut(false)},
-          {"sphere-oblique-band", test::ObliqueSphereCut(true, true)},
-          {"sphere-oblique-band-sheet", test::ObliqueSphereCut(false, true)},
-          {"complete-torus", test::CompleteTorus()},
-          {"complete-torus-oblique",
-           test::RotateAndTranslate(test::CompleteTorus())},
-          {"complete-torus-sheet", test::CompleteTorus(false)},
-          {"complete-torus-inward", test::CompleteTorus(false, true)},
-          {"tight-circle-hole", test::TightConicHole()},
-          {"tight-circle-hole-oblique",
-           test::RotateAndTranslate(test::TightConicHole())},
-          {"tight-ellipse-hole", test::TightConicHole(true)},
-          {"tight-ellipse-hole-oblique",
-           test::RotateAndTranslate(test::TightConicHole(true))},
-          {"tight-spline-hole", [] {
-             test::SplineHoleOptions hole;
-             hole.top = 1.5;
-             return test::WithSplineHole(test::QuadraticSplineFace(), hole);
-           }()},
-          {"segment-hole", test::CircularSegmentHole()},
-          {"segment-hole-seam", test::CircularSegmentHole(false, true)},
-          {"major-segment-hole", test::CircularSegmentHole(true)},
-          {"major-segment-hole-seam", test::CircularSegmentHole(true, true)},
-          {"rounded-bore-prism", test::RoundedBorePrism()},
-          {"oblique-rounded-bore-prism",
-           test::RotateAndTranslate(test::RoundedBorePrism())},
-          {"rounded-polygon-holes", test::RoundedPolygonHoles()},
-          {"rounded-polygon-holes-first",
-           test::RoundedPolygonHoles(false, false, true)},
-          {"rounded-polygon-holes-inward",
-           test::RoundedPolygonHoles(false, false, false, true)},
-          {"rounded-concave-polygon-hole",
-           test::RoundedPolygonHoles(false, true)},
-          {"rounded-mixed-holes", test::RoundedPolygonHoles(true)},
-          {"rounded-mixed-holes-first",
-           test::RoundedPolygonHoles(true, false, true)},
-          {"rounded-mixed-holes-seams",
-           test::RoundedPolygonHoles(true, false, false, false, true)},
-          {"rounded-mixed-holes-inward",
-           test::RoundedPolygonHoles(true, false, false, true)},
-          {"oblique-rounded-mixed-holes",
-           test::RotateAndTranslate(test::RoundedPolygonHoles(true))},
-          {"rounded-concave-mixed-holes",
-           test::RoundedPolygonHoles(true, true)},
-          {"cylinder-sector-polygon-bore",
-           test::CylinderSectorWithPolygonBore()},
-          {"oblique-cylinder-sector-polygon-bore",
-           test::RotateAndTranslate(test::CylinderSectorWithPolygonBore())},
-          {"rounded-circular-holes", test::RoundedRectangleWithCircularHoles()},
-          {"rounded-circular-holes-first",
-           test::RoundedRectangleWithCircularHoles(false, true)},
-          {"rounded-circular-holes-seams",
-           test::RoundedRectangleWithCircularHoles(false, false, true)},
-          {"rounded-circular-holes-inward",
-           test::RoundedRectangleWithCircularHoles(true)},
-          {"oblique-rounded-circular-holes",
-           test::RotateAndTranslate(test::RoundedRectangleWithCircularHoles())},
-          {"stadium-circular-hole",
-           test::WithCircularHole(test::Stadium(), {-1, 0, 0})},
-          {"half-disk-circular-hole",
-           test::WithCircularHole(test::HalfDisk(), {0, .5, 0})},
-          {"major-segment-circular-hole",
-           test::WithCircularHole(test::MajorCircularSegment(), {0, 0, 0})},
-          {"major-seam-circular-hole",
-           test::WithCircularHole(
-               test::RotateLineProfile(test::MajorCircularSegment(),
-                                       7 * std::acos(-1.) / 4),
-               {0, 0, 0})},
-          {"lens-circular-hole",
-           test::WithCircularHole(test::CircularLens(), {0, 0, 0})},
-          {"split-circle-hole",
-           test::WithCircularHole(test::SplitCircle(), {0, 0, 0})},
-          {"cylinder-sector-bore", test::CylinderSectorWithBore()},
-          {"cylinder-sector-bore-seams", test::CylinderSectorWithBore(true)},
-          {"oblique-cylinder-sector-bore",
-           test::RotateAndTranslate(test::CylinderSectorWithBore())},
-          {"cone-patch", test::ConePatchFixture()},
-          {"cone-half-patch", test::ConePatchFixture(std::acos(-1.))},
-          {"cone-major-patch", test::ConePatchFixture(1.5 * std::acos(-1.))},
-          {"cone-inward-patch",
-           test::ConePatchFixture(std::acos(-1.) / 2, true)},
-          {"cone-patch-seam", test::RotateLineProfile(test::ConePatchFixture(),
-                                                      7 * std::acos(-1.) / 4)},
-          {"oblique-cone-patch",
-           test::RotateAndTranslate(test::ConePatchFixture())},
-          {"narrowing-cone-patch",
-           test::ConePatchFixture(std::acos(-1.) / 2, false, -0.25)},
-          {"narrowing-cone-major-patch",
-           test::ConePatchFixture(1.5 * std::acos(-1.), false, -0.25)},
-          {"cone-sector", test::ConeSector()},
-          {"oblique-cone-sector", test::RotateAndTranslate(test::ConeSector())},
-          {"narrowing-cone-sector", test::ConeSector(-0.25)},
-          {"oblique-narrowing-cone-sector",
-           test::RotateAndTranslate(test::ConeSector(-0.25))},
-          {"cylinder-patch", test::CylinderPatchFixture()},
-          {"oblique-cut-cylinder-patch", test::ObliqueCutCylinderPatch()},
-          {"oblique-cut-cylinder-patch-transformed",
-           test::RotateAndTranslate(test::ObliqueCutCylinderPatch())},
-          {"cylinder-half-patch", test::CylinderPatchFixture(std::acos(-1.))},
-          {"cylinder-major-patch",
-           test::CylinderPatchFixture(1.5 * std::acos(-1.))},
-          {"cylinder-inward-patch",
-           test::CylinderPatchFixture(std::acos(-1.) / 2, true)},
-          {"cylinder-patch-seam", test::PhaseShiftedCylinderPatch()},
-          {"oblique-cylinder-patch",
-           test::RotateAndTranslate(test::CylinderPatchFixture())},
-          {"cylinder-sector", test::CylinderSector()},
-          {"oblique-cylinder-sector",
-           test::RotateAndTranslate(test::CylinderSector())},
-          {"partitioned-sphere", test::PartitionedSphere()},
-          {"partitioned-sphere-seams", test::PartitionedSphere(3, true)},
-          {"spherical-cap-north", test::SphericalCap()},
-          {"spherical-spun-cap", test::SpunSphericalCap()},
-          {"spherical-spun-cap-reversed", test::SpunSphericalCap(true)},
-          {"spherical-spun-cap-major", test::SpunSphericalCap(false, true)},
-          {"spherical-spun-cap-oblique",
-           test::RotateAndTranslate(test::SpunSphericalCap())},
-          {"spherical-cap-south", test::SphericalCap(-3, false)},
-          {"spherical-cap-major", test::SphericalCap(-3)},
-          {"spherical-cap-major-south", test::SphericalCap(3, false)},
-          {"spherical-cap-seams", test::SphericalCap(3, true, true)},
-          {"spherical-hemisphere", test::SphericalCap(0)},
-          {"spherical-hemisphere-south", test::SphericalCap(0, false)},
-          {"spherical-cap-sheet", test::SphericalCap(3, true, false, false)},
-          {"spherical-cap-major-sheet",
-           test::SphericalCap(-3, true, false, false)},
-          {"spherical-cap-inward", test::InwardSphericalCap()},
-          {"spherical-cap-axis", test::ReversedSphericalCap()},
-          {"oblique-spherical-cap",
-           test::RotateAndTranslate(test::SphericalCap())},
-          {"spherical-solid", test::SphericalBand()},
-          {"spherical-seams", test::SphericalBand(0, 3, false, true)},
-          {"spherical-symmetric", test::SphericalBand(-3, 3)},
-          {"spherical-south", test::SphericalBand(-3, 0)},
-          {"spherical-tube", test::SphericalBand(0, 3, true)},
-          {"spherical-tube-seams", test::SphericalBand(0, 3, true, true)},
-          {"spherical-sheet",
-           test::SphericalBand(0, 3, false, false, false, true)},
-          {"spherical-inward", test::InwardSphericalBand()},
-          {"spherical-loop-order", test::ReversedSphericalBand()},
-          {"spherical-axis", test::ReversedSphericalBand(true)},
-          {"oblique-spherical-solid",
-           test::RotateAndTranslate(test::SphericalBand())},
-          {"circle-polygon-hole", test::CircularPolygonHoles()},
-          {"circle-polygon-seams",
-           test::CircularPolygonHoles(false, false, true, true)},
-          {"circle-polygon-holes", test::CircularPolygonHoles(true)},
-          {"circle-mixed-holes", test::CircularPolygonHoles(true, true)},
-          {"circle-mixed-first",
-           test::CircularPolygonHoles(true, true, true, true)},
-          {"circle-concave-hole",
-           test::CircularPolygonHoles(false, false, false, false, true)},
-          {"circle-concave-mixed",
-           test::CircularPolygonHoles(false, true, true, true, true)},
-          {"circle-mixed-reordered", test::ReorderedCircularPolygonHoles()},
-          {"oblique-circle-mixed",
-           test::RotateAndTranslate(test::CircularPolygonHoles(true, true))},
-          {"polygon-circular-holes", test::PolygonCircularHoles()},
-          {"polygon-circular-seams",
-           test::PolygonCircularHoles(false, true, true)},
-          {"polygon-mixed-holes", test::PolygonCircularHoles(true)},
-          {"polygon-mixed-hole-first", test::PolygonCircularHoles(true, true)},
-          {"concave-circular-holes",
-           test::PolygonCircularHoles(false, true, false, true)},
-          {"concave-mixed-holes",
-           test::PolygonCircularHoles(true, true, true, true)},
-          {"oblique-mixed-holes",
-           test::RotateAndTranslate(test::PolygonCircularHoles(true))},
-          {"cube-circular-bore", test::CubeWithCircularBore()},
-          {"cube-circular-bore-seams", test::CubeWithCircularBore(true)},
-          {"oblique-circular-bore",
-           test::RotateAndTranslate(test::CubeWithCircularBore())},
-          {"rounded-rectangle", test::RoundedRectangle()},
-          {"rounded-rectangle-reverse", test::RoundedRectangle(true)},
-          {"half-disk", test::HalfDisk()},
-          {"half-ellipse", test::HalfEllipse()},
-          {"mixed-conic-lens", test::MixedConicLens()},
-          {"oblique-half-ellipse",
-           test::RotateAndTranslate(test::HalfEllipse())},
-          {"eccentric-half-ellipse",
-           test::EllipticProfile(test::HalfDisk(), 100)},
-          {"elliptic-rounded-rectangle",
-           test::EllipticProfile(test::RoundedRectangle())},
-          {"elliptic-rounded-reverse",
-           test::EllipticProfile(test::RoundedRectangle(true))},
-          {"elliptic-lens", test::EllipticProfile(test::CircularLens())},
-          {"major-elliptic-segment",
-           test::EllipticProfile(test::MajorCircularSegment())},
-          {"split-ellipse", test::EllipticProfile(test::SplitCircle())},
-          {"quarter-disk", test::QuarterDisk()},
-          {"circular-lens", test::CircularLens()},
-          {"major-circular-segment", test::MajorCircularSegment()},
-          {"split-circle", test::SplitCircle()},
-          {"oblique-rounded-rectangle",
-           test::RotateAndTranslate(test::RoundedRectangle())},
-          {"spindle-solid", test::NonringToroidalBand(.5)},
-          {"spindle-solid-seams", test::NonringToroidalBand(.5, true, true)},
-          {"spindle-small-major", test::NonringToroidalBand(.0625)},
-          {"spindle-solid-oblique",
-           test::RotateAndTranslate(test::NonringToroidalBand(.5))},
-          {"spindle-sheet", test::NonringToroidalBand(.5, false)},
-          {"spindle-overhang",
-           test::NonringToroidalBand(.5, true, false, false, 1.8)},
-          {"horn-solid", test::NonringToroidalBand(1.)},
-          {"horn-solid-seams", test::NonringToroidalBand(1., true, true)},
-          {"horn-sheet", test::NonringToroidalBand(1., false)},
-          {"toroidal-solid", test::ToroidalBand()},
-          {"toroidal-tube", test::ToroidalTube()},
-          {"toroidal-inward", test::InwardToroidalBand()},
-          {"toroidal-half", test::ToroidalProfileBand(false)},
-          {"toroidal-profile-seam", test::ToroidalProfileBand(true)},
-          {"toroidal-solid-seams", test::ToroidalBand(true, true)},
-          {"toroidal-band", test::ToroidalBand(false)},
-          {"toroidal-complement", test::ToroidalBand(false, false, true)},
-          {"oblique-toroidal-solid",
-           test::RotateAndTranslate(test::ToroidalBand())},
-          {"toroidal-loop-order", test::ReversedToroidalBand()},
-          {"toroidal-axis", test::ReversedToroidalBand(true)},
-          {"frustum", test::Frustum()},
-          {"frustum-apex-origin", test::FrustumAtApexOrigin()},
-          {"frustum-narrowing", test::Frustum(true)},
-          {"frustum-seams", test::Frustum(false, false, true)},
-          {"conical-tube", test::Frustum(false, true)},
-          {"conical-tube-seams", test::Frustum(false, true, true)},
-          {"conical-mantle", test::Frustum(false, false, false, false, true)},
-          {"oblique-frustum", test::RotateAndTranslate(test::Frustum())},
-          {"frustum-loop-order", test::ReversedFrustum()},
-          {"frustum-axis", test::ReversedFrustum(true)},
-          {"profiled-cylinder", test::ObliqueCylinder()},
-          {"profiled-cylinder-seams", test::ObliqueCylinder(.2, 0, true)},
-          {"profiled-cylinder-two-cuts", test::ObliqueCylinder(-.2, .15)},
-          {"profiled-cylinder-translated",
-           test::RotateAndTranslate(test::ObliqueCylinder())},
-          {"profiled-cylinder-mantle",
-           test::ObliqueCylinder(.2, 0, false, true)},
-          {"stepped-cylinder", test::SteppedCylinderBand()},
-          {"stepped-cylinder-translated",
-           test::RotateAndTranslate(test::SteppedCylinderBand())},
-          {"concave-minor-arc", test::ConcaveMinorArcFace()},
-          {"concave-minor-arc-close", test::ConcaveMinorArcFace(1.79)},
-          {"concave-minor-arc-translated",
-           test::RotateAndTranslate(test::ConcaveMinorArcFace())},
-          {"closed-tolerant-torus", test::ClosedTolerantToroidalBand()},
-          {"closed-tolerant-torus-shifted",
-           test::ClosedTolerantToroidalBand(true, false, false, false,
-                                            std::numbers::pi / 2)},
-          {"closed-tolerant-torus-shifted-named",
-           test::ClosedTolerantToroidalBand(true, true, false, false,
-                                            std::numbers::pi / 2)},
-          {"closed-tolerant-torus-named",
-           test::ClosedTolerantToroidalBand(true, true)},
-          {"closed-tolerant-torus-clamped",
-           test::ClosedTolerantToroidalBand(false)},
-          {"closed-tolerant-torus-axis",
-           test::ClosedTolerantToroidalBand(true, false, false, true)},
-          {"closed-tolerant-torus-profile",
-           test::ClosedTolerantToroidalBand(true, false, true)},
-          {"closed-tolerant-torus-translated",
-           test::RotateAndTranslate(
-               test::ClosedTolerantToroidalBand(true, true))},
-          {"tolerant-torus", test::TolerantToroidalBand()},
-          {"tolerant-torus-axis",
-           test::TolerantToroidalBand(.001, false, true)},
-          {"tolerant-torus-profile",
-           test::TolerantToroidalBand(.001, true, false)},
-          {"tolerant-torus-translated",
-           test::RotateAndTranslate(test::TolerantToroidalBand())},
-          {"spun-torus", test::SpunToroidalBand()},
-          {"spun-torus-profile",
-           test::SpunToroidalBand(test::ToroidalBand(), true)},
-          {"spun-torus-axis",
-           test::SpunToroidalBand(test::ToroidalBand(), false, true)},
-          {"spun-torus-translated",
-           test::RotateAndTranslate(test::SpunToroidalBand())},
-          {"spun-torus-inward",
-           test::SpunToroidalBand(test::InwardToroidalBand())},
-          {"split-torus", test::SplitToroidalBand()},
-          {"split-spun-torus",
-           test::SpunToroidalBand(test::SplitToroidalBand())},
-          {"split-spun-torus-translated",
-           test::RotateAndTranslate(
-               test::SpunToroidalBand(test::SplitToroidalBand()))},
-          {"cylinder", test::Cylinder()},
-          {"cylinder-shifted-seams", test::ShiftedCylinderSeams()},
-          {"cylinder-shifted-frames", test::ShiftedCylinderSeams(false)},
-          {"cylinder-loop-order", test::ReversedCylinder()},
-          {"cylinder-axis", test::ReversedCylinder(true)},
-          {"cylinder-seams", test::Cylinder(false, true)},
-          {"tube", test::Cylinder(true)},
-          {"tube-seams", test::Cylinder(true, true)},
-          {"cylinder-mantle", test::Cylinder(false, false, false, true)},
-          {"cylinder-sheet", test::Cylinder(false, false, false)},
-          {"oblique-cylinder", test::RotateAndTranslate(test::Cylinder())},
-          {"oblique-tube", test::RotateAndTranslate(test::Cylinder(true))},
-          {"disk", test::ConicSheet()},
-          {"disk-seam", test::ConicSheet({test::ConicLoopSpec{}}, true)},
-          {"ellipse-disk", test::ConicSheet({{{0, 0, 0}, 2, 1, true}})},
-          {"circular-annulus", test::CircularAnnulus()},
-          {"circular-annulus-hole-first", test::CircularAnnulus(true, true)},
-          {"circular-holes", test::CircularHoles()},
-          {"oblique-circular-holes",
-           test::RotateAndTranslate(test::CircularHoles())},
-          {"disk-reversed",
-           test::ConicSheet({{{0, 0, 0}, 1, 1, false, true, true}})},
-          {"disk-negative-normal",
-           test::ConicSheet({{{0, 0, 0}, 1, 1, false, true, false, true}})},
-          {"cube", test::Cube()},
-          {"box-with-voids",
-           test::WithVoid(
-               test::WithVoid(test::Box({-5, -5, -5}, {9, 9, 9}),
-                              test::Box({-4, -4, -4}, {-2, -2, -2}, true)),
-               test::CompleteSphere(true, true), 40000)},
-          {"perforated-sheet", test::PerforatedSheet()},
-          {"hole-first-sheet", test::PerforatedSheet(true)},
-          {"two-hole-sheet", test::TwoHoleSheet()},
-          {"perforated-prism", test::PerforatedPrism()},
-          {"negative-hole-sheet", test::NegativePerforatedSheet()},
-          {"oblique-hole-sheet", test::ObliquePerforatedSheet()},
-          {"square", test::Square()},
-          {"concave",
-           test::Polyhedron(
-               {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {1, 1, 0}, {0, 2, 0}},
-               {{0, 1, 2, 3, 4}})},
-          {"line", test::Polyhedron({{0, 0, 0}, {2, 0, 0}}, {})},
-          {"circle", test::Conic()},
-          {"circle-reverse", test::Conic(false, false, true)},
-          {"ring", test::Conic(false, true)},
-          {"ellipse", test::Conic(true)},
-          {"ellipse-ring", test::Conic(true, true)},
-          {"acorn", test::Acorn()},
-          {"sheet-pair",
-           test::Polyhedron({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
-                            {{0, 1, 2}, {0, 1, 3}})}};
+  const std::vector<std::pair<std::string, openparasolid::test::ModelFixture>> fixtures{{"rational-variable-wedge",
+                                                                                         test::
+                                                                                             RationalVariableWedge()},
+                                                                                        {"rational-planar-segment",
+                                                                                         test::
+                                                                                             RationalSplineFace()},
+                                                                                        {"rational-planar-inward",
+                                                                                         test::RationalSplineFace(
+                                                                                             true)},
+                                                                                        {"rational-planar-oblique",
+                                                                                         test::
+                                                                                             ObliqueRationalSplineFace()},
+                                                                                        {"simple-stadium-ellipse-hole",
+                                                                                         test::
+                                                                                             StadiumEllipticHole()},
+                                                                                        {"simple-annular-circle-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 AnnularSector(),
+                                                                                             {1.5,
+                                                                                              1.5,
+                                                                                              0},
+                                                                                             .1)},
+                                                                                        {"simple-notch-spline",
+                                                                                         test::
+                                                                                             SimpleNotchSplineFace()},
+                                                                                        {"simple-notch-spline-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::
+                                                                                                 SimpleNotchSplineFace())},
+                                                                                        {"simple-notch-spline-inward",
+                                                                                         test::ClockwiseHole(
+                                                                                             test::
+                                                                                                 SimpleNotchSplineFace())},
+                                                                                        {"simple-notch-spline-hole",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 SimpleNotchSplineFace(),
+                                                                                             {.top = 7})},
+                                                                                        {"simple-tangential-cusp",
+                                                                                         test::SimpleNotchSplineFace(
+                                                                                             true)},
+                                                                                        {"simple-concave-circle",
+                                                                                         test::
+                                                                                             ConcaveArcFace()},
+                                                                                        {"simple-concave-ellipse",
+                                                                                         test::EllipticProfile(
+                                                                                             test::
+                                                                                                 ConcaveArcFace())},
+                                                                                        {"simple-concave-minor-close",
+                                                                                         test::ConcaveMinorArcFace(
+                                                                                             1.8)},
+                                                                                        {"simple-half-ellipse-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 HalfEllipse(),
+                                                                                             {0,
+                                                                                              .5,
+                                                                                              0},
+                                                                                             .1)},
+                                                                                        {"simple-quadratic-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 QuadraticSplineFace(),
+                                                                                             {0,
+                                                                                              .5,
+                                                                                              0},
+                                                                                             .1)},
+                                                                                        {"simple-inflected-cubic",
+                                                                                         test::
+                                                                                             InflectedCubicFace()},
+                                                                                        {"simple-kinked-quadratic-low",
+                                                                                         test::KinkedQuadraticFace(
+                                                                                             .75)},
+                                                                                        {"simple-kinked-quadratic-high",
+                                                                                         test::KinkedQuadraticFace(
+                                                                                             1.25)},
+                                                                                        {"simple-curved-spline-region",
+                                                                                         test::
+                                                                                             CurvedSplineRegion()},
+                                                                                        {"cone-apex",
+                                                                                         test::
+                                                                                             ApexCone()},
+                                                                                        {"cone-apex-seam",
+                                                                                         test::ApexCone(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"cone-apex-narrowing",
+                                                                                         test::ApexCone(
+                                                                                             true)},
+                                                                                        {"cone-apex-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ApexCone())},
+                                                                                        {"hole-spline-quadratic",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 QuadraticSplineFace(),
+                                                                                             {})},
+                                                                                        {"hole-spline-quadratic-partial",
+                                                                                         test::
+                                                                                             WithSplineHole(test::QuadraticSplineFace(
+                                                                                                                true),
+                                                                                                            {})},
+                                                                                        {"hole-spline-quadratic-reversed",
+                                                                                         test::
+                                                                                             WithSplineHole(test::
+                                                                                                                QuadraticSplineFace(
+                                                                                                                    false,
+                                                                                                                    true),
+                                                                                                            {.hole_first = true})},
+                                                                                        {"hole-spline-quadratic-partial-inward",
+                                                                                         test::
+                                                                                             WithSplineHole(test::QuadraticSplineFace(
+                                                                                                                true),
+                                                                                                            {.inward = true})},
+                                                                                        {"hole-spline-quadratic-circle",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 QuadraticSplineFace(),
+                                                                                             {.circular_outer = true})},
+                                                                                        {"hole-spline-quadratic-multi-repeated",
+                                                                                         test::
+                                                                                             WithSplineHole(test::
+                                                                                                                MultiSpanQuadraticSplineFace(),
+                                                                                                            {})},
+                                                                                        {"hole-spline-quadratic-multi-simple-partial-reversed", test::
+                                                                                                                                                    WithSplineHole(test::
+                                                                                                                                                                       MultiSpanQuadraticSplineFace(
+                                                                                                                                                                           false,
+                                                                                                                                                                           true,
+                                                                                                                                                                           true),
+                                                                                                                                                                   {.circular_outer =
+                                                                                                                                                                        true,
+                                                                                                                                                                    .hole_first =
+                                                                                                                                                                        true})},
+                                                                                        {"hole-spline-cubic",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 CubicSplineFace(),
+                                                                                             {})},
+                                                                                        {"hole-spline-cubic-partial-reversed",
+                                                                                         test::
+                                                                                             WithSplineHole(test::CubicSplineFace(
+                                                                                                                true,
+                                                                                                                true),
+                                                                                                            {.hole_first = true})},
+                                                                                        {"hole-spline-cubic-inward",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 CubicSplineFace(),
+                                                                                             {.inward =
+                                                                                                  true})},
+                                                                                        {"hole-spline-cubic-circle-partial", test::
+                                                                                                                                 WithSplineHole(test::CubicSplineFace(
+                                                                                                                                                    true),
+                                                                                                                                                {.circular_outer =
+                                                                                                                                                     true})},
+                                                                                        {"hole-spline-cubic-multi-three-partial",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 CubicSplineFace(
+                                                                                                     true,
+                                                                                                     false, false, false, 3),
+                                                                                             {})},
+                                                                                        {"hole-spline-cubic-multi-two-reversed",
+                                                                                         test::WithSplineHole(
+                                                                                             test::CubicSplineFace(
+                                                                                                 false, true, false, false, 2),
+                                                                                             {.circular_outer =
+                                                                                                  true,
+                                                                                              .inward = true})},
+                                                                                        {"hole-spline-cubic-two-mixed",
+                                                                                         test::
+                                                                                             WithSplineHole(test::
+                                                                                                                CubicSplineFace(),
+                                                                                                            {.hole_first =
+                                                                                                                 true,
+                                                                                                             .second =
+                                                                                                                 true,
+                                                                                                             .mixed =
+                                                                                                                 true})},
+                                                                                        {"hole-spline-cubic-circle-two-mixed-partial-inward", test::WithSplineHole(
+                                                                                                                                                  test::CubicSplineFace(
+                                                                                                                                                      true),
+                                                                                                                                                  {.circular_outer =
+                                                                                                                                                       true,
+                                                                                                                                                   .hole_first =
+                                                                                                                                                       true,
+                                                                                                                                                   .inward =
+                                                                                                                                                       true,
+                                                                                                                                                   .second =
+                                                                                                                                                       true,
+                                                                                                                                                   .mixed =
+                                                                                                                                                       true})},
+                                                                                        {"hole-spline-quadratic-two",
+                                                                                         test::WithSplineHole(
+                                                                                             test::
+                                                                                                 QuadraticSplineFace(),
+                                                                                             {.second = true})},
+                                                                                        {"hole-spline-cubic-two-mixed-oblique", test::ObliqueSplineFace(
+                                                                                                                                    test::
+                                                                                                                                        WithSplineHole(
+                                                                                                                                            test::
+                                                                                                                                                CubicSplineFace(),
+                                                                                                                                            {.second =
+                                                                                                                                                 true,
+                                                                                                                                             .mixed =
+                                                                                                                                                 true}))},
+                                                                                        {"hole-spline-quadratic-circle-partial-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::WithSplineHole(test::QuadraticSplineFace(
+                                                                                                                      true),
+                                                                                                                  {.circular_outer =
+                                                                                                                       true}))},
+                                                                                        {"cubic-face-three-span",
+                                                                                         test::
+                                                                                             CubicThreeSpanFace()},
+                                                                                        {"cubic-face-three-span-partial-reversed",
+                                                                                         test::CubicThreeSpanFace(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"cubic-face-three-span-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::
+                                                                                                 CubicThreeSpanFace())},
+                                                                                        {"cubic-face",
+                                                                                         test::
+                                                                                             CubicSplineFace()},
+                                                                                        {"cubic-face-partial",
+                                                                                         test::CubicSplineFace(
+                                                                                             true)},
+                                                                                        {"cubic-face-reversed",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"cubic-face-inward",
+                                                                                         test::
+                                                                                             CubicSplineFace(false, false,
+                                                                                                             true)},
+                                                                                        {"cubic-face-partial-reversed",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"cubic-face-unclamped",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"cubic-face-partial-unclamped",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"cubic-face-elevated",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             0,
+                                                                                             true)},
+                                                                                        {"cubic-face-elevated-partial",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             0, true)},
+                                                                                        {"cubic-face-multi-one",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             1)},
+                                                                                        {"cubic-face-multi-two",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             2)},
+                                                                                        {"cubic-face-multi-three",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             3)},
+                                                                                        {"cubic-face-multi-one-partial",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false, 1)},
+                                                                                        {"cubic-face-multi-two-partial-reversed",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             true,
+                                                                                             false,
+                                                                                             false, 2)},
+                                                                                        {"cubic-face-multi-three-partial-inward", test::
+                                                                                                                                      CubicSplineFace(
+                                                                                                                                          true,
+                                                                                                                                          false,
+                                                                                                                                          true,
+                                                                                                                                          false,
+                                                                                                                                          3)},
+                                                                                        {"cubic-face-multi-two-nonuniform",
+                                                                                         test::CubicSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false, 2,
+                                                                                             false, .3)},
+                                                                                        {"cubic-face-multi-one-nonuniform-partial",
+                                                                                         test::CubicSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false, false, 1, false, .3)},
+                                                                                        {"cubic-face-multi-two-nonuniform-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::
+                                                                                                 CubicSplineFace(false,
+                                                                                                                 false,
+                                                                                                                 false,
+                                                                                                                 false, 2, false, .3))},
+                                                                                        {"cubic-face-partial-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::CubicSplineFace(
+                                                                                                 true))},
+                                                                                        {"cubic-face-middle-zero",
+                                                                                         test::
+                                                                                             CubicZeroMiddleFace()},
+                                                                                        {"quadratic-face-multi-repeated",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace()},
+                                                                                        {"quadratic-face-multi-simple",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(false)},
+                                                                                        {"quadratic-face-multi-repeated-partial",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"quadratic-face-multi-simple-partial",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-multi-repeated-reversed",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             true, false, true)},
+                                                                                        {"quadratic-face-multi-simple-reversed",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(
+                                                                                                 false,
+                                                                                                 false, true)},
+                                                                                        {"quadratic-face-multi-repeated-inward",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(
+                                                                                                 true,
+                                                                                                 false, false, true)},
+                                                                                        {"quadratic-face-multi-simple-inward",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(
+                                                                                                 false,
+                                                                                                 false,
+                                                                                                 false,
+                                                                                                 true)},
+                                                                                        {"quadratic-face-multi-repeated-partial-reversed",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"quadratic-face-multi-simple-partial-inward",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             false,
+                                                                                             true,
+                                                                                             false, true)},
+                                                                                        {"quadratic-face-multi-repeated-nonuniform",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(
+                                                                                                 true, false, false, false, .3)},
+                                                                                        {"quadratic-face-multi-simple-nonuniform-reversed", test::MultiSpanQuadraticSplineFace(
+                                                                                                                                                false,
+                                                                                                                                                false,
+                                                                                                                                                true,
+                                                                                                                                                false,
+                                                                                                                                                .3)},
+                                                                                        {"quadratic-face-multi-repeated-partial-nonuniform",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(
+                                                                                                 true,
+                                                                                                 true,
+                                                                                                 false,
+                                                                                                 false, .3)},
+                                                                                        {"quadratic-face-multi-simple-partial-nonuniform-reversed",
+                                                                                         test::
+                                                                                             MultiSpanQuadraticSplineFace(false,
+                                                                                                                          true,
+                                                                                                                          true, false, .3)},
+                                                                                        {"quadratic-face-multi-repeated-partial-oblique",
+                                                                                         test::
+                                                                                             ObliqueSplineFace(
+                                                                                                 test::
+                                                                                                     MultiSpanQuadraticSplineFace(true,
+                                                                                                                                  true))},
+                                                                                        {"quadratic-face-multi-simple-oblique",
+                                                                                         test::ObliqueSplineFace(
+                                                                                             test::MultiSpanQuadraticSplineFace(
+                                                                                                 false))},
+                                                                                        {"quadratic-face-multi-repeated-partial-outside-knot",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             true,
+                                                                                             true, false, false, .05)},
+                                                                                        {"quadratic-face-multi-simple-partial-outside-knot",
+                                                                                         test::MultiSpanQuadraticSplineFace(
+                                                                                             false,
+                                                                                             true, false, false,
+                                                                                             .95)},
+                                                                                        {"quadratic-face",
+                                                                                         test::
+                                                                                             QuadraticSplineFace()},
+                                                                                        {"quadratic-face-reversed",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-inward",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-reversed-inward",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             false,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"quadratic-face-unclamped",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-partial",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             true)},
+                                                                                        {"quadratic-face-partial-reversed",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"quadratic-face-partial-inward",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-partial-unclamped",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"quadratic-face-oblique",
+                                                                                         test::
+                                                                                             ObliqueQuadraticSplineFace()},
+                                                                                        {"quadratic-face-partial-oblique",
+                                                                                         test::ObliqueQuadraticSplineFace(
+                                                                                             true)},
+                                                                                        {"quadratic-face-circle",
+                                                                                         test::QuadraticSplineFace(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-unclamped", test::
+                                                                                                                            UnclampedSplineWire()},
+                                                                                        {"spline-polynomial-unclamped-reversed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-rational-unclamped",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             true)},
+                                                                                        {"spline-rational-unclamped-reversed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-unclamped-trimmed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-unclamped-trimmed-reversed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             false,
+                                                                                             true, true)},
+                                                                                        {"spline-rational-unclamped-trimmed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-rational-unclamped-trimmed-reversed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             true,
+                                                                                             true, true)},
+                                                                                        {"spline-polynomial-unclamped-inactive",
+                                                                                         test::
+                                                                                             UnclampedSplineWire(
+                                                                                                 false,
+                                                                                                 false,
+                                                                                                 false,
+                                                                                                 true)},
+                                                                                        {"spline-polynomial-unclamped-inactive-reversed",
+                                                                                         test::
+                                                                                             UnclampedSplineWire(
+                                                                                                 false,
+                                                                                                 true, false, true)},
+                                                                                        {"spline-rational-unclamped-inactive",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false, true)},
+                                                                                        {"spline-rational-unclamped-inactive-reversed", test::UnclampedSplineWire(
+                                                                                                                                            true,
+                                                                                                                                            true,
+                                                                                                                                            false,
+                                                                                                                                            true)},
+                                                                                        {"spline-polynomial-unclamped-inactive-trimmed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true, true)},
+                                                                                        {"spline-polynomial-unclamped-inactive-trimmed-reversed",
+                                                                                         test::UnclampedSplineWire(
+                                                                                             false, true, true, true)},
+                                                                                        {"spline-rational-unclamped-inactive-trimmed",
+                                                                                         test::
+                                                                                             UnclampedSplineWire(
+                                                                                                 true,
+                                                                                                 false, true,
+                                                                                                 true)},
+                                                                                        {"spline-rational-unclamped-inactive-trimmed-reversed",
+                                                                                         test::
+                                                                                             UnclampedSplineWire(
+                                                                                                 true, true, true, true)},
+                                                                                        {"spline-polynomial-trimmed",
+                                                                                         test::
+                                                                                             TrimmedSplineWire()},
+                                                                                        {"spline-polynomial-trimmed-reversed",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-rational-trimmed",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true)},
+                                                                                        {"spline-rational-trimmed-nested",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-multi-trimmed", test::
+                                                                                                                                TrimmedSplineWire(
+                                                                                                                                    false,
+                                                                                                                                    true)},
+                                                                                        {"spline-rational-multi-trimmed",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spline-rational-multi-trimmed-reversed",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spline-rational-multi-trimmed-nested",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true,
+                                                                                             true,
+                                                                                             false, true)},
+                                                                                        {"spline-polynomial-multi-trimmed-knots",
+                                                                                         test::
+                                                                                             TrimmedSplineWire(
+                                                                                                 false,
+                                                                                                 true,
+                                                                                                 false,
+                                                                                                 false, 3, 5)},
+                                                                                        {"spline-rational-multi-trimmed-knots",
+                                                                                         test::TrimmedSplineWire(
+                                                                                             true,
+                                                                                             true,
+                                                                                             false,
+                                                                                             true, 3, 5)},
+                                                                                        {"spline-polynomial-multi-trimmed-pair",
+                                                                                         test::
+                                                                                             TwoSplineSections()},
+                                                                                        {"spline-rational-multi-trimmed-pair",
+                                                                                         test::TwoSplineSections(
+                                                                                             true)},
+                                                                                        {"spline-polynomial",
+                                                                                         test::
+                                                                                             SplineWire()},
+                                                                                        {"spline-polynomial-reversed",
+                                                                                         test::SplineWire(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-wrapped",
+                                                                                         test::SplineWire(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-rational",
+                                                                                         test::SplineWire(
+                                                                                             true)},
+                                                                                        {"spline-rational-reversed", test::SplineWire(
+                                                                                                                         true,
+                                                                                                                         false,
+                                                                                                                         true)},
+                                                                                        {"spline-rational-translated",
+                                                                                         test::SplineWire(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-polynomial-multi",
+                                                                                         test::SplineWire(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spline-rational-multi",
+                                                                                         test::SplineWire(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spline-rational-multi-reversed",
+                                                                                         test::SplineWire(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spline-rational-multi-translated",
+                                                                                         test::SplineWire(
+                                                                                             true,
+                                                                                             true,
+                                                                                             false,
+                                                                                             false, true)},
+                                                                                        {"tetra",
+                                                                                         test::
+                                                                                             Tetrahedron()},
+                                                                                        {"stadium",
+                                                                                         test::
+                                                                                             Stadium()},
+                                                                                        {"annular-sector",
+                                                                                         test::
+                                                                                             AnnularSector()},
+                                                                                        {"annular-half",
+                                                                                         test::AnnularSector(
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"annular-major",
+                                                                                         test::AnnularSector(
+                                                                                             1.5 *
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"annular-inward",
+                                                                                         test::AnnularSector(
+                                                                                             std::acos(
+                                                                                                 -1.) /
+                                                                                                 2,
+                                                                                             true)},
+                                                                                        {"annular-seam",
+                                                                                         test::
+                                                                                             PhaseShiftedAnnularSector()},
+                                                                                        {"oblique-annular-sector", test::RotateAndTranslate(
+                                                                                                                       test::
+                                                                                                                           AnnularSector())},
+                                                                                        {"annular-solid",
+                                                                                         test::
+                                                                                             AnnularSectorSolid()},
+                                                                                        {"annular-major-solid",
+                                                                                         test::AnnularSectorSolid(
+                                                                                             1.5 *
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"oblique-annular-solid",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 AnnularSectorSolid())},
+                                                                                        {"elliptic-rounded-hole",
+                                                                                         test::
+                                                                                             EllipticRoundedHole()},
+                                                                                        {"elliptic-rounded-hole-rotated",
+                                                                                         test::EllipticRoundedHole(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"circle-outer-elliptic-hole",
+                                                                                         test::EllipticRoundedHole(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"elliptic-rounded-mixed",
+                                                                                         test::EllipticRoundedHole(
+                                                                                             true)},
+                                                                                        {"circle-outer-elliptic-mixed",
+                                                                                         test::EllipticRoundedHole(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"elliptic-mixed-rotated",
+                                                                                         test::EllipticRoundedHole(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"oblique-elliptic-hole",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 EllipticRoundedHole())},
+                                                                                        {"elliptic-disk-hole",
+                                                                                         test::
+                                                                                             EllipticDiskHole()},
+                                                                                        {"oblique-elliptic-disk-hole", test::RotateAndTranslate(
+                                                                                                                           test::
+                                                                                                                               EllipticDiskHole())},
+                                                                                        {"half-elliptic-hole",
+                                                                                         test::
+                                                                                             EllipticSegmentHole()},
+                                                                                        {"major-elliptic-hole",
+                                                                                         test::EllipticSegmentHole(
+                                                                                             true)},
+                                                                                        {"major-elliptic-hole-rotated",
+                                                                                         test::EllipticSegmentHole(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"eccentric-elliptic-hole",
+                                                                                         test::EllipticSegmentHole(
+                                                                                             false,
+                                                                                             false,
+                                                                                             100)},
+                                                                                        {"eccentric-major-elliptic-hole",
+                                                                                         test::EllipticSegmentHole(
+                                                                                             true,
+                                                                                             false,
+                                                                                             100)},
+                                                                                        {"eccentric-major-elliptic-hole-rotated",
+                                                                                         test::EllipticSegmentHole(
+                                                                                             true,
+                                                                                             true, 100)},
+                                                                                        {"convex-curved-hole",
+                                                                                         test::
+                                                                                             ConvexCurvedHoles()},
+                                                                                        {"convex-curved-holes",
+                                                                                         test::ConvexCurvedHoles(
+                                                                                             true)},
+                                                                                        {"convex-curved-hole-first",
+                                                                                         test::ConvexCurvedHoles(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"convex-curved-mixed",
+                                                                                         test::ConvexCurvedHoles(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"convex-curved-mixed-first",
+                                                                                         test::ConvexCurvedHoles(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"concave-outer-curved-holes",
+                                                                                         test::ConvexCurvedHoles(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"oblique-convex-curved-holes", test::RotateAndTranslate(
+                                                                                                                            test::ConvexCurvedHoles(
+                                                                                                                                true,
+                                                                                                                                true))},
+                                                                                        {"circle-outer-curved-hole",
+                                                                                         test::
+                                                                                             CircularOuterCurvedHole()},
+                                                                                        {"meridian-torus-solid",
+                                                                                         test::
+                                                                                             MeridianToroidalBand()},
+                                                                                        {"meridian-torus-major",
+                                                                                         test::MeridianToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"meridian-torus-sheet",
+                                                                                         test::MeridianToroidalBand(
+                                                                                             false)},
+                                                                                        {"meridian-torus-seams",
+                                                                                         test::MeridianToroidalBand(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"meridian-torus-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 MeridianToroidalBand())},
+                                                                                        {"meridian-native-minor",
+                                                                                         test::MeridianToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             20,
+                                                                                             4)},
+                                                                                        {"meridian-native-major",
+                                                                                         test::MeridianToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true,
+                                                                                             20,
+                                                                                             4)},
+                                                                                        {"spline-cone-quarter",
+                                                                                         test::SplineConeQuarter(
+                                                                                             .005)},
+                                                                                        {"spline-cone-transposed",
+                                                                                         test::SplineConeQuarter(
+                                                                                             .03,
+                                                                                             true)},
+                                                                                        {"spline-cone-apex",
+                                                                                         test::SplineConeQuarter(
+                                                                                             0)},
+                                                                                        {"twisted-loft",
+                                                                                         test::TwistedPrism()},
+                                                                                        {"complete-sphere",
+                                                                                         test::
+                                                                                             CompleteSphere()},
+                                                                                        {"elliptic-ring-flat",
+                                                                                         test::EllipticRingSector(
+                                                                                             .5)},
+                                                                                        {"elliptic-ring-tall",
+                                                                                         test::EllipticRingSector(
+                                                                                             2,
+                                                                                             0,
+                                                                                             true)},
+                                                                                        {"elliptic-ring-offset",
+                                                                                         test::EllipticRingSector(
+                                                                                             .5,
+                                                                                             .2)},
+                                                                                        {"elliptic-ring-major",
+                                                                                         test::EllipticRingSector(
+                                                                                             2,
+                                                                                             -.2,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"elliptic-ring-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::EllipticRingSector(
+                                                                                                 2,
+                                                                                                 .2))},
+                                                                                        {"sphere-oblique-solid",
+                                                                                         test::
+                                                                                             ObliqueSphereCut()},
+                                                                                        {"sphere-oblique-sheet-native",
+                                                                                         test::ObliqueSphereCut(
+                                                                                             false)},
+                                                                                        {"sphere-oblique-band",
+                                                                                         test::ObliqueSphereCut(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"sphere-oblique-band-sheet",
+                                                                                         test::ObliqueSphereCut(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"complete-torus",
+                                                                                         test::
+                                                                                             CompleteTorus()},
+                                                                                        {"complete-torus-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CompleteTorus())},
+                                                                                        {"complete-torus-sheet",
+                                                                                         test::CompleteTorus(
+                                                                                             false)},
+                                                                                        {"complete-torus-inward",
+                                                                                         test::CompleteTorus(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"tight-circle-hole", test::TightConicHole()},
+                                                                                        {"tight-circle-hole-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 TightConicHole())},
+                                                                                        {"tight-ellipse-hole",
+                                                                                         test::TightConicHole(
+                                                                                             true)},
+                                                                                        {"tight-ellipse-hole-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::TightConicHole(
+                                                                                                 true))},
+                                                                                        {"tight-spline-hole",
+                                                                                         [] {
+                                                                                           test::SplineHoleOptions
+                                                                                               hole;
+                                                                                           hole.top =
+                                                                                               1.5;
+                                                                                           return test::WithSplineHole(
+                                                                                               test::
+                                                                                                   QuadraticSplineFace(),
+                                                                                               hole);
+                                                                                         }()},
+                                                                                        {"segment-hole",
+                                                                                         test::
+                                                                                             CircularSegmentHole()},
+                                                                                        {"segment-hole-seam",
+                                                                                         test::CircularSegmentHole(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"major-segment-hole",
+                                                                                         test::CircularSegmentHole(
+                                                                                             true)},
+                                                                                        {"major-segment-hole-seam",
+                                                                                         test::CircularSegmentHole(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"rounded-bore-prism",
+                                                                                         test::
+                                                                                             RoundedBorePrism()},
+                                                                                        {"oblique-rounded-bore-prism",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 RoundedBorePrism())},
+                                                                                        {"rounded-polygon-holes",
+                                                                                         test::
+                                                                                             RoundedPolygonHoles()},
+                                                                                        {"rounded-polygon-holes-first", test::
+                                                                                                                            RoundedPolygonHoles(false,
+                                                                                                                                                false,
+                                                                                                                                                true)},
+                                                                                        {"rounded-polygon-holes-inward",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-concave-polygon-hole",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-mixed-holes",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             true)},
+                                                                                        {"rounded-mixed-holes-first",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-mixed-holes-seams",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-mixed-holes-inward",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"oblique-rounded-mixed-holes",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::RoundedPolygonHoles(
+                                                                                                 true))},
+                                                                                        {"rounded-concave-mixed-holes",
+                                                                                         test::RoundedPolygonHoles(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"cylinder-sector-polygon-bore",
+                                                                                         test::
+                                                                                             CylinderSectorWithPolygonBore()},
+                                                                                        {"oblique-cylinder-sector-polygon-bore",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CylinderSectorWithPolygonBore())},
+                                                                                        {"rounded-circular-holes",
+                                                                                         test::RoundedRectangleWithCircularHoles()},
+                                                                                        {"rounded-circular-holes-first",
+                                                                                         test::RoundedRectangleWithCircularHoles(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-circular-holes-seams",
+                                                                                         test::RoundedRectangleWithCircularHoles(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"rounded-circular-holes-inward",
+                                                                                         test::RoundedRectangleWithCircularHoles(
+                                                                                             true)},
+                                                                                        {"oblique-rounded-circular-holes",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 RoundedRectangleWithCircularHoles())},
+                                                                                        {"stadium-circular-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 Stadium(),
+                                                                                             {-1,
+                                                                                              0,
+                                                                                              0})},
+                                                                                        {"half-disk-circular-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 HalfDisk(),
+                                                                                             {0,
+                                                                                              .5,
+                                                                                              0})},
+                                                                                        {"major-segment-circular-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 MajorCircularSegment(),
+                                                                                             {0,
+                                                                                              0,
+                                                                                              0})},
+                                                                                        {"major-seam-circular-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::RotateLineProfile(
+                                                                                                 test::
+                                                                                                     MajorCircularSegment(),
+                                                                                                 7 * std::acos(-1.) /
+                                                                                                     4),
+                                                                                             {0,
+                                                                                              0,
+                                                                                              0})},
+                                                                                        {"lens-circular-hole", test::WithCircularHole(
+                                                                                                                   test::
+                                                                                                                       CircularLens(),
+                                                                                                                   {0,
+                                                                                                                    0,
+                                                                                                                    0})},
+                                                                                        {"split-circle-hole",
+                                                                                         test::WithCircularHole(
+                                                                                             test::
+                                                                                                 SplitCircle(),
+                                                                                             {0,
+                                                                                              0,
+                                                                                              0})},
+                                                                                        {"cylinder-sector-bore",
+                                                                                         test::
+                                                                                             CylinderSectorWithBore()},
+                                                                                        {"cylinder-sector-bore-seams",
+                                                                                         test::CylinderSectorWithBore(
+                                                                                             true)},
+                                                                                        {"oblique-cylinder-sector-bore",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CylinderSectorWithBore())},
+                                                                                        {"cone-patch",
+                                                                                         test::
+                                                                                             ConePatchFixture()},
+                                                                                        {"cone-half-patch",
+                                                                                         test::ConePatchFixture(
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"cone-major-patch",
+                                                                                         test::ConePatchFixture(
+                                                                                             1.5 *
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"cone-inward-patch",
+                                                                                         test::ConePatchFixture(
+                                                                                             std::acos(
+                                                                                                 -1.) /
+                                                                                                 2,
+                                                                                             true)},
+                                                                                        {"cone-patch-seam",
+                                                                                         test::
+                                                                                             RotateLineProfile(
+                                                                                                 test::ConePatchFixture(), 7 * std::acos(-1.) /
+                                                                                                                               4)},
+                                                                                        {"oblique-cone-patch",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ConePatchFixture())},
+                                                                                        {"narrowing-cone-patch",
+                                                                                         test::ConePatchFixture(
+                                                                                             std::acos(
+                                                                                                 -1.) /
+                                                                                                 2,
+                                                                                             false,
+                                                                                             -0.25)},
+                                                                                        {"narrowing-cone-major-patch",
+                                                                                         test::ConePatchFixture(
+                                                                                             1.5 *
+                                                                                                 std::acos(
+                                                                                                     -1.),
+                                                                                             false,
+                                                                                             -0.25)},
+                                                                                        {"cone-sector",
+                                                                                         test::
+                                                                                             ConeSector()},
+                                                                                        {"oblique-cone-sector",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ConeSector())},
+                                                                                        {"narrowing-cone-sector",
+                                                                                         test::ConeSector(
+                                                                                             -0.25)},
+                                                                                        {"oblique-narrowing-cone-sector",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::ConeSector(
+                                                                                                 -0.25))},
+                                                                                        {"cylinder-patch",
+                                                                                         test::
+                                                                                             CylinderPatchFixture()},
+                                                                                        {"oblique-cut-cylinder-patch",
+                                                                                         test::
+                                                                                             ObliqueCutCylinderPatch()},
+                                                                                        {"oblique-cut-cylinder-patch-transformed",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ObliqueCutCylinderPatch())},
+                                                                                        {"cylinder-half-patch", test::CylinderPatchFixture(
+                                                                                                                    std::acos(
+                                                                                                                        -1.))},
+                                                                                        {"cylinder-major-patch",
+                                                                                         test::CylinderPatchFixture(
+                                                                                             1.5 *
+                                                                                             std::acos(
+                                                                                                 -1.))},
+                                                                                        {"cylinder-inward-patch",
+                                                                                         test::CylinderPatchFixture(
+                                                                                             std::acos(
+                                                                                                 -1.) /
+                                                                                                 2,
+                                                                                             true)},
+                                                                                        {"cylinder-patch-seam",
+                                                                                         test::
+                                                                                             PhaseShiftedCylinderPatch()},
+                                                                                        {"oblique-cylinder-patch",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CylinderPatchFixture())},
+                                                                                        {"cylinder-sector",
+                                                                                         test::
+                                                                                             CylinderSector()},
+                                                                                        {"oblique-cylinder-sector",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CylinderSector())},
+                                                                                        {"partitioned-sphere",
+                                                                                         test::
+                                                                                             PartitionedSphere()},
+                                                                                        {"partitioned-sphere-seams",
+                                                                                         test::PartitionedSphere(
+                                                                                             3,
+                                                                                             true)},
+                                                                                        {"spherical-cap-north",
+                                                                                         test::
+                                                                                             SphericalCap()},
+                                                                                        {"spherical-spun-cap",
+                                                                                         test::
+                                                                                             SpunSphericalCap()},
+                                                                                        {"spherical-spun-cap-reversed",
+                                                                                         test::SpunSphericalCap(
+                                                                                             true)},
+                                                                                        {"spherical-spun-cap-major", test::SpunSphericalCap(
+                                                                                                                         false,
+                                                                                                                         true)},
+                                                                                        {"spherical-spun-cap-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 SpunSphericalCap())},
+                                                                                        {"spherical-cap-south",
+                                                                                         test::SphericalCap(
+                                                                                             -3,
+                                                                                             false)},
+                                                                                        {"spherical-cap-major",
+                                                                                         test::SphericalCap(
+                                                                                             -3)},
+                                                                                        {"spherical-cap-major-south",
+                                                                                         test::SphericalCap(
+                                                                                             3,
+                                                                                             false)},
+                                                                                        {"spherical-cap-seams",
+                                                                                         test::SphericalCap(
+                                                                                             3,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spherical-hemisphere",
+                                                                                         test::SphericalCap(
+                                                                                             0)},
+                                                                                        {"spherical-hemisphere-south",
+                                                                                         test::SphericalCap(
+                                                                                             0,
+                                                                                             false)},
+                                                                                        {"spherical-cap-sheet",
+                                                                                         test::SphericalCap(
+                                                                                             3,
+                                                                                             true,
+                                                                                             false,
+                                                                                             false)},
+                                                                                        {"spherical-cap-major-sheet",
+                                                                                         test::SphericalCap(
+                                                                                             -3,
+                                                                                             true,
+                                                                                             false,
+                                                                                             false)},
+                                                                                        {"spherical-cap-inward",
+                                                                                         test::
+                                                                                             InwardSphericalCap()},
+                                                                                        {"spherical-cap-axis",
+                                                                                         test::
+                                                                                             ReversedSphericalCap()},
+                                                                                        {"oblique-spherical-cap",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 SphericalCap())},
+                                                                                        {"spherical-solid",
+                                                                                         test::
+                                                                                             SphericalBand()},
+                                                                                        {"spherical-seams", test::SphericalBand(
+                                                                                                                0,
+                                                                                                                3,
+                                                                                                                false,
+                                                                                                                true)},
+                                                                                        {"spherical-symmetric",
+                                                                                         test::SphericalBand(
+                                                                                             -3,
+                                                                                             3)},
+                                                                                        {"spherical-south",
+                                                                                         test::SphericalBand(
+                                                                                             -3,
+                                                                                             0)},
+                                                                                        {"spherical-tube",
+                                                                                         test::SphericalBand(
+                                                                                             0,
+                                                                                             3,
+                                                                                             true)},
+                                                                                        {"spherical-tube-seams",
+                                                                                         test::SphericalBand(
+                                                                                             0,
+                                                                                             3,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spherical-sheet",
+                                                                                         test::SphericalBand(
+                                                                                             0,
+                                                                                             3,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spherical-inward",
+                                                                                         test::
+                                                                                             InwardSphericalBand()},
+                                                                                        {"spherical-loop-order",
+                                                                                         test::
+                                                                                             ReversedSphericalBand()},
+                                                                                        {"spherical-axis",
+                                                                                         test::ReversedSphericalBand(
+                                                                                             true)},
+                                                                                        {"oblique-spherical-solid",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 SphericalBand())},
+                                                                                        {"circle-polygon-hole",
+                                                                                         test::
+                                                                                             CircularPolygonHoles()},
+                                                                                        {"circle-polygon-seams",
+                                                                                         test::CircularPolygonHoles(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"circle-polygon-holes",
+                                                                                         test::CircularPolygonHoles(
+                                                                                             true)},
+                                                                                        {"circle-mixed-holes", test::
+                                                                                                                   CircularPolygonHoles(
+                                                                                                                       true,
+                                                                                                                       true)},
+                                                                                        {"circle-mixed-first",
+                                                                                         test::CircularPolygonHoles(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"circle-concave-hole",
+                                                                                         test::CircularPolygonHoles(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"circle-concave-mixed",
+                                                                                         test::CircularPolygonHoles(
+                                                                                             false,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"circle-mixed-reordered",
+                                                                                         test::
+                                                                                             ReorderedCircularPolygonHoles()},
+                                                                                        {"oblique-circle-mixed",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::CircularPolygonHoles(
+                                                                                                 true,
+                                                                                                 true))},
+                                                                                        {"polygon-circular-holes",
+                                                                                         test::
+                                                                                             PolygonCircularHoles()},
+                                                                                        {"polygon-circular-seams",
+                                                                                         test::PolygonCircularHoles(
+                                                                                             false,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"polygon-mixed-holes",
+                                                                                         test::PolygonCircularHoles(
+                                                                                             true)},
+                                                                                        {"polygon-mixed-hole-first",
+                                                                                         test::PolygonCircularHoles(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"concave-circular-holes",
+                                                                                         test::PolygonCircularHoles(
+                                                                                             false,
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"concave-mixed-holes",
+                                                                                         test::PolygonCircularHoles(
+                                                                                             true,
+                                                                                             true,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"oblique-mixed-holes",
+                                                                                         test::
+                                                                                             RotateAndTranslate(test::PolygonCircularHoles(
+                                                                                                 true))},
+                                                                                        {"cube-circular-bore",
+                                                                                         test::
+                                                                                             CubeWithCircularBore()},
+                                                                                        {"cube-circular-bore-seams",
+                                                                                         test::CubeWithCircularBore(
+                                                                                             true)},
+                                                                                        {"oblique-circular-bore",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CubeWithCircularBore())},
+                                                                                        {"rounded-rectangle",
+                                                                                         test::
+                                                                                             RoundedRectangle()},
+                                                                                        {"rounded-rectangle-reverse",
+                                                                                         test::RoundedRectangle(
+                                                                                             true)},
+                                                                                        {"half-disk",
+                                                                                         test::
+                                                                                             HalfDisk()},
+                                                                                        {"half-ellipse",
+                                                                                         test::
+                                                                                             HalfEllipse()},
+                                                                                        {"mixed-conic-lens",
+                                                                                         test::
+                                                                                             MixedConicLens()},
+                                                                                        {"oblique-half-ellipse",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 HalfEllipse())},
+                                                                                        {"eccentric-half-ellipse",
+                                                                                         test::EllipticProfile(
+                                                                                             test::
+                                                                                                 HalfDisk(),
+                                                                                             100)},
+                                                                                        {"elliptic-rounded-rectangle",
+                                                                                         test::EllipticProfile(
+                                                                                             test::
+                                                                                                 RoundedRectangle())},
+                                                                                        {"elliptic-rounded-reverse",
+                                                                                         test::EllipticProfile(
+                                                                                             test::RoundedRectangle(
+                                                                                                 true))},
+                                                                                        {"elliptic-lens", test::
+                                                                                                              EllipticProfile(test::
+                                                                                                                                  CircularLens())},
+                                                                                        {"major-elliptic-segment",
+                                                                                         test::EllipticProfile(
+                                                                                             test::
+                                                                                                 MajorCircularSegment())},
+                                                                                        {"split-ellipse",
+                                                                                         test::EllipticProfile(
+                                                                                             test::
+                                                                                                 SplitCircle())},
+                                                                                        {"quarter-disk",
+                                                                                         test::
+                                                                                             QuarterDisk()},
+                                                                                        {"circular-lens",
+                                                                                         test::
+                                                                                             CircularLens()},
+                                                                                        {"major-circular-segment",
+                                                                                         test::
+                                                                                             MajorCircularSegment()},
+                                                                                        {"split-circle",
+                                                                                         test::
+                                                                                             SplitCircle()},
+                                                                                        {"oblique-rounded-rectangle",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 RoundedRectangle())},
+                                                                                        {"spindle-solid",
+                                                                                         test::NonringToroidalBand(
+                                                                                             .5)},
+                                                                                        {"spindle-solid-seams",
+                                                                                         test::NonringToroidalBand(
+                                                                                             .5,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"spindle-small-major",
+                                                                                         test::NonringToroidalBand(
+                                                                                             .0625)},
+                                                                                        {"spindle-solid-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::NonringToroidalBand(
+                                                                                                 .5))},
+                                                                                        {"spindle-sheet",
+                                                                                         test::NonringToroidalBand(
+                                                                                             .5,
+                                                                                             false)},
+                                                                                        {"spindle-overhang",
+                                                                                         test::NonringToroidalBand(
+                                                                                             .5,
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             1.8)},
+                                                                                        {"barrel-solid", test::NonringToroidalBand(
+                                                                                                             -.5,
+                                                                                                             true,
+                                                                                                             false,
+                                                                                                             false,
+                                                                                                             .8)},
+                                                                                        {"barrel-solid-oblique",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::NonringToroidalBand(
+                                                                                                 -.5,
+                                                                                                 true,
+                                                                                                 true,
+                                                                                                 false,
+                                                                                                 .8))},
+                                                                                        {"barrel-sheet",
+                                                                                         test::NonringToroidalBand(
+                                                                                             -.5,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             .8)},
+                                                                                        {"horn-solid",
+                                                                                         test::NonringToroidalBand(
+                                                                                             1.)},
+                                                                                        {"horn-solid-seams",
+                                                                                         test::NonringToroidalBand(
+                                                                                             1.,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"horn-sheet",
+                                                                                         test::NonringToroidalBand(
+                                                                                             1.,
+                                                                                             false)},
+                                                                                        {"toroidal-solid",
+                                                                                         test::
+                                                                                             ToroidalBand()},
+                                                                                        {"toroidal-tube",
+                                                                                         test::
+                                                                                             ToroidalTube()},
+                                                                                        {"toroidal-inward",
+                                                                                         test::
+                                                                                             InwardToroidalBand()},
+                                                                                        {"toroidal-half",
+                                                                                         test::ToroidalProfileBand(
+                                                                                             false)},
+                                                                                        {"toroidal-profile-seam",
+                                                                                         test::ToroidalProfileBand(
+                                                                                             true)},
+                                                                                        {"toroidal-solid-seams",
+                                                                                         test::ToroidalBand(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"toroidal-band",
+                                                                                         test::ToroidalBand(
+                                                                                             false)},
+                                                                                        {"toroidal-complement", test::
+                                                                                                                    ToroidalBand(false,
+                                                                                                                                 false,
+                                                                                                                                 true)},
+                                                                                        {"oblique-toroidal-solid",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ToroidalBand())},
+                                                                                        {"toroidal-loop-order",
+                                                                                         test::
+                                                                                             ReversedToroidalBand()},
+                                                                                        {"toroidal-axis",
+                                                                                         test::ReversedToroidalBand(
+                                                                                             true)},
+                                                                                        {"frustum",
+                                                                                         test::
+                                                                                             Frustum()},
+                                                                                        {"frustum-apex-origin",
+                                                                                         test::
+                                                                                             FrustumAtApexOrigin()},
+                                                                                        {"frustum-narrowing",
+                                                                                         test::Frustum(
+                                                                                             true)},
+                                                                                        {"frustum-seams",
+                                                                                         test::Frustum(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"conical-tube",
+                                                                                         test::Frustum(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"conical-tube-seams",
+                                                                                         test::Frustum(
+                                                                                             false,
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"conical-mantle",
+                                                                                         test::Frustum(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"oblique-frustum",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 Frustum())},
+                                                                                        {"frustum-loop-order",
+                                                                                         test::
+                                                                                             ReversedFrustum()},
+                                                                                        {"frustum-axis",
+                                                                                         test::ReversedFrustum(
+                                                                                             true)},
+                                                                                        {"profiled-cylinder",
+                                                                                         test::
+                                                                                             ObliqueCylinder()},
+                                                                                        {"profiled-cylinder-seams", test::ObliqueCylinder(
+                                                                                                                        .2,
+                                                                                                                        0,
+                                                                                                                        true)},
+                                                                                        {"profiled-cylinder-two-cuts",
+                                                                                         test::ObliqueCylinder(
+                                                                                             -.2,
+                                                                                             .15)},
+                                                                                        {"profiled-cylinder-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ObliqueCylinder())},
+                                                                                        {"profiled-cylinder-mantle",
+                                                                                         test::ObliqueCylinder(
+                                                                                             .2,
+                                                                                             0,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"stepped-cylinder",
+                                                                                         test::
+                                                                                             SteppedCylinderBand()},
+                                                                                        {"stepped-cylinder-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 SteppedCylinderBand())},
+                                                                                        {"concave-minor-arc",
+                                                                                         test::
+                                                                                             ConcaveMinorArcFace()},
+                                                                                        {"concave-minor-arc-close",
+                                                                                         test::ConcaveMinorArcFace(
+                                                                                             1.79)},
+                                                                                        {"concave-minor-arc-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 ConcaveMinorArcFace())},
+                                                                                        {"closed-tolerant-torus",
+                                                                                         test::
+                                                                                             ClosedTolerantToroidalBand()},
+                                                                                        {"closed-tolerant-torus-shifted",
+                                                                                         test::ClosedTolerantToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             std::numbers::
+                                                                                                     pi /
+                                                                                                 2)},
+                                                                                        {"closed-tolerant-torus-shifted-named", test::ClosedTolerantToroidalBand(
+                                                                                                                                    true,
+                                                                                                                                    true,
+                                                                                                                                    false,
+                                                                                                                                    false,
+                                                                                                                                    std::numbers::
+                                                                                                                                            pi /
+                                                                                                                                        2)},
+                                                                                        {"closed-tolerant-torus-named",
+                                                                                         test::ClosedTolerantToroidalBand(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"closed-tolerant-torus-clamped",
+                                                                                         test::ClosedTolerantToroidalBand(
+                                                                                             false)},
+                                                                                        {"closed-tolerant-torus-axis",
+                                                                                         test::ClosedTolerantToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"closed-tolerant-torus-profile",
+                                                                                         test::ClosedTolerantToroidalBand(
+                                                                                             true,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"closed-tolerant-torus-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::ClosedTolerantToroidalBand(
+                                                                                                 true,
+                                                                                                 true))},
+                                                                                        {"tolerant-torus",
+                                                                                         test::
+                                                                                             TolerantToroidalBand()},
+                                                                                        {"tolerant-torus-axis",
+                                                                                         test::TolerantToroidalBand(
+                                                                                             .001,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"tolerant-torus-profile",
+                                                                                         test::TolerantToroidalBand(
+                                                                                             .001,
+                                                                                             true,
+                                                                                             false)},
+                                                                                        {"tolerant-torus-translated", test::RotateAndTranslate(test::
+                                                                                                                                                   TolerantToroidalBand())},
+                                                                                        {"spun-torus",
+                                                                                         test::
+                                                                                             SpunToroidalBand()},
+                                                                                        {"spun-torus-profile",
+                                                                                         test::SpunToroidalBand(
+                                                                                             test::
+                                                                                                 ToroidalBand(),
+                                                                                             true)},
+                                                                                        {"spun-torus-axis",
+                                                                                         test::SpunToroidalBand(
+                                                                                             test::
+                                                                                                 ToroidalBand(),
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"spun-torus-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 SpunToroidalBand())},
+                                                                                        {"spun-torus-inward",
+                                                                                         test::SpunToroidalBand(
+                                                                                             test::
+                                                                                                 InwardToroidalBand())},
+                                                                                        {"split-torus",
+                                                                                         test::
+                                                                                             SplitToroidalBand()},
+                                                                                        {"split-spun-torus",
+                                                                                         test::SpunToroidalBand(
+                                                                                             test::
+                                                                                                 SplitToroidalBand())},
+                                                                                        {"split-spun-torus-translated",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::SpunToroidalBand(
+                                                                                                 test::
+                                                                                                     SplitToroidalBand()))},
+                                                                                        {"cylinder",
+                                                                                         test::
+                                                                                             Cylinder()},
+                                                                                        {"cylinder-shifted-seams",
+                                                                                         test::
+                                                                                             ShiftedCylinderSeams()},
+                                                                                        {"cylinder-shifted-frames",
+                                                                                         test::ShiftedCylinderSeams(
+                                                                                             false)},
+                                                                                        {"cylinder-loop-order",
+                                                                                         test::
+                                                                                             ReversedCylinder()},
+                                                                                        {"cylinder-axis",
+                                                                                         test::ReversedCylinder(
+                                                                                             true)},
+                                                                                        {"cylinder-seams",
+                                                                                         test::Cylinder(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"tube",
+                                                                                         test::Cylinder(
+                                                                                             true)},
+                                                                                        {"tube-seams",
+                                                                                         test::Cylinder(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"cylinder-mantle",
+                                                                                         test::Cylinder(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"cylinder-sheet",
+                                                                                         test::Cylinder(
+                                                                                             false,
+                                                                                             false,
+                                                                                             false)},
+                                                                                        {"oblique-cylinder",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 Cylinder())},
+                                                                                        {"oblique-tube",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::Cylinder(
+                                                                                                 true))},
+                                                                                        {"disk",
+                                                                                         test::
+                                                                                             ConicSheet()},
+                                                                                        {"disk-seam",
+                                                                                         test::ConicSheet(
+                                                                                             {test::
+                                                                                                  ConicLoopSpec{}},
+                                                                                             true)},
+                                                                                        {"ellipse-disk",
+                                                                                         test::ConicSheet(
+                                                                                             {{{0,
+                                                                                                0,
+                                                                                                0},
+                                                                                               2,
+                                                                                               1,
+                                                                                               true}})},
+                                                                                        {"circular-annulus",
+                                                                                         test::
+                                                                                             CircularAnnulus()},
+                                                                                        {"circular-annulus-hole-first",
+                                                                                         test::CircularAnnulus(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"circular-holes",
+                                                                                         test::
+                                                                                             CircularHoles()},
+                                                                                        {"oblique-circular-holes",
+                                                                                         test::RotateAndTranslate(
+                                                                                             test::
+                                                                                                 CircularHoles())},
+                                                                                        {"disk-reversed",
+                                                                                         test::ConicSheet(
+                                                                                             {{{0,
+                                                                                                0,
+                                                                                                0},
+                                                                                               1,
+                                                                                               1,
+                                                                                               false,
+                                                                                               true,
+                                                                                               true}})},
+                                                                                        {"disk-negative-normal",
+                                                                                         test::ConicSheet(
+                                                                                             {{{0,
+                                                                                                0,
+                                                                                                0},
+                                                                                               1,
+                                                                                               1,
+                                                                                               false,
+                                                                                               true,
+                                                                                               false,
+                                                                                               true}})},
+                                                                                        {"cube",
+                                                                                         test::
+                                                                                             Cube()},
+                                                                                        {"box-with-voids",
+                                                                                         test::WithVoid(
+                                                                                             test::WithVoid(
+                                                                                                 test::Box(
+                                                                                                     {-5,
+                                                                                                      -5,
+                                                                                                      -5},
+                                                                                                     {9,
+                                                                                                      9,
+                                                                                                      9}),
+                                                                                                 test::Box(
+                                                                                                     {-4,
+                                                                                                      -4,
+                                                                                                      -4},
+                                                                                                     {-2,
+                                                                                                      -2,
+                                                                                                      -2},
+                                                                                                     true)),
+                                                                                             test::CompleteSphere(
+                                                                                                 true,
+                                                                                                 true),
+                                                                                             40000)},
+                                                                                        {"perforated-sheet",
+                                                                                         test::
+                                                                                             PerforatedSheet()},
+                                                                                        {"hole-first-sheet", test::
+                                                                                                                 PerforatedSheet(true)},
+                                                                                        {"two-hole-sheet",
+                                                                                         test::
+                                                                                             TwoHoleSheet()},
+                                                                                        {"perforated-prism",
+                                                                                         test::
+                                                                                             PerforatedPrism()},
+                                                                                        {"negative-hole-sheet",
+                                                                                         test::
+                                                                                             NegativePerforatedSheet()},
+                                                                                        {"oblique-hole-sheet",
+                                                                                         test::
+                                                                                             ObliquePerforatedSheet()},
+                                                                                        {"square",
+                                                                                         test::
+                                                                                             Square()},
+                                                                                        {"concave",
+                                                                                         test::Polyhedron(
+                                                                                             {{0,
+                                                                                               0,
+                                                                                               0},
+                                                                                              {2,
+                                                                                               0,
+                                                                                               0},
+                                                                                              {2,
+                                                                                               2,
+                                                                                               0},
+                                                                                              {1,
+                                                                                               1,
+                                                                                               0},
+                                                                                              {0,
+                                                                                               2,
+                                                                                               0}},
+                                                                                             {{0,
+                                                                                               1,
+                                                                                               2,
+                                                                                               3,
+                                                                                               4}})},
+                                                                                        {"line",
+                                                                                         test::Polyhedron(
+                                                                                             {{0,
+                                                                                               0,
+                                                                                               0},
+                                                                                              {2,
+                                                                                               0,
+                                                                                               0}},
+                                                                                             {})},
+                                                                                        {"circle",
+                                                                                         test::
+                                                                                             Conic()},
+                                                                                        {"circle-reverse",
+                                                                                         test::Conic(
+                                                                                             false,
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"ring",
+                                                                                         test::Conic(
+                                                                                             false,
+                                                                                             true)},
+                                                                                        {"ellipse",
+                                                                                         test::Conic(
+                                                                                             true)},
+                                                                                        {"ellipse-ring",
+                                                                                         test::Conic(
+                                                                                             true,
+                                                                                             true)},
+                                                                                        {"acorn",
+                                                                                         test::
+                                                                                             Acorn()},
+                                                                                        {"sheet-pair", test::Polyhedron(
+                                                                                                           {{0,
+                                                                                                             0,
+                                                                                                             0},
+                                                                                                            {1,
+                                                                                                             0,
+                                                                                                             0},
+                                                                                                            {0,
+                                                                                                             1,
+                                                                                                             0},
+                                                                                                            {0,
+                                                                                                             0,
+                                                                                                             1}},
+                                                                                                           {{0,
+                                                                                                             1,
+                                                                                                             2},
+                                                                                                            {0,
+                                                                                                             1,
+                                                                                                             3}})}};
   for (const auto& [name, fixture] : fixtures) {
     const auto model = openparasolid::ModelBuilder::Build(fixture.report);
     if (!model.ok()) {

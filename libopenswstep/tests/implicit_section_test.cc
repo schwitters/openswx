@@ -95,7 +95,20 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
                                                     bool partial = false) {
   using Return = Result<internal::IntersectionCurveRecovery>;
   auto fixture = SectionFixture(torus);
-  if (invalid >= 10)
+  if (invalid >= 12) {
+    // The rounded values of a copy, or a cone with a slightly larger radius or
+    // angle.
+    const double scale = std::sqrt(2.), radius = invalid == 13 ? 1 + 1e-6 : 1,
+                 angle = invalid == 14 ? 1e-6 : 1e-15;
+    fixture.Add(52, 22,
+                {Numbers("origin", {0, 0, 1e-17}, FieldType::kVector),
+                 Numbers("axis", {1e-16, 0, 1}, FieldType::kVector),
+                 Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
+                 Numbers("radius", {radius}),
+                 Numbers("sin_half_angle", {1 / scale + angle}),
+                 Numbers("cos_half_angle", {1 / scale - angle}),
+                 ByteValue("sense", '+', FieldType::kCharacter)});
+  } else if (invalid >= 10)
     fixture.Add(50, 22,
                 {Numbers("origin", {invalid == 10 ? .5 : .5 + 1e-6, 3, -2},
                          FieldType::kVector),
@@ -153,8 +166,8 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
     fins[0].intersection->solve_tolerance =
         std::numeric_limits<double>::quiet_NaN();
   if (invalid == 9) fins[1].use.fin = fins[0].use.fin;
-  // The face uses a copy of the plane.
-  if (invalid >= 10) fins[1].surface = NodeId{22};
+  // The face uses a copy of the plane or of the cone.
+  if (invalid >= 10) fins[invalid >= 12 ? 0 : 1].surface = NodeId{22};
   const std::array<const BoundFinGeometry*, 2> uses{&fins[0], &fins[1]};
   const auto& source =
       model.value().geometry()[*model.value().FindNode(NodeId{30})->geometry];
@@ -166,6 +179,14 @@ TEST(ImplicitSection, AcceptsACopyOfThePlaneOnlyIfItCoincides) {
     uint64_t checks = 10000000;
     const auto result = Recover(false, checks, copy);
     EXPECT_EQ(result.ok(), copy == 10)
+        << (result.ok() ? "" : result.error().message);
+  }
+}
+TEST(ImplicitSection, AcceptsACopyOfTheConeOnlyIfItCoincides) {
+  for (const unsigned copy : {12u, 13u, 14u}) {
+    uint64_t checks = 10000000;
+    const auto result = Recover(false, checks, copy);
+    EXPECT_EQ(result.ok(), copy == 12)
         << (result.ok() ? "" : result.error().message);
   }
 }

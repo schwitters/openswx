@@ -2033,6 +2033,25 @@ Id BodyWriter::Surface(const FaceData& face) {
                     Reference(writer_.Direction(ring.step_axis)) + ')');
     surface = writer_.Add("SURFACE_OF_REVOLUTION(''," + Reference(generator) +
                           ',' + Reference(axis) + ')');
+  } else if (face.torus && face.torus->major_radius <= 0) {
+    // STEP requires a positive major radius. The normal of this circle turns
+    // du x dv out of the tube.
+    const auto& torus = *face.torus;
+    const auto &x = torus.x_axis, &z = torus.axis;
+    const Vector3 center{torus.center.x + torus.major_radius * x.x,
+                         torus.center.y + torus.major_radius * x.y,
+                         torus.center.z + torus.major_radius * x.z};
+    const Vector3 normal{x.y * z.z - x.z * z.y, x.z * z.x - x.x * z.z,
+                         x.x * z.y - x.y * z.x};
+    const auto frame = writer_.Placement(center, normal, x);
+    const auto generator =
+        writer_.Add("CIRCLE(''," + Reference(frame) + ',' +
+                    writer_.Number(torus.minor_radius) + ')');
+    const auto axis = writer_.Add(
+        "AXIS1_PLACEMENT(''," + Reference(writer_.Point(torus.center)) + ',' +
+        Reference(writer_.Direction(torus.axis)) + ')');
+    surface = writer_.Add("SURFACE_OF_REVOLUTION(''," + Reference(generator) +
+                          ',' + Reference(axis) + ')');
   } else if (face.torus) {
     const auto& torus = *face.torus;
     const auto placement =
