@@ -30,10 +30,11 @@ Result<bool> ValidateOptions(const ExportOptions& options) {
 }
 Result<BodyShape> ExportShape(const openparasolid::Model& model,
                               openparasolid::NodeId body,
-                              const ExportOptions& options) {
+                              const ExportOptions& options,
+                              double fine_tolerance) {
   const auto build = [&](const openparasolid::BodyGeometryBinding& bound_body,
                          const ExportOptions& writer_options) {
-    auto shape = BuildBody(model, bound_body, writer_options);
+    auto shape = BuildBody(model, bound_body, writer_options, fine_tolerance);
     if (!shape.ok()) return shape;
     auto value = std::move(shape).value();
     if (const auto* node = model.FindNode(body)) value.colour = node->colour;
@@ -117,7 +118,7 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
     if (coarse.tolerance <= options.tolerance ||
         coarse.tolerance > kMaxEdgeTolerance * options.tolerance)
       continue;
-    auto next = ExportShape(model, body, coarse);
+    auto next = ExportShape(model, body, coarse, options.tolerance);
     if (next.ok()) return next;
   }
   return shape;

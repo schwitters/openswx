@@ -36,9 +36,12 @@ struct BodyShape {
 };
 [[nodiscard]] Result<bool> ValidateOptions(const ExportOptions& options);
 // Binds and converts one body of the model.
+// `fine_tolerance`, unless it is zero, is tried for flat faces that are too
+// narrow for `options.tolerance`.
 [[nodiscard]] Result<BodyShape> ExportShape(const openparasolid::Model& model,
                                             openparasolid::NodeId body,
-                                            const ExportOptions& options);
+                                            const ExportOptions& options,
+                                            double fine_tolerance = 0);
 // Tries other tolerances, too, if the body cannot be converted with
 // `options.tolerance`, see ModelExportOptions::fallback_tolerance.
 [[nodiscard]] Result<BodyShape> ExportShapeWithRetries(
@@ -50,7 +53,7 @@ struct BodyShape {
 [[nodiscard]] Result<BodyShape> BuildBody(
     const openparasolid::Model& model,
     const openparasolid::BodyGeometryBinding& body,
-    const ExportOptions& options);
+    const ExportOptions& options, double fine_tolerance = 0);
 std::string Reference(Id id);
 std::string References(std::span<const Id> ids);
 std::string Logical(bool value);

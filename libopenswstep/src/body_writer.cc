@@ -160,13 +160,14 @@ class BodyWriter {
              const ExportOptions& options,
              std::span<const CircularEdgeRecovery> recoveries, uint64_t checks,
              std::span<const IntersectionCurveRecovery> intersections = {},
-             unsigned refinement = 1)
+             unsigned refinement = 1, double fine_tolerance = 0)
       : model_(model),
         body_(body),
         options_(options),
         writer_(options),
         polygon_checks_remaining_(checks),
-        refinement_(refinement) {
+        refinement_(refinement),
+        fine_tolerance_(fine_tolerance) {
     for (const auto& recovery : intersections)
       recovered_curves_.emplace(
           recovery.edge.value,
@@ -267,6 +268,7 @@ class BodyWriter {
   std::vector<std::size_t> shell_of_;  // of each face of a solid
   uint64_t polygon_checks_remaining_;
   unsigned refinement_;  // of the volumes of B-surfaces
+  double fine_tolerance_;  // of narrow faces, or zero
   bool unresolved_volume_ = false;
   bool solid_ = false;
   // Common origin of the volume integrals of analytic patches.
@@ -800,9 +802,17 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(
     }
     loops.push_back(std::move(curves));
   }
-  const auto region =
+  auto region =
       ValidateSimplePlanarRegion(loops, *face.plane, face.natural_sense,
                                  options_.tolerance, polygon_checks_remaining_);
+  if (!region.ok() && fine_tolerance_ > 0 &&
+      region.error().code != ErrorCode::kResourceLimit) {
+    // The face can be too narrow for the coarse tolerance of an edge elsewhere.
+    auto fine =
+        ValidateSimplePlanarRegion(loops, *face.plane, face.natural_sense,
+                                   fine_tolerance_, polygon_checks_remaining_);
+    if (fine.ok()) region = std::move(fine);
+  }
   if (!region.ok())
     return Result<bool>::Err(Error(face.source->face, region.error().code,
                                    region.error().message.c_str()));
@@ -2899,9 +2909,10 @@ void SnapIntervals(const Model& model, BodyGeometryBinding& body) {
       }
 }
 } // namespace
-Result<BodyShape> BuildBody(const Model &model,
-                            const BodyGeometryBinding &source,
-                            const ExportOptions &options) {
+Result<BodyShape> BuildBody(const Model& model,
+                            const BodyGeometryBinding& source,
+                            const ExportOptions& options,
+                            double fine_tolerance) {
   auto body = source;
   SnapIntervals(model, body);
   // Known before the expensive certificates of all edges and faces.
@@ -2971,12 +2982,12 @@ Result<BodyShape> BuildBody(const Model &model,
                 blend_edges.value().end());
   const auto build = [&](const BodyGeometryBinding& binding) {
     BodyWriter writer(model, binding, options, recovered.value(), remaining,
-                      curves);
+                      curves, 1, fine_tolerance);
     auto shape = writer.Build();
     if (shape.ok() || !writer.unresolved_volume()) return shape;
     constexpr unsigned kRefinement = 4;
     return BodyWriter(model, binding, options, recovered.value(), remaining,
-                      curves, kRefinement)
+                      curves, kRefinement, fine_tolerance)
         .Build();
   };
   if (recovered.value().empty() && curves.empty()) return build(body);

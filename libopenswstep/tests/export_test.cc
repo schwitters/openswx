@@ -25,6 +25,7 @@
 #include "../src/spun_ellipse.h"
 #include "../src/spun_sphere.h"
 #include "../src/spun_torus.h"
+#include "../src/step_writer.h"
 #include "../src/tolerant_circle.h"
 #include "../src/torus_boundary.h"
 #include "../src/torus_meridian.h"
@@ -3018,6 +3019,62 @@ TEST(OpenSwStep, ExportsCertifiedConcaveMinorArcContoursWithExactSourceArea) {
   }
   const auto cones = Export(test::ConcaveMinorArcFace(0, 1));
   ASSERT_TRUE(cones.ok()) << cones.error().message;
+}
+TEST(OpenSwStep, ExportsNarrowFacesNextToInaccurateEdges) {
+  constexpr double kCoarse = .1, kFine = .03, kHeight = .15, kRadius = 100;
+  // A flat triangle, narrower than the coarse tolerance allows. One of its
+  // edges is an arc that bends inwards.
+  auto f =
+      test::PlanarFace({{0, 0, 0}, {4, 0, 0}, {2, kHeight, 0}}, {{0, 1, 2}});
+  const double chord = std::hypot(2, kHeight);
+  const double offset = std::sqrt(kRadius * kRadius - chord * chord / 4);
+  test::CircleBasis(
+      f, 4001,
+      {3 + offset * kHeight / chord, kHeight / 2 + offset * 2 / chord, 0},
+      kRadius, '-');
+  auto options = Options();
+  options.use_source_edge_tolerances = true;
+  options.tolerance = kCoarse;
+  const auto shape = [&](double fine_tolerance) {
+    const auto model = ModelBuilder::Build(f.report);
+    return internal::ExportShape(model.value(), NodeId{1}, options,
+                                 fine_tolerance);
+  };
+  const auto coarse = shape(0);
+  ASSERT_FALSE(coarse.ok());
+  EXPECT_NE(coarse.error().message.find("area is degenerate"),
+            std::string::npos)
+      << coarse.error().message;
+  const auto narrow = shape(kFine);
+  ASSERT_TRUE(narrow.ok()) << narrow.error().message;
+  EXPECT_EQ(narrow.value().statistics.faces, 1);
+  // Too narrow for both of them.
+  EXPECT_FALSE(shape(.08).ok());
+  // A vertex beside its edges needs the tolerance that one of them stores.
+  options.tolerance = kFine;
+  for (auto& node : f.report.nodes)
+    if (node.index == 500) node.fields[0].values[2] = .09;
+  const auto retried = [&] {
+    const auto model = ModelBuilder::Build(f.report);
+    return internal::ExportShapeWithRetries(model.value(), NodeId{1}, options,
+                                            0);
+  };
+  EXPECT_FALSE(retried().ok());
+  for (auto& node : f.report.nodes) {
+    if (node.index != 100) continue;
+    std::vector<test::ModelField> fields;
+    const auto& definitions =
+        f.report.schemas[node.schema_index].definition.fields;
+    for (std::size_t i = 0; i < node.fields.size(); ++i)
+      fields.push_back({definitions[i], node.fields[i].values});
+    fields.push_back(test::Numbers("tolerance", {kCoarse}));
+    test::RemoveNode(f, 100);
+    f.Add(16, 100, std::move(fields));
+    break;
+  }
+  const auto result = retried();
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_GE(result.value().uncertainty, kCoarse);
 }
 TEST(OpenSwStep, ExportsEllipsesAndNotchedHolesInPolygons) {
   const auto square = [] {
