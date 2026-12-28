@@ -1427,13 +1427,15 @@ WithoutClosedEdges(std::span<const std::vector<PlanarCurve>> loops,
   }
   return Return::Ok(std::move(out));
 }
-}  // namespace
-Result<AnalyticRegion> ValidateAnalyticRegion(
+// With `along_slant`, the distances on cones are those along their generators
+// instead of the axis.
+Result<AnalyticRegion> ValidateRegion(
     std::span<const std::vector<PlanarCurve>> source,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
-    double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex,
+    double tolerance, uint64_t& checks, const EllipticRing* ring, int apex,
     unsigned refinement,
-    std::span<const std::pair<std::size_t, std::size_t>> touching) {
+    std::span<const std::pair<std::size_t, std::size_t>> touching,
+    bool along_slant) {
   using Return = Result<AnalyticRegion>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || source.empty())
     return Return::Err(
@@ -1442,10 +1444,12 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
       ReadSurface(ring ? GeometryPayload{ring->torus} : payload, volume_origin,
                   tolerance, ring);
   if (!prepared.ok()) return Return::Err(prepared.error());
-  const auto& s = prepared.value();
+  auto s = prepared.value();
+  if (along_slant) s.v_scale = std::hypot(1, s.slope);
   const bool torus = s.kind == Surface::Kind::kTorus;
-  if (apex && (s.kind != Surface::Kind::kCone || s.slope == 0))
-    return Return::Err(Failure("Analytic region apex requires a cone"));
+  if (apex && !s.spindle && (s.kind != Surface::Kind::kCone || s.slope == 0))
+    return Return::Err(
+        Failure("Analytic region apex requires a cone or a torus with poles"));
   const double uv_tolerance = 4 * tolerance;
   const auto split = WithoutClosedEdges(source, s, tolerance, checks);
   if (!split.ok()) return Return::Err(split.error());
@@ -1611,7 +1615,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   I closure{};
   // Without copies along the tube, spindles are like other bands.
   const bool simple_band = s.spindle && region.size() > 2;
-  if (!outer && torus && !simple_band && region[bands[0]].winding) {
+  if (!outer && torus && !apex && !simple_band && region[bands[0]].winding) {
     // The loops run around the axis in opposite directions. The region begins
     // at the lower one and ends where V first reaches the upper one. Only this
     // copy of the upper loop gives the flux: the potential is not periodic.
@@ -1663,7 +1667,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
           checks < 8 ? Limit()
                      : Failure("Analytic region is not a band between its "
                                "loops around the axis"));
-  } else if (!outer && torus && !simple_band) {
+  } else if (!outer && torus && !apex && !simple_band) {
     // The loops run around the tube in opposite directions, so exactly one of
     // the two pieces of the ring lies to the left of both. Its flux needs the
     // cut between the loops because the potential is not periodic in V.
@@ -1698,6 +1702,13 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     closure = b::Mul(b::Exact(4 * kPi), b::Mul(r, Square(r)));
   } else if (cap) {
     lower = upper = bands[0];
+  } else if (apex && torus) {
+    // A torus whose tube crosses the axis ends there with a pole.
+    lower = upper = bands[0];
+    if (!region[lower].winding ||
+        ((region[lower].winding > 0) == natural_sense) != (apex > 0))
+      return Return::Err(
+          Failure("Analytic region does not extend to the torus pole"));
   } else if (apex) {
     // All loops are on the side of the apex where the radius is positive.
     lower = upper = bands[0];
@@ -1759,6 +1770,14 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
       const auto level = below ? b::Mul(r, b::Exact(-1)) : r;
       potential = b::Mul(
           Square(r), b::Add(level, b::Mul(b::Exact(.5), s.displacement[2])));
+    } else if (torus) {
+      const long double cosine = -static_cast<long double>(s.major) / s.radius;
+      const auto angle = std::acos(cosine);
+      auto pole = s;
+      pole.displacement[0] = pole.displacement[1] = b::Exact(0);
+      const auto v = b::Enclose(angle - 1e-18L, angle + 1e-18L);
+      potential = Potential(
+          pole, {{b::Exact(0), below ? b::Mul(v, b::Exact(-1)) : v}, {}});
     } else {
       const auto level = b::Div(b::Mul(r, b::Exact(-1)), b::Exact(s.slope));
       potential =
@@ -1780,6 +1799,28 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   return Return::Ok(
       {{b::Mul(flux, b::Exact(natural_sense ? -2 : 2)), volume_origin}, outer});
 }
+}  // namespace
+Result<AnalyticRegion> ValidateAnalyticRegion(
+    std::span<const std::vector<PlanarCurve>> source,
+    const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
+    double tolerance, uint64_t& checks, const EllipticRing* ring, int apex,
+    unsigned refinement,
+    std::span<const std::pair<std::size_t, std::size_t>> touching) {
+  const auto validate = [&](bool along_slant) {
+    return ValidateRegion(source, payload, natural_sense, volume_origin,
+                          tolerance, checks, ring, apex, refinement, touching,
+                          along_slant);
+  };
+  auto region = validate(false);
+  // Narrow faces of flat cones hardly extend along the axis.
+  const auto* cone = std::get_if<ConeGeometry>(&payload);
+  if (region.ok() || region.error().code == ErrorCode::kResourceLimit ||
+      !cone || std::abs(cone->sin_half_angle) <= std::abs(cone->cos_half_angle))
+    return region;
+  auto next = validate(true);
+  return next.ok() || next.error().code == ErrorCode::kResourceLimit ? next
+                                                                     : region;
+}
 Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
                                             const GeometryPayload& payload,
                                             bool natural_sense,
@@ -1790,7 +1831,7 @@ Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
   if (!std::isfinite(tolerance) || tolerance <= 0 || curves.empty())
     return Return::Err(
         Failure("Analytic trim needs finite positive tolerance and bounds"));
-  const auto prepared = ReadSurface(payload, volume_origin, tolerance);
+  auto prepared = ReadSurface(payload, volume_origin, tolerance);
   if (!prepared.ok()) return Return::Err(prepared.error());
   const auto& s = prepared.value();
   const auto built = Segments(curves, s, tolerance, checks);

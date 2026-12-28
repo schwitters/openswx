@@ -486,7 +486,11 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
     // interpolation; Newton samples and normals still use the source model.
     const auto& surface = resolved_offset ? *resolved_offset : stored_surface;
     const auto* spun = std::get_if<SpunSurfaceGeometry>(&surface);
-    bool periodic_section = false;
+    bool periodic_section = false, conic_profile = false;
+    if (spun) {
+      const auto* profile = model.FindNode(spun->profile);
+      conic_profile = profile->node_type == 31 || profile->node_type == 32;
+    }
     if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&surface)) {
       // Chart preparation has already resolved and validated the section.
       // Only conic profile parameters are angular; sweep displacement and
@@ -496,13 +500,13 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
     }
     // Bounded profile coordinates must stay in the transmitted interval.
     // Preferred chart seeds retain their source period; only an unbounded
-    // circular profile may use the shortest angular interpolation.
+    // conic profile may use the shortest angular interpolation.
     const bool periodic_u =
         periodic_section || std::holds_alternative<CylinderGeometry>(surface) ||
         std::holds_alternative<ConeGeometry>(surface) ||
         std::holds_alternative<SphereGeometry>(surface) ||
         std::holds_alternative<TorusGeometry>(surface) ||
-        (spun && !spun->start_parameter && !spun->end_parameter);
+        (conic_profile && !spun->start_parameter && !spun->end_parameter);
     uv[2 * side] = Interpolate(a.u, b.u, fraction, periodic_u);
     const auto* torus = std::get_if<TorusGeometry>(&surface);
     uv[2 * side + 1] = Interpolate(

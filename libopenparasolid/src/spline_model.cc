@@ -18,10 +18,21 @@ const DecodedField* Array(const GeometryContext& context, NodeId id,
   const auto* node = context.Resolve(id, type);
   return node ? context.Fields(*node).Find(name, codec) : nullptr;
 }
-bool Doubles(const DecodedField& field) {
-  for (const auto& value : field.values) {
-    const auto* number = std::get_if<double>(&value);
+bool Doubles(const DecodedField& field, std::size_t count) {
+  if (field.values.size() < count) return false;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto* number = std::get_if<double>(&field.values[i]);
     if (!number || !std::isfinite(*number)) return false;
+  }
+  return true;
+}
+// Arrays can have more room than their descriptor uses.
+bool UnsetFrom(const DecodedField& field, std::size_t count) {
+  for (std::size_t i = count; i < field.values.size(); ++i) {
+    const auto* number = std::get_if<int64_t>(&field.values[i]);
+    if (!std::holds_alternative<std::monostate>(field.values[i]) &&
+        !(number && *number == 0))
+      return false;
   }
   return true;
 }
@@ -57,20 +68,21 @@ std::optional<ParseError> ResolveAxis(const DecodedNode& node,
       Array(context, source.knots, 128, "knots", FieldType::kDouble);
   const auto* mult = Array(context, source.multiplicities, 127,
                            "multiplicities", FieldType::kShort);
-  if (!knots || !mult || knots->values.size() != source.knot_count ||
-      mult->values.size() != source.knot_count || !Doubles(*knots))
+  const std::size_t size = source.knot_count;
+  if (!knots || !mult || mult->values.size() < size || !Doubles(*knots, size) ||
+      !UnsetFrom(*knots, size) || !UnsetFrom(*mult, size))
     return Invalid(node,
                    "Spline knot arrays are missing, unset or inconsistent with "
                    "the descriptor");
   uint64_t expanded = 0;
   double previous = 0;
-  for (std::size_t i = 0; i < knots->values.size(); ++i) {
+  for (std::size_t i = 0; i < size; ++i) {
     const double knot = *std::get_if<double>(&knots->values[i]);
     const auto* count = std::get_if<int64_t>(&mult->values[i]);
     if (!count || *count <= 0 ||
         static_cast<uint64_t>(*count) > uint64_t{axis.degree} + 1 ||
         (i != 0 && knot <= previous) ||
-        (i != 0 && i + 1 != knots->values.size() &&
+        (i != 0 && i + 1 != size &&
          static_cast<uint64_t>(*count) > axis.degree))
       return Invalid(node, "Invalid distinct knot order or multiplicity");
     expanded += static_cast<uint64_t>(*count);
@@ -86,7 +98,7 @@ std::optional<ParseError> ResolveAxis(const DecodedNode& node,
   remaining -= cost;
   axis.knots.reserve(source.knot_count);
   axis.multiplicities.reserve(source.knot_count);
-  for (std::size_t i = 0; i < knots->values.size(); ++i) {
+  for (std::size_t i = 0; i < size; ++i) {
     axis.knots.push_back(*std::get_if<double>(&knots->values[i]));
     axis.multiplicities.push_back(
         static_cast<uint16_t>(*std::get_if<int64_t>(&mult->values[i])));
@@ -114,7 +126,8 @@ std::optional<ParseError> ResolveControls(const DecodedNode& node,
   const auto* data =
       Array(context, controls.source, 45, "vertices", FieldType::kDouble);
   if (!data || count > UINT64_MAX / dimension ||
-      data->values.size() != count * dimension || !Doubles(*data))
+      data->values.size() != count * dimension ||
+      !Doubles(*data, data->values.size()))
     return Invalid(node,
                    "Spline control array is missing, unset or inconsistent "
                    "with the descriptor");

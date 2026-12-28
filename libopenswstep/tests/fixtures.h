@@ -2223,7 +2223,7 @@ inline ModelFixture Cube() {
 // `id` to `id` + 4.
 inline void AddBCurve(ModelFixture& f, uint32_t id, int degree, int dimension,
                       std::vector<ScalarValue> vertices,
-                      std::vector<ScalarValue> knots) {
+                      std::vector<ScalarValue> knots, bool rational = false) {
   const auto count = static_cast<int64_t>(knots.size());
   std::vector<ScalarValue> multiplicities(knots.size(), int64_t{1});
   multiplicities.front() = multiplicities.back() = int64_t{degree + 1};
@@ -2237,7 +2237,7 @@ inline void AddBCurve(ModelFixture& f, uint32_t id, int degree, int dimension,
        Integer("vertex_dim", dimension, FieldType::kShort),
        Integer("n_knots", count), ByteValue("knot_type", 0),
        Logical("periodic", false), Logical("closed", false),
-       Logical("rational", false), ByteValue("curve_form", 0),
+       Logical("rational", rational), ByteValue("curve_form", 0),
        Pointer("bspline_vertices", id + 2, 45), Pointer("knots", id + 3, 128),
        Pointer("knot_mult", id + 4, 127)});
   f.Add(45, id + 2,
@@ -3779,6 +3779,111 @@ inline Serialized Serialize(const ModelFixture& f) {
   U16(out.bytes, 1);
   CompactIndex(out.bytes, 0);
   return out;
+}
+// A disc and a torus whose tube crosses the axis, up to its pole, where the
+// torus has an isolated vertex. The minor radius is one, and the disc is at the
+// angle pi / 6 of the tube.
+inline ModelFixture SpindleCap(double major) {
+  auto f = ApexCone(true);
+  const double level = .5, radius = major + std::sqrt(.75),
+               pole = std::sqrt(1 - major * major);
+  RemoveNode(f, 701);
+  f.Add(54, 701,
+        {Numbers("center", {0, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector),
+         Numbers("major_radius", {major}), Numbers("minor_radius", {1}),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  for (auto& node : f.report.nodes) {
+    if (node.index == 700 || node.index == 4000)
+      node.fields[0].values = {0., 0., level};
+    if (node.index == 4000) node.fields[3].values = {radius};
+    if (node.index == 500) node.fields[0].values = {radius, 0., level};
+    if (node.index == 8000) node.fields[0].values = {0., 0., pole};
+  }
+  return f;
+}
+enum class SpunProfile { kQuadratic, kQuartic, kRational };
+// A quarter of a turned solid of height .03 around Z, with the radii .02 and
+// .01 at its ends and .03 for the control between them. The profile is the same
+// parabola as a quadratic, a quartic or a rational spline.
+inline ModelFixture SpunSplineQuarter(SpunProfile kind) {
+  const double base = .02, middle = .03, top = .01, height = .03;
+  auto f = SplineConeQuarter(top);
+  // Radius and height of the controls.
+  std::vector<std::array<double, 2>> controls{
+      {base, 0}, {middle, height / 2}, {top, height}};
+  for (int degree = 2; kind == SpunProfile::kQuartic && degree < 4; ++degree) {
+    std::vector<std::array<double, 2>> raised{controls.front()};
+    for (int i = 1; i <= degree; ++i) {
+      const double part = static_cast<double>(i) / (degree + 1);
+      raised.push_back(
+          {part * controls[i - 1][0] + (1 - part) * controls[i][0],
+           part * controls[i - 1][1] + (1 - part) * controls[i][1]});
+    }
+    raised.push_back(controls.back());
+    controls = std::move(raised);
+  }
+  const bool rational = kind == SpunProfile::kRational;
+  const auto add = [&](uint32_t id, uint32_t free, bool along_x, bool up) {
+    std::vector<ScalarValue> values;
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+      const auto& [r, z] = controls[up ? i : controls.size() - 1 - i];
+      // Powers of a number as weights only change the speed.
+      const double w = rational ? std::pow(1.5, i) : 1;
+      for (const double v : {along_x ? r : 0, along_x ? 0 : r, z})
+        values.emplace_back(w * v);
+      if (rational) values.emplace_back(w);
+    }
+    AddBCurve(f, free, static_cast<int>(controls.size()) - 1, rational ? 4 : 3,
+              std::move(values), {0., 1.}, rational);
+    if (id == free) return;
+    RemoveNode(f, id);
+    RemoveNode(f, free);
+    f.Add(134, id,
+          {Pointer("nurbs", free + 1, 136),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  };
+  struct Side {
+    uint32_t curve;
+    bool along_x, up;
+  };
+  std::vector<Side> sides;
+  for (const auto& node : f.report.nodes) {
+    if (node.node_type != 16) continue;
+    const auto fin = PointerValue(f, node.index, "halfedge");
+    const auto last = PointerValue(f, fin, "vertex") - 200,
+               first =
+                   PointerValue(f, PointerValue(f, fin, "other"), "vertex") -
+                   200;
+    for (const uint32_t bottom : {1u, 2u})
+      if (std::min(first, last) == bottom &&
+          std::max(first, last) == bottom + 3)
+        sides.push_back({PointerValue(f, node.index, "curve"), bottom == 1,
+                         first == bottom});
+  }
+  uint32_t free = 9100;
+  for (const auto& side : sides) {
+    add(side.curve, free, side.along_x, side.up);
+    free += 10;
+  }
+  add(9000, 9000, true, true);
+  RemoveNode(f, 704);
+  const auto null_vector = [](const char* name) -> ModelField {
+    return {{name, FieldType::kVector},
+            {std::monostate{}, std::monostate{}, std::monostate{}}};
+  };
+  const auto null_number = [](const char* name) -> ModelField {
+    return {{name, FieldType::kDouble}, {std::monostate{}}};
+  };
+  f.Add(68, 704,
+        {Pointer("profile", 9000, 1008),
+         Numbers("base", {0, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector), null_vector("start"),
+         null_vector("end"), null_vector("x_axis"), null_number("start_param"),
+         null_number("end_param"), null_number("scale"),
+         ByteValue("sense", '-', FieldType::kCharacter)});
+  return f;
 }
 }  // namespace openswstep::test
 #endif  // OPENSWSTEP_TESTS_FIXTURES_H_

@@ -186,8 +186,14 @@ Result<FinParameterInterval> ConicInterval(const Model& model,
     // Different topological vertices do not certify a full periodic turn.
     // Reject unresolved geometric separation before angle wrapping: tiny
     // rounding differences must not turn a collapsed arc into a full circle.
-    if (Distance(first.value(), last.value()) <= tolerance || span == 0 ||
-        std::abs(span) == turn)
+    // Vertices that are clearly apart have an arc between them if this is the
+    // short way in the direction of the edge.
+    constexpr double kResolution = 32;
+    const double apart = Distance(first.value(), last.value()),
+                 nearest = std::remainder(span, turn);
+    const bool arc = apart > tolerance / kResolution && nearest != 0 &&
+                     (nearest > 0) == increasing;
+    if ((apart <= tolerance && !arc) || span == 0 || std::abs(span) == turn)
       return Result<FinParameterInterval>::Err(
           Error("Distinct conic vertices have ambiguous coincident parameters",
                 0, ErrorCode::kUnsupportedFormat));

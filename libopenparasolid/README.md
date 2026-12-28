@@ -1542,7 +1542,8 @@ Ring, apple, lemon and horn tori retain the forward evaluator's principal
 sheet. An angular overshoot within eight double-precision epsilons times
 `max(1, branch_bound)` may snap to the branch endpoint to accommodate rounding;
 the final point must still satisfy the caller's unchanged distance tolerance.
-No additional sheet or periodic continuation is searched.
+No additional sheet or periodic continuation is searched. A point within the
+tolerance of a pole, where the tube crosses the axis, can also be at the pole.
 
 The returned parameters are always checked by the existing forward evaluator,
 including its geometry/frame validity, domain and representability rules.
@@ -1563,7 +1564,8 @@ it does not replace the geometry with a canonical torus. A finite preferred seed
 is tried first, clamped to profile bounds, with an analytic fallback. The shared
 budget is 128 forward evaluations, at most 24 updates per start and eight damping
 trials per update. Exhaustion returns `kResourceLimit`; failed local searches do
-not prove absence of a preimage. Tolerance, including zero, is unchanged. General
+not prove absence of a preimage. Tolerance, including zero, is unchanged. Elliptic
+and B-spline profiles work alike; splines start at up to eight sampled points. Line
 profiles, tilted circles and horn/apple/lemon cases remain unsupported. This
 extends model inversion, face binding and the model-based intersection solver.
 

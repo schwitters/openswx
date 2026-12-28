@@ -41,6 +41,7 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Partial CYLINDER patches with two circular arcs and two axial generators | Exact `CYLINDRICAL_SURFACE` with one four-edge outer bound, including major arcs and parameter-seam crossings |
 | Complete CONE bands between two full coaxial circles with positive radii | Exact `CONICAL_SURFACE`, including expanding/narrowing frustums and conical tubes |
 | Complete CONE caps with one circular loop and one isolated apex | Exact `CONICAL_SURFACE` with one circular `FACE_OUTER_BOUND`; the certified apex remains an implicit surface singularity |
+| TORUS caps up to a pole, where the tube crosses the axis, with one loop and one isolated vertex | The torus with only the loop, as in SolidWorks; the pole remains an implicit surface singularity |
 | Partial CONE patches with two circular arcs and two straight cone generators | Exact `CONICAL_SURFACE` with one four-edge outer bound, including expanding/narrowing sectors |
 | SPHERE caps with one full latitude circle or bands with two coaxial circles | Exact `SPHERICAL_SURFACE`, source circular bounds and analytic volume contributions |
 | Complete regular ring TORUS faces without trimming loops | Exact boundary-free analytic face; no source seams or vertices are invented |
@@ -49,6 +50,8 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | SPUN_SURF with an unbounded circular generator in an axial meridian plane of a regular ring torus | Equivalent analytic `TOROIDAL_SURFACE`, preserving source normal orientation and boundary edges |
 | SPUN_SURF with a centered circular pole-to-pole half-meridian | Equivalent analytic `SPHERICAL_SURFACE`; complete circular cuts may be oblique to the source spin axis |
 | SPUN_SURF with an elliptic generator parallel to the spin axis, also beside it | Exact `SURFACE_OF_REVOLUTION` of the ellipse; the same interval checks as for ring tori |
+| Other SPUN_SURF faces with a B_CURVE profile | Exact rational B-spline surface of the part around the face, then checked like a B_SURF face |
+| Edges with splines above the third degree, and rational ones around planes | Cubic B-splines within a small part of the tolerance, only if the body cannot be exported otherwise |
 | B_SURF patches whose four edges run along parameter lines, or three edges and an apex | Exact B-spline surface restricted to the patch, rational or not; certified edges, regularity, simplicity and volume |
 | B_SURF faces inside other loops, with or without holes, whose edges are lines, circles, ellipses or splines up to degree three | Exact B-spline surface; every edge is proven to follow it within the tolerance, the loops to be simple and separate in the parameter plane, the surface to be regular and free of self-intersections around them |
 | BLENDED_EDGE faces: rolling balls with a constant radius, also on other blends, along straight, circular or elliptic cliff edges and ending in a point | Rational B-spline surface fitted to the blend, then checked like a B_SURF face; the distance from the blend is only sampled between the fitted sections |
@@ -233,9 +236,9 @@ The control polygon supplies only a conservative perimeter bound; it is not
 serialized as the boundary. Piece areas and tangent turning are accumulated in
 source traversal order. STEP retains a single selected source B-spline per edge,
 including its interior knots and multiplicities; internal validation pieces
-are never emitted as additional edges. Rational spline bounds, polynomial
-degrees above three and additional hole loops inside spline outer contours
-remain unsupported.
+are never emitted as additional edges. Rational spline bounds and polynomial
+degrees above three are replaced by cubic splines first; additional hole loops
+inside spline outer contours remain unsupported.
 B-surface faces whose loops cross a seam, tolerant edges between B-surfaces and
 curved surfaces other than cylinders, blends along cliff edges that are neither
 straight nor circular nor elliptic, and blends with a variable radius remain
@@ -324,7 +327,7 @@ knots, multiplicities, parameter intervals and edge identity remain intact;
 validation never converts a spline into polygon edges. Multiple spline holes,
 including mixtures with polygonal and full circular holes, are supported in
 either face sense and any source loop order. Rational and degree-above-three
-spline holes remain unsupported. More general simple spline outer contours
+splines are replaced by cubic ones first. More general simple spline outer contours
 and curved holes use the independent control-hull certificate below.
 
 For nearly tangent contours at large world coordinates, explicit source fin
@@ -415,7 +418,7 @@ loops keeps these certified join connectors away from other contours; this is
 only a validation construction, with no snapping or source-geometry repair.
 Gaps exceeding the source tolerance still fail the existing join certificate.
 Exact polynomial and analytic conic integrals give net face area. Validation pieces never become
-STEP edges: source knots, edge counts and topology are retained. Unsupported
+STEP edges: source knots, edge counts and topology are retained. Irreplaceable
 rational/higher-degree spline bounds identify the source curve and edge.
 No tolerance is enlarged, and an unproven certificate rejects the whole body.
 
@@ -626,6 +629,10 @@ radii, oblique frames, named seams and overhanging regular intervals. Axis-
 crossing complements with regular endpoint circles are rejected. Independent
 OCCT round trips verify complete topology, analytic volumes and areas.
 
+OCCT 7 misreads caps up to a pole of the torus, also from files that SolidWorks
+wrote: its volume for them is wrong. Their volume is therefore only tested
+against its integral.
+
 The solid volume check includes the exact divergence integral over the selected
 toroidal band. Closed supported mixtures of planar caps, cylindrical/conical
 mantles and toroidal bands retain shared source boundaries. As with the other
@@ -642,7 +649,8 @@ face senses are then applied separately. Generator sense metadata does not
 reverse its evaluated parameterization. Auxiliary source `x_axis`, endpoint and
 internal `scale` metadata are not evaluation transforms, matching the reader.
 Explicit generator parameter bounds remain unsupported to avoid enlarging the
-source surface domain. Skew/tilted circle planes, noncircular generators and
+source surface domain. Skew/tilted circle planes, generators other than
+circles, ellipses and splines, and
 horn/apple/lemon surfaces also remain unsupported.
 
 Each of a torus band's two circular cuts can comprise multiple monotone

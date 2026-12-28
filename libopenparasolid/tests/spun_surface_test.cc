@@ -645,5 +645,31 @@ TEST(ParasolidSpunSurface, ModelEntryPointAlsoSupportsStandaloneSurfaces) {
   ASSERT_FALSE(missing.ok());
   EXPECT_EQ(missing.error().code, ErrorCode::kInvalidRecord);
 }
+TEST(ParasolidSpunSurface, InvertsSplineProfiles) {
+  for (const bool rational : {false, true}) {
+    ModelFixture f;
+    Spun(f);
+    f.Spline(rational);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (const double u : {0., .1, .5, .9, 1.})
+      for (const double v : {-2.8, -.7, 0., 1.6, 3.}) {
+        const auto at = EvaluateSurface(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(at.ok()) << at.error().message;
+        const auto inverse =
+            InvertSurface(model.value(), NodeId{20}, at.value().position, 1e-9);
+        ASSERT_TRUE(inverse.ok()) << u << ' ' << v << inverse.error().message;
+        EXPECT_GE(inverse.value().u, 0);
+        EXPECT_LE(inverse.value().u, 1);
+        const auto again = EvaluateSurface(
+            model.value(), NodeId{20}, inverse.value().u, inverse.value().v);
+        ASSERT_TRUE(again.ok());
+        ExpectVector(again.value().position, at.value().position, 1e-9);
+      }
+    const auto beside =
+        InvertSurface(model.value(), NodeId{20}, {50, 0, 0}, 1e-9);
+    EXPECT_FALSE(beside.ok());
+  }
+}
 }  // namespace
 }  // namespace openparasolid

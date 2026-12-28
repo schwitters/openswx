@@ -76,6 +76,22 @@ long double EllipseTurning(double start, double end, long double major,
   }
   return turning;
 }
+// The same for the projection of a conic whose axes are a and b in the plane.
+long double ProjectedTurning(double start, double end, Point2 a, Point2 b) {
+  constexpr int kParameterSteps = 4;
+  const auto step = (static_cast<long double>(end) - start) / kParameterSteps;
+  const auto tangent = [&](long double t) {
+    return Point2{b.x * std::cos(t) - a.x * std::sin(t),
+                  b.y * std::cos(t) - a.y * std::sin(t)};
+  };
+  long double turning = 0;
+  for (int i = 0; i < kParameterSteps; ++i) {
+    const auto t = static_cast<long double>(start) + i * step;
+    const auto p = tangent(t), q = tangent(t + step);
+    turning += std::atan2(std::abs(Cross(p, q)), p.x * q.x + p.y * q.y);
+  }
+  return turning;
+}
 Result<Segment> ReadPolynomialBezier(const NurbsCurveGeometry& bezier,
                                      const PlaneGeometry& plane,
                                      const Frame& frame, double tolerance,
@@ -364,8 +380,11 @@ Result<Segment> ReadSegment(const PlanarCurve& curve,
           Invalid("Complete supporting conic is outside the face plane"));
     const auto rx = frame.Direction(x), ry = frame.Direction(y);
     const auto determinant = Cross(rx, ry);
+    const bool tilted =
+        std::abs(determinant) < 1 - kConicPlaneAlignmentTolerance;
+    // Small conics can be tilted more within the tolerance.
     if (!std::isfinite(determinant) ||
-        std::abs(determinant) < 1 - kConicPlaneAlignmentTolerance)
+        (tilted && major * (1 - std::abs(determinant)) > tolerance / 1024))
       return Return::Err(Invalid("Supporting conic plane is misaligned"));
     result.curvature = determinant > 0 ? span : -span;
     if (convex && result.curvature <= 0)
@@ -373,6 +392,12 @@ Result<Segment> ReadSegment(const PlanarCurve& curve,
           "Curved planar export requires a convex source-oriented boundary"));
     if (ellipse)
       result.curvature = EllipseTurning(curve.start, curve.end, major, minor);
+    if (tilted) {
+      const auto turning =
+          ProjectedTurning(curve.start, curve.end, {major * rx.x, major * rx.y},
+                           {minor * ry.x, minor * ry.y});
+      result.curvature = result.curvature < 0 ? -turning : turning;
+    }
     const auto center = frame.Point(center3);
     result.area2 = Cross(center, {b.x - a.x, b.y - a.y}) +
                    major * minor * determinant * span;

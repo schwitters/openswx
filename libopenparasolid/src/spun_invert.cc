@@ -8,6 +8,7 @@
 #include <numeric>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "evaluate_internal.h"
 
@@ -250,6 +251,78 @@ Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
   return Return::Ok(
       {Clamp(spun, static_cast<double>(u)), static_cast<double>(v)});
 }
+// Starts where the profile comes close to the point, seen in the half plane of
+// distances from the axis and along it, the closest first. The profile needs
+// not be planar. Each piece between two knots is sampled.
+Result<std::vector<SurfaceParameterSeed>> SplineStarts(
+    const SpunSurfaceGeometry& spun, const NurbsCurveGeometry& profile,
+    Vector3 point) {
+  using Return = Result<std::vector<SurfaceParameterSeed>>;
+  constexpr std::size_t kMaxSamples = 16384, kMaxStarts = 8;
+  const auto samples = std::size_t{4} * (profile.axis.degree + 1);
+  if (profile.axis.knots.size() > kMaxSamples / samples)
+    return Return::Err(Error("Spun spline profile has too many pieces",
+                             ErrorCode::kResourceLimit));
+  const auto axis = Components(spun.axis);
+  struct Cylindrical {
+    long double radius, height;
+    Vector radial;
+  };
+  const auto cylindrical = [&](Vector3 p) {
+    Vector radial{static_cast<long double>(p.x) - spun.base.x,
+                  static_cast<long double>(p.y) - spun.base.y,
+                  static_cast<long double>(p.z) - spun.base.z};
+    const auto height = Dot(radial, axis);
+    for (std::size_t i = 0; i < 3; ++i) radial[i] -= height * axis[i];
+    return Cylindrical{Length(radial), height, radial};
+  };
+  const auto target = cylindrical(point);
+  struct Candidate {
+    long double distance;
+    SurfaceParameterSeed uv;
+  };
+  std::vector<Candidate> all;
+  const auto add = [&](double u) -> Result<bool> {
+    if (!all.empty() && u <= all.back().uv.u) return Result<bool>::Ok(true);
+    const auto at = EvaluateNurbsCurve(profile, u);
+    if (!at.ok()) return Result<bool>::Err(at.error());
+    const auto p = cylindrical(at.value().position);
+    const auto v = std::atan2(Dot(Cross(p.radial, target.radial), axis),
+                              Dot(p.radial, target.radial));
+    all.push_back(
+        {std::hypot(p.radius - target.radius, p.height - target.height),
+         {u, static_cast<double>(v)}});
+    return Result<bool>::Ok(true);
+  };
+  const auto& knots = profile.axis.knots;
+  const double first = *spun.start_parameter, last = *spun.end_parameter;
+  for (std::size_t i = 0; i + 1 < knots.size(); ++i) {
+    const double low = std::max(knots[i], first),
+                 high = std::min(knots[i + 1], last);
+    if (!(low < high)) continue;
+    for (std::size_t j = 0; j <= samples; ++j) {
+      const auto added =
+          add(j == samples ? high
+                           : std::lerp(low, high,
+                                       static_cast<double>(j) /
+                                           static_cast<double>(samples)));
+      if (!added.ok()) return Return::Err(added.error());
+    }
+  }
+  std::vector<Candidate> near;
+  for (std::size_t i = 0; i < all.size(); ++i)
+    if ((i == 0 || all[i].distance <= all[i - 1].distance) &&
+        (i + 1 == all.size() || all[i].distance <= all[i + 1].distance))
+      near.push_back(all[i]);
+  if (near.empty()) return Return::Err(Error("Spun spline profile is empty"));
+  std::stable_sort(near.begin(), near.end(), [](const auto& a, const auto& b) {
+    return a.distance < b.distance;
+  });
+  if (near.size() > kMaxStarts) near.resize(kMaxStarts);
+  std::vector<SurfaceParameterSeed> out;
+  for (const auto& candidate : near) out.push_back(candidate.uv);
+  return Return::Ok(std::move(out));
+}
 struct Sample {
   SurfaceEvaluation geometry;
   SurfaceParameterSeed uv;
@@ -339,6 +412,38 @@ Result<SurfaceParameters> Refine(const Model& model, NodeId id,
   return Result<SurfaceParameters>::Err(
       Error("Spun surface point does not match within tolerance"));
 }
+Result<SurfaceParameters> InvertSpline(
+    const Model& model, NodeId id, SpunSurfaceGeometry spun,
+    const NurbsCurveGeometry& profile, Vector3 point, double tolerance,
+    std::optional<SurfaceParameterSeed> seed) {
+  using Return = Result<SurfaceParameters>;
+  constexpr uint32_t kMaxEvaluations = 128;
+  const auto domain = NurbsCurveDomain(profile);
+  if (!domain.ok()) return Return::Err(domain.error());
+  // The parameters must stay on the profile, too.
+  const auto [first, last] = domain.value();
+  spun.start_parameter = std::max(first, spun.start_parameter.value_or(first));
+  spun.end_parameter = std::min(last, spun.end_parameter.value_or(last));
+  if (!(*spun.start_parameter < *spun.end_parameter))
+    return Return::Err(Error("Spun profile bounds are outside its curve"));
+  const auto valid = EvaluateSurface(model, id, *spun.start_parameter, 0);
+  if (!valid.ok()) return Return::Err(valid.error());
+  if (seed) {
+    uint32_t remaining = kMaxEvaluations;
+    auto result = Refine(model, id, spun, point, tolerance, *seed, remaining);
+    if (result.ok()) return result;
+  }
+  const auto starts = SplineStarts(spun, profile, point);
+  if (!starts.ok()) return Return::Err(starts.error());
+  std::optional<ParseError> error;
+  for (const auto& start : starts.value()) {
+    uint32_t remaining = kMaxEvaluations;
+    auto result = Refine(model, id, spun, point, tolerance, start, remaining);
+    if (result.ok()) return result;
+    if (!error) error = result.error();
+  }
+  return Return::Err(*error);
+}
 }  // namespace
 Result<SurfaceParameters> InvertSpunSurface(
     const Model& model, NodeId id, Vector3 point, double tolerance,
@@ -361,14 +466,16 @@ Result<SurfaceParameters> InvertSpunSurface(
   if (profile->node_type != 30 && profile->node_type != 31 &&
       profile->node_type != 32 && profile->node_type != 134)
     return Result<SurfaceParameters>::Err(Error("Invalid spun profile type"));
-  if (profile->node_type != 31 && profile->node_type != 32)
+  if (profile->node_type == 30)
     return Result<SurfaceParameters>::Err(
-        Error("Spun inversion requires a circle or ellipse profile",
+        Error("Spun inversion requires a circle, ellipse or B-spline profile",
               ErrorCode::kUnsupportedFormat));
   if (!profile->geometry)
     return Result<SurfaceParameters>::Err(
         Error("Untyped spun profile", ErrorCode::kUnsupportedFormat));
   const auto& geometry = model.geometry()[*profile->geometry].payload;
+  if (const auto* spline = std::get_if<NurbsCurveGeometry>(&geometry))
+    return InvertSpline(model, id, *spun, *spline, point, tolerance, seed);
   const auto* circle = std::get_if<CircleGeometry>(&geometry);
   const auto* ellipse = std::get_if<EllipseGeometry>(&geometry);
   if (!circle && !ellipse)

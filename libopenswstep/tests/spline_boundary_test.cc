@@ -516,5 +516,36 @@ TEST(OpenSwStepSplineSweep, RejectsUnmatchedControlsBasisWindingAndBudgets) {
     if (bad == 4) EXPECT_EQ(result.error().code, ErrorCode::kResourceLimit);
   }
 }
+TEST(OpenSwStepSplineBoundary,
+     AcceptsSmallArcsThatAreTiltedWithinTheTolerance) {
+  // A circle whose second quarter is turned about its chord.
+  constexpr double kPi = std::numbers::pi, kRadius = 4e-4;
+  for (const auto& [tilt, valid] :
+       {std::pair{0., true}, {1e-4, true}, {.01, false}}) {
+    const double c = std::cos(tilt), s = std::sin(tilt), h = std::sqrt(.5);
+    // Along the chord, and away from it towards the arc.
+    const Vector3 along{-h, h, 0}, away{h * c, h * c, s};
+    const auto at = [&](double x, double y) {
+      return Vector3{x * along.x + y * away.x, x * along.y + y * away.y,
+                     x * along.z + y * away.z};
+    };
+    const auto center = at(0, -kRadius * h);
+    Contour contour;
+    contour.geometry = {CircleGeometry{{}, {0, 0, 1}, {0, 1, 0}, kRadius},
+                        CircleGeometry{{center.x + kRadius / 2,
+                                        center.y + kRadius / 2, center.z},
+                                       {-h * s, -h * s, c},
+                                       at(-h, h),
+                                       kRadius}};
+    contour.ends = {1.5 * kPi, kPi / 2};
+    uint64_t checks = 1000;
+    const auto result = internal::ValidateConvexPlanarLoop(
+        contour.Curves(), Plane(), true, 1e-7, checks);
+    EXPECT_EQ(result.ok(), valid)
+        << tilt << ": " << (result.ok() ? "" : result.error().message);
+    if (result.ok())
+      EXPECT_NEAR(result.value().area, kPi * kRadius * kRadius, 1e-14);
+  }
+}
 }  // namespace
 }  // namespace openswstep

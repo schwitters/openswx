@@ -131,8 +131,11 @@ Result<SurfaceParameters> InvertSurface(const GeometryPayload& geometry,
           std::acos(-torus->major_radius / torus->minor_radius);
       constexpr double kAngularRounding =
           8 * std::numeric_limits<double>::epsilon();
+      // Points beside a pole can be on the other sheet.
+      const long double pole = torus->minor_radius * std::sin(bound);
       if (std::abs(v) > bound &&
-          std::abs(v) - bound <= kAngularRounding * std::max(1., bound))
+          (std::abs(v) - bound <= kAngularRounding * std::max(1., bound) ||
+           std::hypot(radial, std::abs(q[2]) - pole) <= tolerance))
         v = std::copysign(static_cast<long double>(bound), v);
     }
   }

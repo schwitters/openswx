@@ -55,5 +55,11 @@ struct SplineSweepPatch {
 SweepAsNurbs(const openparasolid::SweptSurfaceGeometry& sweep,
              const openparasolid::GeometryPayload& section,
              std::span<const std::vector<PlanarCurve>> loops, double tolerance);
+// The same for a surface of revolution with a B-spline as its profile. V runs
+// around the axis. Boundaries all around the axis are not supported.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+SpunAsNurbs(const openparasolid::SpunSurfaceGeometry& spun,
+            const openparasolid::GeometryPayload& profile,
+            std::span<const std::vector<PlanarCurve>> loops, double tolerance);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_SPLINE_SWEEP_H_

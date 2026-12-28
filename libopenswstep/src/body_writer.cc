@@ -217,6 +217,10 @@ class BodyWriter {
   Result<bool> PrepareBlendFace(FaceData& face);
   Result<bool> PrepareSweepAsNurbsFace(FaceData& face,
                                        const SweptSurfaceGeometry& sweep);
+  Result<bool> PrepareSpunAsNurbsFace(FaceData& face,
+                                      const SpunSurfaceGeometry& spun);
+  Result<std::vector<std::vector<PlanarCurve>>> BoundaryCurves(
+      const FaceData& face) const;
   Result<bool> PrepareConicFace(FaceData& face);
   Result<bool> PrepareConeApexFace(FaceData& face);
   Result<bool> PrepareCurvedPlanarFace(FaceData& face);
@@ -1568,12 +1572,14 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
   std::vector<std::vector<PlanarCurve>> loops;
   std::vector<std::size_t> loop_indices;
   std::vector<const FaceTrimLoop*> points;
-  bool apex = false;
+  // For a torus, the sign tells which of its two poles.
+  int apex = 0;
   for (const auto& loop : face.source->loops) {
     if (loop.isolated_vertex && loop.fins.empty() &&
-        (face.sphere || (face.cone && !apex))) {
-      // The apex of a cone, or a point of a sphere, usually its pole. The
-      // latter has no influence on the face.
+        (face.sphere || ((face.cone || face.torus) && !apex))) {
+      // The apex of a cone, the pole of a torus whose tube crosses the axis, or
+      // a point of a sphere, usually its pole. The latter has no influence on
+      // the face.
       const auto point = IsolatedPoint(loop);
       if (!point.ok()) return Result<bool>::Err(point.error());
       const auto& p = point.value();
@@ -1581,6 +1587,19 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
       if (face.sphere) {
         const auto d = Difference(p, face.sphere->center);
         distance = std::abs(std::hypot(d.x, d.y, d.z) - face.sphere->radius);
+      } else if (face.torus) {
+        const auto& torus = *face.torus;
+        const auto d = Difference(p, torus.center);
+        const auto& n = torus.axis;
+        const double side = d.x * n.x + d.y * n.y + d.z * n.z;
+        apex = side < 0 ? -1 : 1;
+        // Not a number, and thus rejected, if the tube stays off the axis.
+        const double level =
+            apex * std::sqrt((torus.minor_radius - torus.major_radius) *
+                             (torus.minor_radius + torus.major_radius));
+        distance = face.ring ? std::numeric_limits<double>::infinity()
+                             : std::hypot(d.x - level * n.x, d.y - level * n.y,
+                                          d.z - level * n.z);
       } else {
         const auto& cone = *face.cone;
         const double level =
@@ -1589,12 +1608,12 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
         distance =
             std::hypot(d.x - level * cone.axis.x, d.y - level * cone.axis.y,
                        d.z - level * cone.axis.z);
-        apex = true;
+        apex = 1;
       }
       if (!(distance <= options_.tolerance))
         return Result<bool>::Err(
             Error(face.source->face, ErrorCode::kUnsupportedFormat,
-                  "Isolated vertex is not at the cone apex or on the sphere"));
+                  "Isolated vertex is not at an apex or a pole"));
       points.push_back(&loop);
       continue;
     }
@@ -1626,7 +1645,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
   }
   std::optional<ConeGeometry> cone;
   if (face.cone) cone = *face.cone;
-  if (apex && !loops.empty()) {
+  if (cone && apex && !loops.empty()) {
     // The origin can be the apex. The certificate needs one with a radius, so
     // it takes that of the first boundary point.
     const auto& curve = loops.front().front();
@@ -1833,22 +1852,42 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
                                    blend.error().message.c_str()));
   return PrepareNurbsPatchFace(face, blend.value());
 }
-Result<bool> BodyWriter::PrepareSweepAsNurbsFace(
-    FaceData& face, const SweptSurfaceGeometry& sweep) {
-  face.spline_sweep.reset();
+Result<std::vector<std::vector<PlanarCurve>>> BodyWriter::BoundaryCurves(
+    const FaceData& face) const {
+  using Return = Result<std::vector<std::vector<PlanarCurve>>>;
   std::vector<std::vector<PlanarCurve>> loops;
   for (const auto& loop : face.source->loops) {
     auto& curves = loops.emplace_back();
     for (const auto& fin : loop.fins) {
       const auto basis = Basis(fin.curve);
-      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      if (!basis.ok()) return Return::Err(basis.error());
       curves.push_back({&basis.value()->payload, fin.start, fin.end});
     }
   }
+  return Return::Ok(std::move(loops));
+}
+Result<bool> BodyWriter::PrepareSweepAsNurbsFace(
+    FaceData& face, const SweptSurfaceGeometry& sweep) {
+  face.spline_sweep.reset();
+  const auto loops = BoundaryCurves(face);
+  if (!loops.ok()) return Result<bool>::Err(loops.error());
   const auto section = Basis(sweep.section);
   if (!section.ok()) return Result<bool>::Err(section.error());
-  const auto surface =
-      SweepAsNurbs(sweep, section.value()->payload, loops, options_.tolerance);
+  const auto surface = SweepAsNurbs(sweep, section.value()->payload,
+                                    loops.value(), options_.tolerance);
+  if (!surface.ok())
+    return Result<bool>::Err(Error(face.source->face, surface.error().code,
+                                   surface.error().message.c_str()));
+  return PrepareNurbsPatchFace(face, surface.value());
+}
+Result<bool> BodyWriter::PrepareSpunAsNurbsFace(
+    FaceData& face, const SpunSurfaceGeometry& spun) {
+  const auto loops = BoundaryCurves(face);
+  if (!loops.ok()) return Result<bool>::Err(loops.error());
+  const auto profile = Geometry(spun.profile);
+  if (!profile.ok()) return Result<bool>::Err(profile.error());
+  const auto surface = SpunAsNurbs(spun, profile.value()->payload,
+                                   loops.value(), options_.tolerance);
   if (!surface.ok())
     return Result<bool>::Err(Error(face.source->face, surface.error().code,
                                    surface.error().message.c_str()));
@@ -1882,6 +1921,7 @@ Result<bool> BodyWriter::PrepareFaces() {
     std::optional<SpunTorus> spun_torus;
     std::optional<SpunSphere> spun_sphere;
     std::optional<EllipticRing> ring;
+    const SpunSurfaceGeometry* spun_spline = nullptr;
     if (const auto* spun =
             std::get_if<SpunSurfaceGeometry>(&surface.value()->payload)) {
       const auto profile = Geometry(spun->profile);
@@ -1890,12 +1930,15 @@ Result<bool> BodyWriter::PrepareFaces() {
           std::get_if<CircleGeometry>(&profile.value()->payload);
       const auto* ellipse =
           std::get_if<EllipseGeometry>(&profile.value()->payload);
-      if (!circle && !ellipse)
+      if (std::holds_alternative<NurbsCurveGeometry>(
+              profile.value()->payload)) {
+        spun_spline = spun;
+      } else if (!circle && !ellipse) {
         return Result<bool>::Err(
             Error(source.face, ErrorCode::kUnsupportedFormat,
-                  "Spun surface export requires a CIRCLE or ELLIPSE "
-                  "generator"));
-      if (ellipse) {
+                  "Spun surface export requires a CIRCLE, ELLIPSE or "
+                  "B-spline generator"));
+      } else if (ellipse) {
         const auto recognized =
             RecognizeSpunEllipse(*spun, *ellipse, options_.tolerance);
         if (!recognized.ok())
@@ -1903,8 +1946,8 @@ Result<bool> BodyWriter::PrepareFaces() {
                                          recognized.error().message.c_str()));
         ring = recognized.value();
       } else if (const auto spherical =
-          RecognizeSpunSphere(*spun, *circle, options_.tolerance);
-          spherical.ok()) {
+                     RecognizeSpunSphere(*spun, *circle, options_.tolerance);
+                 spherical.ok()) {
         spun_sphere = spherical.value();
       } else {
         const auto recognized =
@@ -1923,7 +1966,7 @@ Result<bool> BodyWriter::PrepareFaces() {
       }
     }
     if (!plane && !cylinder && !cone && !torus && !sphere && !spun_torus &&
-        !spun_sphere && !ring && !swept && !nurbs && !blend)
+        !spun_sphere && !ring && !swept && !nurbs && !blend && !spun_spline)
       return Result<bool>::Err(Error(
           source.face, ErrorCode::kUnsupportedFormat,
           "Face export requires PLANE/CYLINDER/CONE/SPHERE, ring TORUS or "
@@ -2004,6 +2047,12 @@ Result<bool> BodyWriter::PrepareFaces() {
     }
     if (nurbs) {
       const auto prepared = PrepareNurbsPatchFace(face, *nurbs);
+      if (!prepared.ok()) return prepared;
+      faces_.push_back(std::move(face));
+      continue;
+    }
+    if (spun_spline) {
+      const auto prepared = PrepareSpunAsNurbsFace(face, *spun_spline);
       if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;
@@ -3036,10 +3085,11 @@ void SnapIntervals(const Model& model, BodyGeometryBinding& body) {
       }
 }
 } // namespace
-Result<BodyShape> BuildBody(const Model& model,
-                            const BodyGeometryBinding& source,
-                            const ExportOptions& options,
-                            double fine_tolerance) {
+namespace {
+Result<BodyShape> BuildBodyOnce(const Model& model,
+                                const BodyGeometryBinding& source,
+                                const ExportOptions& options,
+                                double fine_tolerance, bool replace_splines) {
   auto body = source;
   const double max_edge_tolerance =
       options.use_source_edge_tolerances ? options.max_edge_tolerance : 0;
@@ -3084,8 +3134,8 @@ Result<BodyShape> BuildBody(const Model& model,
   const auto knot_lines =
       RecoverSplineIntersections(model, body, options.tolerance, remaining);
   if (!knot_lines.ok()) return Result<BodyShape>::Err(knot_lines.error());
-  const auto surface_curves =
-      RecoverSurfaceCurves(model, body, options.tolerance, remaining);
+  const auto surface_curves = RecoverSurfaceCurves(
+      model, body, options.tolerance, remaining, replace_splines);
   if (!surface_curves.ok())
     return Result<BodyShape>::Err(surface_curves.error());
   std::set<uint32_t> knot_edges;
@@ -3154,5 +3204,17 @@ Result<BodyShape> BuildBody(const Model& model,
         fin.use.fin_curve = {};
       }
   return build(normalized);
+}
+}  // namespace
+Result<BodyShape> BuildBody(const Model& model,
+                            const BodyGeometryBinding& source,
+                            const ExportOptions& options,
+                            double fine_tolerance) {
+  auto shape = BuildBodyOnce(model, source, options, fine_tolerance, false);
+  if (shape.ok() || shape.error().code != ErrorCode::kUnsupportedFormat ||
+      !HasUnsupportedSplines(model, source))
+    return shape;
+  // Exact curves are only possible on some faces.
+  return BuildBodyOnce(model, source, options, fine_tolerance, true);
 }
 }  // namespace openswstep::internal

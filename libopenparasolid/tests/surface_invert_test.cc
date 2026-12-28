@@ -237,5 +237,23 @@ TEST(ParasolidSurfaceInvert,
     EXPECT_EQ(unsupported.error().code, ErrorCode::kUnsupportedFormat);
   }
 }
+TEST(ParasolidSurfaceInvert, PointsJustBeyondAPoleAreAtThePole) {
+  for (const double major : {.5, -.5}) {
+    const GeometryPayload torus =
+        TorusGeometry{{}, {0, 0, 1}, major, 1, {1, 0, 0}};
+    const double bound = std::acos(-major);
+    for (const double side : {-1., 1.}) {
+      // The tube goes on beyond the axis on its other sheet.
+      const double r = major + std::cos(bound + 1e-8);
+      const Vector3 point{r * std::cos(.4), r * std::sin(.4),
+                          side * std::sin(bound + 1e-8)};
+      const auto near = InvertSurface(torus, point, 1e-7);
+      ASSERT_TRUE(near.ok()) << near.error().message;
+      EXPECT_NEAR(near.value().v, side * bound, 1e-7);
+      EXPECT_LE(std::abs(near.value().v), bound);
+      EXPECT_FALSE(InvertSurface(torus, point, 1e-10).ok());
+    }
+  }
+}
 }  // namespace
 }  // namespace openparasolid

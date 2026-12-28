@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "../../libopenswx/tests/test_helpers.h"
+#include "../src/analytic_patch.h"
 #include "../src/annular_boundary.h"
 #include "../src/cone_patch.h"
 #include "../src/conic_boundary.h"
@@ -636,7 +637,7 @@ TEST(OpenSwStep, ExportsPlanarFacesWithLinesThatAreStoredAsSplines) {
             std::string::npos);
   CheckReferences(result.value());
 }
-TEST(OpenSwStep, SupportsRationalAndRejectsHigherDegreeSplineFaceBounds) {
+TEST(OpenSwStep, SupportsRationalAndHigherDegreeSplineFaceBounds) {
   for (unsigned kind : {0u, 1u}) {
     auto fixture = test::QuadraticSplineFace();
     for (auto& node : fixture.report.nodes)
@@ -674,24 +675,9 @@ TEST(OpenSwStep, SupportsRationalAndRejectsHigherDegreeSplineFaceBounds) {
     ASSERT_TRUE(model.ok()) << model.error().message;
     ASSERT_TRUE(BindBodyGeometry(model.value(), NodeId{1}, 1e-7).ok());
     const auto result = ExportBody(model.value(), NodeId{1}, Options());
-    if (kind == 0) {
-      ASSERT_TRUE(result.ok()) << result.error().message;
-      EXPECT_EQ(result.value().statistics.faces, 1);
-      CheckReferences(result.value());
-      continue;
-    }
-    ASSERT_FALSE(result.ok());
-    EXPECT_EQ(result.error().code, ErrorCode::kUnsupportedFormat);
-    EXPECT_NE(result.error().message.find(
-                  "Planar spline bounds require polynomial quadratic or cubic "
-                  "B_CURVE sections"),
-              std::string::npos);
-    EXPECT_NE(result.error().message.find(
-                  "source curve 4001 (nurbs_curve), edge 101"),
-              std::string::npos);
-    EXPECT_EQ(result.error().message.find(
-                  "Minor-arc boundary requires LINE/CIRCLE bases"),
-              std::string::npos);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+    CheckReferences(result.value());
   }
 }
 TEST(OpenSwStep, ExportsExactPolynomialAndRationalSplineWires) {
@@ -5001,6 +4987,117 @@ TEST_F(StepFileTest, ExportsModernSolidWorksContainerAndWritesStepFile) {
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
   EXPECT_FALSE(
       WriteStepFile(result.value(), root / "missing" / "sample.step").ok());
+}
+TEST(OpenSwStep, ExportsToriUpToTheirPolesOnTheAxis) {
+  for (const double major : {.5, -.5}) {
+    const auto source = test::SpindleCap(major);
+    for (const auto& f : {source, test::RotateAndTranslate(source)}) {
+      const auto result = Export(f);
+      ASSERT_TRUE(result.ok()) << major << ": " << result.error().message;
+      EXPECT_EQ(result.value().statistics.solids, 1u);
+      EXPECT_EQ(result.value().statistics.faces, 2u);
+      EXPECT_EQ(result.value().statistics.edges, 1u);
+      // STEP has no torus with a negative major radius.
+      EXPECT_NE(result.value().text.find(major > 0 ? "=TOROIDAL_SURFACE("
+                                                   : "=SURFACE_OF_REVOLUTION("),
+                std::string::npos);
+      CheckReferences(result.value());
+    }
+    // The vertex is beside the pole, or at the other one.
+    for (const double z : {0., .8, -std::sqrt(.75)}) {
+      auto wrong = source;
+      for (auto& node : wrong.report.nodes)
+        if (node.index == 8000) node.fields[0].values = {0., 0., z};
+      EXPECT_FALSE(Export(wrong).ok()) << major << ' ' << z;
+    }
+  }
+}
+TEST(OpenSwStep, EnclosesTheVolumeOfToriUpToTheirPoles) {
+  constexpr double kPi = std::numbers::pi;
+  for (const double major : {.5, -.5})
+    for (const int side : {1, -1}) {
+      const TorusGeometry torus{{}, {0, 0, 1}, major, 1, {1, 0, 0}};
+      const double radius = major + std::sqrt(.75);
+      const GeometryPayload circle =
+          CircleGeometry{{0, 0, side * .5}, {0, 0, 1}, {1, 0, 0}, radius};
+      const std::vector<std::vector<internal::PlanarCurve>> loops{
+          {{&circle, side > 0 ? 0 : 2 * kPi, side > 0 ? 2 * kPi : 0}}};
+      // Between the cut and the pole, and the cone from there to the origin.
+      double expected = 0;
+      const double from = kPi / 6, to = std::acos(-major);
+      constexpr unsigned kSteps = 20000;
+      for (unsigned i = 0; i < kSteps; ++i) {
+        const double v = std::lerp(from, to, (i + .5) / kSteps),
+                     r = major + std::cos(v);
+        expected += kPi * r * r * std::cos(v) * (to - from) / kSteps;
+      }
+      expected += kPi * radius * radius * .5 / 3;
+      uint64_t checks = 10000000;
+      const auto region = internal::ValidateAnalyticRegion(
+          loops, torus, true, {}, 1e-7, checks, nullptr, side);
+      ASSERT_TRUE(region.ok()) << region.error().message;
+      const auto& volume = region.value().patch.volume6;
+      EXPECT_LE(volume.low, 6 * expected + 1e-6);
+      EXPECT_GE(volume.high, 6 * expected - 1e-6);
+      EXPECT_LT(volume.high - volume.low, .1 * expected);
+      // The region lies on the other side of the circle.
+      for (const auto& [natural, pole] :
+           {std::pair{true, -side}, std::pair{false, side}})
+        EXPECT_FALSE(internal::ValidateAnalyticRegion(
+                         loops, torus, natural, {}, 1e-7, checks, nullptr, pole)
+                         .ok());
+    }
+  // A ring has no pole.
+  const TorusGeometry ring{{}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+  const GeometryPayload circle =
+      CircleGeometry{{0, 0, 1}, {0, 0, 1}, {1, 0, 0}, 3};
+  const std::vector<std::vector<internal::PlanarCurve>> loops{
+      {{&circle, 0, 2 * kPi}}};
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticRegion(loops, ring, true, {}, 1e-7,
+                                                checks, nullptr, 1)
+                   .ok());
+}
+TEST(OpenSwStep, ExportsNarrowFacesOfFlatCones) {
+  // The face is only a tolerance high along the axis, but a hundred wide.
+  constexpr double kPi = std::numbers::pi, kSlope = 100, kWidth = 1e-5;
+  const double length = std::hypot(1, kSlope);
+  const ConeGeometry cone{{},         {0, 0, 1}, 1, kSlope / length,
+                          1 / length, {1, 0, 0}};
+  const GeometryPayload inner = CircleGeometry{{}, {0, 0, 1}, {1, 0, 0}, 1},
+                        outer = CircleGeometry{{0, 0, kWidth / kSlope},
+                                               {0, 0, 1},
+                                               {1, 0, 0},
+                                               1 + kWidth};
+  const auto validate = [&](const GeometryPayload& far) {
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        {{&inner, 0, 2 * kPi}}, {{&far, 2 * kPi, 0}}};
+    uint64_t checks = 10000000;
+    return internal::ValidateAnalyticRegion(loops, cone, true, {}, 1e-7,
+                                            checks);
+  };
+  const auto region = validate(outer);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  EXPECT_FALSE(validate(inner).ok());
+}
+TEST(OpenSwStep, ExportsTurnedFacesWithSplineProfiles) {
+  using test::SpunProfile;
+  for (const auto kind : {SpunProfile::kQuadratic, SpunProfile::kQuartic,
+                          SpunProfile::kRational}) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    const auto source = test::SpunSplineQuarter(kind);
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_EQ(result.value().statistics.faces, 5u);
+    EXPECT_EQ(result.value().statistics.edges, 9u);
+    EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE("),
+              std::string::npos);
+    CheckReferences(result.value());
+    auto wrong = source;
+    test::Set(wrong, 704, "sense", '+');
+    EXPECT_FALSE(Export(wrong).ok());
+  }
 }
 }  // namespace
 }  // namespace openswstep

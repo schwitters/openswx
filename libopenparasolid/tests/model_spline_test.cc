@@ -101,6 +101,30 @@ TEST(ParasolidModelSpline, RejectsBadDescriptorsKnotsControlsAndWeights) {
     EXPECT_FALSE(result.value().typed_geometry_complete());
   }
 }
+TEST(ParasolidModelSpline, AcceptsUnusedRoomBehindTheKnots) {
+  for (int kind = 0; kind < 4; ++kind) {
+    ModelFixture f;
+    f.Spline(true);
+    auto& knots = Field(f, 3, "knots").values;
+    auto& multiplicities = Field(f, 4, "multiplicities").values;
+    knots.insert(knots.end(), 2, std::monostate{});
+    multiplicities.insert(multiplicities.end(), 2, int64_t{0});
+    Field(f, 3, "knots").elements = Field(f, 4, "multiplicities").elements = 4;
+    for (const std::size_t node : {3u, 4u})
+      f.report.nodes[node].variable_length = 4;
+    if (kind == 1) knots.back() = 2.;
+    if (kind == 2) multiplicities.back() = int64_t{1};
+    if (kind == 3) knots[1] = std::monostate{};
+    const auto result = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(result.ok());
+    ASSERT_EQ(result.value().geometry().size(), kind ? 0u : 1u) << kind;
+    if (kind) continue;
+    const auto& curve =
+        std::get<NurbsCurveGeometry>(result.value().geometry()[0].payload);
+    EXPECT_EQ(curve.axis.knots, (std::vector<double>{0., 1.}));
+    EXPECT_EQ(curve.axis.multiplicities, (std::vector<uint16_t>{3, 3}));
+  }
+}
 TEST(ParasolidModelSpline, RecognizesClosedCurvesWithoutTheirMark) {
   // Imported curves can be marked as periodic only.
   for (const double end : {0., 1e-15, 1e-9}) {

@@ -39,7 +39,9 @@ struct AnalyticRegion {
 // from their periodic copies. Bands of rings have no holes. Crossing parity on
 // the certified boxes proves how they are nested. With `apex`, the region of a
 // cone reaches its apex, which then takes the place of one of the two loops
-// around the axis. The region of a sphere can be a cap around a pole with only
+// around the axis. A torus whose tube crosses the axis has two such poles; the
+// sign of `apex` selects the one in the direction of its axis or the other.
+// The region of a sphere can be a cap around a pole with only
 // one of them, or the whole sphere apart from several holes. Closed edges
 // within a loop are holes that touch it at their vertex: only at circles around
 // the axis, and only from one side. The pairs of loops in `touching` meet in
@@ -48,8 +50,7 @@ struct AnalyticRegion {
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
-    const EllipticRing* ring = nullptr, bool apex = false,
-    unsigned refinement = 1,
+    const EllipticRing* ring = nullptr, int apex = 0, unsigned refinement = 1,
     std::span<const std::pair<std::size_t, std::size_t>> touching = {});
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_ANALYTIC_PATCH_H_

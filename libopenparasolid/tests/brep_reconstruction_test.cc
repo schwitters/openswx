@@ -902,7 +902,9 @@ TEST(ParasolidFaceBinding,
      RejectsUnresolvedDistinctConicEndpointsBeforeWrapping) {
   for (const bool ellipse : {false, true})
     for (const char sense : {'+', '-'})
-      for (const double gap : {0., 1e-13}) {
+      for (const double gap : {0., 1e-14, 1e-13, -1e-13}) {
+        // Clearly apart, but only an arc in the direction of the edge.
+        const bool arc = std::abs(gap) > 5e-14 && (gap > 0) == (sense == '+');
         auto f = ConicFace(ellipse, sense);
         auto point = std::vector<ScalarValue>{};
         for (const auto& node : f.report.nodes)
@@ -914,8 +916,39 @@ TEST(ParasolidFaceBinding,
         const auto model = ModelBuilder::Build(f.report);
         ASSERT_TRUE(model.ok());
         const auto result = BindFaceTrimming(model.value(), NodeId{30}, 1e-12);
-        ASSERT_FALSE(result.ok());
+        ASSERT_EQ(result.ok(), arc) << ellipse << sense << gap;
+        if (arc) {
+          const auto& fin = result.value().loops[0].fins[0];
+          EXPECT_LT(std::abs(fin.end - fin.start), 1e-12);
+          continue;
+        }
         EXPECT_EQ(result.error().code, ErrorCode::kUnsupportedFormat);
+      }
+}
+TEST(ParasolidFaceBinding, BindsArcsShorterThanTheTolerance) {
+  constexpr double kTolerance = 1e-7;
+  for (const bool ellipse : {false, true})
+    for (const char sense : {'+', '-'})
+      for (const double length : {5e-8, -5e-8, 1e-9, -1e-9}) {
+        auto f = ConicFace(ellipse, sense);
+        for (auto& n : f.report.nodes)
+          if (n.index == 200 || n.index == 201) {
+            const double angle = n.index == 200 ? 0 : length / 2;
+            n.fields[0].values = {2 + (ellipse ? 2 : 3) * std::sin(angle),
+                                  -3 + 3 * std::cos(angle), 0.};
+          }
+        const auto model = ModelBuilder::Build(f.report);
+        ASSERT_TRUE(model.ok());
+        const auto result =
+            BindFaceTrimming(model.value(), NodeId{30}, kTolerance);
+        // The long way around stays ambiguous, as do vertices that are too
+        // close.
+        const bool valid =
+            std::abs(length) > 1e-8 && (length > 0) == (sense == '+');
+        ASSERT_EQ(result.ok(), valid) << ellipse << sense << length;
+        if (!valid) continue;
+        const auto& fin = result.value().loops[0].fins[0];
+        EXPECT_NEAR(fin.end - fin.start, length / 2, 1e-12);
       }
 }
 TEST(ParasolidFaceBinding, RejectsAmbiguousOrInvalidAutomaticConics) {

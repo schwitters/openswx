@@ -58,10 +58,17 @@ TraceIntersection(const openparasolid::Model& model,
 // which need not belong to one of their faces. Replaces it by a curve in space
 // within a small part of the tolerance. The checks of the faces must prove that
 // it stays on their surfaces. Edges whose curve cannot be replaced are left
-// out.
+// out. With `replace_splines`, cubic pieces also replace the splines that most
+// checks of faces do not support: of a higher degree, and rational ones around
+// planes.
 [[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
 RecoverSurfaceCurves(const openparasolid::Model& model,
                      const openparasolid::BodyGeometryBinding& body,
-                     double tolerance, uint64_t& remaining_checks);
+                     double tolerance, uint64_t& remaining_checks,
+                     bool replace_splines = false);
+// Whether the body has edges with such splines.
+[[nodiscard]] bool HasUnsupportedSplines(
+    const openparasolid::Model& model,
+    const openparasolid::BodyGeometryBinding& body);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_TOLERANT_SPLINE_H_

@@ -256,6 +256,7 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
   using Return = Result<NurbsRegion>;
   const double conic = tolerance / 64;
   std::vector<std::vector<Curve>> curves;
+  bool accurate = true;
   constexpr double kInfinity = std::numeric_limits<double>::infinity();
   std::array<double, 4> r{kInfinity, -kInfinity, kInfinity, -kInfinity};
   for (const auto& loop : loops) {
@@ -270,9 +271,11 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
       // Tolerant edges can lie farther beside the surface, as on other
       // surfaces. Two of them still use up only half of the distance demanded
       // below.
-      if (!uv.ok() && checks >= 8)
+      if (!uv.ok() && checks >= 8) {
+        accurate = false;
         uv = FitSurfaceCurve(surface, edge.value().curve, tolerance - conic,
                              checks, band);
+      }
       if (!uv.ok()) return Return::Err(uv.error());
       const auto& values = uv.value().controls.values;
       for (std::size_t i = 0; i < values.size(); ++i) {
@@ -364,8 +367,17 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
     }
   }
   const PlaneGeometry uv_plane{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}};
-  const auto region = ValidateSimplePlanarRegion(
-      boundary, uv_plane, natural_sense, 4 * tolerance, checks);
+  auto region = ValidateSimplePlanarRegion(boundary, uv_plane, natural_sense,
+                                           4 * tolerance, checks);
+  // Edges that almost touch at a sharp corner. Accurate ones also only use up
+  // half of this distance.
+  if (!region.ok() && accurate &&
+      region.error().code == ErrorCode::kUnsupportedFormat) {
+    auto close = ValidateSimplePlanarRegion(boundary, uv_plane, natural_sense,
+                                            tolerance, checks);
+    if (close.ok() || close.error().code == ErrorCode::kResourceLimit)
+      region = std::move(close);
+  }
   if (!region.ok()) return Return::Err(region.error());
   auto regular =
       CertifyRegularNurbsSurface(surface, r, tolerance, checks, band);

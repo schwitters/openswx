@@ -35,6 +35,9 @@ def quarter_circle_angle(u):
     w = math.sqrt(.5)
     return math.atan2(2*w*u*(1-u)+u*u, (1-u)**2+2*w*u*(1-u))
 TRIMMED_CIRCLE_LENGTH = quarter_circle_angle(.8)-quarter_circle_angle(.1)
+# A quarter turn of the parabola with the radii .02, .03 and .01 as controls.
+SPUN_PARABOLA_VOLUME = math.pi/4*.03*1e-4*(
+    2**2/5 + 2*2*3/10 + (2*2*1+4*3**2)/30*1 + 2*3*1/10 + 1/5)
 CASES = {
     "rational-variable-wedge": (8,12,6,1,"volume",2.25*(.75+math.pi/8)),
     "rational-planar-segment": (2,2,1,0,"area",4*math.pi/9-math.sqrt(3)/3),
@@ -75,6 +78,9 @@ CASES = {
     "spindle-small-major": (2,3,3,1,"volume",math.pi*(.0625**2+.03125*math.pi+2/3)),
     "spindle-solid-oblique": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "touching-tube": (6,8,2,0,"area",12+math.pi),
+    "spun-spline-quarter": (6,9,5,1,"volume",SPUN_PARABOLA_VOLUME),
+    "spun-spline-quartic": (6,9,5,1,"volume",SPUN_PARABOLA_VOLUME),
+    "spun-spline-rational": (6,9,5,1,"volume",SPUN_PARABOLA_VOLUME),
     "spindle-spun": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-spun-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
     "cylinder-spline-mantle": (2,3,3,1,"volume",SPLINE_MANTLE_VOLUME),

@@ -160,6 +160,24 @@ TEST(NurbsRegion, AcceptsTolerantEdgesBesideTheSurface) {
   for (const double off : {1.1, -1.1, 5.})
     EXPECT_FALSE(Validate({Outer(off * kTolerance).Curves()}).ok()) << off;
 }
+TEST(NurbsRegion, AcceptsAccurateEdgesCloseToEachOther) {
+  // A strip between two circles, as wide as `width`.
+  const auto validate = [](double width, double off) {
+    auto strip = Outer(off);
+    strip.geometry[2] =
+        CircleGeometry{{0, 0, .005 + width}, {0, 0, 1}, {1, 0, 0}, kRadius};
+    strip.range[1] = {0, width};
+    strip.range[2] = {kTo, kFrom};
+    strip.range[3] = {width, 0};
+    return Validate({strip.Curves()}).ok();
+  };
+  for (const double width : {2., 3., 10.})
+    EXPECT_TRUE(validate(width * kTolerance, 0)) << width;
+  EXPECT_FALSE(validate(.5 * kTolerance, 0));
+  // An edge beside the surface needs more room.
+  EXPECT_FALSE(validate(2 * kTolerance, .9 * kTolerance));
+  EXPECT_TRUE(validate(10 * kTolerance, .9 * kTolerance));
+}
 // The groove of a thread: a half circle that moves along a helix.
 NurbsSurfaceGeometry Thread(double pitch, unsigned turns) {
   constexpr unsigned kAround = 8, kArc = 4;  // spans of a turn and the profile

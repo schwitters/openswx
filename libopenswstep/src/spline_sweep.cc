@@ -413,4 +413,112 @@ Result<NurbsSurfaceGeometry> SweepAsNurbs(
   }
   return Return::Ok(std::move(out));
 }
+Result<NurbsSurfaceGeometry> SpunAsNurbs(
+    const SpunSurfaceGeometry& spun, const GeometryPayload& profile,
+    std::span<const std::vector<PlanarCurve>> loops, double tolerance) {
+  using Return = Result<NurbsSurfaceGeometry>;
+  constexpr double kPi = std::numbers::pi;
+  const auto failure = [](const char* message) {
+    return Return::Err({ErrorCode::kUnsupportedFormat, 0, message});
+  };
+  const auto* curve = std::get_if<NurbsCurveGeometry>(&profile);
+  if (!curve) return failure("Spun profile is no B-spline");
+  const std::size_t dimension = curve->controls.dimension,
+                    count = curve->axis.control_count;
+  if (dimension != (curve->controls.rational ? 4u : 3u) ||
+      curve->controls.values.size() != count * dimension ||
+      curve->axis.knots.size() < 2)
+    return failure("Spun profile is invalid");
+  const auto &b = spun.base, &n = spun.axis;
+  constexpr double kAxisTolerance = 1e-10;
+  if (!(std::abs(std::hypot(n.x, n.y, n.z) - 1) <= kAxisTolerance))
+    return failure("Spun axis is no unit vector");
+  // The part of a vector across the axis, and this part a quarter turn ahead.
+  const auto split = [&](Vector3 d) {
+    const double h = d.x * n.x + d.y * n.y + d.z * n.z;
+    const Vector3 r{d.x - h * n.x, d.y - h * n.y, d.z - h * n.z};
+    return std::pair{r, Vector3{n.y * r.z - n.z * r.y, n.z * r.x - n.x * r.z,
+                                n.x * r.y - n.y * r.x}};
+  };
+  const auto dot = [](Vector3 a, Vector3 c) {
+    return a.x * c.x + a.y * c.y + a.z * c.z;
+  };
+  // Angles are measured from the first point of the profile off the axis. As in
+  // SweepAsNurbs(), they are only sampled.
+  std::optional<std::pair<Vector3, Vector3>> frame;
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  constexpr unsigned kSamples = 256;
+  // Adds the angles along a curve, which starts close to `previous`.
+  const auto angles = [&](const GeometryPayload& geometry, double start,
+                          double end, std::optional<double>& previous,
+                          std::array<double, 2>& range) {
+    for (unsigned i = 0; i <= kSamples; ++i) {
+      const auto at = EvaluateCurve(
+          geometry, std::lerp(start, end, static_cast<double>(i) / kSamples));
+      if (!at.ok()) return false;
+      const auto& p = at.value().position;
+      const auto r = split({p.x - b.x, p.y - b.y, p.z - b.z});
+      if (!(std::hypot(r.first.x, r.first.y, r.first.z) > tolerance)) continue;
+      if (!frame) frame = r;
+      double angle =
+          std::atan2(dot(r.first, frame->second), dot(r.first, frame->first));
+      if (previous)
+        angle = *previous + std::remainder(angle - *previous, 2 * kPi);
+      previous = angle;
+      range = {std::min(range[0], angle), std::max(range[1], angle)};
+    }
+    return true;
+  };
+  std::array<double, 2> own{kInfinity, -kInfinity}, bounds = own;
+  std::optional<double> previous;
+  if (!angles(profile, curve->axis.knots.front(), curve->axis.knots.back(),
+              previous, own) ||
+      !frame)
+    return failure("Spun profile cannot be evaluated");
+  previous.reset();
+  for (const auto& loop : loops)
+    for (const auto& edge : loop)
+      if (!angles(*edge.geometry, edge.start, edge.end, previous, bounds))
+        return failure("Spun boundary cannot be evaluated");
+  const double margin = (bounds[1] - bounds[0]) / 16,
+               low = bounds[0] - own[1] - margin,
+               high = bounds[1] - own[0] + margin;
+  if (!std::isfinite(low) || !std::isfinite(high) || !(low < high))
+    return failure("Spun boundary has no extent");
+  constexpr double kMaxTurn = 2 * kPi - .01;
+  if (high - low > kMaxTurn)
+    return failure("Spun face with a spline profile runs around its axis");
+  // Arcs up to a quarter, each with the corner of its tangents.
+  const auto arcs = static_cast<uint32_t>(std::ceil((high - low) / (kPi / 2)));
+  const double half = (high - low) / arcs / 2, weight = std::cos(half);
+  NurbsSurfaceGeometry out;
+  out.u = curve->axis;
+  out.v.degree = 2;
+  out.v.control_count = 2 * arcs + 1;
+  for (uint32_t i = 0; i <= arcs; ++i) {
+    out.v.knots.push_back(i == arcs ? high : low + 2 * i * half);
+    out.v.multiplicities.push_back(i == 0 || i == arcs ? 3 : 2);
+  }
+  out.controls.dimension = 4;
+  out.controls.rational = true;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto* p = &curve->controls.values[i * dimension];
+    const double w = curve->controls.rational ? p[3] : 1;
+    const Vector3 d{p[0] - w * b.x, p[1] - w * b.y, p[2] - w * b.z};
+    const auto [x, y] = split(d);
+    for (uint32_t j = 0; j < out.v.control_count; ++j) {
+      const double angle = low + j * half, c = std::cos(angle),
+                   s = std::sin(angle), k = j % 2 ? weight : 1;
+      // The corner is farther from the axis by the inverse of its weight.
+      const auto value = [&](double base, double all, double r, double q) {
+        return k * (w * base + all - r) + r * c + q * s;
+      };
+      out.controls.values.insert(
+          out.controls.values.end(),
+          {value(b.x, d.x, x.x, y.x), value(b.y, d.y, x.y, y.y),
+           value(b.z, d.z, x.z, y.z), k * w});
+    }
+  }
+  return Return::Ok(std::move(out));
+}
 }  // namespace openswstep::internal
