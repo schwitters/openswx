@@ -1035,6 +1035,13 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
     if (!boundary.ok() &&
         boundary.error().code == ErrorCode::kUnsupportedFormat)
       return PrepareSimplePlanarFace(face);
+    if (!boundary.ok() && basic_outer &&
+        boundary.error().code == ErrorCode::kInvalidRecord) {
+      // The curved loop can be a hole of any shape in another outer loop.
+      const auto simple = PrepareSimplePlanarFace(face);
+      if (simple.ok() || simple.error().code == ErrorCode::kResourceLimit)
+        return simple;
+    }
     if (!boundary.ok())
       return Result<bool>::Err(Error(face.source->face, boundary.error().code,
                                      boundary.error().message.c_str()));
@@ -1991,6 +1998,14 @@ Result<bool> BodyWriter::PrepareFaces() {
       const auto boundary = ValidateMixedPlanarLoops(
           face.polygons, circles, *plane, face.natural_sense,
           options_.tolerance, polygon_checks_remaining_);
+      if (!boundary.ok() &&
+          boundary.error().code == ErrorCode::kUnsupportedFormat) {
+        // Ellipses need the general certificate.
+        const auto simple = PrepareSimplePlanarFace(face);
+        if (!simple.ok()) return simple;
+        faces_.push_back(std::move(face));
+        continue;
+      }
       if (!boundary.ok())
         return Result<bool>::Err(Error(source.face, boundary.error().code,
                                        boundary.error().message.c_str()));

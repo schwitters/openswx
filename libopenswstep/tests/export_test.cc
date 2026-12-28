@@ -2902,6 +2902,44 @@ TEST(OpenSwStep, ExportsCertifiedConcaveMinorArcContoursWithExactSourceArea) {
   const auto cones = Export(test::ConcaveMinorArcFace(0, 1));
   ASSERT_TRUE(cones.ok()) << cones.error().message;
 }
+TEST(OpenSwStep, ExportsEllipsesAndNotchedHolesInPolygons) {
+  const auto square = [] {
+    return test::PlanarFace({{-8, -8, 0},
+                             {8, -8, 0},
+                             {8, 8, 0},
+                             {-8, 8, 0},
+                             // An arc bends into this hole.
+                             {-3, -3, 0},
+                             {-3, 3, 0},
+                             {3, 3, 0},
+                             {3, -3, 0}},
+                            {{0, 1, 2, 3}, {4, 5, 6, 7}});
+  };
+  for (const double radius : {5., 3.05}) {
+    auto f = square();
+    const double height = std::sqrt(radius * radius - 9);
+    // The last edge runs against the loop.
+    test::CircleBasis(f, 4007, {0, -3 - height, 0}, radius, '-');
+    const auto result = Export(f);
+    ASSERT_TRUE(result.ok()) << radius << ": " << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1);
+    EXPECT_EQ(result.value().statistics.edges, 8);
+    CheckReferences(result.value());
+  }
+  for (const double x : {5.5, 7.}) {
+    // The second ellipse crosses the outer loop.
+    test::ConicLoopSpec hole;
+    hole.ellipse = true;
+    hole.reverse_curve = true;
+    hole.center = {x, 0, 0};
+    hole.major = 2;
+    auto f = square();
+    test::AppendFaceLoops(f, test::ConicSheet({hole}), 300, true, 10000);
+    const auto result = Export(f);
+    EXPECT_EQ(result.ok(), x < 6)
+        << (result.ok() ? "" : result.error().message);
+  }
+}
 TEST(OpenSwStep, ExportsArchesWhoseChordsCrossOtherEdges) {
   // The chord of the outer arc crosses both legs.
   for (const double top : {.2, 7.4}) {
@@ -4430,7 +4468,7 @@ TEST(OpenSwStep, RejectsOverlappingNestedOrIncorrectlyWoundMixedHoles) {
   const auto result = Export(negative);
   ASSERT_TRUE(result.ok()) << result.error().message;
 }
-TEST(OpenSwStep, RejectsUnsupportedAndNonplanarMixedConicHoles) {
+TEST(OpenSwStep, ExportsEllipsesButNoNonplanarMixedConicHoles) {
   auto ellipse = test::PolygonCircularHoles();
   test::RemoveNode(ellipse, 14000);
   ellipse.Add(
@@ -4440,9 +4478,9 @@ TEST(OpenSwStep, RejectsUnsupportedAndNonplanarMixedConicHoles) {
        test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
        test::Numbers("major_radius", {1}), test::Numbers("minor_radius", {.5}),
        test::ByteValue("sense", '-', FieldType::kCharacter)});
-  const auto unsupported = Export(ellipse);
-  ASSERT_FALSE(unsupported.ok());
-  EXPECT_EQ(unsupported.error().code, ErrorCode::kUnsupportedFormat);
+  const auto exported = Export(ellipse);
+  ASSERT_TRUE(exported.ok()) << exported.error().message;
+  EXPECT_NE(exported.value().text.find("=ELLIPSE("), std::string::npos);
   auto tilted = test::PolygonCircularHoles();
   constexpr double angle = 1e-6;
   for (auto& node : tilted.report.nodes)
