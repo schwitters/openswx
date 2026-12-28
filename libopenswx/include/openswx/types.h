@@ -338,10 +338,12 @@ struct Document {
   /// marketing release year.  Known reference points:
   /// | Decimal | SolidWorks release |
   /// |---------|--------------------|
-  /// |   2070  | 2015               |
-  /// |   3928  | ~2016              |
-  /// |  11142  | ~2020              |
-  /// |  12155  | ~2021              |
+  /// |   1950  | 2001 Plus          |
+  /// |   2500  | 2004               |
+  /// |   5000  | 2012               |
+  /// |   8000  | 2015               |
+  /// |  16000  | 2023               |
+  /// |  18000  | 2025               |
   ///
   /// Zero when the version stream is absent (e.g. very old or corrupt files).
   int version{};

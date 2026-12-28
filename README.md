@@ -294,7 +294,8 @@ stored record layout; this is not a complete SolidWorks drawing renderer.
 
 Document JSON includes drawing replacement and header reference paths, sheet
 preview PNGs when present, and `derived_from_index` for configurations whose
-parent is stored in `Contents/CMgrHdr2`. Component placement transforms remain
+parent is stored in `Contents/CMgrHdr2` (see its
+[layout](libopenswx/CONFIGURATION_HEADER.md)). Component placement transforms remain
 available in each configuration's component records. Localized drawing sheet
 types `Sheet`, `Blatt`, and `List` (English, German, Czech/Slovak) are accepted.
 
@@ -339,6 +340,22 @@ If you want to help:
 - Run `swx_scan` on representative archives and share the anonymized output or JSON report.
 - Mention the SolidWorks version, document type, and whether the file parsed successfully.
 - Only share real CAD files intentionally; proprietary or confidential models should stay local unless you explicitly want to disclose them.
+
+## Contributing
+
+Pull requests are welcome.
+
+**Code derived from disassembly or decompilation is not accepted.** This also
+applies to constants, data structures and documentation obtained that way, and to
+code ported from projects that used it. Suitable sources are saved files, public
+documentation, and the documented APIs and their output.
+
+Please state in the pull request how you found out new details of a file format,
+for example which SolidWorks versions you compared. Do not add customer files or
+other confidential models; tests use synthetic data only.
+
+An early part of openswx did not meet this rule. Its replacement is described in
+[Configuration header](libopenswx/CONFIGURATION_HEADER.md#origin).
 
 ---
 

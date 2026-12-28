@@ -32,32 +32,24 @@
 //   0xFF 0xFF <n>       → n chars UTF-16LE
 //   <n>                 → n chars ASCII (n > 0, n != 0xFF)
 //
-// dmConfigHeader_c::Serialize field order (13 fields for modern SW files):
-//   1. DWORD  this+0x08  (always)
-//   2. CStr   this+0x10  = config name
-//   3. DWORD  this+0x30  = configId  (→ Config-N index)
-//   4. DWORD  this+0x38  (ver >= kCfgVerUnk1    = 0x053d / 1341)
-//   5. CStr   this+0x18  (ver >= kCfgVerParent = 0x07f5 / 2037) — observed
-//      equal to the config's own name/description in every sample file, not
-//      its parent's name; still unlabelled here pending further evidence.
-//   6. DWORD  this+0x34  = parent_index  (ver >= kCfgVerParent) — verified
-//      against 6 real files / 8+ derived-configuration pairs (both
-//      user-created "Add Derived Configuration" and auto-generated
-//      Sheet-Metal flat-pattern configs): 0xFFFFFFFF for an independent
-//      configuration, otherwise the base configuration's own configId.
-//      See ParseCMgrHdr2 / CMgrHdr2Entry::parent_index.
-//   7. DWORD  this+0x40  (ver >= kCfgVerUnk2    = 0x0858 / 2136)
-//   8. CStr   this+0x20  (ver >= kCfgVerAltName = 0x0a32 / 2610)
-//   9. CStr   this+0x28  = alt_name  (ver >= kCfgVerAltName)
-//  10. DWORD  this+0x44  (ver >= kCfgVerD10     = 0x0f58 / 3928)
-//  11. DWORD  this+0x48  (ver >= kCfgVerD11     = 0x2b86 / 11142)
-//  12. DWORD  this+0x50  (ver >= kCfgVerD12     = 0x2f7b / 12155)
-//  13. DWORD  this+0x4c  (ver >= kCfgVerD13     = 0x2fb8 / 12216)
+// Fields of one dmConfigHeader_c record, in file order:
+//    1. DWORD    not interpreted
+//    2. CString  configuration name
+//    3. DWORD    configId (the N of the Config-N streams)
+//    4. DWORD    not interpreted
+//    5. CString  not interpreted; often repeats the name, never the parent's
+//    6. DWORD    configId of the parent, 0xFFFFFFFF if independent
+//    7. DWORD    not interpreted
+//    8. CString  not interpreted
+//    9. CString  not interpreted
+//   10. DWORD    not interpreted
+//   11. DWORD    not interpreted
+//   12. DWORD    not interpreted
+//   13. DWORD    not interpreted
 //
-// The optional fields (4–13) are read greedily: each field is attempted only
-// if enough bytes remain.  Because all configs in a given file were written by
-// the same SW version, every config has the same set of fields; greedy reading
-// advances the cursor correctly between configs.
+// Fields 4-13 depend on the document version, see kCfgVer* below. All records
+// of a file have the same fields. CONFIGURATION_HEADER.md describes how the
+// layout was derived from saved files.
 
 #include <cstdint>
 #include <map>
@@ -69,44 +61,30 @@
 
 namespace openswx::internal {
 
-// ── dmConfigHeader_c::Serialize version thresholds ───────────────────────────
-//
-// These constants name the minimum document version (decimal) at which each
-// optional field group was introduced.  Source: disassembly of
-// swdocumentmgr.dll, READ path of dmConfigHeader_c::Serialize @ 0x1804e836e.
-//
-// The version number comes from the _MO_VERSION_NNNNN/ stream name prefix.
+// Earliest document version in which each field was found in saved files. The
+// version is the number in the _MO_VERSION_NNNNN stream names. The fields may
+// be older; CONFIGURATION_HEADER.md lists the versions examined and the gaps.
 
-/// Fields 1–3 exist in all versions (no gate needed).
+/// Field 4. No older file was available.
+inline constexpr uint32_t kCfgVerField4 = 1950;
 
-/// Field 4: DWORD this+0x38
-inline constexpr uint32_t kCfgVerUnk1    = 0x053du;  //  1341 decimal
+/// Fields 5-6, including the parent. Absent in 1950.
+inline constexpr uint32_t kCfgVerParent = 2200;
 
-/// Fields 5–6: CStr parent_name + DWORD parent_id
-inline constexpr uint32_t kCfgVerParent  = 0x07f5u;  //  2037 decimal
+/// Field 7. Absent in 1950.
+inline constexpr uint32_t kCfgVerField7 = 2200;
 
-/// Field 7: DWORD this+0x40
-inline constexpr uint32_t kCfgVerUnk2    = 0x0858u;  //  2136 decimal
+/// Fields 8-9. Absent in 2500.
+inline constexpr uint32_t kCfgVerFields8To9 = 2800;
 
-/// Fields 8–9: CStr this+0x20 + CStr alt_name
-inline constexpr uint32_t kCfgVerAltName = 0x0a32u;  //  2610 decimal
+/// Field 10. Absent in 3800.
+inline constexpr uint32_t kCfgVerField10 = 4100;
 
-/// Field 10: DWORD this+0x44
-inline constexpr uint32_t kCfgVerD10     = 0x0f58u;  //  3928 decimal
+/// Field 11. Absent in 10000.
+inline constexpr uint32_t kCfgVerField11 = 12000;
 
-/// Field 11: DWORD this+0x48
-inline constexpr uint32_t kCfgVerD11     = 0x2b86u;  // 11142 decimal
-
-/// Field 12: DWORD this+0x50
-inline constexpr uint32_t kCfgVerD12     = 0x2f7bu;  // 12155 decimal
-
-/// Field 13: DWORD this+0x4c
-inline constexpr uint32_t kCfgVerD13     = 0x2fb8u;  // 12216 decimal
-
-/// Minimum version for the CMgrHdr2 stream name (vs. the older CMgrHdr).
-/// Source: disassembly of swdocumentmgr.dll @ 0x1804eac9c
-///   cmp r15d, 0x816 / cmovb rdx, rax
-inline constexpr uint32_t kVersionCMgrHdr2 = 0x0816u;  // 2070 decimal
+/// Fields 12-13. Absent in 12000.
+inline constexpr uint32_t kCfgVerFields12To13 = 13000;
 
 namespace cmgrhdr_detail {
 
@@ -287,7 +265,7 @@ struct CMgrHdr2Entry {
     std::string cfg_class;
     if (!ReadClassTag(r, class_map, cfg_class)) break;
 
-    // Field 1: DWORD this+0x08 (always present)
+    // Field 1: DWORD (always present)
     if (!r.ReadU32Le()) break;
 
     // Field 2: CString name (always present)
@@ -308,8 +286,9 @@ struct CMgrHdr2Entry {
     // from the current record would be consumed as data of the next record,
     // desynchronising the parser for all subsequent configs.
 
-    // Field 4: DWORD this+0x38
-    if (version < static_cast<int>(kCfgVerUnk1) || r.remaining() < 4) continue;
+    // Field 4: DWORD
+    if (version < static_cast<int>(kCfgVerField4) || r.remaining() < 4)
+      continue;
     r.Skip(4);
 
     // Fields 5–6: CStr (unlabelled) + DWORD parent_index
@@ -320,30 +299,30 @@ struct CMgrHdr2Entry {
     if (*parent_id != 0xFFFFFFFFu)
       entry.parent_index = static_cast<int>(*parent_id);
 
-    // Field 7: DWORD this+0x40
-    if (version < static_cast<int>(kCfgVerUnk2) || r.remaining() < 4) continue;
+    // Field 7: DWORD
+    if (version < static_cast<int>(kCfgVerField7) || r.remaining() < 4)
+      continue;
     r.Skip(4);
 
-    // Fields 8–9: CStr this+0x20 + CStr alt_name
-    if (version < static_cast<int>(kCfgVerAltName)) continue;
+    // Fields 8–9: two CStr
+    if (version < static_cast<int>(kCfgVerFields8To9)) continue;
     if (!ReadCString(r)) continue;
     if (!ReadCString(r)) continue;
 
-    // Field 10: DWORD this+0x44
-    if (version < static_cast<int>(kCfgVerD10) || r.remaining() < 4) continue;
+    // Field 10: DWORD
+    if (version < static_cast<int>(kCfgVerField10) || r.remaining() < 4)
+      continue;
     r.Skip(4);
 
-    // Field 11: DWORD this+0x48
-    if (version < static_cast<int>(kCfgVerD11) || r.remaining() < 4) continue;
+    // Field 11: DWORD
+    if (version < static_cast<int>(kCfgVerField11) || r.remaining() < 4)
+      continue;
     r.Skip(4);
 
-    // Field 12: DWORD this+0x50
-    if (version < static_cast<int>(kCfgVerD12) || r.remaining() < 4) continue;
-    r.Skip(4);
-
-    // Field 13: DWORD this+0x4c
-    if (version < static_cast<int>(kCfgVerD13) || r.remaining() < 4) continue;
-    r.Skip(4);
+    // Fields 12-13: two DWORDs
+    if (version < static_cast<int>(kCfgVerFields12To13) || r.remaining() < 8)
+      continue;
+    r.Skip(8);
   }
 
   return result;

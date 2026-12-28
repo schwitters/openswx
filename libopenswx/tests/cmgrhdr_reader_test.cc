@@ -54,40 +54,41 @@ void AppendCString(std::vector<uint8_t>* data, const std::string& ascii) {
 //   first_record: whether this is the first config (declares the class new)
 //     vs. a later one (back-references it, class_index 2 — the outer
 //     dmConfigMgrHeader_c object always takes class_index 1).
-//   with_parent_field: whether to serialise fields 5–6 (requires the caller's
+//   with_parent_field: whether to serialise fields 5–7 (requires the caller's
 //     chosen version to be >= kCfgVerParent).
 void AppendConfigRecord(std::vector<uint8_t>* data, bool first_record,
                         const std::string& name, uint32_t config_id,
-                        bool with_unk1_field, bool with_parent_field,
+                        bool with_field4, bool with_parent_field,
                         std::optional<uint32_t> parent_id) {
   if (first_record)
     AppendNewClassTag(data, "dmConfigHeader_c");
   else
     AppendClassBackRef(data, 2);
 
-  AppendU32Le(data, 0);              // field 1: DWORD this+0x08
+  AppendU32Le(data, 0);              // field 1: DWORD
   AppendCString(data, name);         // field 2: config name
   AppendU32Le(data, config_id);      // field 3: configId
 
-  if (!with_unk1_field) return;
-  AppendU32Le(data, 0);              // field 4: DWORD this+0x38
+  if (!with_field4) return;
+  AppendU32Le(data, 0);  // field 4: DWORD
 
   if (!with_parent_field) return;
   AppendCString(data, "");           // field 5: CStr (unlabelled)
   AppendU32Le(data, parent_id.value_or(0xFFFFFFFFu));  // field 6: parent_index
+  AppendU32Le(data, 0);                                // field 7: DWORD
 }
 
 std::vector<uint8_t> BuildStream(
-    const std::vector<std::tuple<std::string, uint32_t,
-                                 std::optional<uint32_t>>>& configs,
-    bool with_unk1_field, bool with_parent_field) {
+    const std::vector<
+        std::tuple<std::string, uint32_t, std::optional<uint32_t>>>& configs,
+    bool with_field4, bool with_parent_field) {
   std::vector<uint8_t> data;
   AppendNewClassTag(&data, "dmConfigMgrHeader_c");  // outer object, class_index 1
   AppendU16Le(&data, static_cast<uint16_t>(configs.size()));  // WriteCount
 
   bool first = true;
   for (const auto& [name, config_id, parent_id] : configs) {
-    AppendConfigRecord(&data, first, name, config_id, with_unk1_field,
+    AppendConfigRecord(&data, first, name, config_id, with_field4,
                        with_parent_field, parent_id);
     first = false;
   }
@@ -101,9 +102,9 @@ TEST(CMgrHdr2ReaderTest, EmptyStreamReturnsEmptyMap) {
 TEST(CMgrHdr2ReaderTest, ParsesNamesWithoutParentField) {
   // version 0 — only the three mandatory fields are serialised, matching
   // very old documents that predate the parent-index field entirely.
-  auto data = BuildStream(
-      {{"rv1", 12, std::nullopt}, {"rv2", 13, std::nullopt}},
-      /*with_unk1_field=*/false, /*with_parent_field=*/false);
+  auto data =
+      BuildStream({{"rv1", 12, std::nullopt}, {"rv2", 13, std::nullopt}},
+                  /*with_field4=*/false, /*with_parent_field=*/false);
 
   auto result = ParseCMgrHdr2(data, /*version=*/0);
 
@@ -120,11 +121,10 @@ TEST(CMgrHdr2ReaderTest, ParsesNamesWithoutParentField) {
 // flat pattern — both use this same field), and a second independent
 // configuration to confirm the parser doesn't desynchronise partway through.
 TEST(CMgrHdr2ReaderTest, ParsesParentIndexForDerivedConfiguration) {
-  auto data = BuildStream(
-      {{"rv1", 12, std::nullopt},
-       {"rv1SM-FLAT-PATTERN", 16, 12u},
-       {"rv2", 13, std::nullopt}},
-      /*with_unk1_field=*/true, /*with_parent_field=*/true);
+  auto data = BuildStream({{"rv1", 12, std::nullopt},
+                           {"rv1SM-FLAT-PATTERN", 16, 12u},
+                           {"rv2", 13, std::nullopt}},
+                          /*with_field4=*/true, /*with_parent_field=*/true);
 
   auto result = ParseCMgrHdr2(data, /*version=*/static_cast<int>(kCfgVerParent));
 
@@ -142,13 +142,13 @@ TEST(CMgrHdr2ReaderTest, ParsesParentIndexForDerivedConfiguration) {
 }
 
 TEST(CMgrHdr2ReaderTest, VersionBelowThresholdLeavesParentIndexUnset) {
-  // A document version between kCfgVerUnk1 and kCfgVerParent: field 4 is
-  // present in the bytes and read, but fields 5-6 (the parent-index pair)
+  // A document version between kCfgVerField4 and kCfgVerParent: field 4 is
+  // present in the bytes and read, but fields 5-7 (with the parent index)
   // were never serialised by this SW version — matching a real older file,
   // not just a truncated stream.
   auto data = BuildStream(
       {{"rv1", 12, std::nullopt}, {"rv1SM-FLAT-PATTERN", 16, std::nullopt}},
-      /*with_unk1_field=*/true, /*with_parent_field=*/false);
+      /*with_field4=*/true, /*with_parent_field=*/false);
 
   auto result = ParseCMgrHdr2(
       data, /*version=*/static_cast<int>(kCfgVerParent) - 1);
@@ -157,6 +157,58 @@ TEST(CMgrHdr2ReaderTest, VersionBelowThresholdLeavesParentIndexUnset) {
   EXPECT_EQ(result.at(12).name, "rv1");
   EXPECT_EQ(result.at(16).name, "rv1SM-FLAT-PATTERN");
   EXPECT_FALSE(result.at(16).parent_index.has_value());
+}
+
+// Appends the first `field_count` fields of a record as found in saved files.
+void AppendFields(std::vector<uint8_t>* data, int field_count,
+                  const std::string& name, uint32_t config_id,
+                  uint32_t parent_id) {
+  for (int field = 1; field <= field_count; ++field) {
+    if (field == 2 || field == 5)
+      AppendCString(data, name);
+    else if (field == 8 || field == 9)
+      AppendCString(data, "x");
+    else
+      AppendU32Le(data, field == 3 ? config_id : field == 6 ? parent_id : 0);
+  }
+}
+
+// A wrong field count shifts all records behind the first one.
+TEST(CMgrHdr2ReaderTest, ReadsEveryRecordOfEachExaminedVersion) {
+  struct Layout {
+    int version;
+    int field_count;
+  };
+  for (const auto& [version, field_count] : std::vector<Layout>{
+           {1950, 4},   {2200, 7},   {2500, 7},   {2800, 9},   {3100, 9},
+           {3400, 9},   {3800, 9},   {4100, 10},  {4400, 10},  {4700, 10},
+           {5000, 10},  {6000, 10},  {7000, 10},  {8000, 10},  {9000, 10},
+           {10000, 10}, {12000, 11}, {13000, 13}, {14000, 13}, {15000, 13},
+           {16000, 13}, {18000, 13}}) {
+    SCOPED_TRACE(version);
+    std::vector<uint8_t> data;
+    AppendNewClassTag(&data, "dmConfigMgrHeader_c");
+    AppendU16Le(&data, 3);
+    AppendNewClassTag(&data, "dmConfigHeader_c");
+    AppendFields(&data, field_count, "base", 4, 0xFFFFFFFFu);
+    AppendClassBackRef(&data, 2);
+    AppendFields(&data, field_count, "derived", 7, 4);
+    AppendClassBackRef(&data, 2);
+    AppendFields(&data, field_count, "other", 9, 0xFFFFFFFFu);
+
+    const auto result = ParseCMgrHdr2(data, version);
+
+    ASSERT_EQ(result.size(), 3u);
+    EXPECT_EQ(result.at(4).name, "base");
+    EXPECT_EQ(result.at(7).name, "derived");
+    EXPECT_EQ(result.at(9).name, "other");
+    EXPECT_FALSE(result.at(4).parent_index.has_value());
+    EXPECT_FALSE(result.at(9).parent_index.has_value());
+    if (field_count >= 6)
+      EXPECT_EQ(result.at(7).parent_index, 4);
+    else
+      EXPECT_FALSE(result.at(7).parent_index.has_value());
+  }
 }
 
 }  // namespace

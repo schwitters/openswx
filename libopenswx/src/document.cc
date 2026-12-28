@@ -99,13 +99,7 @@ DocumentType InferDocumentType(const std::filesystem::path& path) {
 
 // SolidWorks encodes the document version as a decimal number in a stream
 // *name* prefix: "_MO_VERSION_NNNNN/SubStream".  There is no separate content
-// stream (verified by inspection of known files).  The DLL writes to a stream
-// named "_MO_VERSION_" on save (confirmed by disassembly), but this content
-// stream is not present in the modern chunk format used for reading.
-//
-// Notable version thresholds (decimal):
-//   2070 (0x0816) — CMgrHdr → CMgrHdr2 switch
-//   See cmgrhdr_reader.h for the full list of per-field version gates.
+// stream (verified by inspection of known files).
 //
 // Returns the largest version number found; 0 if none.
 int ExtractVersion(const StreamMap& streams) {
@@ -556,7 +550,7 @@ Result<SwxDocument> SwxDocument::Parse(std::span<const uint8_t> data,
     // Step 5b: Part / Assembly — build configurations.
 
     // Pre-parse CMgrHdr2 for config-name resolution (highest priority source).
-    // Versions >= 2070 (0x0816) use "CMgrHdr2"; older files use "CMgrHdr".
+    // Files of version 1950 have "CMgrHdr", those from 2200 on "CMgrHdr2".
     // We try CMgrHdr2 first and fall back to CMgrHdr — this is robust against
     // files that report an incorrect version number.
     // The document version is passed so that exactly the right optional fields
