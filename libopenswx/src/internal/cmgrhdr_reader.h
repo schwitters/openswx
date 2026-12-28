@@ -214,6 +214,9 @@ struct CMgrHdr2Entry {
   /// `std::nullopt` when the configuration is independent or the field could
   /// not be read (stream too old for this document version, or truncated).
   std::optional<int> parent_index;
+
+  /// Position of the record in the stream, starting at zero.
+  uint32_t position = 0;
 };
 
 // Parses a Contents/CMgrHdr2 (or Contents/CMgrHdr) binary stream and returns
@@ -279,6 +282,7 @@ struct CMgrHdr2Entry {
     // Record the mapping immediately — the mandatory fields are complete.
     CMgrHdr2Entry& entry = result[static_cast<int>(*config_id)];
     entry.name = std::move(*name);
+    entry.position = i;
 
     // Fields 4–13: version-gated.
     // Each field is read only if the document version meets its threshold.

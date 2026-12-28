@@ -14,6 +14,7 @@ openswx/
 ├── libopenswx/   Pure C++20 library — parses SolidWorks files
 ├── libopenswstep/ C++20 library — exact STEP export using libopenswx/libopenparasolid
 ├── libopenbom/   Pure C++20 library — builds hierarchical BOMs (built on libopenswx)
+├── libopenswfeat/ C++20 library — reads the feature tree of parts (built on libopenswx)
 └── asmbox/       HTTP server + CLI tool — built on top of both libraries
 ```
 
@@ -88,6 +89,13 @@ Key types:
 | `BomItem` | One row in the BOM tree (name, quantity, properties, children) |
 | `Bom` | Root `BomItem` plus accumulated warnings |
 | `JsonWriter` | Serialises a `Bom` to JSON string or file |
+
+### libopenswfeat
+
+A C++20 static library that reads the feature tree of parts: name, class, order,
+rollback and the suppression in each configuration. `ReadFeatureTree` and the
+command-line tool `swx_features` leave open what a file does not show
+unambiguously. See the [scope and the stored data](libopenswfeat/README.md).
 
 ### asmbox
 

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswfeat/feature_tree.h"
+
+#include <algorithm>
+#include <map>
+#include <string_view>
+#include <utility>
+
+#include "configuration_states.h"
+#include "feature_stream.h"
+#include "internal/cmgrhdr_reader.h"
+#include "internal/stream_store.h"
+
+namespace openswfeat {
+namespace {
+
+const std::vector<uint8_t>* FindStream(
+    const openswx::ContainerInspection& inspection, std::string_view name) {
+  for (const auto& stream : inspection.streams)
+    if (stream.name == name && stream.selected_as_primary &&
+        stream.status == openswx::StreamDecodeStatus::kDecoded)
+      return &stream.decoded_data;
+  return nullptr;
+}
+
+std::vector<ConfigurationFeatures> ReadConfigurations(
+    const openswx::ContainerInspection& inspection) {
+  int version = 0;
+  for (const auto& stream : inspection.streams)
+    version = std::max(version,
+                       openswx::internal::VersionFromStreamName(stream.name));
+  std::vector<std::pair<uint32_t, ConfigurationFeatures>> found;
+  for (const std::string_view name :
+       {"Contents/CMgrHdr2", "Contents/CMgrHdr"}) {
+    const auto* data = FindStream(inspection, name);
+    if (data == nullptr) continue;
+    for (const auto& [index, entry] :
+         openswx::internal::ParseCMgrHdr2(*data, version)) {
+      if (index < 0) continue;
+      ConfigurationFeatures configuration;
+      configuration.configuration = entry.name;
+      configuration.index = static_cast<uint32_t>(index);
+      found.push_back({entry.position, std::move(configuration)});
+    }
+    if (!found.empty()) break;
+  }
+  std::sort(found.begin(), found.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<ConfigurationFeatures> result;
+  for (auto& [position, configuration] : found)
+    result.push_back(std::move(configuration));
+  return result;
+}
+
+// The list of the document replaces what the configuration has stored.
+void ApplyStates(ConfigurationFeatures& configuration) {
+  if (!configuration.features || !configuration.states) return;
+  std::map<uint32_t, Suppression> states;
+  for (const auto& state : *configuration.states)
+    states[state.id] = state.suppression;
+  for (auto& feature : *configuration.features) {
+    const auto state = states.find(feature.id);
+    if (state == states.end() || state->second == Suppression::kUnknown)
+      continue;
+    feature.suppression = state->second;
+    feature.suppression_source = SuppressionSource::kDocument;
+  }
+}
+
+}  // namespace
+
+openswx::Result<FeatureTree> ReadFeatureTree(
+    const openswx::ContainerInspection& inspection) {
+  using Return = openswx::Result<FeatureTree>;
+  FeatureTree tree;
+  tree.configurations = ReadConfigurations(inspection);
+  if (tree.configurations.empty())
+    return Return::Err("The file does not list its configurations");
+
+  if (const auto* data = FindStream(inspection, "Contents/CnfgObjs")) {
+    auto states =
+        internal::ReadConfigurationStates(*data, tree.configurations.size());
+    if (states)
+      for (std::size_t i = 0; i < states->size(); ++i)
+        tree.configurations[i].states = std::move((*states)[i]);
+    else
+      tree.limitations.push_back(
+          "The suppression list of the document cannot be read");
+  } else {
+    tree.limitations.push_back("The document has no suppression list");
+  }
+
+  bool has_features = false;
+  for (auto& configuration : tree.configurations) {
+    const std::string name = "Contents/Config-" +
+                             std::to_string(configuration.index) +
+                             "-ResolvedFeatures";
+    if (const auto* data = FindStream(inspection, name)) {
+      configuration.features = internal::ReadFeatureStream(*data);
+      if (!configuration.features)
+        tree.limitations.push_back("The features of configuration \"" +
+                                   configuration.configuration +
+                                   "\" cannot be read");
+    }
+    has_features = has_features || configuration.features;
+    ApplyStates(configuration);
+  }
+  if (!has_features)
+    return Return::Err("The features of no configuration can be read");
+  return Return::Ok(std::move(tree));
+}
+
+}  // namespace openswfeat
