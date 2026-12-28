@@ -587,6 +587,78 @@ TEST(AnalyticRegion, BoundsRingBandsAroundTheAxis) {
                                                 1e-7, checks)
                    .ok());
 }
+TEST(AnalyticRegion, BoundsWindowsInBarrels) {
+  // A negative major radius selects the inner sheet of a spindle torus.
+  constexpr double kMajor = -1, kMinor = 2, kTop = .6, kPi = std::numbers::pi;
+  const auto ring = [](double v) {
+    return CircleGeometry{{0, 0, kMinor * std::sin(v)},
+                          {0, 0, 1},
+                          {1, 0, 0},
+                          kMajor + kMinor * std::cos(v)};
+  };
+  const auto meridian = [](double u) {
+    return CircleGeometry{{kMajor * std::cos(u), kMajor * std::sin(u), 0},
+                          {std::sin(u), -std::cos(u), 0},
+                          {std::cos(u), std::sin(u), 0},
+                          kMinor};
+  };
+  // Clockwise, as a hole of a face with the natural normal.
+  const auto window = [&](double u, double v) {
+    constexpr double kHalf = .1;
+    return Loop{{meridian(u - kHalf), ring(v + kHalf), meridian(u + kHalf),
+                 ring(v - kHalf)},
+                {{v - kHalf, v + kHalf},
+                 {u - kHalf, u + kHalf},
+                 {v + kHalf, v - kHalf},
+                 {u + kHalf, u - kHalf}}};
+  };
+  // Twice the flux of the position through a sector.
+  const auto flux = [](double turn, double low, double high) {
+    constexpr unsigned kSteps = 10000;
+    double sum = 0;
+    for (unsigned i = 0; i < kSteps; ++i) {
+      const double v = std::lerp(low, high, (i + .5) / kSteps);
+      sum += (kMajor + kMinor * std::cos(v)) * (kMajor * std::cos(v) + kMinor) *
+             kMinor;
+    }
+    return 2 * turn * sum * (high - low) / kSteps;
+  };
+  const Loop bottom{{ring(-kTop)}, {{0, 2 * kPi}}},
+      top{{ring(kTop)}, {{2 * kPi, 0}}};
+  const auto validate = [&](const std::vector<Loop>& holes, double major) {
+    std::vector loops{bottom.Curves(), top.Curves()};
+    for (const auto& hole : holes) loops.push_back(hole.Curves());
+    const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, major, kMinor, {1, 0, 0}};
+    uint64_t checks = 100000000;
+    return internal::ValidateAnalyticRegion(loops, torus, true, {}, 1e-7,
+                                            checks);
+  };
+  // One window crosses the start of the angle.
+  const std::vector<Loop> windows{window(0, .1), window(2, -.3)};
+  for (std::size_t count = 0; count <= windows.size(); ++count) {
+    const std::vector<Loop> holes(
+        windows.begin(), windows.begin() + static_cast<std::ptrdiff_t>(count));
+    const auto region = validate(holes, kMajor);
+    ASSERT_TRUE(region.ok()) << count << ": " << region.error().message;
+    EXPECT_FALSE(region.value().outer_loop);
+    const double expected = flux(2 * kPi, -kTop, kTop) -
+                            (count > 0 ? flux(.2, 0, .2) : 0) -
+                            (count > 1 ? flux(.2, -.4, -.2) : 0);
+    const auto& volume = region.value().patch.volume6;
+    EXPECT_LE(volume.low, expected + 1e-6);
+    EXPECT_GE(volume.high, expected - 1e-6);
+    EXPECT_LT(volume.high - volume.low, .1 * expected);
+  }
+  // Outside of the band, in the other direction, and on another surface.
+  EXPECT_FALSE(validate({window(0, .8)}, kMajor).ok());
+  auto reversed = window(0, .1);
+  std::reverse(reversed.geometry.begin(), reversed.geometry.end());
+  std::reverse(reversed.intervals.begin(), reversed.intervals.end());
+  for (auto& [from, to] : reversed.intervals) std::swap(from, to);
+  EXPECT_FALSE(validate({reversed}, kMajor).ok());
+  EXPECT_FALSE(validate(windows, -kMajor).ok());
+  EXPECT_FALSE(validate(windows, -kMinor).ok());
+}
 // Two analytic supports with nodes 20 and 21 and a chart through the points.
 TEST(AnalyticRegion, AcceptsShortStepsAcrossTheStartOfARing) {
   const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};

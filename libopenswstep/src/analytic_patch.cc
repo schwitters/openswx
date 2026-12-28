@@ -170,8 +170,9 @@ struct Surface {
   // Elliptic rings (kTorus): the axial semi-axis of the generator is
   // radius / stretch, and offset is the distance of its plane from the axis.
   double stretch = 1, offset = 0;
-  // The outer sheet of a torus whose tube crosses the axis (kTorus). It ends at
-  // the axis, where the chart is not regular, so that V stays within one turn.
+  // The outer sheet of a torus whose tube crosses the axis (kTorus), or the
+  // inner one with a negative major radius. It ends at the axis, where the
+  // chart is not regular, so that V stays within one turn.
   bool spindle = false;
   V displacement{};
   I Offset2() const { return b::Mul(b::Exact(offset), b::Exact(offset)); }
@@ -233,11 +234,13 @@ Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
             Failure("General elliptic ring trims require finite radii"));
     }
     if (out.major <= out.radius + tolerance) {
-      if (ring || !(out.major > tolerance))
+      const bool inner = out.major < -tolerance;
+      if (ring || !(out.major > tolerance ||
+                    (inner && out.major + out.radius > tolerance)))
         return Result<Surface>::Err(
             Failure("General torus trims require a regular ring support"));
       out.spindle = true;
-      out.u_scale = out.radius;
+      out.u_scale = inner ? out.major + out.radius : out.radius;
     }
   } else
     return Result<Surface>::Err(
@@ -427,8 +430,8 @@ Result<std::vector<Piece>> Pieces(std::span<const PlanarCurve> curves,
   }
   return Result<std::vector<Piece>>::Ok(std::move(out));
 }
-// Whether the start of a piece is on the outer sheet of a spindle torus.
-bool OnOuterSheet(const Surface& s, const Piece& p, double tolerance) {
+// Whether the start of a piece is on the used sheet of a spindle torus.
+bool OnSheet(const Surface& s, const Piece& p, double tolerance) {
   V start{};
   for (unsigned k = 0; k < 3; ++k) start[k] = b::Div(p.h[0][k], p.w[0]);
   const auto radial = b::Sub(Sqrt(b::Add(Square(start[0]), Square(start[1]))),
@@ -466,15 +469,15 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
                                 b::Mul(b::Exact(s.major), b::Exact(s.major)))));
     if (s.spindle) {
       // With x = a^2 - r^2 for the distance a from the centre of the tube, the
-      // residual is x (x + 4 R rho). The second factor is the inner sheet. A
-      // piece that starts on the outer sheet cannot leave it by more than d
-      // while the residual is below d (2r - d) (4 R rho - d (2r + d)).
+      // residual is x (x + 4 R rho). The second factor is the other sheet. A
+      // piece that starts on one sheet cannot leave it by more than d while the
+      // residual is below d (2r - d) (4 |R| rho - d (2r + d)).
       const auto reach = Enclose(p);
       const auto rho2 = b::Add(Square(reach.p[0]), Square(reach.p[1]));
-      if (!b::Valid(rho2) || rho2.low <= 0 || !OnOuterSheet(s, p, tolerance))
+      if (!b::Valid(rho2) || rho2.low <= 0 || !OnSheet(s, p, tolerance))
         return false;
-      const long double gap =
-                            4.L * s.major * std::sqrt(rho2.low) * (1 - 1e-15L),
+      const long double gap = 4.L * std::abs(s.major) * std::sqrt(rho2.low) *
+                              (1 - 1e-15L),
                         used = tolerance * (2.L * s.radius + tolerance);
       if (gap <= 2 * used) return false;
       denominator = (2.L * s.radius - tolerance) * (gap - used);
@@ -1466,10 +1469,11 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
       if (!separate.ok()) return Return::Err(separate.error());
     }
   // The loops are disjoint, so one point of a loop decides for all of it.
-  const auto crosses_from = [&](std::size_t loop,
-                                std::array<long double, 2> target)
-      -> std::optional<bool> {
-    if (!torus) return CrossesAbove(s, region[loop], target, checks);
+  const auto crosses_from =
+      [&](std::size_t loop,
+          std::array<long double, 2> target) -> std::optional<bool> {
+    if (!torus || s.spindle)
+      return CrossesAbove(s, region[loop], target, checks);
     bool odd = false;
     const auto& box = region[loop].box[1];
     const auto first = static_cast<int>(
@@ -1496,7 +1500,9 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
   };
   std::size_t lower = 0, upper = 0;
   I closure{};
-  if (!outer && torus && region[bands[0]].winding) {
+  // Without copies along the tube, spindles are like other bands.
+  const bool simple_band = s.spindle && region.size() > 2;
+  if (!outer && torus && !simple_band && region[bands[0]].winding) {
     // The loops run around the axis in opposite directions. The region begins
     // at the lower one and ends where V first reaches the upper one. Only this
     // copy of the upper loop gives the flux: the potential is not periodic.
@@ -1548,7 +1554,7 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
           checks < 8 ? Limit()
                      : Failure("Analytic region is not a band between its "
                                "loops around the axis"));
-  } else if (!outer && torus) {
+  } else if (!outer && torus && !simple_band) {
     // The loops run around the tube in opposite directions, so exactly one of
     // the two pieces of the ring lies to the left of both. Its flux needs the
     // cut between the loops because the potential is not periodic in V.
