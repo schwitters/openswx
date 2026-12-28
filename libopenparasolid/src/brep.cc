@@ -298,8 +298,9 @@ Result<FinParameterInterval> ClosedChartInterval(
   if (!chart.ok()) return Result<FinParameterInterval>::Err(chart.error());
   constexpr double kSeamTangentTolerance = 1e-8;
   // Both chart ends match the help point only within the seam tolerance. On a
-  // curved branch, the tangent turns between two such points. Estimate the
-  // curvature from the spans next to the seam.
+  // curved branch, the tangent turns between two such points. Tangents are
+  // taken at points that are off by up to the solve tolerance, too. Estimate
+  // the curvature from the spans next to the seam.
   const auto& tangents = chart.value().tangents;
   double curvature = 0;
   for (const std::size_t i : {std::size_t{0}, positions.size() - 2}) {
@@ -308,8 +309,9 @@ Result<FinParameterInterval> ClosedChartInterval(
       curvature = std::max(curvature,
                            Distance(tangents[i], tangents[i + 1]) / chord);
   }
-  const double turn = 2 * curvature *
-                      Distance(positions.front(), positions.back());
+  const double turn =
+      2 * curvature *
+      (Distance(positions.front(), positions.back()) + options.solve_tolerance);
   if (!std::isfinite(turn) ||
       Distance(tangents.front(), tangents.back()) >
           kSeamTangentTolerance + turn)

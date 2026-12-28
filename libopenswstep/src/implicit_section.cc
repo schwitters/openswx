@@ -365,7 +365,9 @@ bool SameSupport(const Model& model, NodeId face, NodeId curve,
   };
   if (const auto* p = std::get_if<PlaneGeometry>(&f->payload)) {
     const auto& q = std::get<PlaneGeometry>(c->payload);
-    return close(p->normal, q.normal, kRounding) &&
+    // Both sides of a plane have the same points.
+    return (close(p->normal, q.normal, kRounding) ||
+            close(p->normal, Scale(q.normal, -1), kRounding)) &&
            std::abs(Dot(Sub(q.origin, p->origin), p->normal)) <= tolerance;
   }
   if (const auto* p = std::get_if<CylinderGeometry>(&f->payload)) {

@@ -96,7 +96,7 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
                                                     bool partial = false) {
   using Return = Result<internal::IntersectionCurveRecovery>;
   auto fixture = SectionFixture(torus);
-  if (invalid >= 12) {
+  if (invalid >= 12 && invalid < 20) {
     // The rounded values of a copy, or a cone with a slightly larger radius or
     // angle.
     const double scale = std::sqrt(2.), radius = invalid == 13 ? 1 + 1e-6 : 1,
@@ -113,9 +113,10 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
                  ByteValue("sense", '+', FieldType::kCharacter)});
   } else if (invalid >= 10)
     fixture.Add(50, 22,
-                {Numbers("origin", {invalid == 10 ? .5 : .5 + 1e-6, 3, -2},
+                {Numbers("origin", {invalid % 10 == 0 ? .5 : .5 + 1e-6, 3, -2},
                          FieldType::kVector),
-                 Numbers("normal", {1, 0, 0}, FieldType::kVector),
+                 Numbers("normal", {invalid >= 20 ? -1. : 1., 0, 0},
+                         FieldType::kVector),
                  Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
                  ByteValue("sense", '+', FieldType::kCharacter)});
   const auto model = ModelBuilder::Build(fixture.report);
@@ -170,7 +171,8 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
         std::numeric_limits<double>::quiet_NaN();
   if (invalid == 9) fins[1].use.fin = fins[0].use.fin;
   // The face uses a copy of the plane or of the cone.
-  if (invalid >= 10) fins[invalid >= 12 ? 0 : 1].surface = NodeId{22};
+  if (invalid >= 10)
+    fins[invalid >= 12 && invalid < 20 ? 0 : 1].surface = NodeId{22};
   const std::array<const BoundFinGeometry*, 2> uses{&fins[0], &fins[1]};
   const auto& source =
       model.value().geometry()[*model.value().FindNode(NodeId{30})->geometry];
@@ -178,10 +180,11 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
                                                1e-7, checks);
 }
 TEST(ImplicitSection, AcceptsACopyOfThePlaneOnlyIfItCoincides) {
-  for (const unsigned copy : {10u, 11u}) {
+  // The last two have the opposite normal.
+  for (const unsigned copy : {10u, 11u, 20u, 21u}) {
     uint64_t checks = 10000000;
     const auto result = Recover(false, checks, copy);
-    EXPECT_EQ(result.ok(), copy == 10)
+    EXPECT_EQ(result.ok(), copy % 10 == 0)
         << (result.ok() ? "" : result.error().message);
   }
 }

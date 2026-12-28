@@ -429,6 +429,46 @@ TEST(ParasolidChartFinIntervals, BindsCompleteHelpClosedChartInSourceUnits) {
     }
   }
 }
+TEST(ParasolidChartFinIntervals, AllowsForTheSolveToleranceAtTheSeam) {
+  // A sphere that is stored as a spun half circle. The section passes close to
+  // its poles, and the search for the last point stops at the solve tolerance.
+  constexpr double kOffset = .005;
+  auto f = HelpClosedIntersectionFace(true, false, false);
+  std::erase_if(f.report.nodes, [](const auto& n) { return n.index == 301; });
+  const ModelField null_vector{
+      {"start", FieldType::kVector},
+      {std::monostate{}, std::monostate{}, std::monostate{}}};
+  f.Add(68, 301,
+        {Pointer("profile", 302, 1008),
+         Numbers("base", {0, 0, -kOffset}, FieldType::kVector),
+         Numbers("axis", {0, 1, 0}, FieldType::kVector),
+         null_vector,
+         {{"end", FieldType::kVector}, null_vector.values},
+         {{"x_axis", FieldType::kVector}, null_vector.values},
+         {{"start_param", FieldType::kDouble}, {0.}},
+         {{"end_param", FieldType::kDouble}, {std::numbers::pi}},
+         {{"scale", FieldType::kDouble}, {std::monostate{}}},
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(31, 302,
+        {Numbers("center", {0, 0, -kOffset}, FieldType::kVector),
+         Numbers("normal", {0, 0, 1}, FieldType::kVector),
+         Numbers("x_axis", {0, 1, 0}, FieldType::kVector),
+         Numbers("radius", {std::hypot(1, kOffset)}),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const IntersectionEvaluationOptions options{1e-5, 2.5e-7};
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{401},
+                                               options.chart_tolerance,
+                                               options.solve_tolerance);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto a = chart.value().tangents.front(),
+             b = chart.value().tangents.back();
+  EXPECT_GT(std::hypot(a.x - b.x, a.y - b.y, a.z - b.z), 1e-8);
+  const auto result =
+      BindFaceTrimming(model.value(), NodeId{30}, 1e-5, {}, options);
+  EXPECT_TRUE(result.ok()) << result.error().message;
+}
 TEST(ParasolidChartFinIntervals, BindsPartialEdgesEndingAtProvenHelpSeams) {
   for (const bool negative : {false, true})
     for (const bool reverse : {false, true})
