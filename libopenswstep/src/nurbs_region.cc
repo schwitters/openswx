@@ -471,6 +471,70 @@ struct Track {
   std::vector<std::array<double, 2>> samples;  // curve parameter and U
   SurfaceParameterSeed end;
 };
+// A closed surface that is repeated three times along U.
+struct TurnsOfSurface {
+  const GeometryPayload& surface;
+  double begin, period, tolerance;
+
+  Result<SurfaceParameters> Locate(const PlanarCurve& c, double t,
+                                   std::optional<SurfaceParameterSeed> seed,
+                                   uint64_t& checks) const {
+    using Located = Result<SurfaceParameters>;
+    if (!b::Spend(checks, 4096)) return Located::Err(Limit());
+    const auto at = EvaluateCurve(*c.geometry, t);
+    if (!at.ok()) return Located::Err(at.error());
+    // An exact foot point keeps the cut exact. Edges beside the surface need
+    // the coarse limit.
+    auto found = Located::Err(Failure("Spline band edge leaves the surface"));
+    for (const double limit : {tolerance / 1024, tolerance}) {
+      found = seed ? InvertSurface(surface, at.value().position, limit, *seed)
+                   : InvertSurface(surface, at.value().position, limit);
+      if (found.ok()) break;
+    }
+    return found;
+  }
+  // The same point of the surface in the turn that is next to another one.
+  double Beside(double u, double other) const {
+    return other + std::remainder(u - other, period);
+  }
+  // Follows a loop from the second turn on.
+  Result<std::vector<Track>> Follow(std::span<const PlanarCurve> loop,
+                                    uint64_t& checks) const {
+    using Return = Result<std::vector<Track>>;
+    std::vector<Track> out;
+    std::optional<SurfaceParameterSeed> seed;
+    for (const auto& c : loop) {
+      if (!c.geometry || !std::isfinite(c.start) || !std::isfinite(c.end) ||
+          c.start == c.end)
+        return Return::Err(Failure("Spline band edge interval is invalid"));
+      auto& track = out.emplace_back(Track{c, {}, {}});
+      constexpr unsigned kSamples = 32;
+      for (unsigned i = 0; i <= kSamples; ++i) {
+        const double t =
+            i == kSamples
+                ? c.end
+                : std::lerp(c.start, c.end, static_cast<double>(i) / kSamples);
+        auto at = Locate(c, t, seed, checks);
+        if (!at.ok()) return Return::Err(at.error());
+        double u = at.value().u;
+        if (!seed) {
+          const double turn = (u - begin) / period;
+          u = begin + period * (1 + turn - std::floor(turn));
+        } else {
+          u = Beside(u, seed->u);
+          if (!(std::abs(u - seed->u) < period / 4))
+            return Return::Err(
+                Failure("Spline band edge jumps around the surface"));
+        }
+        seed = SurfaceParameterSeed{std::clamp(u, begin, begin + 3 * period),
+                                    at.value().v};
+        track.samples.push_back({t, u});
+      }
+      track.end = *seed;
+    }
+    return Return::Ok(std::move(out));
+  }
+};
 // Fitted surfaces can run back for a moment where two spans meet. Exchanging
 // the two lines of control points around such a place lets the surface run
 // forward. No point of it moves farther than the lines are apart, which is at
@@ -535,6 +599,72 @@ Result<NurbsRegion> ValidateNurbsRegion(
                tolerance, false, checks, refinement, true);
   return unfolded.ok() ? std::move(unfolded) : std::move(region);
 }
+Result<NurbsSurfaceGeometry> MoveNurbsSeam(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const NurbsSurfaceGeometry& source, double tolerance, uint64_t& checks) {
+  using Return = Result<NurbsSurfaceGeometry>;
+  auto prepared = PrepareNurbsSurface(source, tolerance);
+  if (!prepared.ok()) return prepared;
+  auto surface = std::move(prepared).value();
+  surface.u.periodic = surface.v.periodic = false;
+  surface.u.closed = surface.v.closed = false;
+  const bool transposed = !ClosedU(surface, tolerance / 1024);
+  const auto closed = transposed ? Transposed(surface) : surface;
+  if (transposed && !ClosedU(closed, tolerance / 1024))
+    return Return::Err(Failure("Only closed spline surfaces have a seam"));
+  const auto turns = ThreeTurns(closed);
+  const GeometryPayload payload{turns};
+  const double begin = closed.u.knots.front(),
+               period = closed.u.knots.back() - begin;
+  const TurnsOfSurface turns_of{payload, begin, period, tolerance};
+  std::optional<std::array<double, 2>> range;
+  for (const auto& loop : loops) {
+    const auto tracks = turns_of.Follow(loop, checks);
+    if (!tracks.ok()) return Return::Err(tracks.error());
+    if (tracks.value().empty())
+      return Return::Err(Failure("Spline surface loop has no edges"));
+    const double first = tracks.value().front().samples.front()[1];
+    if (!(std::abs(tracks.value().back().samples.back()[1] - first) <
+          1e-3 * period))
+      return Return::Err(Failure("Spline surface loop winds around its seam"));
+    double low = first, high = first;
+    for (const auto& track : tracks.value())
+      for (const auto& sample : track.samples) {
+        low = std::min(low, sample[1]);
+        high = std::max(high, sample[1]);
+      }
+    if (!range) {
+      range = {low, high};
+      continue;
+    }
+    // Loops start in the same turn, but can belong to its copy.
+    const double middle = std::midpoint(low, high),
+                 shift = turns_of.Beside(
+                             middle, std::midpoint((*range)[0], (*range)[1])) -
+                         middle;
+    range = {std::min((*range)[0], low + shift),
+             std::max((*range)[1], high + shift)};
+  }
+  if (!range) return Return::Err(Failure("Spline surface has no loops"));
+  auto [low, high] = *range;
+  const double gap = period - (high - low);
+  if (!(gap > period / 64))
+    return Return::Err(
+        Failure("Spline surface has no place for its seam beside the face"));
+  // Leaves a part of the gap out, so that the result is an open surface.
+  low -= gap / 4;
+  high += gap / 4;
+  const double shift = low < begin                 ? period
+                       : high > begin + 3 * period ? -period
+                                                   : 0;
+  auto part =
+      RestrictNurbsSurface(turns,
+                           {low + shift, high + shift, closed.v.knots.front(),
+                            closed.v.knots.back()},
+                           checks);
+  if (!part.ok() || !transposed) return part;
+  return Return::Ok(Transposed(part.value()));
+}
 Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,
@@ -556,63 +686,16 @@ Result<NurbsRegion> ValidateNurbsBand(
   const GeometryPayload payload{turns};
   const double begin = closed.u.knots.front(),
                period = closed.u.knots.back() - begin;
-  const auto locate = [&](const PlanarCurve& c, double t,
-                          std::optional<SurfaceParameterSeed> seed)
-      -> Result<SurfaceParameters> {
-    using Located = Result<SurfaceParameters>;
-    if (!b::Spend(checks, 4096)) return Located::Err(Limit());
-    const auto at = EvaluateCurve(*c.geometry, t);
-    if (!at.ok()) return Located::Err(at.error());
-    // An exact foot point keeps the cut exact. Edges beside the surface need
-    // the coarse limit.
-    auto found = Located::Err(Failure("Spline band edge leaves the surface"));
-    for (const double limit : {tolerance / 1024, tolerance}) {
-      found = seed ? InvertSurface(payload, at.value().position, limit, *seed)
-                   : InvertSurface(payload, at.value().position, limit);
-      if (found.ok()) break;
-    }
-    return found;
-  };
-  // The same point of the surface in the turn that is next to another one.
-  const auto beside = [&](double u, double other) {
-    return other + std::remainder(u - other, period);
-  };
+  const TurnsOfSurface turns_of{payload, begin, period, tolerance};
   std::array<std::vector<Track>, 2> tracks;
   std::array<double, 2> winding{};
   for (unsigned l = 0; l < 2; ++l) {
-    std::optional<SurfaceParameterSeed> seed;
-    double first = 0;
-    for (const auto& c : loops[l]) {
-      if (!c.geometry || !std::isfinite(c.start) || !std::isfinite(c.end) ||
-          c.start == c.end)
-        return Return::Err(Failure("Spline band edge interval is invalid"));
-      auto& track = tracks[l].emplace_back(Track{c, {}, {}});
-      constexpr unsigned kSamples = 32;
-      for (unsigned i = 0; i <= kSamples; ++i) {
-        const double t =
-            i == kSamples
-                ? c.end
-                : std::lerp(c.start, c.end, static_cast<double>(i) / kSamples);
-        auto at = locate(c, t, seed);
-        if (!at.ok()) return Return::Err(at.error());
-        double u = at.value().u;
-        if (!seed) {
-          const double turn = (u - begin) / period;
-          u = begin + period * (1 + turn - std::floor(turn));
-          first = u;
-        } else {
-          u = beside(u, seed->u);
-          if (!(std::abs(u - seed->u) < period / 4))
-            return Return::Err(
-                Failure("Spline band edge jumps around the surface"));
-        }
-        seed = SurfaceParameterSeed{std::clamp(u, begin, begin + 3 * period),
-                                    at.value().v};
-        track.samples.push_back({t, u});
-      }
-      track.end = *seed;
-    }
-    winding[l] = (seed->u - first) / period;
+    auto followed = turns_of.Follow(loops[l], checks);
+    if (!followed.ok()) return Return::Err(followed.error());
+    tracks[l] = std::move(followed).value();
+    winding[l] = (tracks[l].back().samples.back()[1] -
+                  tracks[l].front().samples.front()[1]) /
+                 period;
   }
   if (!(std::abs(std::abs(winding[0]) - 1) < 1e-3) ||
       !(std::abs(winding[0] + winding[1]) < 1e-3))
@@ -666,16 +749,18 @@ Result<NurbsRegion> ValidateNurbsBand(
         auto [t1, u1] = track.samples[k];
         if (level(u0, *cut) == level(u1, *cut)) continue;
         SurfaceParameterSeed seed{u0, track.end.v};
-        const auto near = locate(track.curve, t0, std::nullopt);
+        const auto near =
+            turns_of.Locate(track.curve, t0, std::nullopt, checks);
         if (!near.ok()) return Return::Err(near.error());
         seed.v = near.value().v;
         const double from = level(u0, *cut);
         for (unsigned step = 0; step < 60; ++step) {
           const double middle = std::midpoint(t0, t1);
           if (middle == t0 || middle == t1) break;
-          const auto at = locate(track.curve, middle, seed);
+          const auto at = turns_of.Locate(track.curve, middle, seed, checks);
           if (!at.ok()) return Return::Err(at.error());
-          (level(beside(at.value().u, u0), *cut) == from ? t0 : t1) = middle;
+          (level(turns_of.Beside(at.value().u, u0), *cut) == from ? t0 : t1) =
+              middle;
         }
         split = t0;
       }

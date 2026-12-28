@@ -437,6 +437,72 @@ TEST(NurbsBand, EnclosesTheVolumeBetweenTwoRings) {
         EXPECT_LT(volume.high - volume.low, expected);
       }
 }
+// A window on the tube around an angle, in the direction of `Outer`.
+Loop Window(double at, double half, double low, double high) {
+  const auto circle = [](double z) {
+    return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, kRadius};
+  };
+  const auto line = [](double u) {
+    return LineGeometry{{kRadius * std::cos(u), kRadius * std::sin(u), 0},
+                        {0, 0, 1}};
+  };
+  Loop loop;
+  loop.geometry = {circle(low), line(at + half), circle(high), line(at - half)};
+  loop.range = {
+      {at - half, at + half}, {low, high}, {at + half, at - half}, {high, low}};
+  return loop;
+}
+TEST(NurbsSeam, MovesAwayFromTheFace) {
+  constexpr double kLow = .005, kHigh = .02, kHoleHalf = .2;
+  const double around = .8;
+  for (const double at : {0., .6, 3., 6.})
+    for (const bool swapped : {false, true}) {
+      const bool hole = swapped == (at < 1);
+      SCOPED_TRACE(::testing::Message() << at << swapped << hole);
+      const auto outer = Window(at, around, kLow, kHigh),
+                 inner = Window(at + .3, kHoleHalf, .01, .015);
+      std::vector<std::vector<internal::PlanarCurve>> loops{outer.Curves()};
+      if (hole) loops.push_back(inner.Curves(true));
+      const auto surface = swapped ? SwapParameters(Cylinder()) : Cylinder();
+      uint64_t checks = 1000000000;
+      const auto moved =
+          internal::MoveNurbsSeam(loops, surface, kTolerance, checks);
+      ASSERT_TRUE(moved.ok()) << moved.error().message;
+      const auto region = internal::ValidateNurbsRegion(
+          loops, moved.value(), !swapped, {}, kTolerance, checks);
+      ASSERT_TRUE(region.ok()) << region.error().message;
+      if (!hole) {
+        EXPECT_TRUE(internal::ValidateNurbsPatch(loops[0], moved.value(),
+                                                 !swapped, {}, kTolerance,
+                                                 checks)
+                        .ok());
+      }
+      // Swapping the parameters turns the natural normal inwards.
+      const double expected =
+          (swapped ? -2 : 2) * kRadius * kRadius *
+          (2 * around * (kHigh - kLow) - (hole ? 2 * kHoleHalf * .005 : 0));
+      const auto& volume = region.value().patch.volume6;
+      EXPECT_LE(volume.low, expected);
+      EXPECT_GE(volume.high, expected);
+      // Without the move, the seam is in the way.
+      EXPECT_EQ(internal::ValidateNurbsRegion(loops, surface, !swapped, {},
+                                              kTolerance, checks)
+                    .ok(),
+                at == 3);
+    }
+  const auto window = Window(0, around, kLow, kHigh);
+  const auto rings = Rings();
+  uint64_t checks = 1000000000;
+  const auto move = [&](const Loop& loop, const NurbsSurfaceGeometry& surface) {
+    const std::vector<std::vector<internal::PlanarCurve>> loops{loop.Curves()};
+    return internal::MoveNurbsSeam(loops, surface, kTolerance, checks).ok();
+  };
+  EXPECT_TRUE(move(window, Cylinder()));
+  EXPECT_FALSE(move(window, HalfCylinder()));
+  EXPECT_FALSE(move(rings[0], Cylinder()));
+  // No room for a seam.
+  EXPECT_FALSE(move(Window(0, 3.13, kLow, kHigh), Cylinder()));
+}
 TEST(NurbsBand, RejectsOtherLoopsAndSurfaces) {
   const auto rings = Rings();
   const auto validate = [&](const std::vector<internal::PlanarCurve>& a,

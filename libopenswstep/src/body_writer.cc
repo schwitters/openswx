@@ -1691,6 +1691,22 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
         if (!band.ok()) error.message += "; band: " + band.error().message;
         if (band.ok()) region = std::move(band);
       }
+      if (!region.ok() && region.error().code != ErrorCode::kResourceLimit) {
+        const auto moved = MoveNurbsSeam(loops, surface, options_.tolerance,
+                                         polygon_checks_remaining_);
+        if (moved.ok()) {
+          if (loops.size() == 1)
+            patch = ValidateNurbsPatch(
+                loops.front(), moved.value(), face.natural_sense,
+                volume_origin_, options_.tolerance, polygon_checks_remaining_);
+          region = patch.ok()
+                       ? Result<NurbsRegion>::Ok({patch.value(), std::nullopt})
+                       : ValidateNurbsRegion(
+                             loops, moved.value(), face.natural_sense,
+                             volume_origin_, options_.tolerance,
+                             polygon_checks_remaining_, refinement_);
+        }
+      }
       if (region.ok()) {
         face.outer_loop = region.value().outer_loop;
         face.nurbs_patch = std::move(region).value().patch;

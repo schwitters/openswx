@@ -32,6 +32,12 @@ struct NurbsRegion {
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
     unsigned refinement = 1);
+// The part of a closed B-surface around loops that do not wind around it, but
+// may cross its seam. It is open and has the same points.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+MoveNurbsSeam(std::span<const std::vector<PlanarCurve>> loops,
+              const openparasolid::NurbsSurfaceGeometry& surface,
+              double tolerance, uint64_t& checks);
 // Faces on a closed B-surface, such as a coiled wire, between two loops that
 // wind once around it in opposite directions. The band is cut along a parameter
 // line and unrolled, so that both loops and both sides of the cut form a single
