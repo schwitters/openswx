@@ -4292,6 +4292,81 @@ TEST(OpenSwStep, ExportsHolesThatTouchTheirOuterLoopAtAVertex) {
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
 }
+TEST(OpenSwStep, ExportsWindowsThatTouchTheBoundaryOfACylinder) {
+  auto options = Options();
+  options.tolerance = 1e-5;
+  for (const auto& source : {test::PinchedMantle(),
+                             test::RotateAndTranslate(test::PinchedMantle())}) {
+    const auto result = Export(source, options);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& text = result.value().text;
+    EXPECT_EQ(result.value().statistics.faces, 2u);
+    EXPECT_EQ(result.value().statistics.edges, 10u);
+    EXPECT_EQ(result.value().statistics.vertices, 9u);
+    std::size_t loops = 0;
+    for (auto at = text.find("=EDGE_LOOP("); at != std::string::npos;
+         at = text.find("=EDGE_LOOP(", at + 1))
+      ++loops;
+    EXPECT_EQ(loops, 3u);
+    CheckReferences(result.value());
+  }
+  EXPECT_FALSE(Export(test::PinchedMantle(1e-3), options).ok());
+}
+// The curves on the planes are up to 20 um beside the straight ones.
+TEST(OpenSwStep, ExportsEdgesWithinTheirOwnToleranceOnRequest) {
+  constexpr double kBow = 2e-5;
+  const auto loft = [](double bow, double tolerance) {
+    auto f = test::TwistedPrism(0, false, 0, false, bow);
+    std::vector<uint32_t> edges;
+    for (const auto& node : f.report.nodes)
+      if (node.node_type == 16) edges.push_back(node.index);
+    for (const auto id : edges) {
+      const auto at = [&](const char* name) {
+        return test::PointerValue(f, id, name);
+      };
+      std::vector<test::ModelField> fields{
+          test::Pointer("owner", at("owner"), 1029),
+          test::Pointer("previous", at("previous"), 16),
+          test::Pointer("next", at("next"), 16),
+          test::Pointer("halfedge", at("halfedge"), 17),
+          test::Pointer("curve", at("curve"), 1008),
+          test::Numbers("tolerance", {tolerance})};
+      test::RemoveNode(f, id);
+      f.Add(16, id, std::move(fields));
+    }
+    return f;
+  };
+  auto options = Options();
+  options.tolerance = 1e-6;
+  EXPECT_FALSE(Export(loft(kBow, 2.1e-5), options).ok());
+  options.max_edge_tolerance = 5e-5;
+  for (const double bow : {kBow, -kBow}) {
+    const auto result = Export(loft(bow, 2.1e-5), options);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 6u);
+    EXPECT_EQ(result.value().statistics.edges, 12u);
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_GE(result.value().statistics.length_uncertainty, 2.1e-5);
+    EXPECT_LT(result.value().statistics.length_uncertainty, 2.5e-5);
+    // Only the straight curves are written.
+    EXPECT_EQ(result.value().text.find("B_SPLINE_CURVE"), std::string::npos);
+    CheckReferences(result.value());
+  }
+  // Edges that meet the tolerance do not use their own.
+  const auto accurate = Export(loft(0, 2.1e-5), options);
+  ASSERT_TRUE(accurate.ok()) << accurate.error().message;
+  EXPECT_EQ(accurate.value().statistics.length_uncertainty, 1e-6);
+  // The gap is wider than stored, or the stored one than allowed.
+  EXPECT_FALSE(Export(loft(kBow, 1e-5), options).ok());
+  EXPECT_FALSE(Export(loft(6e-5, 7e-5), options).ok());
+  options.use_source_edge_tolerances = false;
+  EXPECT_FALSE(Export(loft(kBow, 2.1e-5), options).ok());
+  options.use_source_edge_tolerances = true;
+  for (const double invalid : {-1., std::numeric_limits<double>::infinity()}) {
+    options.max_edge_tolerance = invalid;
+    EXPECT_FALSE(Export(loft(0, 2.1e-5), options).ok());
+  }
+}
 TEST(OpenSwStep, ExportsSliversThatEndAtOneVertex) {
   auto options = Options();
   options.tolerance = 1e-6;

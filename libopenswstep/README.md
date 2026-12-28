@@ -64,6 +64,10 @@ units, and is the base STEP uncertainty. Certified tolerant edges may use a
 larger explicitly transmitted `EDGE.tolerance`; the maximum actually used is
 written to STEP and returned as `ExportStatistics::length_uncertainty`.
 `use_source_edge_tolerances = false` requires the caller tolerance alone.
+With `max_edge_tolerance`, faces that only meet within a transmitted tolerance
+up to this limit are checked with their own boundary curves; STEP gets one of
+them, and a volume check covers the gap. `SolidWorksExportOptions()` sets 50
+micrometres, tried only after all other attempts.
 Neither mode widens the reader's binding or ordinary boundary checks.
 Natural conic parameters remain radians. Source vertex/edge identities are reused within the exported
 body. Conic intervals longer than one turn are rejected because a single

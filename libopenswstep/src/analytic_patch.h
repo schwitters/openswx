@@ -4,6 +4,8 @@
 #define OPENSWSTEP_SRC_ANALYTIC_PATCH_H_
 #include <cstddef>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "convex_boundary.h"
@@ -40,12 +42,14 @@ struct AnalyticRegion {
 // around the axis. The region of a sphere can be a cap around a pole with only
 // one of them, or the whole sphere apart from several holes. Closed edges
 // within a loop are holes that touch it at their vertex: only at circles around
-// the axis, and only from one side.
+// the axis, and only from one side. The pairs of loops in `touching` meet in
+// one common vertex.
 [[nodiscard]] openparasolid::Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::GeometryPayload& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
     const EllipticRing* ring = nullptr, bool apex = false,
-    unsigned refinement = 1);
+    unsigned refinement = 1,
+    std::span<const std::pair<std::size_t, std::size_t>> touching = {});
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_ANALYTIC_PATCH_H_

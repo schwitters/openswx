@@ -53,6 +53,13 @@ struct ExportOptions {
   /// length uncertainty records the maximum used tolerance. False requires
   /// every binding and recovery check to meet tolerance alone.
   bool use_source_edge_tolerances = true;
+  /// Greatest transmitted EDGE tolerance, in source units, of edges whose faces
+  /// do not meet within `tolerance`. Each face is then checked with the edge
+  /// curve that lies on it, while STEP gets only one of these curves. It can be
+  /// beside the other face by about the transmitted tolerance, which the STEP
+  /// length uncertainty records. Zero rejects such edges.
+  /// SolidWorksExportOptions() allows 50 micrometres.
+  double max_edge_tolerance = 0;
   /// Product name, printable ASCII, at most 1024 bytes. Quotes are escaped.
   std::string product_name = "SolidWorks body";
   /// Application protocol that the file declares.

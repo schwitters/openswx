@@ -8,6 +8,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <set>
 #include <utility>
 #include <vector>
@@ -1414,10 +1415,12 @@ inline ModelFixture SplineConeQuarter(double top, bool transposed = false) {
 // bilinear B-surfaces. As in native lofts, each edge of the squares is tolerant
 // and has one curve in the parameter space of either face. `aside` moves the
 // curves on the planes, `skew` tilts those on the B-surfaces. `backward` stores
-// all of them against the direction of their trims.
+// all of them against the direction of their trims. `bow` bends the curves on
+// the planes, so that their middle is this far from the straight edge.
 inline constexpr std::array<double, 4> kTwistedPrism{.02, .015, .03, .35};
 inline ModelFixture TwistedPrism(double aside = 0, bool edge_curves = true,
-                                 double skew = 0, bool backward = false) {
+                                 double skew = 0, bool backward = false,
+                                 double bow = 0) {
   const auto [bottom, top, height, twist] = kTwistedPrism;
   std::vector<Vector3> points;
   for (unsigned i = 0; i < 8; ++i) {
@@ -1434,6 +1437,8 @@ inline ModelFixture TwistedPrism(double aside = 0, bool edge_curves = true,
   f.Add(128, 8003, {Array("knots", FieldType::kDouble, {0., 1.})});
   f.Add(127, 8004,
         {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+  f.Add(127, 8005,
+        {Array("multiplicities", FieldType::kShort, {int64_t{3}, int64_t{3}})});
   for (uint32_t face = 2; face < 6; ++face) {
     RemoveNode(f, 700 + face);
     const auto id = 8100 + 10 * face;
@@ -1500,18 +1505,27 @@ inline ModelFixture TwistedPrism(double aside = 0, bool edge_curves = true,
       f.Add(134, id + 2,
             {Pointer("nurbs", id + 3, 136),
              ByteValue("sense", '+', FieldType::kCharacter)});
-      f.Add(136, id + 3,
-            {Integer("degree", 1, FieldType::kShort),
-             Integer("n_vertices", 2),
-             Integer("vertex_dim", 2, FieldType::kShort),
-             Integer("n_knots", 2), ByteValue("knot_type", 0),
-             Logical("periodic", false), Logical("closed", false),
-             Logical("rational", false), ByteValue("curve_form", 0),
-             Pointer("bspline_vertices", id + 4, 45),
-             Pointer("knots", 8003, 128), Pointer("knot_mult", 8004, 127)});
+      std::vector<ScalarValue> controls{uv[0], uv[1], uv[2], uv[3]};
+      const bool bent = bow != 0 && face < 2;
+      if (bent) {
+        const double du = uv[2] - uv[0], dv = uv[3] - uv[1],
+                     length = std::hypot(du, dv);
+        controls.insert(controls.begin() + 2,
+                        {std::midpoint(uv[0], uv[2]) - 2 * bow * dv / length,
+                         std::midpoint(uv[1], uv[3]) + 2 * bow * du / length});
+      }
+      f.Add(
+          136, id + 3,
+          {Integer("degree", bent ? 2 : 1, FieldType::kShort),
+           Integer("n_vertices", bent ? 3 : 2),
+           Integer("vertex_dim", 2, FieldType::kShort), Integer("n_knots", 2),
+           ByteValue("knot_type", 0), Logical("periodic", false),
+           Logical("closed", false), Logical("rational", false),
+           ByteValue("curve_form", 0), Pointer("bspline_vertices", id + 4, 45),
+           Pointer("knots", 8003, 128),
+           Pointer("knot_mult", bent ? 8005 : 8004, 127)});
       f.Add(45, id + 4,
-            {Array("vertices", FieldType::kDouble,
-                   {uv[0], uv[1], uv[2], uv[3]})});
+            {Array("vertices", FieldType::kDouble, std::move(controls))});
       Set(f, fin, "curve", id);
       if (!edge_curves) Set(f, PointerValue(f, fin, "edge"), "curve", 0);
       id += 10;
@@ -3218,6 +3232,35 @@ inline ModelFixture TouchingTube(double turn = 0, double depth = 3) {
          Numbers("axis", {0, 0, 1}, FieldType::kVector), Numbers("radius", {1}),
          Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
          ByteValue("sense", '+', FieldType::kCharacter)});
+  return f;
+}
+// An L-shaped face of a cylinder. A window in it touches the inner corner, and
+// one loop runs along both. `shift` moves the window up, across the edge.
+// Another face fills the window.
+inline ModelFixture PinchedMantle(double shift = 0) {
+  constexpr double kRadius = 2;
+  const auto at = [](double u, double z) {
+    return Vector3{kRadius * std::cos(u), kRadius * std::sin(u), z};
+  };
+  const double low = .3 + shift, window = 1 + shift;
+  auto f = Polyhedron({at(0, 0), at(1.2, 0), at(1.2, 1), at(.6, 1), at(.6, 2),
+                       at(0, 2), at(.6, low), at(.2, low), at(.2, window)},
+                      {{0, 1, 2, 3, 6, 7, 8, 3, 4, 5}, {3, 8, 7, 6}});
+  for (const uint32_t id : {700u, 701u}) {
+    RemoveNode(f, id);
+    f.Add(51, id,
+          {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("radius", {kRadius}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+  }
+  // Edges are numbered in the order of the loop and run to the greater vertex.
+  CircleBasis(f, 4000, {0, 0, 0}, kRadius);
+  CircleBasis(f, 4002, {0, 0, 1}, kRadius, '-');
+  CircleBasis(f, 4004, {0, 0, low}, kRadius, '-');
+  CircleBasis(f, 4006, {0, 0, window}, kRadius, '-');
+  CircleBasis(f, 4008, {0, 0, 2}, kRadius, '-');
   return f;
 }
 // A U-shaped sliver whose arms are 0.5 um wide. The two long lines of each arm

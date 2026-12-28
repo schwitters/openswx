@@ -1228,6 +1228,82 @@ Result<bool> SeparateLoops(const Surface& s, const RegionLoop& x,
     }
   return Result<bool>::Ok(true);
 }
+// Like SeparateLoops(), for two loops with one common vertex. The segments next
+// to it may only meet there. Moves the start of each contractible loop far away
+// from the vertex, so that it can decide how the loops are nested.
+Result<bool> MeetInVertex(const Surface& s, RegionLoop& x, RegionLoop& y,
+                          double uv_tolerance, double tolerance,
+                          uint64_t& checks) {
+  using Return = Result<bool>;
+  if (!b::Spend(checks, x.segments.size() * y.segments.size()))
+    return Return::Err(Limit());
+  const bool torus = s.kind == Surface::Kind::kTorus;
+  // The two closest ends, and the copy of the second loop with this vertex.
+  std::size_t at_x = 0, at_y = 0;
+  std::array<int, 2> turns{};
+  auto best = b::kInfinity;
+  for (std::size_t i = 0; i < x.segments.size(); ++i)
+    for (std::size_t j = 0; j < y.segments.size(); ++j) {
+      const auto &p = x.segments[i].a, &q = y.segments[j].a;
+      const std::array<int, 2> n{
+          static_cast<int>(std::lround((p[0] - q[0]) / (2 * kPi))),
+          torus ? static_cast<int>(std::lround((p[1] - q[1]) / (2 * kPi))) : 0};
+      const auto d =
+          Scaled(s, std::array<long double, 2>{p[0] - q[0] - n[0] * 2 * kPi,
+                                               p[1] - q[1] - n[1] * 2 * kPi});
+      const auto distance = std::hypot(d[0], d[1]);
+      if (distance >= best) continue;
+      best = distance;
+      at_x = i;
+      at_y = j;
+      turns = n;
+    }
+  if (!(best <= uv_tolerance))
+    return Return::Err(Failure("Analytic region loops have no common vertex"));
+  const auto joint = Scaled(s, x.segments[at_x].a);
+  const auto next_to = [](std::size_t i, std::size_t vertex,
+                          std::size_t count) {
+    return i == vertex || (i + 1) % count == vertex;
+  };
+  const auto range = [](I a, I c) {
+    return std::pair{static_cast<int>(std::floor((a.low - c.high) / (2 * kPi))),
+                     static_cast<int>(std::ceil((a.high - c.low) / (2 * kPi)))};
+  };
+  const BoxTree first(x.segments), second(y.segments);
+  const auto [u0, u1] = range(x.box[0], y.box[0]);
+  const auto [v0, v1] = torus ? range(x.box[1], y.box[1]) : std::pair{0, 0};
+  for (int u = u0; u <= u1; ++u)
+    for (int v = v0; v <= v1; ++v) {
+      const auto separate = VisitClosePairs(
+          s, first, second, u, v, uv_tolerance, checks,
+          [&](std::size_t i, std::size_t j) -> Return {
+            const auto other = Shifted(y.segments[j], u, v);
+            const bool meets = u == turns[0] && v == turns[1] &&
+                               next_to(i, at_x, x.segments.size()) &&
+                               next_to(j, at_y, y.segments.size());
+            if (meets ? CertifySeparate(s, x.segments[i], other, uv_tolerance,
+                                        checks, joint)
+                      : CertifySeparate(s, x.segments[i], other, tolerance / 8,
+                                        checks))
+              return Return::Ok(true);
+            return Return::Err(
+                checks < 8 ? Limit()
+                           : Failure("Analytic region loops meet outside their "
+                                     "common vertex"));
+          });
+      if (!separate.ok()) return separate;
+    }
+  for (const auto& [loop, vertex] :
+       {std::pair{&x, at_x}, std::pair{&y, at_y}}) {
+    if (loop->winding || loop->winding_v) continue;
+    auto& segments = loop->segments;
+    const auto start = (vertex + segments.size() / 2) % segments.size();
+    std::rotate(segments.begin(),
+                segments.begin() + static_cast<std::ptrdiff_t>(start),
+                segments.end());
+  }
+  return Return::Ok(true);
+}
 // Like SeparateLoops(), for a loop that touches a circle around the axis at its
 // own first point. Next to this point, it only has to stay on one side.
 Result<bool> TouchesCircle(const Surface& s, const RegionLoop& circle,
@@ -1356,7 +1432,8 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
     std::span<const std::vector<PlanarCurve>> source,
     const GeometryPayload& payload, bool natural_sense, Vector3 volume_origin,
     double tolerance, uint64_t& checks, const EllipticRing* ring, bool apex,
-    unsigned refinement) {
+    unsigned refinement,
+    std::span<const std::pair<std::size_t, std::size_t>> touching) {
   using Return = Result<AnalyticRegion>;
   if (!std::isfinite(tolerance) || tolerance <= 0 || source.empty())
     return Return::Err(
@@ -1479,6 +1556,13 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
             segments.begin(),
             segments.begin() + static_cast<std::ptrdiff_t>(segments.size() / 2),
             segments.end());
+        continue;
+      }
+      if (std::find(touching.begin(), touching.end(), std::pair{i, j}) !=
+          touching.end()) {
+        const auto meet = MeetInVertex(s, region[i], region[j], uv_tolerance,
+                                       tolerance, checks);
+        if (!meet.ok()) return Return::Err(meet.error());
         continue;
       }
       auto separate =

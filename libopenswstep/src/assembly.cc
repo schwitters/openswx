@@ -793,6 +793,7 @@ ExportOptions SolidWorksExportOptions() {
   ExportOptions options;
   options.length_unit = LengthUnit::kMetre;
   options.tolerance = 1e-6;
+  options.max_edge_tolerance = 5e-5;
   openparasolid::IntersectionEvaluationOptions intersection;
   intersection.chart_tolerance = 1e-7;
   intersection.solve_tolerance = 1e-9;

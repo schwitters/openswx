@@ -871,6 +871,46 @@ TEST(AnalyticRegion, AcceptsLoopsThatComeCloseInPlaces) {
   // A band that is this low all around is no face.
   EXPECT_FALSE(validate(1e-9, 2 * kTolerance).ok());
 }
+TEST(AnalyticRegion, AcceptsLoopsWithACommonVertex) {
+  constexpr double kRadius = 2, kTolerance = 1e-5;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, kRadius, {1, 0, 0}};
+  // The window has its upper right corner in the inner one of an L.
+  const auto validate = [&](double gap, bool common, double inner = .6) {
+    const auto circle = [](double z) {
+      return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, kRadius};
+    };
+    const auto line = [](double u) {
+      return LineGeometry{{kRadius * std::cos(u), kRadius * std::sin(u), 0},
+                          {0, 0, 1}};
+    };
+    const Loop outer{
+        {circle(0), line(1.2), circle(1), line(inner), circle(2), line(0)},
+        {{0, 1.2}, {0, 1}, {1.2, inner}, {1, 2}, {inner, 0}, {2, 0}}};
+    const double top = 1 - gap;
+    const Loop window{{line(.6), circle(.3), line(.2), circle(top)},
+                      {{top, .3}, {.6, .2}, {.3, top}, {.2, .6}}};
+    const std::vector loops{outer.Curves(), window.Curves()};
+    uint64_t checks = 100000000;
+    std::vector<std::pair<std::size_t, std::size_t>> touching;
+    if (common) touching.emplace_back(0, 1);
+    return internal::ValidateAnalyticRegion(loops, cylinder, true, {},
+                                            kTolerance, checks, nullptr, false,
+                                            1, touching);
+  };
+  const auto region = validate(0, true);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  EXPECT_EQ(region.value().outer_loop, 0u);
+  const double area = kRadius * (1.2 + .6 - .4 * .7);
+  EXPECT_NEAR(static_cast<double>(region.value().patch.volume6.low),
+              2 * kRadius * area, 1e-6);
+  EXPECT_FALSE(validate(0, false).ok());
+  // Apart from each other, and beyond the edge.
+  EXPECT_FALSE(validate(1e-3, true).ok());
+  EXPECT_TRUE(validate(1e-3, false).ok());
+  EXPECT_FALSE(validate(-1e-3, true).ok());
+  // They also run along each other.
+  EXPECT_FALSE(validate(0, true, .5).ok());
+}
 TEST(AnalyticRegion, AcceptsCurvesThatStopInACusp) {
   // The upper edge of a cylinder is a helix up and down again. At the ends of
   // its spans, the curve rests: the control points there coincide.

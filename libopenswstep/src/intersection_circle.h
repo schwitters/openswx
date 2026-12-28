@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #ifndef OPENSWSTEP_SRC_INTERSECTION_CIRCLE_H_
 #define OPENSWSTEP_SRC_INTERSECTION_CIRCLE_H_
+#include <array>
 #include <set>
 #include <vector>
 
@@ -14,6 +15,13 @@ struct IntersectionCurveRecovery {
   openparasolid::NodeId edge;
   openparasolid::GeometryPayload geometry;
   std::vector<openparasolid::FinParameterInterval> uses;
+  // Set if the faces do not meet within the tolerance of the body, but only
+  // within this one. Then every use has a curve of its own, in the same order,
+  // which its interval belongs to; it lies on the face of the use and proves
+  // its boundary. `geometry` is written as the edge.
+  double tolerance = 0;
+  std::vector<openparasolid::GeometryPayload> own{};
+  std::array<double, 2> interval{};  // of `geometry`, along the edge
 };
 // Recognizes complete sphere/plane rings and supported polynomial swept/plane
 // intersections. Source supports determine the curve; no points are fitted.

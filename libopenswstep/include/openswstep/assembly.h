@@ -41,7 +41,9 @@ struct ModelExportOptions {
   /// greatest tolerance that the part stores with an edge of the body, up to
   /// ten times `body.tolerance`. ExportStatistics::length_uncertainty reports
   /// it. Flat faces that are too narrow for it are checked with
-  /// `body.tolerance`. It is skipped without `body.use_source_edge_tolerances`.
+  /// `body.tolerance`. The last attempt uses `body.tolerance` again, but
+  /// `body.max_edge_tolerance` for the edges that need it. All of these are
+  /// skipped without `body.use_source_edge_tolerances`.
   double fallback_tolerance = 1e-7;
   /// Configuration of the exported document. Empty: the configuration that was
   /// active when the file was saved, otherwise the first one.

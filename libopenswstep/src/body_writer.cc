@@ -168,10 +168,19 @@ class BodyWriter {
         polygon_checks_remaining_(checks),
         refinement_(refinement),
         fine_tolerance_(fine_tolerance) {
-    for (const auto& recovery : intersections)
+    for (const auto& recovery : intersections) {
       recovered_curves_.emplace(
           recovery.edge.value,
           GeometryObject{recovery.edge, '+', recovery.geometry});
+      if (recovery.own.empty()) continue;
+      for (std::size_t i = 0; i < recovery.own.size(); ++i) {
+        const auto fin = recovery.uses[i].fin;
+        recovered_curves_.emplace(fin.value,
+                                  GeometryObject{fin, '+', recovery.own[i]});
+      }
+      coarse_edges_.emplace(recovery.edge.value, &recovery);
+      writer_.IncludeSourceTolerance(recovery.tolerance);
+    }
     for (const auto& recovery : recoveries) {
       recovered_curves_.emplace(
           recovery.curve.value,
@@ -218,7 +227,11 @@ class BodyWriter {
   Result<bool> PrepareRuledPatchFace(FaceData& face);
   Result<bool> PrepareCylinderBandFace(FaceData& face);
   Result<bool> PrepareAnalyticPatchFace(FaceData& face);
-  Result<bool> PrepareAnalyticRegionFace(FaceData& face);
+  // The pairs of loops in `touching` have a common vertex.
+  Result<bool> PrepareAnalyticRegionFace(
+      FaceData& face,
+      std::span<const std::pair<std::size_t, std::size_t>> touching = {});
+  Result<bool> PreparePinchedRegionFace(FaceData& face);
   Result<bool> PrepareRotationalFace(FaceData& face);
   Result<Vector3> IsolatedPoint(const FaceTrimLoop& loop) const;
   Result<bool> AddSingularVertex(const FaceTrimLoop& loop);
@@ -230,6 +243,8 @@ class BodyWriter {
     long double value = 0;
     long double error = 0;
   };
+  Result<long double> GapVolume6(const BoundFinGeometry& fin,
+                                 Vector3 origin) const;
   Result<Volume> EnclosedVolume(const FaceComponent& component);
   Result<bool> CheckSolid();
   Result<BodyShape> Wires();
@@ -257,6 +272,8 @@ class BodyWriter {
   };
   std::map<uint32_t, std::vector<StripPcurveUse>> strip_pcurves_;
   std::map<uint32_t, GeometryObject> recovered_curves_;
+  // Edges whose faces have boundary curves of their own.
+  std::map<uint32_t, const IntersectionCurveRecovery*> coarse_edges_;
   std::deque<PlaneGeometry> flat_sweeps_;  // keeps its elements in place
   std::deque<FaceTrimming> split_faces_;   // keeps its elements in place
   std::map<uint32_t, const CircularEdgeRecovery*> recovered_edges_;
@@ -376,6 +393,12 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
                             double first, double last) {
   if (const auto found = edges_.find(edge.value); found != edges_.end())
     return Result<Id>::Ok(found->second);
+  const auto coarse = coarse_edges_.find(edge.value);
+  if (coarse != coarse_edges_.end()) {
+    curve = edge;
+    first = coarse->second->interval[0];
+    last = coarse->second->interval[1];
+  }
   const auto basis = Basis(curve);
   if (!basis.ok()) return Result<Id>::Err(basis.error());
   const bool conic =
@@ -437,7 +460,7 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
   if (!geometry.ok()) return geometry;
   if (restricted) {
     const auto associated = strip_pcurves_.find(edge.value);
-    if (associated != strip_pcurves_.end()) {
+    if (associated != strip_pcurves_.end() && coarse == coarse_edges_.end()) {
       std::vector<Id> pcurves;
       for (const auto& use : associated->second)
         pcurves.push_back(
@@ -1488,7 +1511,60 @@ Result<std::vector<std::pair<Vector3, Vector3>>> PolesAwayFrom(
   }
   return Return::Ok(std::move(out));
 }
-Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
+// Notches in a face can reach its boundary in one vertex. Files store both as
+// one loop through this vertex twice, STEP needs two.
+Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
+  const auto& source = *face.source;
+  FaceTrimming split{source.face, source.surface, source.face_sense, {}};
+  std::vector<std::pair<std::size_t, std::size_t>> touching;
+  for (const auto& loop : source.loops) {
+    if (loop.fins.size() < 2) {
+      split.loops.push_back(loop);
+      continue;
+    }
+    const auto first = split.loops.size();
+    std::vector<BoundFinGeometry> open;
+    for (const auto& fin : loop.fins) {
+      open.push_back(fin);
+      if (!fin.use.end_vertex.value)
+        return Result<bool>::Err(Error(fin.use.fin,
+                                       ErrorCode::kUnsupportedFormat,
+                                       "Pinched loops require vertices"));
+      if (fin.use.start_vertex == fin.use.end_vertex) continue;
+      const auto from =
+          std::find_if(open.begin(), open.end(), [&](const auto& other) {
+            return other.use.start_vertex == fin.use.end_vertex;
+          });
+      if (from == open.end()) continue;
+      split.loops.push_back({loop.loop, {from, open.end()}, {}});
+      open.erase(from, open.end());
+    }
+    if (!open.empty())
+      return Result<bool>::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
+                                     "Pinched loop does not close"));
+    for (std::size_t i = first; i < split.loops.size(); ++i)
+      for (std::size_t j = i + 1; j < split.loops.size(); ++j) {
+        const auto& other = split.loops[j].fins;
+        if (std::any_of(split.loops[i].fins.begin(), split.loops[i].fins.end(),
+                        [&](const auto& a) {
+                          return std::any_of(
+                              other.begin(), other.end(), [&](const auto& c) {
+                                return a.use.start_vertex == c.use.start_vertex;
+                              });
+                        }))
+          touching.emplace_back(i, j);
+      }
+  }
+  if (touching.empty())
+    return Result<bool>::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
+                                   "Loops visit no vertex twice"));
+  face.unsplit = face.source;
+  face.source = &split_faces_.emplace_back(std::move(split));
+  return PrepareAnalyticRegionFace(face, touching);
+}
+Result<bool> BodyWriter::PrepareAnalyticRegionFace(
+    FaceData& face,
+    std::span<const std::pair<std::size_t, std::size_t>> touching) {
   std::vector<std::vector<PlanarCurve>> loops;
   std::vector<std::size_t> loop_indices;
   std::vector<const FaceTrimLoop*> points;
@@ -1571,7 +1647,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(FaceData& face) {
   auto region = ValidateAnalyticRegion(
       loops, support, face.natural_sense, volume_origin_, options_.tolerance,
       polygon_checks_remaining_, face.ring ? &*face.ring : nullptr, apex,
-      refinement_);
+      refinement_, touching);
   if (!region.ok() && face.sphere &&
       region.error().code != ErrorCode::kResourceLimit) {
     // Errors in the other frames would hide the one in the source frame.
@@ -1995,7 +2071,18 @@ Result<bool> BodyWriter::PrepareFaces() {
         region.sphere = face.sphere;
         region.spherical_spun = face.spherical_spun;
         region.natural_sense = face.natural_sense;
-        const auto general = PrepareAnalyticRegionFace(region);
+        auto pinched = region;
+        auto general = PrepareAnalyticRegionFace(region);
+        if (!general.ok() &&
+            general.error().code != ErrorCode::kResourceLimit) {
+          const auto split = PreparePinchedRegionFace(pinched);
+          if (split.ok()) {
+            general = split;
+            region = std::move(pinched);
+          } else if (pinched.unsplit) {
+            general = split;
+          }
+        }
         if (general.ok()) {
           prepared = general;
           face = std::move(region);
@@ -2289,6 +2376,36 @@ Result<bool> BodyWriter::OrientFaces() {
   }
   return Result<bool>::Ok(true);
 }
+// Half of the greatest error of EnclosedVolume() by the gap between the two
+// boundary curves of an edge: a strip as wide as its tolerance.
+Result<long double> BodyWriter::GapVolume6(const BoundFinGeometry& fin,
+                                           Vector3 origin) const {
+  using Return = Result<long double>;
+  const auto coarse = coarse_edges_.find(fin.use.edge.value);
+  if (coarse == coarse_edges_.end()) return Return::Ok(0);
+  const auto basis = Basis(fin.curve);
+  if (!basis.ok()) return Return::Err(basis.error());
+  constexpr unsigned kSamples = 32;
+  long double length = 0, distance = 0;
+  std::optional<Vector3> previous;
+  for (unsigned i = 0; i <= kSamples; ++i) {
+    const auto at = EvaluateCurve(
+        basis.value()->payload,
+        std::lerp(fin.start, fin.end, static_cast<double>(i) / kSamples));
+    if (!at.ok()) return Return::Err(at.error());
+    const auto p = at.value().position, d = Difference(p, origin);
+    distance = std::max<long double>(distance, std::hypot(d.x, d.y, d.z));
+    if (previous) {
+      const auto step = Difference(p, *previous);
+      length += std::hypot(step.x, step.y, step.z);
+    }
+    previous = p;
+  }
+  // Twice the area times the distance, with room for the samples.
+  constexpr long double kRoom = 2;
+  return Return::Ok(kRoom * coarse->second->tolerance * length *
+                    (distance + length));
+}
 // Six times the volume that a closed component encloses, negative around a
 // void.
 Result<BodyWriter::Volume> BodyWriter::EnclosedVolume(
@@ -2306,6 +2423,13 @@ Result<BodyWriter::Volume> BodyWriter::EnclosedVolume(
   long double volume6 = 0, volume_error = 0;
   for (const std::size_t i : component.faces) {
     const auto& face = faces_[i];
+    if (!coarse_edges_.empty())
+      for (const auto& loop : face.source->loops)
+        for (const auto& fin : loop.fins) {
+          const auto gap = GapVolume6(fin, origin);
+          if (!gap.ok()) return Result<Volume>::Err(gap.error());
+          volume_error += gap.value();
+        }
     if (face.analytic_patch || face.nurbs_patch) {
       const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;
       const auto interval = face.analytic_patch ? face.analytic_patch->volume6
@@ -2917,6 +3041,8 @@ Result<BodyShape> BuildBody(const Model& model,
                             const ExportOptions& options,
                             double fine_tolerance) {
   auto body = source;
+  const double max_edge_tolerance =
+      options.use_source_edge_tolerances ? options.max_edge_tolerance : 0;
   SnapIntervals(model, body);
   // Known before the expensive certificates of all edges and faces.
   if (body.topology.boundary.kind == BodyKind::kSolid) {
@@ -2924,8 +3050,8 @@ Result<BodyShape> BuildBody(const Model& model,
     if (!material.ok()) return Result<BodyShape>::Err(material.error());
   }
   uint64_t remaining = options.max_polygon_checks;
-  const auto splines =
-      RecoverTolerantSplines(model, body, options.tolerance, remaining);
+  const auto splines = RecoverTolerantSplines(
+      model, body, options.tolerance, remaining, nullptr, max_edge_tolerance);
   if (!splines.ok()) return Result<BodyShape>::Err(splines.error());
   std::set<uint32_t> spline_edges;
   for (const auto& edge : splines.value()) spline_edges.insert(edge.edge.value);
@@ -2940,7 +3066,7 @@ Result<BodyShape> BuildBody(const Model& model,
     for (const auto &[edge, error] : unsupported)
       edges.insert(edge);
     auto traced = RecoverTolerantSplines(model, body, options.tolerance,
-                                         remaining, &edges);
+                                         remaining, &edges, max_edge_tolerance);
     if (!traced.ok()) {
       auto error = traced.error();
       if (error.code == ErrorCode::kUnsupportedFormat) {
@@ -2995,19 +3121,22 @@ Result<BodyShape> BuildBody(const Model& model,
   };
   if (recovered.value().empty() && curves.empty()) return build(body);
   auto normalized = body;
-  std::map<uint32_t, std::pair<NodeId, const FinParameterInterval*>>
-      intersection_uses;
-  for (const auto& edge : curves)
+  std::map<uint32_t, const FinParameterInterval*> intersection_uses;
+  std::set<uint32_t> coarse;
+  for (const auto& edge : curves) {
+    if (!edge.own.empty()) coarse.insert(edge.edge.value);
     for (const auto& use : edge.uses)
-      intersection_uses.emplace(use.fin.value, std::pair{edge.edge, &use});
+      intersection_uses.emplace(use.fin.value, &use);
+  }
   for (auto& face : normalized.faces)
     for (auto& loop : face.loops)
       for (auto& fin : loop.fins) {
         const auto found = intersection_uses.find(fin.use.fin.value);
         if (found == intersection_uses.end()) continue;
-        fin.curve = found->second.first;
-        fin.start = found->second.second->start;
-        fin.end = found->second.second->end;
+        fin.curve =
+            coarse.contains(fin.use.edge.value) ? fin.use.fin : fin.use.edge;
+        fin.start = found->second->start;
+        fin.end = found->second->end;
         fin.use.fin_curve = {};
       }
   std::map<uint32_t, std::pair<NodeId, const CircularEdgeRecovery::Use*>> uses;

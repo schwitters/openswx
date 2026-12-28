@@ -35,11 +35,17 @@ LiftParameterCurve(const openparasolid::Model& model,
 // lifted is then replaced by cubic pieces whose distance is only sampled. It
 // can also become the curve of the edge; the checks of the faces must prove
 // that it stays on their surfaces.
+//
+// An edge that cannot be recovered within `tolerance` may be as inaccurate as
+// the tolerance that is stored with it, if that is at most
+// `max_edge_tolerance`. Its ends must still meet the vertices within
+// `tolerance`.
 [[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
-RecoverTolerantSplines(const openparasolid::Model &model,
-                       const openparasolid::BodyGeometryBinding &body,
-                       double tolerance, uint64_t &remaining_checks,
-                       const std::set<uint32_t> *traced_edges = nullptr);
+RecoverTolerantSplines(const openparasolid::Model& model,
+                       const openparasolid::BodyGeometryBinding& body,
+                       double tolerance, uint64_t& remaining_checks,
+                       const std::set<uint32_t>* traced_edges = nullptr,
+                       double max_edge_tolerance = 0);
 // Replaces an open intersection of any two surfaces by cubic pieces within
 // `allowance`, which is only sampled. The checks of the faces must prove that
 // the curve stays on their surfaces. Returns nothing if this fails.

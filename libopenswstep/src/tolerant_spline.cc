@@ -573,11 +573,13 @@ bool Close(GeometryPayload& curve, double allowance) {
   for (std::size_t i = 0; i < 3; ++i) p[last + i] = p[i] / v * w;
   return true;
 }
-Result<std::optional<IntersectionCurveRecovery>>
-Recover(const Model &model, NodeId edge,
-        const std::vector<const BoundFinGeometry *> &fins,
-        const std::map<uint32_t, Vector3> &vertices, double tolerance,
-        bool trace, uint64_t &checks) {
+// With a `limit` above the tolerance, the curves of the faces may be that far
+// from each other, and each face keeps its own one.
+Result<std::optional<IntersectionCurveRecovery>> Recover(
+    const Model& model, NodeId edge,
+    const std::vector<const BoundFinGeometry*>& fins,
+    const std::map<uint32_t, Vector3>& vertices, double tolerance, double limit,
+    bool trace, uint64_t& checks) {
   using Return = Result<std::optional<IntersectionCurveRecovery>>;
   const bool closed =
       std::all_of(fins.begin(), fins.end(), [](const auto* fin) {
@@ -585,6 +587,7 @@ Recover(const Model &model, NodeId edge,
       });
   // Part of the tolerance for curves that are not exact.
   const double allowance = tolerance / (trace ? 64 : 1024);
+  const bool coarse = limit > tolerance;
   std::vector<Use> uses;
   for (const auto* fin : fins) {
     auto use = Lift(model, *fin, allowance, checks);
@@ -635,7 +638,7 @@ Recover(const Model &model, NodeId edge,
                    last = same ? m.last : m.first;
       const auto follows =
           FollowsCurve({&m.geometry, first, last}, use.curve,
-                       use.first > use.last, tolerance - allowance, checks);
+                       use.first > use.last, limit - allowance, checks);
       if (!follows.ok()) {
         error = follows.error();
         break;
@@ -652,7 +655,32 @@ Recover(const Model &model, NodeId edge,
           error = {ErrorCode::kUnsupportedFormat, 0,
                    "Tolerant spline edge misses its vertices"};
       }
-      out.uses.push_back({use.fin->use.fin, first, last});
+      if (!coarse) {
+        out.uses.push_back({use.fin->use.fin, first, last});
+        continue;
+      }
+      const auto own = AsMaster(use);
+      if (!own.ok()) return Return::Err(own.error());
+      if (!own.value()) return Return::Ok(std::nullopt);
+      for (const auto& [vertex, parameter] :
+           {std::pair{use.fin->use.start_vertex, own.value()->first},
+            std::pair{use.fin->use.end_vertex, own.value()->last}}) {
+        const auto found = vertices.find(vertex.value);
+        const auto point = EvaluateCurve(own.value()->geometry, parameter);
+        if (!point.ok()) return Return::Err(point.error());
+        if (found == vertices.end() ||
+            Length(point.value().position, found->second) > tolerance)
+          error = {ErrorCode::kUnsupportedFormat, 0,
+                   "Tolerant spline edge misses its vertices"};
+      }
+      out.uses.push_back(
+          {use.fin->use.fin, own.value()->first, own.value()->last});
+      out.own.push_back(own.value()->geometry);
+    }
+    if (coarse) {
+      out.tolerance = limit;
+      out.interval = {m.forward ? m.first : m.last,
+                      m.forward ? m.last : m.first};
     }
     if (!error) return Return::Ok(std::move(out));
     if (error->code == ErrorCode::kResourceLimit) return Return::Err(*error);
@@ -699,10 +727,10 @@ Result<std::optional<NurbsCurveGeometry>> TraceIntersection(
       },
       [](double) { return true; }, allowance, checks);
 }
-Result<std::vector<IntersectionCurveRecovery>>
-RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,
-                       double tolerance, uint64_t &remaining_checks,
-                       const std::set<uint32_t> *traced_edges) {
+Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
+    const Model& model, const BodyGeometryBinding& body, double tolerance,
+    uint64_t& remaining_checks, const std::set<uint32_t>* traced_edges,
+    double max_edge_tolerance) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
   for (const auto& face : body.faces)
@@ -722,8 +750,24 @@ RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,
                  (traced_edges || fin->use.start_vertex != fin->use.end_vertex);
         }))
       continue;
-    auto recovered = Recover(model, NodeId{id}, fins, vertices, tolerance,
-                             traced_edges != nullptr, remaining_checks);
+    auto recovered =
+        Recover(model, NodeId{id}, fins, vertices, tolerance, tolerance,
+                traced_edges != nullptr, remaining_checks);
+    const auto* edge = model.FindNode(NodeId{id});
+    const double stored = edge ? edge->edge_tolerance.value_or(0) : 0;
+    const bool failed = recovered.ok() ? !recovered.value() && traced_edges
+                                       : recovered.error().code ==
+                                             ErrorCode::kUnsupportedFormat;
+    if (failed && stored > tolerance && stored <= max_edge_tolerance) {
+      // The comparison needs some room beyond the stored value.
+      constexpr double kRoom = 1.125;
+      auto coarse = Recover(model, NodeId{id}, fins, vertices, tolerance,
+                            std::min(kRoom * stored, max_edge_tolerance), true,
+                            remaining_checks);
+      if (coarse.ok() ? coarse.value().has_value()
+                      : coarse.error().code == ErrorCode::kResourceLimit)
+        recovered = std::move(coarse);
+    }
     if (!recovered.ok())
       return Return::Err({recovered.error().code, recovered.error().offset,
                           "STEP tolerant edge " + std::to_string(id) + ": " +

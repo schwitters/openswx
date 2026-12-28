@@ -17,8 +17,10 @@ Result<bool> ValidateOptions(const ExportOptions& options) {
       (options.schema != StepSchema::kAp214 &&
        options.schema != StepSchema::kAp242) ||
       !std::isfinite(options.tolerance) || options.tolerance <= 0 ||
-      options.max_entities == 0 || options.max_output_bytes == 0 ||
-      options.max_polygon_checks == 0 || options.product_name.size() > 1024 ||
+      !std::isfinite(options.max_edge_tolerance) ||
+      options.max_edge_tolerance < 0 || options.max_entities == 0 ||
+      options.max_output_bytes == 0 || options.max_polygon_checks == 0 ||
+      options.product_name.size() > 1024 ||
       !std::all_of(options.product_name.begin(), options.product_name.end(),
                    [](unsigned char ch) { return ch >= 32 && ch <= 126; }))
     return Result<bool>::Err(
@@ -93,8 +95,10 @@ double EdgeTolerance(const openparasolid::Model& model,
 }  // namespace
 Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
                                          openparasolid::NodeId body,
-                                         const ExportOptions& options,
+                                         const ExportOptions& requested,
                                          double fallback_tolerance) {
+  auto options = requested;
+  options.max_edge_tolerance = 0;
   // Keeps the first error.
   auto shape = ExportShape(model, body, options);
   if (!shape.ok() && fallback_tolerance > 0 &&
@@ -119,6 +123,13 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
         coarse.tolerance > kMaxEdgeTolerance * options.tolerance)
       continue;
     auto next = ExportShape(model, body, coarse, options.tolerance);
+    if (next.ok()) return next;
+  }
+  // Details of the body can be finer than its worst edges. These then get their
+  // own tolerance.
+  if (stored > options.tolerance &&
+      requested.max_edge_tolerance > options.tolerance) {
+    auto next = ExportShape(model, body, requested);
     if (next.ok()) return next;
   }
   return shape;
