@@ -3144,6 +3144,82 @@ inline ModelFixture SpunSpindleBand(bool solid = true, double shorter = 0) {
   }
   return f;
 }
+// A plate with an open tube on it. The circle between them touches the middle
+// of an edge of the plate, and one loop runs along both. `turn` moves the
+// centre around the common vertex, `depth` is the length of the plate.
+inline ModelFixture TouchingTube(double turn = 0, double depth = 3) {
+  const double x = 2 + std::sin(turn), y = std::cos(turn);
+  auto f = Polyhedron({{0, 0, 0},
+                       {2, 0, 0},
+                       {4, 0, 0},
+                       {4, depth, 0},
+                       {0, depth, 0},
+                       {2, 0, 1}},
+                      {{0, 1, 2, 3, 4}});
+  for (auto& node : f.report.nodes)
+    if (node.index == 700) node.fields[1].values = {0., 0., 1.};
+  for (const uint32_t top : {0u, 1u}) {
+    const uint32_t edge = 105 + top, forward = 1020 + 4 * top,
+                   vertex = top ? 205 : 201;
+    f.Add(16, edge,
+          {Pointer("owner", 1, 1029), Pointer("previous", edge - 1, 16),
+           Pointer("next", top ? 0 : 106, 16), Pointer("halfedge", forward, 17),
+           Pointer("curve", 4005 + top, 1008)});
+    f.Add(31, 4005 + top,
+          {Numbers("center", {x, y, double(top)}, FieldType::kVector),
+           Numbers("normal", {0, 0, 1}, FieldType::kVector),
+           Numbers("x_axis", {2 - x, -y, 0}, FieldType::kVector),
+           Numbers("radius", {1}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    for (const uint32_t back : {0u, 1u}) {
+      const uint32_t fin = forward + back;
+      // The plate has the lower backward fin; the upper forward one is free.
+      const uint32_t loop = top ? (back ? 602 : 0) : (back ? 600 : 601);
+      const bool ring = loop > 600;
+      f.Add(
+          17, fin,
+          {Pointer("edge", edge, 16), Pointer("vertex", vertex, 18),
+           Pointer("other", forward + 1 - back, 17), Pointer("loop", loop, 15),
+           Pointer("forward",
+                   ring   ? fin
+                   : loop ? 1004
+                          : 0,
+                   17),
+           Pointer("backward",
+                   ring   ? fin
+                   : loop ? 1000
+                          : 0,
+                   17),
+           Pointer("curve", 0, 1008),
+           Pointer("next_at_vx", back ? 0 : fin + 1, 17),
+           ByteValue("sense", back ? '-' : '+', FieldType::kCharacter)});
+    }
+    f.Add(15, 601 + top,
+          {Pointer("face", 301, 14), Pointer("halfedge", top ? 1025 : 1020, 17),
+           Pointer("next", top ? 0 : 602, 15)});
+  }
+  Set(f, 104, "next", 105);
+  Set(f, 1000, "forward", 1021);
+  Set(f, 1004, "backward", 1021);
+  Set(f, 201, "halfedge", 1000);
+  Set(f, 1000, "next_at_vx", 1005);
+  Set(f, 1005, "next_at_vx", 1020);
+  Set(f, 205, "halfedge", 1024);
+  Set(f, 300, "next", 301);
+  Set(f, 300, "next_front", 301);
+  f.Add(14, 301,
+        {Pointer("loop", 601, 15), Pointer("surface", 701, 1006),
+         Pointer("shell", 4, 13), Pointer("front_shell", 4, 13),
+         Pointer("previous", 300, 14), Pointer("next", 0, 14),
+         Pointer("previous_front", 300, 14), Pointer("next_front", 0, 14),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(51, 701,
+        {Numbers("origin", {x, y, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector), Numbers("radius", {1}),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  return f;
+}
 // A U-shaped sliver whose arms are 0.5 um wide. The two long lines of each arm
 // end at one vertex between them.
 inline ModelFixture Sliver(double width = 5e-7) {

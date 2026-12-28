@@ -117,6 +117,8 @@ struct FaceData {
   long double planar_area_error = 0;
   long double axial_height = 0;
   Vector3 reference_point;
+  // The loops as stored, if `source` has them split at a vertex.
+  const FaceTrimming* unsplit = nullptr;
   std::optional<CircularBand> cone_band;
   std::optional<TorusBand> torus_band;
   std::optional<TorusMeridianBand> torus_meridian;
@@ -206,7 +208,10 @@ class BodyWriter {
   Result<bool> PrepareConicFace(FaceData& face);
   Result<bool> PrepareConeApexFace(FaceData& face);
   Result<bool> PrepareCurvedPlanarFace(FaceData& face);
-  Result<bool> PrepareSimplePlanarFace(FaceData& face);
+  // `replaced` has other curves for some fins.
+  Result<bool> PrepareSimplePlanarFace(
+      FaceData& face, const std::map<uint32_t, GeometryPayload>& replaced = {});
+  Result<bool> PrepareTouchingHolesFace(FaceData& face);
   Result<bool> PrepareRuledPatchFace(FaceData& face);
   Result<bool> PrepareCylinderBandFace(FaceData& face);
   Result<bool> PrepareAnalyticPatchFace(FaceData& face);
@@ -249,6 +254,7 @@ class BodyWriter {
   std::map<uint32_t, std::vector<StripPcurveUse>> strip_pcurves_;
   std::map<uint32_t, GeometryObject> recovered_curves_;
   std::deque<PlaneGeometry> flat_sweeps_;  // keeps its elements in place
+  std::deque<FaceTrimming> split_faces_;   // keeps its elements in place
   std::map<uint32_t, const CircularEdgeRecovery*> recovered_edges_;
   std::map<uint32_t, std::vector<EdgeUse>> uses_;
   std::set<uint32_t> analytic_boundary_edges_;
@@ -719,7 +725,8 @@ std::optional<PlaneGeometry> FlatSweep(const SweptSurfaceGeometry& swept,
   }
   return PlaneGeometry{origin, *unit(across), *along};
 }
-Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
+Result<bool> BodyWriter::PrepareSimplePlanarFace(
+    FaceData& face, const std::map<uint32_t, GeometryPayload>& replaced) {
   std::deque<GeometryPayload> polynomials; // keeps its elements in place
   std::vector<std::vector<PlanarCurve>> loops;
   for (const auto& source : face.source->loops) {
@@ -736,6 +743,9 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
       const auto basis = Basis(fin.curve);
       if (!basis.ok()) return Result<bool>::Err(basis.error());
       const auto *payload = &basis.value()->payload;
+      if (const auto found = replaced.find(fin.use.fin.value);
+          found != replaced.end())
+        payload = &found->second;
       const auto *spline = std::get_if<NurbsCurveGeometry>(payload);
       if (spline)
         if (auto plain = WithoutEqualWeights(*spline)) {
@@ -771,6 +781,138 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(FaceData& face) {
                                    loops.front().front().start);
   if (!first.ok()) return Result<bool>::Err(first.error());
   face.reference_point = first.value().position;
+  return Result<bool>::Ok(true);
+}
+// Whether a closed edge is only a part of a loop.
+bool IsClosedPart(const FaceTrimLoop& loop, const BoundFinGeometry& fin) {
+  return loop.fins.size() > 1 && fin.use.start_vertex.value &&
+         fin.use.start_vertex == fin.use.end_vertex;
+}
+bool HasClosedPart(const FaceTrimming& face) {
+  return std::any_of(
+      face.loops.begin(), face.loops.end(), [](const auto& loop) {
+        return std::any_of(
+            loop.fins.begin(), loop.fins.end(),
+            [&](const auto& fin) { return IsClosedPart(loop, fin); });
+      });
+}
+// A circular hole can touch the edges around it at its vertex. Files store both
+// as one loop through this vertex twice, STEP needs two.
+Result<bool> BodyWriter::PrepareTouchingHolesFace(FaceData& face) {
+  const auto& source = *face.source;
+  const auto fail = [&](const char* message) {
+    return Result<bool>::Err(
+        Error(source.face, ErrorCode::kUnsupportedFormat, message));
+  };
+  struct Hole {
+    NodeId fin, vertex;
+    CircleGeometry circle;
+  };
+  std::vector<Hole> holes;
+  FaceTrimming split{source.face, source.surface, source.face_sense, {}};
+  for (const auto& loop : source.loops) {
+    FaceTrimLoop rest{loop.loop, {}, loop.isolated_vertex};
+    std::vector<FaceTrimLoop> parts;
+    std::set<uint32_t> vertices;
+    for (const auto& fin : loop.fins) {
+      if (!IsClosedPart(loop, fin)) {
+        if (loop.fins.size() > 1 &&
+            (!fin.use.start_vertex.value ||
+             !vertices.insert(fin.use.start_vertex.value).second))
+          return fail(
+              "Multi-edge planar loops require distinct non-null source "
+              "vertices");
+        rest.fins.push_back(fin);
+        continue;
+      }
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      const auto* circle = std::get_if<CircleGeometry>(&basis.value()->payload);
+      if (!circle || fin.use.fin_curve.value)
+        return fail("Closed parts of planar loops require accurate circles");
+      holes.push_back({fin.use.fin, fin.use.start_vertex, *circle});
+      parts.push_back({loop.loop, {fin}, {}});
+    }
+    if (rest.fins.empty())
+      return fail("Planar loops of closed edges only are not supported");
+    split.loops.push_back(std::move(rest));
+    split.loops.insert(split.loops.end(), parts.begin(), parts.end());
+  }
+  const auto distance = [](Vector3 a, Vector3 b) {
+    return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  };
+  // No other edge reaches into the circles, and only lines from the common
+  // vertex touch them.
+  std::map<uint32_t, GeometryPayload> replaced;
+  long double removed = 0;
+  for (const auto& hole : holes) {
+    const auto center = hole.circle.center;
+    const double radius = hole.circle.radius, clear = options_.tolerance,
+                 contact = options_.tolerance / 1024;
+    for (const auto& loop : split.loops)
+      for (const auto& fin : loop.fins) {
+        if (fin.use.fin == hole.fin) continue;
+        if (!polygon_checks_remaining_)
+          return Result<bool>::Err(
+              Error(source.face, ErrorCode::kResourceLimit,
+                    "Planar boundary comparison limit exceeded"));
+        --polygon_checks_remaining_;
+        const auto basis = Basis(fin.curve);
+        if (!basis.ok()) return Result<bool>::Err(basis.error());
+        const auto& payload = basis.value()->payload;
+        if (const auto* line = std::get_if<LineGeometry>(&payload)) {
+          const auto& d = line->direction;
+          const double foot = (center.x - line->origin.x) * d.x +
+                              (center.y - line->origin.y) * d.y +
+                              (center.z - line->origin.z) * d.z;
+          const auto away = [&](double parameter) -> Result<double> {
+            const auto at = EvaluateCurve(payload, parameter);
+            if (!at.ok()) return Result<double>::Err(at.error());
+            return Result<double>::Ok(distance(at.value().position, center) -
+                                      radius);
+          };
+          const auto nearest =
+              away(std::clamp(foot, std::min(fin.start, fin.end),
+                              std::max(fin.start, fin.end)));
+          const auto first = away(fin.start), last = away(fin.end);
+          for (const auto* value : {&nearest, &first, &last})
+            if (!value->ok()) return Result<bool>::Err(value->error());
+          const bool starts = fin.use.start_vertex == hole.vertex,
+                     ends = fin.use.end_vertex == hole.vertex;
+          if (starts != ends ? nearest.value() < -contact ||
+                                   (starts ? last : first).value() <= clear
+                             : nearest.value() <= clear)
+            return fail("Planar loop meets the circle at its vertex again");
+        } else if (const auto* circle = std::get_if<CircleGeometry>(&payload)) {
+          if (std::abs(distance(circle->center, center) - circle->radius) -
+                  radius <=
+              clear)
+            return fail("Planar loop meets the circle at its vertex again");
+        } else {
+          return fail("Circles at a vertex require lines and circles around");
+        }
+      }
+    // Therefore a smaller circle has the same position among the other loops.
+    auto smaller = hole.circle;
+    smaller.radius /= 2;
+    replaced.emplace(hole.fin.value, smaller);
+    removed += std::numbers::pi_v<long double> *
+               (static_cast<long double>(radius) * radius -
+                static_cast<long double>(smaller.radius) * smaller.radius);
+  }
+  face.unsplit = face.source;
+  face.source = &split_faces_.emplace_back(std::move(split));
+  const auto simple = PrepareSimplePlanarFace(face, replaced);
+  if (!simple.ok()) return simple;
+  const auto& outer = face.source->loops[face.outer_loop.value_or(0)];
+  if (outer.fins.size() == 1 && replaced.contains(outer.fins[0].use.fin.value))
+    return fail("Circles at a vertex must be holes");
+  face.planar_area -= removed;
+  if (!(face.planar_area > 0)) return fail("Planar face area is nonpositive");
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins)
+      uses_[fin.use.edge.value].push_back(
+          {faces_.size(), fin.use.sense == TopologySense::kForward});
   return Result<bool>::Ok(true);
 }
 Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
@@ -1747,6 +1889,12 @@ Result<bool> BodyWriter::PrepareFaces() {
       faces_.push_back(std::move(face));
       continue;
     }
+    if (plane && HasClosedPart(source)) {
+      const auto prepared = PrepareTouchingHolesFace(face);
+      if (!prepared.ok()) return prepared;
+      faces_.push_back(std::move(face));
+      continue;
+    }
     if (plane) {
       bool curved = false;
       for (const auto& loop : source.loops) {
@@ -1877,7 +2025,8 @@ Result<bool> BodyWriter::CheckVertexLinks() {
   // when a circular edge is shared by a cap and a cylindrical mantle.
   std::map<uint32_t, std::map<uint64_t, std::vector<uint64_t>>> links;
   for (const auto& face : faces_) {
-    for (const auto& loop : face.source->loops) {
+    for (const auto& loop :
+         (face.unsplit ? face.unsplit : face.source)->loops) {
       const auto& fins = loop.fins;
       for (std::size_t i = 0; i < fins.size(); ++i) {
         // Vertex-free conic rings have no source vertex link; serialization

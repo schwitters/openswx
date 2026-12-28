@@ -3949,6 +3949,37 @@ TEST(OpenSwStep, ExportsSpindleBandsWithArcsUpToTheAxis) {
   // Other bounded arcs are not mapped.
   EXPECT_FALSE(Export(test::SpunSpindleBand(true, .1)).ok());
 }
+TEST(OpenSwStep, ExportsHolesThatTouchTheirOuterLoopAtAVertex) {
+  for (const auto& source :
+       {test::TouchingTube(), test::RotateAndTranslate(test::TouchingTube())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& text = result.value().text;
+    EXPECT_EQ(result.value().statistics.faces, 2u);
+    EXPECT_EQ(result.value().statistics.edges, 7u);
+    EXPECT_EQ(result.value().statistics.vertices, 6u);
+    // The plate has an outer loop and a hole.
+    EXPECT_NE(text.find("=FACE_OUTER_BOUND("), std::string::npos);
+    std::size_t loops = 0;
+    for (auto at = text.find("=EDGE_LOOP("); at != std::string::npos;
+         at = text.find("=EDGE_LOOP(", at + 1))
+      ++loops;
+    EXPECT_EQ(loops, 4u);
+    CheckReferences(result.value());
+  }
+  // The circle crosses the edge at the vertex.
+  for (const double turn : {.1, -.1, 1e-3})
+    EXPECT_FALSE(Export(test::TouchingTube(turn)).ok()) << turn;
+  // It also touches or crosses the opposite edge.
+  for (const double depth : {2 + 1e-8, 2., 1.5})
+    EXPECT_FALSE(Export(test::TouchingTube(0, depth)).ok()) << depth;
+  EXPECT_TRUE(Export(test::TouchingTube(0, 2 + 1e-5)).ok());
+  auto options = Options();
+  options.max_polygon_checks = 3;
+  const auto limited = Export(test::TouchingTube(), options);
+  ASSERT_FALSE(limited.ok());
+  EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+}
 TEST(OpenSwStep, ExportsSliversThatEndAtOneVertex) {
   auto options = Options();
   options.tolerance = 1e-6;

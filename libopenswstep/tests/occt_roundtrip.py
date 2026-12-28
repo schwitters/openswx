@@ -74,6 +74,7 @@ CASES = {
     "spindle-solid-seams": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-small-major": (2,3,3,1,"volume",math.pi*(.0625**2+.03125*math.pi+2/3)),
     "spindle-solid-oblique": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
+    "touching-tube": (6,8,2,0,"area",12+math.pi),
     "spindle-spun": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-spun-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
     "cylinder-spline-mantle": (2,3,3,1,"volume",SPLINE_MANTLE_VOLUME),

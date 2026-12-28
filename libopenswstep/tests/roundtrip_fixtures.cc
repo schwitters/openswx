@@ -1436,6 +1436,7 @@ int main(int argc, char** argv) {
                                                                                          test::NonringToroidalBand(
                                                                                              .5,
                                                                                              false)},
+                                                                                        {"touching-tube", test::TouchingTube()},
                                                                                         {"spindle-spun", test::SpunSpindleBand()},
                                                                                         {"spindle-spun-sheet", test::SpunSpindleBand(false)},
                                                                                         {"cylinder-spline-mantle", test::SplineMantleCylinder()},
