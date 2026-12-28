@@ -29,6 +29,16 @@ enum class LengthUnit {
   kMillimetre,   ///< Coordinates and tolerances are expressed in millimetres.
 };
 
+/// @brief Application protocol of the STEP file. The geometry, colours and
+/// product structure are the same in both.
+enum class StepSchema {
+  kAp214,  ///< `AUTOMOTIVE_DESIGN`, ISO 10303-214:2010.
+  /// `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF` with the identifier of
+  /// the first edition, ISO 10303-242:2014. Later editions have all entities
+  /// that are used here, too.
+  kAp242,
+};
+
 /// @brief Caller settings and positive resource budgets for one selected body.
 struct ExportOptions {
   /// Required source unit. No unit is guessed from model coordinates.
@@ -45,6 +55,8 @@ struct ExportOptions {
   bool use_source_edge_tolerances = true;
   /// Product name, printable ASCII, at most 1024 bytes. Quotes are escaped.
   std::string product_name = "SolidWorks body";
+  /// Application protocol that the file declares.
+  StepSchema schema = StepSchema::kAp214;
   /// Aggregate cap on generated STEP instances, including product metadata.
   uint64_t max_entities = 1000000;
   /// Cap on the complete owned Part 21 output, including its header.
@@ -116,7 +128,7 @@ struct ExportStatistics {
   double length_uncertainty = 0;
 };
 
-/// @brief Owned ISO 10303-21/AP214 document; no source model lifetime
+/// @brief Owned ISO 10303-21 document; no source model lifetime
 /// dependency.
 struct StepDocument {
   std::string text;             ///< Complete STEP text, using LF line endings.

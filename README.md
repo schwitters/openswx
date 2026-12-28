@@ -59,7 +59,7 @@ Extracted data per document:
 
 ### libopenswstep
 
-An MIT-licensed C++20 static library that writes STEP AP214 files using
+An MIT-licensed C++20 static library that writes STEP AP214 or AP242 files using
 `libopenswx` extraction and `libopenparasolid` decoding, topology and geometry
 binding. The supported subset covers analytic wire bodies, point-only
 acorns, planar polygon sheets with holes and closed planar solids with through

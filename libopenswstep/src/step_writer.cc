@@ -130,6 +130,19 @@ Id StepWriter::Placement(Vector3 origin, Vector3 normal, Vector3 x_axis) {
   return Add("AXIS2_PLACEMENT_3D(''," + Reference(point) + ',' +
              Reference(axis) + ',' + Reference(x) + ')');
 }
+Id StepWriter::Application() {
+  const bool ap242 = options_.schema == StepSchema::kAp242;
+  const auto application =
+      Add(ap242 ? "APPLICATION_CONTEXT('managed model based 3d engineering')"
+                : "APPLICATION_CONTEXT('automotive design')");
+  // A rule of each schema prescribes its name here. That of the first edition
+  // of AP242 is without the "_mim_lf" of the later ones.
+  Add(std::string("APPLICATION_PROTOCOL_DEFINITION('international standard',") +
+      (ap242 ? "'ap242_managed_model_based_3d_engineering',2014,"
+             : "'automotive_design',2000,") +
+      Reference(application) + ')');
+  return application;
+}
 Id StepWriter::Context() {
   const auto prefix =
       options_.length_unit == LengthUnit::kMillimetre ? ".MILLI." : "$";
@@ -250,10 +263,7 @@ void StepWriter::Styles(Id context) {
 Result<StepDocument> StepWriter::Finish(std::string_view representation,
                                         std::span<const Id> items,
                                         ExportStatistics statistics) {
-  const auto application = Add("APPLICATION_CONTEXT('automotive design')");
-  Add("APPLICATION_PROTOCOL_DEFINITION('international "
-      "standard','automotive_design',2000," +
-      Reference(application) + ')');
+  const auto application = Application();
   const auto product_context =
       Add("PRODUCT_CONTEXT(''," + Reference(application) + ",'mechanical')");
   const auto product = Add("PRODUCT('body'," + Quote(options_.product_name) +
@@ -288,7 +298,12 @@ Result<StepDocument> StepWriter::Document(std::string_view description,
       "FILE_NAME('model.step','1970-01-01T00:00:00',(''),(''),"
       "'libopenswstep " OPENSWSTEP_VERSION_STRING
       "','openswx','');\n"
-      "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n";
+      "FILE_SCHEMA(('" +
+      (options_.schema == StepSchema::kAp242
+           ? "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF "
+             "{ 1 0 10303 442 1 1 4 }"
+           : "AUTOMOTIVE_DESIGN") +
+      "'));\nENDSEC;\nDATA;\n";
   constexpr std::string_view footer = "ENDSEC;\nEND-ISO-10303-21;\n";
   const auto available = options_.max_output_bytes - entities_.size();
   if (header.size() > available || footer.size() > available - header.size())

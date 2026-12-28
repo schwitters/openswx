@@ -827,6 +827,24 @@ TEST_F(AssemblyTest, KeepsStructureNamesAndPlacements) {
   }
   for (const auto& id : used) EXPECT_TRUE(defined.contains(id)) << id;
 }
+TEST_F(AssemblyTest, DeclaresSelectedSchema) {
+  Write("box.sldprt", PartStreams(Box()));
+  Write("top.sldasm", AssemblyStreams({{"box-1", "D:\\old\\box.sldprt"}}));
+  const auto ap214 = Export();
+  EXPECT_EQ(Count(ap214.text, "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'))"), 1u);
+  ModelExportOptions options;
+  options.body.schema = StepSchema::kAp242;
+  const auto ap242 = Export("top.sldasm", options);
+  EXPECT_EQ(Count(ap242.text,
+                  "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_"
+                  "MIM_LF { 1 0 10303 442 1 1 4 }'))"),
+            1u);
+  EXPECT_EQ(
+      Count(ap242.text, "'ap242_managed_model_based_3d_engineering',2014,"),
+      1u);
+  EXPECT_EQ(Count(ap242.text, "automotive"), 0u);
+  EXPECT_EQ(ap242.statistics.entities, ap214.statistics.entities);
+}
 TEST_F(AssemblyTest, ReportsEverythingThatIsMissing) {
   Write("box.sldprt", PartStreams(Box()));
   WriteBytes("broken.sldprt", Text("no SolidWorks file"));

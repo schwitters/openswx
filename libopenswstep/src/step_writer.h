@@ -78,6 +78,8 @@ class StepWriter {
   // without a colour get that of the body, otherwise the given one, if any.
   std::vector<Id> Append(const BodyShape& shape,
                          std::optional<Colour> colour = std::nullopt);
+  // Adds the application context and protocol of the selected schema.
+  Id Application();
   // Adds the length, angle and tolerance context of representations.
   Id Context();
   // Adds the colours of all bodies appended so far.

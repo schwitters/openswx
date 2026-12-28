@@ -14,15 +14,18 @@ namespace internal {
 Result<bool> ValidateOptions(const ExportOptions& options) {
   if ((options.length_unit != LengthUnit::kMetre &&
        options.length_unit != LengthUnit::kMillimetre) ||
+      (options.schema != StepSchema::kAp214 &&
+       options.schema != StepSchema::kAp242) ||
       !std::isfinite(options.tolerance) || options.tolerance <= 0 ||
       options.max_entities == 0 || options.max_output_bytes == 0 ||
       options.max_polygon_checks == 0 || options.product_name.size() > 1024 ||
       !std::all_of(options.product_name.begin(), options.product_name.end(),
                    [](unsigned char ch) { return ch >= 32 && ch <= 126; }))
-    return Result<bool>::Err({ErrorCode::kInvalidOptions, 0,
-                              "STEP export requires explicit length units, "
-                              "positive finite tolerance and budgets, and an "
-                              "ASCII product name (maximum 1024 bytes)"});
+    return Result<bool>::Err(
+        {ErrorCode::kInvalidOptions, 0,
+         "STEP export requires explicit length units, a known schema, "
+         "positive finite tolerance and budgets, and an "
+         "ASCII product name (maximum 1024 bytes)"});
   return Result<bool>::Ok(true);
 }
 Result<BodyShape> ExportShape(const openparasolid::Model& model,

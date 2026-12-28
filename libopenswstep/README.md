@@ -1,7 +1,8 @@
 # libopenswstep
 
-An MIT-licensed C++20 static library that creates ISO 10303-21 STEP AP214
-(`AUTOMOTIVE_DESIGN`) documents from selected SolidWorks/Parasolid bodies.
+An MIT-licensed C++20 static library that creates ISO 10303-21 STEP documents
+from selected SolidWorks/Parasolid bodies, as AP214 (`AUTOMOTIVE_DESIGN`) or
+optionally AP242.
 It uses `libopenswx` for container inspection and extraction, and
 `libopenparasolid` for sequential decoding, the model graph and complete body
 geometry binding. It has no CAD-kernel dependency. The core builds with
@@ -778,9 +779,13 @@ if (document.ok() && document.value().complete())
 
 ```sh
 swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
-         [--hidden-bodies] [--incomplete-parts] INPUT OUTPUT.step
+         [--hidden-bodies] [--incomplete-parts] [--schema ap214|ap242] \
+         INPUT OUTPUT.step
 ```
 
+- **Schema:** AP214 by default. `--schema ap242`, or `ExportOptions::schema`,
+  declares the first edition of AP242 instead. Both files have the same
+  geometry, colours and structure. Dimensions and tolerances are not written.
 - **Structure:** each part is written once for each used configuration, and each
   subassembly remains a product with placed components. Names can contain any
   Unicode character.

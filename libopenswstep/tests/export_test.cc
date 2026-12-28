@@ -101,6 +101,33 @@ TEST(OpenSwStep, ExportsClosedSolidWithSharedEdgesAndVertices) {
             std::string::npos);
   CheckReferences(result.value());
 }
+TEST(OpenSwStep, DeclaresSelectedSchema) {
+  auto options = Options();
+  const auto ap214 = Export(test::Tetrahedron(), options);
+  options.schema = StepSchema::kAp242;
+  const auto ap242 = Export(test::Tetrahedron(), options);
+  ASSERT_TRUE(ap214.ok() && ap242.ok());
+  CheckReferences(ap242.value());
+  // Only these places differ.
+  auto text = ap242.value().text;
+  for (const auto& [from, to] :
+       {std::pair<std::string, std::string>{
+            "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF "
+            "{ 1 0 10303 442 1 1 4 }'))",
+            "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'))"},
+        {"APPLICATION_CONTEXT('managed model based 3d engineering')",
+         "APPLICATION_CONTEXT('automotive design')"},
+        {"'ap242_managed_model_based_3d_engineering',2014,",
+         "'automotive_design',2000,"}}) {
+    const auto at = text.find(from);
+    ASSERT_NE(at, std::string::npos) << from;
+    text.replace(at, from.size(), to);
+  }
+  EXPECT_EQ(text, ap214.value().text);
+
+  options.schema = static_cast<StepSchema>(99);
+  EXPECT_FALSE(Export(test::Tetrahedron(), options).ok());
+}
 TEST(OpenSwStep, ExportsVoidsAsOrientedShells) {
   const auto box = [](double low, double high, bool inward = false) {
     return test::Box({low, low, low}, {high, high, high}, inward);

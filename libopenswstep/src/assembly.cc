@@ -688,11 +688,7 @@ class ModelExporter {
     constexpr std::array<double, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0,
                                                0, 0, 1, 0, 0, 0, 0, 1};
     auto& w = writer_;
-    const auto application = w.Add("APPLICATION_CONTEXT('automotive design')");
-    w.Add(
-        "APPLICATION_PROTOCOL_DEFINITION('international "
-        "standard','automotive_design',2000," +
-        Reference(application) + ')');
+    const auto application = w.Application();
     const auto product_context = w.Add(
         "PRODUCT_CONTEXT(''," + Reference(application) + ",'mechanical')");
     const auto definition_context =
