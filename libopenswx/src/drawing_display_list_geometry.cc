@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include "drawing_line_pattern.h"
 #include "openswx/drawing_geometry.h"
 
 #include <algorithm>
@@ -335,22 +336,6 @@ FindSheetEndOwner(const std::vector<ViewReference> &references,
   return owner == references.end() ? nullptr : &*owner;
 }
 
-LinePattern LinePatternNamed(std::string_view name) {
-  if (name == "HIDDEN")
-    return LinePattern::kHidden;
-  if (name == "CENTER")
-    return LinePattern::kCenter;
-  if (name == "CHAIN")
-    return LinePattern::kChain;
-  if (name == "CHAIN_THICK" || name == "CHAIN_THICK2")
-    return LinePattern::kChainThick;
-  if (name == "PHANTOM")
-    return LinePattern::kPhantom;
-  if (name == "STITCH")
-    return LinePattern::kStitch;
-  return LinePattern::kSolid;
-}
-
 // Reads the colour and line styles. Each applies to all commands up to the
 // next one. A numbered style only changes the pattern of the named one before.
 std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
@@ -392,7 +377,7 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
     style.rgb = static_cast<uint32_t>(data[offset + 8u]) << 16u |
                 static_cast<uint32_t>(data[offset + 9u]) << 8u |
                 static_cast<uint32_t>(data[offset + 10u]);
-    style.pattern = LinePatternNamed(*name);
+    style.pattern = internal::LinePatternNamed(*name);
     // This is swLineWeights_e.
     const uint32_t weight = ReadU32Le(data, offset + 12u);
     style.source_line_weight = weight <= 10u ? static_cast<int>(weight) : 0;

@@ -36,9 +36,9 @@ void AppendClass(Bytes& data, std::string_view name) {
 }
 
 /// An outline of `entities` lines or arcs. The first one of a file contains the
-/// names of the classes.
+/// names of the classes. Up to version 4400, no zero follows an entity.
 void AppendOutline(Bytes& data, bool first, int entities, Vec2 center,
-                   Vec2 border) {
+                   Vec2 border, bool old = false) {
   if (first)
     AppendClass(data, "moDetailCircle_c");
   else
@@ -51,7 +51,8 @@ void AppendOutline(Bytes& data, bool first, int entities, Vec2 center,
       AppendClass(data, "sgLineHandle");
     else
       Append(data, {0x73, 0x82});
-    Append(data, {entity, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0});
+    Append(data, {entity, 0, 0xFF, 0xFF, 0xFF, 0xFF});
+    if (!old) Append(data, {0, 0, 0, 0});
   }
   AppendNumbers(data, {center.x, center.y, 0, border.x, border.y, 0});
 }
@@ -88,6 +89,35 @@ TEST(DrawingDetailOutlineTest, ReadsCircleAndRectangles) {
   EXPECT_FALSE(outlines[2].round);
   EXPECT_EQ(outlines[2].half_width, 0.125);
   EXPECT_EQ(outlines[2].half_height, 0.5);
+}
+
+TEST(DrawingDetailOutlineTest, ReadsOldCircleAndRectangle) {
+  Bytes data;
+  AppendNumbers(data, {1, 2});
+  AppendOutline(data, true, 1, {1, 2}, {1.5, 2}, true);
+  AppendNumbers(data, {2.75, 3.125, 3.25, 2.875});
+  AppendOutline(data, false, 4, {3, 3}, {3.25, 3}, true);
+  const auto outlines = ReadDetailOutlines(data);
+  ASSERT_EQ(outlines.size(), 2u);
+  EXPECT_TRUE(outlines[0].round);
+  EXPECT_EQ(outlines[0].half_width, 0.5);
+  EXPECT_FALSE(outlines[1].round);
+  EXPECT_EQ(outlines[1].half_height, 0.125);
+}
+
+TEST(DrawingDetailOutlineTest, ReadsWhetherTheOutlineIsWhole) {
+  const auto read = [](int style, int whole) {
+    Bytes data;
+    AppendNumbers(data, {1, 2});
+    AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
+    Append(data, {1, 0, 0, 0, style, 0, 0, 0, whole, 0, 0, 0});
+    const auto outlines = ReadDetailOutlines(data);
+    return outlines.size() == 1u && outlines[0].whole;
+  };
+  EXPECT_TRUE(read(4, 1));
+  EXPECT_FALSE(read(0, 0));
+  EXPECT_FALSE(read(4, 2));
+  EXPECT_FALSE(read(7, 1));
 }
 
 TEST(DrawingDetailOutlineTest, LeavesOutUnknownShapes) {
@@ -267,6 +297,19 @@ TEST(DrawingDetailOutlineTest, DrawsOutlineOnlyAboveModel) {
   EXPECT_TRUE(DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}),
                           std::vector{damaged}, {})
                   .empty());
+}
+
+TEST(DrawingDetailOutlineTest, DrawsWholeOutlineWithoutModel) {
+  auto pieces =
+      DrawOutline(DetailView(false, {{0.4, 0.2}, {0.6, 0.3}}), {}, {}, true);
+  EXPECT_EQ(pieces.size(), 4u);
+  pieces =
+      DrawOutline(DetailView(true, {{0.4, 0.15}, {0.6, 0.35}}), {}, {}, true);
+  ASSERT_EQ(pieces.size(), 1u);
+  const auto* arc = std::get_if<Arc2D>(&pieces[0]);
+  ASSERT_NE(arc, nullptr);
+  EXPECT_EQ(arc->start.x, arc->end.x);
+  EXPECT_EQ(arc->start.y, arc->end.y);
 }
 
 TEST(DrawingDetailOutlineTest, FindsStyleInParentView) {

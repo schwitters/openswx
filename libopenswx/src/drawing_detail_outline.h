@@ -26,6 +26,9 @@ struct DetailOutline {
   double half_height = 0.0;
   /// The detail view ends at the outline, but does not show it.
   bool hidden = false;
+  /// The detail view shows all of the outline, not only the part above the
+  /// model.
+  bool whole = false;
 };
 
 /// Reads the circles whose center and the rectangles whose corners are in the
@@ -47,10 +50,11 @@ std::optional<DetailOutline> ClipToOutline(
     const DrawingViewPlacement& parent);
 
 /// Returns the pieces of the outline of a detail view that are above the model.
-/// SolidWorks draws the outline only there. `faces` have the coordinates of the
-/// model, `placement` comes from ClipToOutline().
+/// SolidWorks draws the outline only there, unless it is `whole`. `faces` have
+/// the coordinates of the model, `placement` comes from ClipToOutline().
 [[nodiscard]] std::vector<DrawingEntity> DrawOutline(
     const DrawingViewPlacement& placement,
-    std::span<const FaceTessellation> faces, const LineStyle& style);
+    std::span<const FaceTessellation> faces, const LineStyle& style,
+    bool whole = false);
 
 }  // namespace openswx::internal

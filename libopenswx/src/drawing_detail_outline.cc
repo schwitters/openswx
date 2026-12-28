@@ -42,11 +42,17 @@ bool StartsWith(std::span<const uint8_t> data, std::size_t offset,
                     data.begin() + static_cast<std::ptrdiff_t>(offset));
 }
 
+// Follows the number of a sketch entity. Up to version 4400, the zero is
+// missing.
+constexpr std::array<uint8_t, 8> kEntityEnd = {0xFF, 0xFF, 0xFF, 0xFF,
+                                               0,    0,    0,    0};
+constexpr std::size_t kOldEntityEndBytes = 4u;
+
 // Reads the references to `count` sketch entities: the class, the number of
-// the entity, -1 and 0. Returns the end.
+// the entity and `entity_end`. Returns the end.
 std::optional<std::size_t> SkipEntities(std::span<const uint8_t> data,
-                                        std::size_t offset, std::size_t count) {
-  constexpr std::array<uint8_t, 8> kEnd = {0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+                                        std::size_t offset, std::size_t count,
+                                        std::span<const uint8_t> entity_end) {
   for (std::size_t index = 0; index < count; ++index) {
     if (offset + 6u > data.size()) return std::nullopt;
     const uint16_t token = ReadU16(data, offset);
@@ -60,8 +66,8 @@ std::optional<std::size_t> SkipEntities(std::span<const uint8_t> data,
     } else if ((token & 0x8000u) == 0u) {
       return std::nullopt;
     }
-    if (!StartsWith(data, offset + 2u, kEnd)) return std::nullopt;
-    offset += 2u + kEnd.size();
+    if (!StartsWith(data, offset + 2u, entity_end)) return std::nullopt;
+    offset += 2u + entity_end.size();
   }
   return offset;
 }
@@ -71,6 +77,7 @@ struct Shape {
   Vec2 center;
   Vec2 border;
   bool hidden = false;
+  bool whole = false;
 };
 
 // SolidWorks 2015 and later write an option after the points: the intensity of
@@ -85,15 +92,30 @@ bool IsHidden(std::span<const uint8_t> data, std::size_t points) {
          ReadU16(data, points + kNoOutline + 2u) == 0u;
 }
 
+// The kind of the outline, its style from 0 to 4 and whether the detail view
+// shows all of it follow the points.
+bool IsWhole(std::span<const uint8_t> data, std::size_t points) {
+  constexpr std::size_t kStyle = 52u;
+  constexpr std::size_t kWhole = 56u;
+  constexpr uint16_t kLastStyle = 4u;
+  if (data.size() - points < kWhole + 4u) return false;
+  return ReadU16(data, points + kStyle) <= kLastStyle &&
+         ReadU16(data, points + kStyle + 2u) == 0u &&
+         ReadU16(data, points + kWhole) == 1u &&
+         ReadU16(data, points + kWhole + 2u) == 0u;
+}
+
 // The number of entities, the entities, the center and a point of the border.
 std::optional<Shape> ReadShape(std::span<const uint8_t> data,
-                               std::size_t offset) {
+                               std::size_t offset,
+                               std::span<const uint8_t> entity_end) {
   constexpr double kMaximumM = 1e3;
   if (offset + 2u > data.size()) return std::nullopt;
   Shape shape;
   shape.entities = ReadU16(data, offset);
   if (shape.entities != 1u && shape.entities != 4u) return std::nullopt;
-  const auto points = SkipEntities(data, offset + 2u, shape.entities);
+  const auto points =
+      SkipEntities(data, offset + 2u, shape.entities, entity_end);
   if (!points || data.size() - *points < 6u * sizeof(double))
     return std::nullopt;
   std::array<double, 6> values{};
@@ -105,6 +127,7 @@ std::optional<Shape> ReadShape(std::span<const uint8_t> data,
   shape.center = {values[0], values[1]};
   shape.border = {values[3], values[4]};
   shape.hidden = IsHidden(data, *points);
+  shape.whole = IsWhole(data, *points);
   return shape;
 }
 
@@ -159,8 +182,25 @@ std::optional<DetailOutline> FindRectangle(std::span<const uint8_t> sketch,
     half = std::abs(corner.across);
   }
   if (!half) return std::nullopt;
-  return DetailOutline{false, shape.center, horizontal ? known : *half,
-                       horizontal ? *half : known, shape.hidden};
+  return DetailOutline{false,
+                       shape.center,
+                       horizontal ? known : *half,
+                       horizontal ? *half : known,
+                       shape.hidden,
+                       shape.whole};
+}
+
+std::optional<DetailOutline> FindOutline(std::span<const uint8_t> sketch,
+                                         const Shape& shape) {
+  // Coordinates at a wrong position can be nearly zero.
+  constexpr double kMinimumRadiusM = 1e-6;
+  if (shape.entities != 1u) return FindRectangle(sketch, shape);
+  const double radius = std::hypot(shape.border.x - shape.center.x,
+                                   shape.border.y - shape.center.y);
+  if (!(radius > kMinimumRadiusM) || !IsCircle(sketch, shape))
+    return std::nullopt;
+  return DetailOutline{true,   shape.center, radius,
+                       radius, shape.hidden, shape.whole};
 }
 
 using Triangle = std::array<Vec2, 3>;
@@ -323,22 +363,24 @@ std::vector<DetailOutline> ReadDetailOutlines(
     const std::size_t header = offset + 6u + 2u * definition[offset + 5u];
     const std::size_t limit =
         std::min(definition.size(), header + kMaximumHeaderBytes);
-    for (std::size_t start = header; start < limit; ++start) {
-      const auto shape = ReadShape(definition, start);
-      if (!shape) continue;
-      const std::size_t begin =
-          offset > kMaximumSketchBytes ? offset - kMaximumSketchBytes : 0u;
-      const auto sketch = definition.subspan(begin, offset - begin);
-      if (shape->entities == 1u) {
-        const double radius = std::hypot(shape->border.x - shape->center.x,
-                                         shape->border.y - shape->center.y);
-        if (radius > 0.0 && IsCircle(sketch, *shape))
-          outlines.push_back(
-              {true, shape->center, radius, radius, shape->hidden});
-      } else if (const auto rectangle = FindRectangle(sketch, *shape)) {
-        outlines.push_back(*rectangle);
+    const std::size_t begin =
+        offset > kMaximumSketchBytes ? offset - kMaximumSketchBytes : 0u;
+    const auto sketch = definition.subspan(begin, offset - begin);
+    bool found_shape = false;
+    for (std::size_t start = header; start < limit && !found_shape; ++start) {
+      // The first bytes of a coordinate can be the zero after an entity. Only
+      // the right position gives points of the sketch.
+      for (const std::size_t end_bytes :
+           {kEntityEnd.size(), kOldEntityEndBytes}) {
+        const auto shape = ReadShape(definition, start,
+                                     std::span(kEntityEnd).first(end_bytes));
+        if (!shape) continue;
+        found_shape = true;
+        if (const auto outline = FindOutline(sketch, *shape)) {
+          outlines.push_back(*outline);
+          break;
+        }
       }
-      break;
     }
   }
   return outlines;
@@ -431,9 +473,14 @@ std::optional<LineStyle> FindOutlineStyle(std::span<const DrawingEntity> drawn,
 
 std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
                                        std::span<const FaceTessellation> faces,
-                                       const LineStyle& style) {
+                                       const LineStyle& style, bool whole) {
   const Rect2& bounds = placement.clip_bounds;
-  const std::vector<Triangle> triangles = ProjectFaces(placement, faces);
+  const std::vector<Triangle> triangles =
+      whole ? std::vector<Triangle>{} : ProjectFaces(placement, faces);
+  const auto visible_spans = [&](const auto& curve) {
+    return whole ? std::vector<Span>{{0.0, 1.0}}
+                 : CoveredSpans(curve, triangles);
+  };
   const std::string source =
       "Contents/Definition/" + std::string(kClass) + "/" + placement.name;
   std::vector<DrawingEntity> pieces;
@@ -441,7 +488,7 @@ std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
     const Circle circle{{(bounds.min.x + bounds.max.x) / 2.0,
                          (bounds.min.y + bounds.max.y) / 2.0},
                         (bounds.max.x - bounds.min.x) / 2.0};
-    std::vector<Span> spans = CoveredSpans(circle, triangles);
+    std::vector<Span> spans = visible_spans(circle);
     // The first and the last piece of a circle meet.
     if (spans.size() > 1u && spans.front().first <= 0.0 &&
         spans.back().second >= 1.0) {
@@ -449,9 +496,9 @@ std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
       spans.pop_back();
     }
     for (const Span& span : spans) {
-      const bool whole = span.second - span.first >= 1.0;
+      const bool closed = span.second - span.first >= 1.0;
       pieces.emplace_back(Arc2D{circle.At(span.first),
-                                circle.At(whole ? span.first : span.second),
+                                circle.At(closed ? span.first : span.second),
                                 circle.center, 1.0, style, source});
     }
     return pieces;
@@ -462,7 +509,7 @@ std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
                                        {bounds.min.x, bounds.max.y}};
   for (std::size_t side = 0; side < corners.size(); ++side) {
     const Segment segment{corners[side], corners[(side + 1u) % corners.size()]};
-    for (const Span& span : CoveredSpans(segment, triangles))
+    for (const Span& span : visible_spans(segment))
       pieces.emplace_back(Line2D{segment.At(span.first),
                                  segment.At(span.second), style, source});
   }

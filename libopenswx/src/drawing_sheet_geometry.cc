@@ -6,6 +6,7 @@
 #include "drawing_detail_outline.h"
 #include "drawing_face_edges.h"
 #include "drawing_hidden_line_geometry.h"
+#include "drawing_line_pattern.h"
 #include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
 #include "openswx/drawing_geometry.h"
@@ -225,8 +226,16 @@ std::optional<std::string> ReadUtf16Name(std::span<const uint8_t> data,
   return value;
 }
 
-std::optional<int> FindConfiguredLineWeight(std::span<const uint8_t> definition,
-                                            std::string_view category) {
+struct ConfiguredLine {
+  std::string pattern;
+  int weight = 0;
+};
+
+// Reads the pattern and the weight that the options of the document have for a
+// category of lines.
+std::optional<ConfiguredLine>
+FindConfiguredLine(std::span<const uint8_t> definition,
+                   std::string_view category) {
   constexpr std::string_view kLineFontConfigClass = "uiLineFontMgr_c";
   const auto class_position =
       std::search(definition.begin(), definition.end(),
@@ -259,11 +268,20 @@ std::optional<int> FindConfiguredLineWeight(std::span<const uint8_t> definition,
           style_offset + 4u + definition[style_offset + 3u] * 2u;
       if (style_end + 2u > definition.size()) return std::nullopt;
       const int weight = ReadU16Le(definition, style_end);
-      if (weight >= 0 && weight <= 10) return weight;
+      if (weight >= 0 && weight <= 10)
+        return ConfiguredLine{*style_name, weight};
       return std::nullopt;
     }
   }
   return std::nullopt;
+}
+
+std::optional<int> FindConfiguredLineWeight(std::span<const uint8_t> definition,
+                                            std::string_view category) {
+  const auto line = FindConfiguredLine(definition, category);
+  if (!line)
+    return std::nullopt;
+  return line->weight;
 }
 
 struct NamedOffset {
@@ -2647,7 +2665,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<CachedDrawingView> buckets;
   std::vector<std::string> views_by_order;
   std::map<std::string, internal::BrokenView> broken_views;
-  std::set<std::string> outlined_views;
+  // Whether the view shows all of its outline.
+  std::map<std::string, bool> outlined_views;
   std::vector<FaceTessellation> face_tessellations;
   std::vector<DrawingComponent> components;
   std::optional<DrawingMaterial> model_material;
@@ -2691,7 +2710,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     for (DrawingViewPlacement &placement : placements) {
       const auto outline = internal::ClipToOutline(outlines, placement);
       if (outline && !outline->hidden)
-        outlined_views.insert(placement.name);
+        outlined_views.emplace(placement.name, outline->whole);
     }
     auto parsed_faces = ReadFaceTessellations(vb_lists);
     if (parsed_faces.ok()) {
@@ -2726,6 +2745,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
   std::vector<Line2D> section_hatch_lines;
   struct OutlinedView {
     DrawingViewPlacement placement;
+    bool whole = false;
     /// Empty when they are not known.
     std::vector<FaceTessellation> faces;
   };
@@ -2858,9 +2878,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       }
       faces_are_known = !view_faces.empty();
     }
-    if (outlined_views.contains(placement.name))
+    if (const auto outlined = outlined_views.find(placement.name);
+        outlined != outlined_views.end())
       drawn_outlined_views.push_back(
-          {placement,
+          {placement, outlined->second,
            faces_are_known ? view_faces : std::vector<FaceTessellation>{}});
     // Without a readable display mode, a bucket containing both the suppressed
     // edge cache and owned face tessellation is taken for a shaded view.
@@ -3991,7 +4012,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       sheet.unknown_symbols = std::move(symbols.unknown);
     }
     // The cache contains the outline of a detail only in the view that it
-    // belongs to. The style is the same in the detail view.
+    // belongs to. The detail view has the same colour, but a pattern of its
+    // own.
+    const auto border = FindConfiguredLine(definition, "DetailBorder");
     std::vector<DrawingEntity> detail_outlines;
     for (const OutlinedView &detail : drawn_outlined_views) {
       const std::span<const DrawingEntity> cached(
@@ -4000,10 +4023,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         if (parent.name == detail.placement.name ||
             parent.model_to_view != detail.placement.model_to_view)
           continue;
-        const auto style =
+        auto style =
             internal::FindOutlineStyle(cached, detail.placement, parent);
         if (!style)
           continue;
+        if (border) {
+          style->pattern = internal::LinePatternNamed(border->pattern);
+          style->source_line_weight = border->weight;
+        }
         const auto document = keyword_views->documents.find(parent.name);
         std::vector<FaceTessellation> faces =
             FacesFillingView(parent, face_tessellations, components,
@@ -4011,7 +4038,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                                  ? std::string_view(document->second)
                                  : std::string_view());
         const auto pieces = internal::DrawOutline(
-            detail.placement, faces.empty() ? detail.faces : faces, *style);
+            detail.placement, faces.empty() ? detail.faces : faces, *style,
+            detail.whole);
         detail_outlines.insert(detail_outlines.end(), pieces.begin(),
                                pieces.end());
         break;
