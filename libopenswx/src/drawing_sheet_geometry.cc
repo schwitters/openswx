@@ -3636,15 +3636,26 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                               ? std::span<const FaceTessellation>{}
                               : std::span<const FaceTessellation>(view_faces),
                           placement.model_to_view);
+    // The lines of an edge follow each other.
+    std::span<const Line3D> curve;
     for (std::size_t source_index = 0u;
          source_index < bucket->source_lines.size(); ++source_index) {
       const Line3D &source = bucket->source_lines[source_index];
+      if (curve.empty() ||
+          curve.front().source_offset != source.source_offset) {
+        std::size_t end = source_index + 1u;
+        while (end < bucket->source_lines.size() &&
+               bucket->source_lines[end].source_offset == source.source_offset)
+          ++end;
+        curve = std::span<const Line3D>(bucket->source_lines)
+                    .subspan(source_index, end - source_index);
+      }
       const bool cached_hidden = is_cached_hidden(source);
       visibility_spans[source_index] = {{0.0, 1.0, cached_hidden}};
       if (!view_faces.empty() && !edges_are_visible &&
           !(source.source_record_type == 0x31u &&
             !silhouette_occluders.empty())) {
-        visibility_spans[source_index] = occluder.Split(source);
+        visibility_spans[source_index] = occluder.Split(source, curve);
       } else if (view_faces.empty() && !bucket->has_legacy_records &&
                  (source.source_record_type == 0x21u ||
                   source.source_record_type == 0x23u)) {

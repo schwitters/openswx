@@ -112,6 +112,7 @@ if(BUILD_TESTING)
     tests/drawing_face_edges_test.cc
     tests/drawing_broken_view_test.cc
     tests/drawing_detail_outline_test.cc
+    tests/drawing_hidden_line_geometry_test.cc
     tests/drawing_metafile_test.cc
     tests/drawing_ole_items_test.cc
     tests/drawing_section_edges_test.cc

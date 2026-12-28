@@ -7,7 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "openswx/drawing_geometry.h"
@@ -21,7 +23,11 @@ public:
   FaceOccluder(std::span<const FaceTessellation> faces,
                const std::array<double, 9> &model_to_view);
 
-  std::vector<LineVisibilitySpan> Split(const Line3D &line);
+  // `curve` contains the lines of the edge that `line` belongs to. Curved faces
+  // that end at the edge do not hide it where their coarser mesh is before it.
+  // The faces must still exist then.
+  std::vector<LineVisibilitySpan> Split(const Line3D &line,
+                                        std::span<const Line3D> curve = {});
 
 private:
   struct Point {
@@ -37,9 +43,17 @@ private:
 
   static Point Project(const std::array<double, 9> &matrix, Vec3 point);
   CellRange Cells(double low, double high, double origin, double size) const;
+  bool EndsAt(std::size_t face, std::span<const Line3D> curve);
 
   std::array<double, 9> model_to_view_;
   std::vector<std::array<Point, 3>> triangles_;
+  // How far behind each triangle a line is still on its face.
+  std::vector<double> depth_tolerances_;
+  std::span<const FaceTessellation> faces_;
+  // The index of the face of each triangle.
+  std::vector<std::size_t> triangle_faces_;
+  // The results of EndsAt by face and curve.
+  std::map<std::pair<std::size_t, const Line3D *>, bool> ends_at_;
   std::size_t side_ = 1u;
   Vec2 origin_;
   Vec2 cell_;

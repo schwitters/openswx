@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace openswx {
 namespace {
@@ -37,6 +38,76 @@ bool ClipLinearLowerBound(double value_at_start, double value_at_end,
   return interval.start < interval.end;
 }
 
+constexpr double kDepthToleranceM = 1e-7;
+
+double Length(Vec3 value) { return std::hypot(value.x, value.y, value.z); }
+
+Vec3 Difference(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+double Dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// Returns the height of an arc over its chord. The arc turns by an angle with
+// the given cosine.
+double ArcHeight(double chord, double cosine) {
+  return chord / 2.0 * std::tan(std::acos(std::clamp(cosine, 0.0, 1.0)) / 4.0);
+}
+
+double DistanceToLine(Vec3 point, const Line3D &line) {
+  const Vec3 along = Difference(line.end, line.start);
+  const Vec3 offset = Difference(point, line.start);
+  const double square = Dot(along, along);
+  const double t =
+      square > 0.0 ? std::clamp(Dot(offset, along) / square, 0.0, 1.0) : 0.0;
+  return Length(Difference(offset, {t * along.x, t * along.y, t * along.z}));
+}
+
+// Returns how far behind a triangle an edge of the curved face that it
+// approximates can be. This follows from the height of the arcs over the sides,
+// with the angle between the normals of the face at the corners. It is zero for
+// plane faces.
+double Deviation(const FaceTessellation &face,
+                 const std::array<uint32_t, 3> &indices, Vec3 to_viewer) {
+  if (face.normals.size() != face.vertices.size())
+    return 0.0;
+  double deviation = 0.0;
+  for (std::size_t side = 0u; side < 3u; ++side) {
+    const uint32_t from = indices[side], to = indices[(side + 1u) % 3u];
+    const Vec3 &p = face.vertices[from], &q = face.vertices[to];
+    const Vec3 &m = face.normals[from], &n = face.normals[to];
+    const double lengths = Length(m) * Length(n);
+    if (!(lengths > 0.0))
+      return 0.0;
+    const double cosine = Dot(m, n) / lengths;
+    // The normals are stored in single precision.
+    constexpr double kPlaneCosine = 1.0 - 1e-6;
+    if (cosine > kPlaneCosine)
+      continue;
+    const bool bulges = Dot(Difference(n, m), Difference(q, p)) > 0.0;
+    const bool faces_viewer = Dot(m, to_viewer) + Dot(n, to_viewer) > 0.0;
+    // The mesh of a hollow face is before it. Seen at an angle, its edge can
+    // also be behind the next triangle, whose plane is farther away. The mesh
+    // of other faces is behind them, but the edge consists of chords, too.
+    const double margin = bulges == faces_viewer ? 1.01 : 2.0;
+    deviation = std::max(deviation,
+                         margin * ArcHeight(Length(Difference(q, p)), cosine));
+  }
+  return deviation;
+}
+
+// Returns the distance along the depth at which a line is on the face of the
+// triangle.
+double DepthTolerance(const Vec3 &a, const Vec3 &b, const Vec3 &c,
+                      double deviation) {
+  const Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z};
+  const Vec3 v{c.x - a.x, c.y - a.y, c.z - a.z};
+  const double depth = std::abs(u.x * v.y - u.y * v.x);
+  if (deviation == 0.0 || depth == 0.0)
+    return kDepthToleranceM;
+  const double length =
+      std::hypot(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, depth);
+  return kDepthToleranceM + deviation * length / depth;
+}
+
 } // namespace
 
 FaceOccluder::Point FaceOccluder::Project(const std::array<double, 9> &matrix,
@@ -47,9 +118,10 @@ FaceOccluder::Point FaceOccluder::Project(const std::array<double, 9> &matrix,
 
 FaceOccluder::FaceOccluder(std::span<const FaceTessellation> faces,
                            const std::array<double, 9> &model_to_view)
-    : model_to_view_(model_to_view) {
+    : model_to_view_(model_to_view), faces_(faces) {
   constexpr std::size_t kMaximumSide = 256u;
-  for (const FaceTessellation &face : faces) {
+  for (std::size_t face_index = 0u; face_index < faces.size(); ++face_index) {
+    const FaceTessellation &face = faces[face_index];
     for (const std::array<uint32_t, 3> &indices : face.triangles) {
       if (std::any_of(indices.begin(), indices.end(), [&](uint32_t index) {
             return index >= face.vertices.size();
@@ -61,8 +133,18 @@ FaceOccluder::FaceOccluder(std::span<const FaceTessellation> faces,
           Project(model_to_view, face.vertices[indices[2]])};
       if (std::all_of(triangle.begin(), triangle.end(), [](const Point &point) {
             return std::isfinite(point.x) && std::isfinite(point.y);
-          }))
+          })) {
         triangles_.push_back(triangle);
+        triangle_faces_.push_back(face_index);
+        const auto corner = [&](std::size_t index) {
+          const Point &point = triangle[index];
+          return Vec3{point.x, point.y, point.depth};
+        };
+        depth_tolerances_.push_back(DepthTolerance(
+            corner(0u), corner(1u), corner(2u),
+            Deviation(face, indices,
+                      {model_to_view[2], model_to_view[5], model_to_view[8]})));
+      }
     }
   }
   if (triangles_.empty())
@@ -123,9 +205,43 @@ FaceOccluder::CellRange FaceOccluder::Cells(double low, double high,
   return {cell(low - kMarginM), cell(high + kMarginM)};
 }
 
-std::vector<LineVisibilitySpan> FaceOccluder::Split(const Line3D &line) {
+// Returns whether at least two corners of the mesh are on the curve. Corners at
+// the end of a face are exactly on its edges.
+bool FaceOccluder::EndsAt(std::size_t face, std::span<const Line3D> curve) {
+  const auto [known, added] = ends_at_.try_emplace({face, curve.data()}, false);
+  if (!added)
+    return known->second;
+  std::optional<Vec3> first;
+  for (const Vec3 &vertex : faces_[face].vertices) {
+    for (std::size_t index = 0u; index < curve.size(); ++index) {
+      // The lines of the curve are chords, too.
+      const Vec3 along = Difference(curve[index].end, curve[index].start);
+      const double length = Length(along);
+      double tolerance = 1e-6;
+      for (const std::size_t next : {index - 1u, index + 1u}) {
+        if (next >= curve.size())
+          continue;
+        const Vec3 other = Difference(curve[next].end, curve[next].start);
+        const double lengths = length * Length(other);
+        if (lengths > 0.0)
+          tolerance = std::max(
+              tolerance, 1e-6 + ArcHeight(length, Dot(along, other) / lengths));
+      }
+      if (DistanceToLine(vertex, curve[index]) > tolerance)
+        continue;
+      if (first && Length(Difference(vertex, *first)) > 2.0 * tolerance)
+        return known->second = true;
+      if (!first)
+        first = vertex;
+      break;
+    }
+  }
+  return false;
+}
+
+std::vector<LineVisibilitySpan>
+FaceOccluder::Split(const Line3D &line, std::span<const Line3D> curve) {
   constexpr double kBarycentricTolerance = 1e-9;
-  constexpr double kDepthToleranceM = 1e-7;
   constexpr double kParameterMergeTolerance = 1e-8;
   const Point line_start = Project(model_to_view_, line.start);
   const Point line_end = Project(model_to_view_, line.end);
@@ -188,10 +304,21 @@ std::vector<LineVisibilitySpan> FaceOccluder::Split(const Line3D &line) {
       const double depth_difference_at_start =
           face_depth_at_start - line_start.depth;
       const double depth_difference_at_end = face_depth_at_end - line_end.depth;
+      const ParameterInterval covered = interval;
       if (!ClipLinearLowerBound(depth_difference_at_start,
                                 depth_difference_at_end, kDepthToleranceM,
                                 interval)) {
         continue;
+      }
+      const double tolerance = depth_tolerances_[triangle];
+      if (tolerance > kDepthToleranceM && !curve.empty() &&
+          std::min(depth_difference_at_start, depth_difference_at_end) <
+              tolerance &&
+          EndsAt(triangle_faces_[triangle], curve)) {
+        interval = covered;
+        if (!ClipLinearLowerBound(depth_difference_at_start,
+                                  depth_difference_at_end, tolerance, interval))
+          continue;
       }
       interval.start = std::clamp(interval.start, 0.0, 1.0);
       interval.end = std::clamp(interval.end, 0.0, 1.0);
