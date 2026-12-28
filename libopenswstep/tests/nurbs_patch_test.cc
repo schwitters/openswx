@@ -504,6 +504,46 @@ TEST(NurbsPatch, RejectsACoilThatCrossesItself) {
             std::string::npos)
       << rejected.error().message;
 }
+TEST(NurbsPatch, ClampsSurfacesOnTheirNaturalDomain) {
+  // Uneven knots beyond the domain along U, and a clamped axis along V.
+  NurbsSurfaceGeometry s;
+  s.u.degree = 3;
+  s.u.control_count = 7;
+  s.u.knots = {0, 1, 1.5, 3, 4, 6, 6.5, 7, 8, 9.5, 10};
+  s.u.multiplicities.assign(11, 1);
+  s.v.degree = 1;
+  s.v.control_count = 2;
+  s.v.knots = {0, 1};
+  s.v.multiplicities = {2, 2};
+  for (const bool rational : {false, true}) {
+    s.controls.rational = rational;
+    s.controls.dimension = rational ? 4 : 3;
+    s.controls.values.clear();
+    for (unsigned i = 0; i < 7; ++i)
+      for (unsigned j = 0; j < 2; ++j) {
+        const double w = rational ? 1 + .1 * (i % 3) : 1;
+        for (const double x : {i * 1., std::sin(i), j + .1 * i})
+          s.controls.values.push_back(w * x);
+        if (rational) s.controls.values.push_back(w);
+      }
+    const auto clamped = internal::ClampNurbsSurface(s);
+    ASSERT_TRUE(clamped.ok()) << clamped.error().message;
+    const auto& u = clamped.value().u;
+    EXPECT_EQ(u.knots.front(), 3);
+    EXPECT_EQ(u.knots.back(), 7);
+    EXPECT_EQ(u.multiplicities.front(), 4);
+    EXPECT_EQ(u.multiplicities.back(), 4);
+    for (unsigned i = 0; i <= 40; ++i) {
+      const double at = 3 + i * .1;
+      const auto a = EvaluateSurface(GeometryPayload{s}, at, .3),
+                 b = EvaluateSurface(GeometryPayload{clamped.value()}, at, .3);
+      ASSERT_TRUE(a.ok() && b.ok());
+      EXPECT_NEAR(a.value().position.x, b.value().position.x, 1e-13);
+      EXPECT_NEAR(a.value().position.y, b.value().position.y, 1e-13);
+      EXPECT_NEAR(a.value().position.z, b.value().position.z, 1e-13);
+    }
+  }
+}
 TEST(NurbsPatch, RejectsInvalidInputAndSmallBudgets) {
   const auto surface = Frustum(kTop);
   const auto loop = Sector(kTop, 0, kPi / 2);

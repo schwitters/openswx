@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <set>
 
 #include "implicit_section.h"
@@ -166,6 +167,38 @@ Result<CircleGeometry> Circle(const Model& model, const GeometryObject& source,
         Unsupported("Rounded intersection circle exceeds tolerance"));
   return Result<CircleGeometry>::Ok(circle);
 }
+// The use of the same edge by a face on the other surface of its curve. No fin
+// of the body has the identity zero.
+std::optional<BoundFinGeometry> OtherSide(const Model& model,
+                                          const BoundFinGeometry& fin) {
+  const auto source = Geometry(model, fin.curve);
+  if (!source.ok()) return std::nullopt;
+  const auto& surfaces =
+      std::get<IntersectionCurveGeometry>(source.value()->payload).surfaces;
+  const auto index = [&](NodeId id) -> std::optional<std::size_t> {
+    const auto surface = Geometry(model, id);
+    if (!surface.ok()) return std::nullopt;
+    return surface.value()->payload.index();
+  };
+  // The face can have a copy of its surface, which must be of the same kind.
+  std::optional<std::size_t> own;
+  for (std::size_t i = 0; i < 2; ++i)
+    if (surfaces[i] == fin.surface) own = i;
+  if (!own && index(surfaces[0]) != index(surfaces[1]))
+    for (std::size_t i = 0; i < 2; ++i)
+      if (index(surfaces[i]) == index(fin.surface)) own = i;
+  if (!own) return std::nullopt;
+  auto other = fin;
+  other.use.fin = {};
+  other.use.sense = fin.use.sense == TopologySense::kForward
+                        ? TopologySense::kReverse
+                        : TopologySense::kForward;
+  std::swap(other.use.start_vertex, other.use.end_vertex);
+  std::swap(other.start, other.end);
+  other.face = {};
+  other.surface = surfaces[1 - *own];
+  return other;
+}
 }  // namespace
 Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
@@ -215,7 +248,15 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
         edges[fin.use.edge.value].push_back(&fin);
       }
   std::vector<IntersectionCurveRecovery> result;
-  for (const auto& [edge, uses] : edges) {
+  const bool sheet = body.topology.boundary.kind == BodyKind::kSheet;
+  for (auto& [edge, uses] : edges) {
+    // The edge of a sheet can have only one face. The curve still lies on both
+    // of its surfaces, so that the other one takes the place of a second face.
+    std::optional<BoundFinGeometry> free;
+    if (sheet && uses.size() == 1) {
+      free = OtherSide(model, *uses.front());
+      if (free) uses.push_back(&*free);
+    }
     if (uses.size() != 2)
       return Return::Err(
           Unsupported("Intersection circle requires two paired face uses"));
@@ -308,6 +349,9 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
     }
     result.push_back(std::move(recovered));
   }
+  for (auto& curve : result)
+    std::erase_if(curve.uses,
+                  [](const auto& use) { return use.fin.value == 0; });
   return Return::Ok(std::move(result));
 }
 }  // namespace openswstep::internal

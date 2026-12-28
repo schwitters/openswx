@@ -3031,6 +3031,145 @@ inline ModelFixture TolerantEdges(ModelFixture f,
       }
   return f;
 }
+// A cylinder whose mantle is a B-surface: straight upwards and a uniform
+// periodic cubic with knots beyond its domain around the axis. Each closed edge
+// is tolerant and has one curve in the parameter space of either face. `lift`
+// moves the upper row of the surface.
+inline ModelFixture SplineMantleCylinder(double lift = 0) {
+  TolerantEdgeOptions edges;
+  edges.rings = edges.exterior_knots = true;
+  auto f = TolerantEdges(Cylinder(), edges);
+  // The curve of the upper edge on the mantle must stay in its domain.
+  for (auto& node : f.report.nodes)
+    if (node.index == 20033)
+      for (const std::size_t u : {0u, 2u})
+        node.fields[0].values[u] =
+            std::get<double>(node.fields[0].values[u]) + 2 * std::numbers::pi;
+  RemoveNode(f, 702);
+  constexpr int kSpans = 32, kDegree = 3;
+  constexpr double kStep = 2 * std::numbers::pi / kSpans, kRadius = 3;
+  f.Add(124, 702,
+        {Pointer("nurbs", 8001, 126),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(126, 8001,
+        {Integer("u_degree", kDegree, FieldType::kShort),
+         Integer("v_degree", 1, FieldType::kShort),
+         Integer("n_u_vertices", kSpans + kDegree),
+         Integer("n_v_vertices", 2),
+         Integer("n_u_knots", kSpans + 2 * kDegree + 1),
+         Integer("n_v_knots", 2),
+         Logical("u_periodic", true),
+         Logical("v_periodic", false),
+         Logical("u_closed", true),
+         Logical("v_closed", false),
+         ByteValue("u_knot_type", 0),
+         ByteValue("v_knot_type", 0),
+         ByteValue("surface_form", 0),
+         Logical("rational", false),
+         Integer("vertex_dim", 3, FieldType::kShort),
+         Pointer("bspline_vertices", 8002, 45),
+         Pointer("u_knots", 8003, 128),
+         Pointer("v_knots", 8004, 128),
+         Pointer("u_knot_mult", 8005, 127),
+         Pointer("v_knot_mult", 8006, 127)});
+  std::vector<ScalarValue> controls, knots, multiplicities;
+  // The spline passes through the circle at its knots.
+  const double radius = kRadius * 3 / (2 + std::cos(kStep));
+  for (int i = 0; i < kSpans + kDegree; ++i)
+    for (const double z : {0., 2 + lift}) {
+      const double angle = (i % kSpans - 1) * kStep;
+      controls.emplace_back(radius * std::cos(angle));
+      controls.emplace_back(radius * std::sin(angle));
+      controls.emplace_back(z);
+    }
+  for (int i = -kDegree; i <= kSpans + kDegree; ++i) {
+    knots.emplace_back(i * kStep);
+    multiplicities.emplace_back(int64_t{1});
+  }
+  // The curves on the planes are the same splines.
+  for (const uint32_t id : {20010u, 20020u}) {
+    std::vector<ScalarValue> flat, steps;
+    double turn = 1;
+    for (const auto& node : f.report.nodes)
+      if (node.index == id + 3)
+        turn = std::get<double>(node.fields[0].values[3]) < 0 ? -1 : 1;
+    for (int i = 0; i < kSpans + kDegree; ++i) {
+      const double angle = turn * (i % kSpans - 1) * kStep;
+      flat.emplace_back(radius * std::cos(angle));
+      flat.emplace_back(radius * std::sin(angle));
+    }
+    for (int i = -kDegree; i <= kSpans + kDegree; ++i)
+      steps.emplace_back(static_cast<double>(i) / kSpans);
+    for (const auto node : {id + 2, id + 3, id + 4, id + 5})
+      RemoveNode(f, node);
+    f.Add(136, id + 2,
+          {Integer("degree", kDegree, FieldType::kShort),
+           Integer("n_vertices", kSpans + kDegree),
+           Integer("vertex_dim", 2, FieldType::kShort),
+           Integer("n_knots", kSpans + 2 * kDegree + 1),
+           ByteValue("knot_type", 2), Logical("periodic", true),
+           Logical("closed", true), Logical("rational", false),
+           ByteValue("curve_form", 1), Pointer("bspline_vertices", id + 3, 45),
+           Pointer("knots", id + 4, 128), Pointer("knot_mult", id + 5, 127)});
+    f.Add(45, id + 3, {Array("vertices", FieldType::kDouble, std::move(flat))});
+    f.Add(128, id + 4, {Array("knots", FieldType::kDouble, std::move(steps))});
+    f.Add(127, id + 5,
+          {Array("multiplicities", FieldType::kShort, multiplicities)});
+  }
+  f.Add(45, 8002, {Array("vertices", FieldType::kDouble, std::move(controls))});
+  f.Add(128, 8003, {Array("knots", FieldType::kDouble, std::move(knots))});
+  f.Add(128, 8004, {Array("knots", FieldType::kDouble, {0., 2.})});
+  f.Add(
+      127, 8005,
+      {Array("multiplicities", FieldType::kShort, std::move(multiplicities))});
+  f.Add(127, 8006,
+        {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+  return f;
+}
+// A spindle torus band whose generating arc ends at the axis. `shorter` moves
+// its end away from the axis.
+inline ModelFixture SpunSpindleBand(bool solid = true, double shorter = 0) {
+  constexpr double kMajor = .5;
+  auto f = SpunToroidalBand(NonringToroidalBand(kMajor, solid));
+  const double end = std::acos(-kMajor);
+  for (auto& node : f.report.nodes) {
+    if (node.index == 9000) node.fields[0].values = {kMajor, 0., 0.};
+    if (node.index != 702) continue;
+    const auto& fields = f.report.schemas[node.schema_index].definition.fields;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      if (fields[i].name == "start_param") node.fields[i].values = {-end};
+      if (fields[i].name == "end_param")
+        node.fields[i].values = {end - shorter};
+    }
+  }
+  return f;
+}
+// A U-shaped sliver whose arms are 0.5 um wide. The two long lines of each arm
+// end at one vertex between them.
+inline ModelFixture Sliver(double width = 5e-7) {
+  constexpr double kHeight = .01, kWidth = .02, kBottom = 5e-6;
+  auto f = PlanarFace({{0, kHeight, 0},
+                       {-width / 2, 0, 0},
+                       {kWidth + width / 2, 0, 0},
+                       {kWidth, kHeight, 0},
+                       {kWidth - width / 2, kBottom, 0},
+                       {width / 2, kBottom, 0}},
+                      {{0, 1, 2, 3, 4, 5}});
+  // The lines of the arms are parallel.
+  const std::array<std::pair<uint32_t, double>, 4> arms{
+      {{4000, -width / 2},
+       {4002, kWidth + width / 2},
+       {4003, kWidth - width / 2},
+       {4005, width / 2}}};
+  for (auto& node : f.report.nodes)
+    for (const auto& [id, x] : arms)
+      if (node.index == id) {
+        const bool up = std::get<double>(node.fields[1].values[1]) > 0;
+        node.fields[0].values[0] = x;
+        node.fields[1].values = {0., up ? 1. : -1., 0.};
+      }
+  return f;
+}
 inline ModelFixture TolerantToroidalBand(
     double edge_tolerance = .001, bool reverse_profile = false,
     bool reverse_axis = false, bool rings = false, bool named_seams = false,

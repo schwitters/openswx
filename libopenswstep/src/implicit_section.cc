@@ -253,6 +253,7 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     out.radius = sphere->radius;
   } else {
     TorusGeometry torus;
+    bool spindle = false;
     if (const auto* t = std::get_if<TorusGeometry>(&source.payload))
       torus = *t;
     else if (const auto* s =
@@ -281,6 +282,7 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
             RecognizeSpunTorus(*s, *circle, tolerance / 32);
         if (!recognized.ok()) return Result<Implicit>::Err(recognized.error());
         torus = recognized.value().geometry;
+        spindle = recognized.value().spindle;
       } else {
         return Result<Implicit>::Err(
             Unsupported("Implicit section spun profile is not a conic"));
@@ -288,8 +290,11 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     } else
       return Result<Implicit>::Err(
           Unsupported("Implicit section support is unsupported"));
+    // The sheets of a spindle torus have the same implicit function. The ends
+    // of every piece are solved on the outer one, and the trace in its tube is
+    // unique.
     if (torus.minor_radius <= tolerance ||
-        torus.major_radius <= torus.minor_radius + tolerance)
+        (!spindle && torus.major_radius <= torus.minor_radius + tolerance))
       return Result<Implicit>::Err(
           Unsupported("Implicit section needs a regular ring torus"));
     out.torus = true;
@@ -340,9 +345,10 @@ bool Certified(const Implicit& implicit, const Cubic& p, Vector3 normal,
 }
 // Files can store the same surface twice, for the face and for the
 // intersection, with rounded values and planes with different origins. The
-// direction of the reference axis does not change the surface.
+// direction of the reference axis does not change the surface. A difference of
+// cone angles counts with the distance of the curve's points from the origin.
 bool SameSupport(const Model& model, NodeId face, NodeId curve,
-                 double tolerance) {
+                 std::span<const Vector3> points, double tolerance) {
   if (face == curve) return true;
   const auto *f = Geometry(model, face), *c = Geometry(model, curve);
   if (!f || !c || f->payload.index() != c->payload.index()) return false;
@@ -366,10 +372,14 @@ bool SameSupport(const Model& model, NodeId face, NodeId curve,
   }
   if (const auto* p = std::get_if<ConeGeometry>(&f->payload)) {
     const auto& q = std::get<ConeGeometry>(c->payload);
+    double reach = 1;
+    for (const auto point : points)
+      reach = std::max(reach, Length(Sub(point, p->origin)));
+    const double angle = std::hypot(p->sin_half_angle - q.sin_half_angle,
+                                    p->cos_half_angle - q.cos_half_angle);
     return close(p->axis, q.axis, kRounding) &&
            close(p->origin, q.origin, tolerance) && near(p->radius, q.radius) &&
-           std::abs(p->sin_half_angle - q.sin_half_angle) <= kRounding &&
-           std::abs(p->cos_half_angle - q.cos_half_angle) <= kRounding;
+           angle * reach <= tolerance;
   }
   if (const auto* p = std::get_if<SphereGeometry>(&f->payload)) {
     const auto& q = std::get<SphereGeometry>(c->payload);
@@ -441,6 +451,7 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
         Unsupported("Implicit section requires an open limited chart"));
   const auto same = [&](unsigned use, unsigned side) {
     return SameSupport(model, uses[use]->surface, intersection.surfaces[side],
+                       intersection.chart.positions,
                        uses[0]->intersection->solve_tolerance);
   };
   if (!(same(0, 0) && same(1, 1)) && !(same(0, 1) && same(1, 0)))

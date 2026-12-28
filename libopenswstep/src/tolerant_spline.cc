@@ -26,9 +26,10 @@ const GeometryObject* Object(const Model& model, NodeId id) {
 }
 // The curve of a fin in the parameter space of its surface. Senses do not
 // change the course of a curve or its parameter; the ends are compared with the
-// vertices later.
+// vertices later. Only traced curves can be periodic.
 const NurbsCurveGeometry* ParameterCurve(const Model& model,
-                                         const BoundFinGeometry& fin) {
+                                         const BoundFinGeometry& fin,
+                                         bool periodic = false) {
   auto id = fin.curve;
   for (unsigned depth = 0; depth < kMaxTrimDepth; ++depth) {
     const auto* object = Object(model, id);
@@ -44,8 +45,8 @@ const NurbsCurveGeometry* ParameterCurve(const Model& model,
     if (!basis) return nullptr;
     const auto* spline = std::get_if<NurbsCurveGeometry>(&basis->payload);
     if (!spline || spline->controls.rational ||
-        spline->controls.dimension != 2 || spline->axis.periodic ||
-        spline->axis.closed ||
+        spline->controls.dimension != 2 ||
+        (!periodic && (spline->axis.periodic || spline->axis.closed)) ||
         spline->controls.values.size() !=
             2 * std::size_t{spline->axis.control_count})
       return nullptr;
@@ -444,9 +445,14 @@ Result<std::optional<Use>> Lift(const Model& model, const BoundFinGeometry& fin,
   const auto* surface = Object(model, fin.surface);
   if (!curve || !surface) return Return::Ok(std::nullopt);
   auto segment = Segment(*curve, fin.start, fin.end);
-  if (const auto *spline = std::get_if<NurbsSurfaceGeometry>(&surface->payload);
-      spline && segment)
-    segment = Inside(*spline, *segment);
+  std::optional<NurbsSurfaceGeometry> clamped;
+  if (const auto* spline = std::get_if<NurbsSurfaceGeometry>(&surface->payload);
+      spline && segment) {
+    auto part = ClampNurbsSurface(*spline);
+    if (!part.ok()) return Return::Err(part.error());
+    clamped = std::move(part).value();
+    segment = Inside(*clamped, *segment);
+  }
   Use use{&fin, {}, std::nullopt, false, false, fin.start, fin.end};
   auto lifted = Lifted::Ok(std::nullopt);
   if (const auto* plane = std::get_if<PlaneGeometry>(&surface->payload)) {
@@ -462,9 +468,9 @@ Result<std::optional<Use>> Lift(const Model& model, const BoundFinGeometry& fin,
     }
   } else {
     // The own parameter of a parameter line is used from here.
-    if (const auto* spline =
-            std::get_if<NurbsSurfaceGeometry>(&surface->payload)) {
-      auto line = ParameterLine(*spline, segment->along_u, segment->at, checks);
+    if (clamped) {
+      auto line =
+          ParameterLine(*clamped, segment->along_u, segment->at, checks);
       if (!line.ok()) return Return::Err(line.error());
       lifted = Lifted::Ok(std::move(line).value());
     } else if (const auto* cylinder =
@@ -511,12 +517,32 @@ Result<std::optional<Master>> AsMaster(const Use& use) {
           {(q.x - p.x) / length, (q.y - p.y) / length, (q.z - p.z) / length}},
       0, length, forward});
 }
+// Moves the end of a spline onto its start if they differ only by rounding.
+bool Close(GeometryPayload& curve, double allowance) {
+  auto* spline = std::get_if<NurbsCurveGeometry>(&curve);
+  if (!spline) return false;
+  auto& p = spline->controls.values;
+  const std::size_t n = spline->controls.dimension;
+  if (n < 3 || p.size() < 4 * n) return false;
+  const std::size_t last = p.size() - n;
+  const double v = spline->controls.rational ? p[3] : 1,
+               w = spline->controls.rational ? p[last + 3] : 1;
+  if (!(Length({p[0] / v, p[1] / v, p[2] / v},
+               {p[last] / w, p[last + 1] / w, p[last + 2] / w}) <= allowance))
+    return false;
+  for (std::size_t i = 0; i < 3; ++i) p[last + i] = p[i] / v * w;
+  return true;
+}
 Result<std::optional<IntersectionCurveRecovery>>
 Recover(const Model &model, NodeId edge,
         const std::vector<const BoundFinGeometry *> &fins,
         const std::map<uint32_t, Vector3> &vertices, double tolerance,
         bool trace, uint64_t &checks) {
   using Return = Result<std::optional<IntersectionCurveRecovery>>;
+  const bool closed =
+      std::all_of(fins.begin(), fins.end(), [](const auto* fin) {
+        return fin->use.start_vertex == fin->use.end_vertex;
+      });
   // Part of the tolerance for curves that are not exact.
   const double allowance = tolerance / (trace ? 64 : 1024);
   std::vector<Use> uses;
@@ -524,7 +550,7 @@ Recover(const Model &model, NodeId edge,
     auto use = Lift(model, *fin, allowance, checks);
     if (!use.ok()) return Return::Err(use.error());
     if (!use.value() && trace) {
-      const auto *source = ParameterCurve(model, *fin);
+      const auto* source = ParameterCurve(model, *fin, true);
       if (!source)
         return Return::Ok(std::nullopt);
       auto traced = Trace(model, *fin, *source, allowance, checks);
@@ -552,13 +578,17 @@ Recover(const Model &model, NodeId edge,
   for (const auto& candidate : uses) {
     if (candidate.approximate && !trace)
       continue;
-    const auto master = AsMaster(candidate);
-    if (!master.ok()) return Return::Err(master.error());
-    if (!master.value()) continue;
-    const auto& m = *master.value();
-    IntersectionCurveRecovery out{edge, m.geometry, {}};
+    auto prepared = AsMaster(candidate);
+    if (!prepared.ok()) return Return::Err(prepared.error());
+    if (!prepared.value()) continue;
+    auto m = *std::move(prepared).value();
     std::optional<ParseError> error;
+    if (closed && !Close(m.geometry, allowance))
+      error = {ErrorCode::kUnsupportedFormat, 0,
+               "Closed tolerant edge has no closed curve"};
+    IntersectionCurveRecovery out{edge, m.geometry, {}};
     for (const auto& use : uses) {
+      if (error) break;
       const bool same =
           (use.fin->use.sense == TopologySense::kForward) == m.forward;
       const double first = same ? m.first : m.last,
@@ -573,6 +603,7 @@ Recover(const Model &model, NodeId edge,
       for (const auto& [vertex, parameter] :
            {std::pair{use.fin->use.start_vertex, first},
             std::pair{use.fin->use.end_vertex, last}}) {
+        if (closed && !vertex.value) continue;
         const auto found = vertices.find(vertex.value);
         const auto point = EvaluateCurve(m.geometry, parameter);
         if (!point.ok()) return Return::Err(point.error());
@@ -627,9 +658,10 @@ RecoverTolerantSplines(const Model &model, const BodyGeometryBinding &body,
   for (const auto& [id, fins] : edges) {
     if (traced_edges && !traced_edges->contains(id))
       continue;
-    if (!std::all_of(fins.begin(), fins.end(), [](const auto* fin) {
+    // Closed edges are only left for the second procedure.
+    if (!std::all_of(fins.begin(), fins.end(), [&](const auto* fin) {
           return fin->use.fin_curve.value != 0 &&
-                 fin->use.start_vertex != fin->use.end_vertex;
+                 (traced_edges || fin->use.start_vertex != fin->use.end_vertex);
         }))
       continue;
     auto recovered = Recover(model, NodeId{id}, fins, vertices, tolerance,

@@ -3836,14 +3836,24 @@ TEST(OpenSwStep, PreservesSphericalCapSenseAxisAndAnalyticVolume) {
   EXPECT_NE(result.error().message.find("signed volume"), std::string::npos);
 }
 // Keep chart parameters deliberately different from circle angles.
-test::ModelFixture IntersectionSphericalCap(bool spun, bool swapped) {
-  auto fixture = spun ? test::SpunSphericalCap() : test::SphericalCap();
+test::ModelFixture IntersectionSphericalCap(bool spun, bool swapped,
+                                            bool sheet = false) {
+  auto fixture = spun ? test::SpunSphericalCap()
+                      : test::SphericalCap(3, true, false, !sheet);
+  // The sheet has no face on the plane.
+  if (sheet)
+    fixture.Add(50, 701,
+                {test::Numbers("origin", {0, 0, 3}, FieldType::kVector),
+                 test::Numbers("normal", {0, 0, 1}, FieldType::kVector),
+                 test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+                 test::ByteValue("sense", '+', FieldType::kCharacter)});
   test::RemoveNode(fixture, 4000);
   fixture.Add(
       38, 4000,
       {{{"surface", FieldType::kPointer, 1006, 2, true},
-        swapped ? std::vector<ScalarValue>{uint64_t{701}, uint64_t{700}}
-                : std::vector<ScalarValue>{uint64_t{700}, uint64_t{701}}},
+        swapped != sheet
+            ? std::vector<ScalarValue>{uint64_t{701}, uint64_t{700}}
+            : std::vector<ScalarValue>{uint64_t{700}, uint64_t{701}}},
        test::Pointer("chart", 9100, 40),
        test::Pointer("start", 9101, 41),
        test::Pointer("end", 9101, 41),
@@ -3899,6 +3909,56 @@ TEST(OpenSwStep,
           model.value().geometry()[*original->geometry].payload));
       CheckReferences(result.value());
     }
+}
+TEST(OpenSwStep, ExportsIntersectionEdgesOfSheetsWithOneFace) {
+  auto options = Options();
+  options.binding.intersection = IntersectionEvaluationOptions{1e-7, 1e-9};
+  for (const bool swapped : {false, true}) {
+    const auto result =
+        Export(IntersectionSphericalCap(false, swapped, true), options);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.solids, 0u);
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.edges, 1u);
+    EXPECT_NE(result.value().text.find("=CIRCLE("), std::string::npos);
+    CheckReferences(result.value());
+  }
+}
+TEST(OpenSwStep, ExportsClosedTolerantEdgesOfSplineFaces) {
+  auto options = Options();
+  options.tolerance = 1e-6;
+  const auto result = Export(test::SplineMantleCylinder(), options);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 3u);
+  EXPECT_EQ(result.value().statistics.edges, 2u);
+  EXPECT_EQ(result.value().statistics.solids, 1u);
+  CheckReferences(result.value());
+  // The upper edge leaves the mantle.
+  EXPECT_FALSE(Export(test::SplineMantleCylinder(1e-3), options).ok());
+}
+TEST(OpenSwStep, ExportsSpindleBandsWithArcsUpToTheAxis) {
+  for (const auto& source :
+       {test::SpunSpindleBand(),
+        test::RotateAndTranslate(test::SpunSpindleBand())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 3u);
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    CheckReferences(result.value());
+  }
+  // Other bounded arcs are not mapped.
+  EXPECT_FALSE(Export(test::SpunSpindleBand(true, .1)).ok());
+}
+TEST(OpenSwStep, ExportsSliversThatEndAtOneVertex) {
+  auto options = Options();
+  options.tolerance = 1e-6;
+  const auto result = Export(test::Sliver(), options);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 1u);
+  EXPECT_EQ(result.value().statistics.edges, 6u);
+  CheckReferences(result.value());
+  // Lines that touch within their own accuracy.
+  EXPECT_FALSE(Export(test::Sliver(5e-8), options).ok());
 }
 TEST(OpenSwStep,
      ClosedIntersectionRecognitionRetainsBudgetsAndRejectsInvalidCharts) {

@@ -262,19 +262,87 @@ Result<bool> AreNear(const GeometryPayload& x, double a, double e,
   if (!near.ok() || !near.value()) return near;
   return StaysNear(y, c, d, on_x, distance, checks);
 }
+struct FollowedPiece {
+  double a, b;  // edge parameters
+  double c, d;  // side parameters
+  unsigned depth;
+};
+// A closed edge has no chord to begin with. Splits it at the points of the side
+// that are next to quarters of the edge. The comparison of the pieces proves
+// that this assignment is right.
+Result<std::deque<FollowedPiece>> Quarters(const PlanarCurve& edge,
+                                           const NurbsCurveGeometry& side,
+                                           double from, double to,
+                                           uint64_t& checks) {
+  using Return = Result<std::deque<FollowedPiece>>;
+  constexpr unsigned kParts = 4, kSamples = 256;
+  if (!b::Spend(checks, 64 * kSamples)) return Return::Err(Limit());
+  std::vector<Vector3> samples;
+  const auto parameter = [&](unsigned i) {
+    return i == kSamples ? to : std::lerp(from, to, double{1} / kSamples * i);
+  };
+  for (unsigned i = 0; i <= kSamples; ++i) {
+    const auto at = EvaluateCurve(side, parameter(i));
+    if (!at.ok()) return Return::Err(at.error());
+    samples.push_back(at.value().position);
+  }
+  std::deque<FollowedPiece> out;
+  double a = edge.start, c = from;
+  unsigned previous = 0;
+  for (unsigned part = 1; part < kParts; ++part) {
+    const double b = std::lerp(edge.start, edge.end, double{1} / kParts * part);
+    const auto target = EvaluateCurve(*edge.geometry, b);
+    if (!target.ok()) return Return::Err(target.error());
+    const auto distance = [&](Vector3 p) {
+      return Length(Sub(p, target.value().position));
+    };
+    unsigned best = previous + 1;
+    for (unsigned i = best; i < kSamples; ++i)
+      if (distance(samples[i]) < distance(samples[best])) best = i;
+    if (best >= kSamples) break;
+    double near = parameter(best - 1), far = parameter(best + 1);
+    const auto beyond = [&](double at) -> Result<double> {
+      const auto value = EvaluateCurve(side, at);
+      if (!value.ok()) return Result<double>::Err(value.error());
+      return Result<double>::Ok(
+          Dot(Sub(value.value().position, target.value().position),
+              Sub(samples[best + 1], samples[best - 1])));
+    };
+    for (unsigned step = 0; step < 80; ++step) {
+      const double middle = std::midpoint(near, far);
+      if (middle == near || middle == far) break;
+      const auto value = beyond(middle);
+      if (!value.ok()) return Return::Err(value.error());
+      (value.value() < 0 ? near : far) = middle;
+    }
+    out.push_back({a, b, c, near, 0});
+    a = b;
+    c = near;
+    previous = best;
+  }
+  out.push_back({a, edge.end, c, to, 0});
+  return Return::Ok(std::move(out));
+}
 Result<bool> FollowsSide(const PlanarCurve& edge,
                          const NurbsCurveGeometry& side, bool reverse,
                          double tolerance, uint64_t& checks) {
   using Return = Result<bool>;
-  struct Piece {
-    double a, b;  // edge parameters
-    double c, d;  // side parameters
-    unsigned depth;
-  };
+  using Piece = FollowedPiece;
   const double low = side.axis.knots.front(), high = side.axis.knots.back();
   // Coarse pieces first, so that curves that are apart are found early.
   std::deque<Piece> pending{
       {edge.start, edge.end, reverse ? high : low, reverse ? low : high, 0}};
+  const auto begin = EvaluateCurve(*edge.geometry, edge.start),
+             finish = EvaluateCurve(*edge.geometry, edge.end);
+  if (!begin.ok()) return Return::Err(begin.error());
+  if (!finish.ok()) return Return::Err(finish.error());
+  if (Length(Sub(begin.value().position, finish.value().position)) <=
+      tolerance) {
+    auto quarters =
+        Quarters(edge, side, pending.front().c, pending.front().d, checks);
+    if (!quarters.ok()) return Return::Err(quarters.error());
+    pending = std::move(quarters).value();
+  }
   const bool conic = std::holds_alternative<CircleGeometry>(*edge.geometry) ||
                      std::holds_alternative<EllipseGeometry>(*edge.geometry);
   while (!pending.empty()) {
@@ -982,12 +1050,49 @@ std::optional<unsigned> CollapsedSide(const NurbsSurfaceGeometry& surface,
   }
   return std::nullopt;
 }
+Result<NurbsSurfaceGeometry> ClampNurbsSurface(
+    const NurbsSurfaceGeometry& source) {
+  using Return = Result<NurbsSurfaceGeometry>;
+  constexpr uint64_t kMaxWork = 16'000'000;
+  uint64_t work = kMaxWork;
+  auto surface = source;
+  for (const bool along_u : {true, false}) {
+    const auto& axis = along_u ? source.u : source.v;
+    const std::size_t degree = axis.degree, count = axis.control_count;
+    if (axis.knots.size() != axis.multiplicities.size() || axis.knots.empty())
+      return Return::Err(Failure("Spline surface has no valid knots"));
+    if (axis.multiplicities.front() == degree + 1 &&
+        axis.multiplicities.back() == degree + 1)
+      continue;
+    // The natural domain is between the knots `degree` and `count`.
+    std::optional<double> low, high;
+    std::size_t end = 0;
+    for (std::size_t i = 0; i < axis.knots.size(); ++i) {
+      end += axis.multiplicities[i];
+      if (!low && end > degree) low = axis.knots[i];
+      if (!high && end > count) high = axis.knots[i];
+    }
+    if (!degree || end != count + degree + 1 || !low || !high ||
+        !(*low < *high) ||
+        source.controls.values.size() !=
+            std::size_t{source.controls.dimension} * source.u.control_count *
+                source.v.control_count)
+      return Return::Err(Failure("Spline surface has no natural domain"));
+    auto part = RestrictAxis(surface, along_u, *low, *high, work);
+    if (!part.ok()) return part;
+    surface = std::move(part).value();
+  }
+  return Return::Ok(std::move(surface));
+}
 Result<NurbsSurfaceGeometry> PrepareNurbsSurface(
-    const NurbsSurfaceGeometry& source, double tolerance) {
+    const NurbsSurfaceGeometry& original, double tolerance) {
   using Return = Result<NurbsSurfaceGeometry>;
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err(
         Failure("Spline surface needs a finite positive tolerance"));
+  const auto prepared = ClampNurbsSurface(original);
+  if (!prepared.ok()) return prepared;
+  const auto& source = prepared.value();
   const auto clamped = [](const SplineAxis& axis) {
     return !axis.knots.empty() &&
            axis.knots.size() == axis.multiplicities.size() &&
@@ -1025,8 +1130,8 @@ Result<NurbsPatch> ValidateNurbsPatch(std::span<const PlanarCurve> curves,
   const auto prepared = PrepareNurbsSurface(source, tolerance);
   if (!prepared.ok()) return Return::Err(prepared.error());
   const auto& surface = prepared.value();
-  const Rectangle domain{source.u.knots.front(), source.u.knots.back(),
-                         source.v.knots.front(), source.v.knots.back()};
+  const Rectangle domain{surface.u.knots.front(), surface.u.knots.back(),
+                         surface.v.knots.front(), surface.v.knots.back()};
   std::array<std::array<double, 2>, 4> middle{};
   std::array<Vector3, 4> corner{};
   std::array<PlanarCurve, 4> edges{};

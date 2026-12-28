@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <numeric>
 
 #include "openparasolid/evaluate.h"
 
@@ -24,6 +26,19 @@ long double Norm(Vec v) { return std::hypot(v[0], v[1], v[2]); }
 Result<SpunTorus> Unsupported(const char* message) {
   return Result<SpunTorus>::Err({ErrorCode::kUnsupportedFormat, 0, message});
 }
+// Whether the arc of a unit circle at the distance `major` from the axis is all
+// of it on the side of its centre. `x` and `y` are the parts of the axes of the
+// circle along the direction to the centre.
+bool EndsAtAxis(long double first, long double last, long double major,
+                long double x, long double y) {
+  constexpr long double kTurn = 2 * std::numbers::pi_v<long double>,
+                        kTolerance = 1e-9L;
+  if (!(major < 1) || !(first < last) || !(last - first < kTurn)) return false;
+  const auto middle =
+      std::remainder(std::midpoint(first, last) - std::atan2(y, x), kTurn);
+  return std::abs(middle) <= kTolerance &&
+         std::abs(major + std::cos((last - first) / 2)) <= kTolerance;
+}
 }  // namespace
 Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
                                      const CircleGeometry& circle,
@@ -32,7 +47,8 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err({ErrorCode::kInvalidOptions, 0,
                         "Spun torus tolerance must be positive and finite"});
-  if (spun.start_parameter || spun.end_parameter)
+  const bool bounded = spun.start_parameter && spun.end_parameter;
+  if (!bounded && (spun.start_parameter || spun.end_parameter))
     return Unsupported("Bounded spun profiles need parameter-domain mapping");
   // Reuse the reader's complete circle-frame validation, not sampled
   // membership.
@@ -59,9 +75,14 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
   }
   const auto major = Norm(radial);
   if (!std::isfinite(major) || circle.radius <= tolerance ||
-      major - circle.radius <= tolerance)
+      (bounded ? major <= tolerance : major - circle.radius <= tolerance))
     return Unsupported("Spun circle does not generate a regular ring torus");
   for (auto& value : radial) value /= major;
+  if (bounded &&
+      !EndsAtAxis(*spun.start_parameter, *spun.end_parameter,
+                  major / circle.radius, Dot(Components(circle.x_axis), radial),
+                  Dot(Cross(normal, Components(circle.x_axis)), radial)))
+    return Unsupported("Bounded spun profiles need parameter-domain mapping");
   const auto expected_normal = Cross(unit, radial);
   const auto orientation = Dot(normal, expected_normal);
   Vec difference{};
@@ -104,6 +125,6 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
   // At the outer meridian the rotational tangent is axis x radial. Taking
   // profile du x rotational dv yields an outward normal exactly when the
   // generator normal agrees with axis x radial, regardless of profile phase.
-  return Return::Ok({torus, orientation > 0});
+  return Return::Ok({torus, orientation > 0, bounded});
 }
 }  // namespace openswstep::internal

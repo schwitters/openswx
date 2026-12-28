@@ -1436,6 +1436,9 @@ int main(int argc, char** argv) {
                                                                                          test::NonringToroidalBand(
                                                                                              .5,
                                                                                              false)},
+                                                                                        {"spindle-spun", test::SpunSpindleBand()},
+                                                                                        {"spindle-spun-sheet", test::SpunSpindleBand(false)},
+                                                                                        {"cylinder-spline-mantle", test::SplineMantleCylinder()},
                                                                                         {"spindle-overhang",
                                                                                          test::NonringToroidalBand(
                                                                                              .5,
@@ -1910,6 +1913,7 @@ int main(int argc, char** argv) {
     }
     ExportOptions options;
     options.length_unit = LengthUnit::kMillimetre;
+    if (name == "cylinder-spline-mantle") options.tolerance = 1e-6;
     if (name == "rational-variable-wedge")
       options.binding.intersection =
           openparasolid::IntersectionEvaluationOptions{1e-7, 1e-11};

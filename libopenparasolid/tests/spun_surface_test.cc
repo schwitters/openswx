@@ -102,6 +102,44 @@ void Ellipse(ModelFixture& f, Vector3 center, Vector3 normal, Vector3 x,
          Numbers("major_radius", {major}), Numbers("minor_radius", {minor}),
          ByteValue("sense", '-', FieldType::kCharacter)});
 }
+TEST(ParasolidSpunSurface, InvertsArcsOnOneSideOfTheAxis) {
+  // The circle crosses the axis at 2/3 and 4/3 pi.
+  constexpr double third = 2 * std::numbers::pi / 3;
+  for (const bool outer : {true, false}) {
+    const double first = outer ? -third : third, last = 2 * third + first;
+    ModelFixture f;
+    Spun(f, 1, first, outer ? last : 2 * third);
+    Circle(f, {.5, 0, 0});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (const double part : {.05, .3, .5, .8, .95})
+      for (const double v : {-2.7, 0., .6, 2.9}) {
+        const double u = std::lerp(first, outer ? last : 2 * third, part);
+        const auto at = EvaluateSurface(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(at.ok()) << at.error().message;
+        const auto inverse =
+            InvertSurface(model.value(), NodeId{20}, at.value().position, 1e-9);
+        ASSERT_TRUE(inverse.ok()) << outer << inverse.error().message;
+        EXPECT_NEAR(inverse.value().u, u, 1e-8);
+        EXPECT_NEAR(std::remainder(inverse.value().v - v, 2 * std::numbers::pi),
+                    0, 1e-8);
+      }
+  }
+  // Arcs on both sides have two points at the same distance from the axis.
+  for (const auto& [first, last] :
+       {std::pair{0., 3.}, std::pair{-third, third + .1},
+        std::pair{third - .1, 2 * third}}) {
+    ModelFixture f;
+    Spun(f, 1, first, last);
+    Circle(f, {.5, 0, 0});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    const auto inverse =
+        InvertSurface(model.value(), NodeId{20}, {1.5, 0, 0}, 1);
+    ASSERT_FALSE(inverse.ok());
+    EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
+  }
+}
 TEST(ParasolidSpunSurface, InvertsEllipticRingsAlsoBesideTheAxis) {
   // A tilted ellipse, planes that miss the axis, and an oblique axis.
   const double c = std::cos(.4), s = std::sin(.4);

@@ -816,10 +816,12 @@ Result<std::vector<FinParameterInterval>> ResolveClosedTolerantRingIntervals(
   }
   // Stored trim order is only a candidate here. Full circular closure, both
   // pcurve windings and their paired source edge orientation must agree before
-  // any interval is supplied to the reader. Final face/solid checks still
-  // apply.
-  const auto recovered = RecoverTolerantCircles(
-      model, provisional, tolerance, use_source_tolerances, remaining_checks);
+  // any interval is supplied to the reader. Other closed edges are compared
+  // when they get their curve. Final face/solid checks still apply.
+  std::map<uint32_t, ParseError> others;
+  const auto recovered = RecoverTolerantCircles(model, provisional, tolerance,
+                                                use_source_tolerances,
+                                                remaining_checks, {}, &others);
   if (!recovered.ok()) return Return::Err(recovered.error());
   return Return::Ok(std::move(intervals));
 }

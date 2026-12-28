@@ -610,7 +610,12 @@ Result<NurbsRegion> ValidateNurbsBand(
   std::optional<double> cut;
   double best = 0;
   for (unsigned i = 0; i < kCuts; ++i) {
-    const double at = begin + period * (i + .5) / kCuts;
+    double at = begin + period * (i + .5) / kCuts;
+    // A cut just beside a knot would leave a span of almost no length.
+    const auto& knots = closed.u.knots;
+    for (std::size_t k = 1; k + 1 < knots.size(); ++k)
+      if (std::abs(at - knots[k]) < 1e-6 * period)
+        at = std::midpoint(knots[k], knots[k + 1]);
     double clear = period;
     for (const auto& loop : tracks) {
       unsigned crossings = 0;

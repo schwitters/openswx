@@ -170,6 +170,9 @@ struct Surface {
   // Elliptic rings (kTorus): the axial semi-axis of the generator is
   // radius / stretch, and offset is the distance of its plane from the axis.
   double stretch = 1, offset = 0;
+  // The outer sheet of a torus whose tube crosses the axis (kTorus). It ends at
+  // the axis, where the chart is not regular, so that V stays within one turn.
+  bool spindle = false;
   V displacement{};
   I Offset2() const { return b::Mul(b::Exact(offset), b::Exact(offset)); }
   // Distance from the axis within the generator's plane.
@@ -229,9 +232,13 @@ Result<Surface> ReadSurface(const GeometryPayload& payload, Vector3 origin,
         return Result<Surface>::Err(
             Failure("General elliptic ring trims require finite radii"));
     }
-    if (out.major <= out.radius + tolerance)
-      return Result<Surface>::Err(
-          Failure("General torus trims require a regular ring support"));
+    if (out.major <= out.radius + tolerance) {
+      if (ring || !(out.major > tolerance))
+        return Result<Surface>::Err(
+            Failure("General torus trims require a regular ring support"));
+      out.spindle = true;
+      out.u_scale = out.radius;
+    }
   } else
     return Result<Surface>::Err(
         Failure(
@@ -420,6 +427,17 @@ Result<std::vector<Piece>> Pieces(std::span<const PlanarCurve> curves,
   }
   return Result<std::vector<Piece>>::Ok(std::move(out));
 }
+// Whether the start of a piece is on the outer sheet of a spindle torus.
+bool OnOuterSheet(const Surface& s, const Piece& p, double tolerance) {
+  V start{};
+  for (unsigned k = 0; k < 3; ++k) start[k] = b::Div(p.h[0][k], p.w[0]);
+  const auto radial = b::Sub(Sqrt(b::Add(Square(start[0]), Square(start[1]))),
+                             b::Exact(s.major));
+  const auto distance = b::Sub(Sqrt(b::Add(Square(radial), Square(start[2]))),
+                               b::Exact(s.radius));
+  return b::Valid(distance) && distance.low >= -tolerance &&
+         distance.high <= tolerance;
+}
 bool Membership(const Surface& s, const Piece& p, double tolerance) {
   Polynomial x, y, z, w;
   long double minw = b::kInfinity;
@@ -446,13 +464,29 @@ bool Membership(const Surface& s, const Piece& p, double tolerance) {
                    Scale(Product(radial, ww),
                          b::Mul(b::Exact(-4),
                                 b::Mul(b::Exact(s.major), b::Exact(s.major)))));
-    // At the distance d from the tube the residual is at least
-    // d (2r - d) (2(R - r) - d) (2R - d), which increases up to the tolerance
-    // and well beyond it. ReadSurface keeps all factors positive.
-    denominator = (2.L * s.radius - tolerance) *
-                  (2.L * (static_cast<long double>(s.major) - s.radius) -
-                   tolerance) *
-                  (2.L * s.major - tolerance) * std::min(1., s.stretch);
+    if (s.spindle) {
+      // With x = a^2 - r^2 for the distance a from the centre of the tube, the
+      // residual is x (x + 4 R rho). The second factor is the inner sheet. A
+      // piece that starts on the outer sheet cannot leave it by more than d
+      // while the residual is below d (2r - d) (4 R rho - d (2r + d)).
+      const auto reach = Enclose(p);
+      const auto rho2 = b::Add(Square(reach.p[0]), Square(reach.p[1]));
+      if (!b::Valid(rho2) || rho2.low <= 0 || !OnOuterSheet(s, p, tolerance))
+        return false;
+      const long double gap =
+                            4.L * s.major * std::sqrt(rho2.low) * (1 - 1e-15L),
+                        used = tolerance * (2.L * s.radius + tolerance);
+      if (gap <= 2 * used) return false;
+      denominator = (2.L * s.radius - tolerance) * (gap - used);
+    } else {
+      // At the distance d from the tube the residual is at least
+      // d (2r - d) (2(R - r) - d) (2R - d), which increases up to the tolerance
+      // and well beyond it. ReadSurface keeps all factors positive.
+      denominator =
+          (2.L * s.radius - tolerance) *
+          (2.L * (static_cast<long double>(s.major) - s.radius) - tolerance) *
+          (2.L * s.major - tolerance) * std::min(1., s.stretch);
+    }
     degree = 4;
   } else if (s.kind == Surface::Kind::kCone) {
     const auto radius =
@@ -1292,6 +1326,8 @@ Result<AnalyticRegion> ValidateAnalyticRegion(
                    std::ceil((a.high + 2 * kPi - c.low) / (2 * kPi)));
     bool placed = false;
     for (int turns = first; turns <= last && !placed; ++turns) {
+      // The region would contain the axis.
+      if (s.spindle && turns) continue;
       auto copy = shifted(region[upper], turns);
       placed = above(copy, region[lower]) && above(next, copy);
       if (placed) region[upper] = std::move(copy);

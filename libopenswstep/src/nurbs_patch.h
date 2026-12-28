@@ -64,8 +64,12 @@ struct SurfaceBounds {
 // The side of the surface that is a point: V low, U high, V high or U low.
 [[nodiscard]] std::optional<unsigned> CollapsedSide(
     const openparasolid::NurbsSurfaceGeometry& surface, double tolerance);
-// Checks that a source surface is clamped and has a supported size, and removes
-// the knot spans in which it stops.
+// The same surface on its natural domain with clamped ends. Files store closed
+// surfaces with knots beyond that domain. The parameters do not change.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+ClampNurbsSurface(const openparasolid::NurbsSurfaceGeometry& source);
+// Clamps a source surface, checks that it has a supported size, and removes the
+// knot spans in which it stops.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 PrepareNurbsSurface(const openparasolid::NurbsSurfaceGeometry& source,
                     double tolerance);

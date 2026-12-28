@@ -9,12 +9,16 @@ namespace openswstep::internal {
 struct SpunTorus {
   openparasolid::TorusGeometry geometry;
   bool same_normal;
+  // The circle crosses the axis, and its bounded arc reaches the axis at both
+  // ends from the side of its centre. The surface is only the outer sheet.
+  bool spindle = false;
 };
 // Recognizes a complete circular generator in a meridian plane of a regular
 // ring torus. The normal flag relates SPUN's du x dv to the outward torus
-// normal, independently of generator/surface sense metadata. Restricted
-// generator domains and nonmeridional circles require separate parameter-domain
-// handling.
+// normal, independently of generator/surface sense metadata. An arc between two
+// points of the axis generates the outer sheet of a spindle torus. Other
+// restricted generator domains and nonmeridional circles require separate
+// parameter-domain handling.
 [[nodiscard]] openparasolid::Result<SpunTorus> RecognizeSpunTorus(
     const openparasolid::SpunSurfaceGeometry& spun,
     const openparasolid::CircleGeometry& circle, double tolerance);

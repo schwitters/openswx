@@ -1592,14 +1592,15 @@ Result<bool> BodyWriter::PrepareFaces() {
           spherical.ok()) {
         spun_sphere = spherical.value();
       } else {
-        // The torus route excludes all bounded profiles. Do not replace a
-        // spherical-domain or invalid-frame failure with its unrelated error.
-        if (spherical.error().code != ErrorCode::kUnsupportedFormat ||
-            spun->start_parameter || spun->end_parameter)
-          return Result<bool>::Err(Error(source.face, spherical.error().code,
-                                         spherical.error().message.c_str()));
         const auto recognized =
             RecognizeSpunTorus(*spun, *circle, options_.tolerance);
+        // The torus route excludes most bounded profiles. Do not replace a
+        // spherical-domain or invalid-frame failure with its unrelated error.
+        if (spherical.error().code != ErrorCode::kUnsupportedFormat ||
+            (!recognized.ok() &&
+             (spun->start_parameter || spun->end_parameter)))
+          return Result<bool>::Err(Error(source.face, spherical.error().code,
+                                         spherical.error().message.c_str()));
         if (!recognized.ok())
           return Result<bool>::Err(Error(source.face, recognized.error().code,
                                          recognized.error().message.c_str()));
@@ -1773,6 +1774,9 @@ Result<bool> BodyWriter::PrepareFaces() {
     std::vector<ConicBoundary> circles;
     std::vector<std::size_t> circle_indices;
     std::vector<std::size_t> polygon_indices;
+    // The loops through the ends of the lines instead of the vertices.
+    std::vector<std::vector<Vector3>> lines;
+    const double fine = options_.tolerance / 16;
     for (std::size_t i = 0; i < source.loops.size(); ++i) {
       const auto& loop = source.loops[i];
       if (loop.fins.size() == 1) {
@@ -1787,7 +1791,7 @@ Result<bool> BodyWriter::PrepareFaces() {
             Error(source.face, ErrorCode::kUnsupportedFormat,
                   "Planar polygon loops require at least three line edges"));
       std::set<uint32_t> vertices;
-      std::vector<Vector3> polygon;
+      std::vector<Vector3> polygon, line;
       for (const auto& fin : loop.fins) {
         if (fin.use.fin_curve.value != 0)
           return Result<bool>::Err(Error(
@@ -1810,9 +1814,22 @@ Result<bool> BodyWriter::PrepareFaces() {
                                          ErrorCode::kInvalidRecord,
                                          "Bound vertex point is unavailable"));
         polygon.push_back(point->second);
+        for (const double parameter : {fin.start, fin.end}) {
+          const auto end = EvaluateCurve(curve.value()->payload, parameter);
+          if (!end.ok()) return Result<bool>::Err(end.error());
+          line.push_back(end.value().position);
+        }
         uses_[fin.use.edge.value].push_back(
             {faces_.size(), fin.use.sense == TopologySense::kForward});
       }
+      // Lines that meet at a vertex have one point there.
+      const auto same = [&](Vector3 x, Vector3 y) {
+        return std::hypot(x.x - y.x, x.y - y.y, x.z - y.z) <= fine / 4;
+      };
+      line.erase(std::unique(line.begin(), line.end(), same), line.end());
+      while (line.size() > 1 && same(line.front(), line.back()))
+        line.pop_back();
+      lines.push_back(std::move(line));
       polygon_indices.push_back(i);
       face.polygons.push_back(std::move(polygon));
     }
@@ -1832,9 +1849,17 @@ Result<bool> BodyWriter::PrepareFaces() {
       faces_.push_back(std::move(face));
       continue;
     }
-    const auto boundary =
+    auto boundary =
         ValidatePlanarLoops(face.polygons, *plane, face.natural_sense,
                             options_.tolerance, polygon_checks_remaining_);
+    // Slivers can be narrower than the tolerance, which other faces of the body
+    // need, and end at one vertex. The lines themselves are more accurate.
+    if (!boundary.ok() && boundary.error().code != ErrorCode::kResourceLimit) {
+      auto accurate = ValidatePlanarLoops(lines, *plane, face.natural_sense,
+                                          fine, polygon_checks_remaining_);
+      if (accurate.ok() || accurate.error().code == ErrorCode::kResourceLimit)
+        boundary = std::move(accurate);
+    }
     if (!boundary.ok())
       return Result<bool>::Err(Error(source.face, boundary.error().code,
                                      boundary.error().message.c_str()));

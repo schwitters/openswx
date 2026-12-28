@@ -21,6 +21,11 @@ from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 
 # Counts are unique topology instances. Volumes/areas/lengths use millimetres.
+# The area inside a uniform cubic spline with 32 controls that passes through the
+# circle of radius 3 at its knots, times the height 2.
+SPLINE_STEP = math.pi / 16
+SPLINE_MANTLE_VOLUME = 2 * 32 * (9 / (2 + math.cos(SPLINE_STEP)))**2 * (
+    245 * math.sin(SPLINE_STEP) + 56 * math.sin(2 * SPLINE_STEP) + math.sin(3 * SPLINE_STEP)) / 720
 TOROIDAL_SOLID_VOLUME = math.pi * (9 + 1.5 * math.pi + 2 / 3)
 MINOR_ARC_SEGMENT = 25 / 2 * (2 * math.asin(.2) - math.sin(2 * math.asin(.2)))
 # A quadratic parabola trimmed from u=.1 to .8, and the corresponding source
@@ -69,6 +74,9 @@ CASES = {
     "spindle-solid-seams": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
     "spindle-small-major": (2,3,3,1,"volume",math.pi*(.0625**2+.03125*math.pi+2/3)),
     "spindle-solid-oblique": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
+    "spindle-spun": (2,3,3,1,"volume",math.pi*(.25+math.pi/4+2/3)),
+    "spindle-spun-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
+    "cylinder-spline-mantle": (2,3,3,1,"volume",SPLINE_MANTLE_VOLUME),
     "spindle-sheet": (2,3,1,0,"area",.5*math.pi**2+2*math.pi),
     "sphere-band-small-hole": (4,5,1,0,"area",10*math.pi*(5-1e-8)),
     "pointed-disk-cone": (4,5,2,1,"volume",math.pi/3),

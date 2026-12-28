@@ -99,7 +99,9 @@ Result<internal::IntersectionCurveRecovery> Recover(bool torus,
     // The rounded values of a copy, or a cone with a slightly larger radius or
     // angle.
     const double scale = std::sqrt(2.), radius = invalid == 13 ? 1 + 1e-6 : 1,
-                 angle = invalid == 14 ? 1e-6 : 1e-15;
+                 angle = invalid == 14   ? 1e-6
+                         : invalid == 15 ? 1e-11
+                                         : 1e-15;
     fixture.Add(52, 22,
                 {Numbers("origin", {0, 0, 1e-17}, FieldType::kVector),
                  Numbers("axis", {1e-16, 0, 1}, FieldType::kVector),
@@ -183,10 +185,11 @@ TEST(ImplicitSection, AcceptsACopyOfThePlaneOnlyIfItCoincides) {
   }
 }
 TEST(ImplicitSection, AcceptsACopyOfTheConeOnlyIfItCoincides) {
-  for (const unsigned copy : {12u, 13u, 14u}) {
+  // An angle that differs less than the tolerance within reach of the curve.
+  for (const unsigned copy : {12u, 13u, 14u, 15u}) {
     uint64_t checks = 10000000;
     const auto result = Recover(false, checks, copy);
-    EXPECT_EQ(result.ok(), copy == 12)
+    EXPECT_EQ(result.ok(), copy == 12 || copy == 15)
         << (result.ok() ? "" : result.error().message);
   }
 }

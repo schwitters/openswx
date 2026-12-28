@@ -92,6 +92,27 @@ Result<SurfaceParameterSeed> SphericalStart(const SpunSurfaceGeometry& spun,
   return Return::Ok(
       {Clamp(spun, static_cast<double>(u)), static_cast<double>(v)});
 }
+// The side of the axis with the whole arc: 1 for the side of the centre, -1 for
+// the other one, 0 for an arc that crosses the axis. `x` and `y` are the parts
+// of the axes of the circle along the direction to the centre.
+int ArcSide(const SpunSurfaceGeometry& spun, long double major,
+            long double radius, long double x, long double y) {
+  constexpr long double kTurn = 2 * std::numbers::pi_v<long double>;
+  if (!spun.start_parameter || !spun.end_parameter) return 0;
+  const long double first = *spun.start_parameter, last = *spun.end_parameter;
+  if (!(first < last)) return 0;
+  const auto distance = [&](long double u) {
+    return major + radius * (x * std::cos(u) + y * std::sin(u));
+  };
+  const auto contains = [&](long double u) {
+    return u + std::ceil((first - u) / kTurn) * kTurn <= last;
+  };
+  const long double farthest = std::atan2(y, x), limit = 1e-10L * radius;
+  const auto a = distance(first), b = distance(last);
+  if (a >= -limit && b >= -limit && !contains(farthest + kTurn / 2)) return 1;
+  if (a <= limit && b <= limit && !contains(farthest)) return -1;
+  return 0;
+}
 Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
                                    const CircleGeometry& circle,
                                    Vector3 point) {
@@ -111,7 +132,7 @@ Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
   // must still meet the caller's absolute residual tolerance after refinement.
   if (std::isfinite(major) && major <= 1e-10L * circle.radius)
     return SphericalStart(spun, circle, axis, point);
-  if (!std::isfinite(major) || major <= circle.radius)
+  if (!std::isfinite(major))
     return Result<SurfaceParameterSeed>::Err(
         Error("Spun inversion requires a regular circular ring",
               ErrorCode::kUnsupportedFormat));
@@ -131,17 +152,26 @@ Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
   for (std::size_t i = 0; i < 3; ++i) relative[i] += major * radial[i];
   const long double axial = Dot(relative, axis);
   const long double x = Dot(relative, radial), y = Dot(relative, side);
-  const long double radius = std::hypot(x, y);
+  const auto profile_x = Components(circle.x_axis);
+  const auto profile_y = Cross(normal, profile_x);
+  // A circle through the axis has two points at each distance from it.
+  const int part = major > circle.radius ? 1
+                                         : ArcSide(spun, major, circle.radius,
+                                                   Dot(profile_x, radial),
+                                                   Dot(profile_y, radial));
+  if (part == 0)
+    return Result<SurfaceParameterSeed>::Err(
+        Error("Spun inversion requires a regular circular ring",
+              ErrorCode::kUnsupportedFormat));
+  const long double radius = part * std::hypot(x, y);
   Vector meridian{};
   for (std::size_t i = 0; i < 3; ++i)
     meridian[i] = (radius - major) * radial[i] + axial * axis[i];
-  const auto profile_x = Components(circle.x_axis);
-  const auto profile_y = Cross(normal, profile_x);
   const long double cosine =
       Dot(meridian, profile_x) / Dot(profile_x, profile_x);
   const long double sine = Dot(meridian, profile_y) / Dot(profile_y, profile_y);
   long double u = std::atan2(sine, cosine);
-  const long double v = radius == 0 ? 0 : std::atan2(y, x);
+  const long double v = radius == 0 ? 0 : std::atan2(part * y, part * x);
   constexpr long double kTurn = 2 * std::numbers::pi_v<long double>;
   long double target = 0;
   if (spun.start_parameter && spun.end_parameter)
