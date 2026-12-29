@@ -47,6 +47,8 @@ Result<BodyShape> ExportShape(const openparasolid::Model& model,
   auto binding_options = options.binding;
   binding_options.face.use_source_edge_tolerances =
       options.use_source_edge_tolerances;
+  binding_options.face.max_vertex_tolerance =
+      options.use_source_edge_tolerances ? options.max_edge_tolerance : 0;
   auto bound = openparasolid::BindBodyGeometryWithOverrides(
       model, body, options.fin_intervals, options.wire_intervals,
       options.tolerance, binding_options);
@@ -76,12 +78,20 @@ Result<BodyShape> ExportShape(const openparasolid::Model& model,
 namespace {
 // In multiples of the tolerance of the body.
 constexpr double kMaxEdgeTolerance = 10;
-// The greatest tolerance that is stored with an edge of the body, or zero.
-double EdgeTolerance(const openparasolid::Model& model,
-                     openparasolid::NodeId body) {
+// The greatest tolerances that are stored with an edge and with a vertex of the
+// body, or zero.
+struct StoredTolerances {
+  double edge = 0, vertex = 0;
+};
+StoredTolerances ReadTolerances(const openparasolid::Model& model,
+                                openparasolid::NodeId body) {
   const auto topology = openparasolid::ValidateBodyTopology(model, body);
-  double out = 0;
+  StoredTolerances out;
   if (!topology.ok()) return out;
+  for (const auto& vertex : topology.value().vertices)
+    if (const auto* node = model.FindNode(vertex.vertex);
+        node && node->vertex_tolerance)
+      out.vertex = std::max(out.vertex, *node->vertex_tolerance);
   for (const auto& region : topology.value().boundary.regions)
     for (const auto& shell : region.shells)
       for (const auto& face : shell.faces)
@@ -89,7 +99,7 @@ double EdgeTolerance(const openparasolid::Model& model,
           for (const auto& fin : loop.fins)
             if (const auto* edge = model.FindNode(fin.edge);
                 edge && edge->edge_tolerance)
-              out = std::max(out, *edge->edge_tolerance);
+              out.edge = std::max(out.edge, *edge->edge_tolerance);
   return out;
 }
 }  // namespace
@@ -115,23 +125,29 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
   // two curves of an edge can be off by its tolerance, so that they are up to
   // twice as far from each other, and even more where the faces meet at a small
   // angle.
-  const double stored = EdgeTolerance(model, body);
+  const auto stored = ReadTolerances(model, body);
   for (const double factor : {1., 2., 4.}) {
     auto coarse = options;
-    coarse.tolerance = factor * stored;
+    coarse.tolerance = factor * stored.edge;
     if (coarse.tolerance <= options.tolerance ||
         coarse.tolerance > kMaxEdgeTolerance * options.tolerance)
       continue;
     auto next = ExportShape(model, body, coarse, options.tolerance);
     if (next.ok()) return next;
   }
-  // Details of the body can be finer than its worst edges. These then get their
-  // own tolerance.
-  if (stored > options.tolerance &&
-      requested.max_edge_tolerance > options.tolerance) {
-    auto next = ExportShape(model, body, requested);
-    if (next.ok()) return next;
-  }
+  // Details of the body can be finer than its worst edges and vertices. These
+  // then get their own tolerance. In such bodies, the curves of
+  // some other edges are a little farther apart than their tolerance claims.
+  if (std::max(stored.edge, stored.vertex) > options.tolerance)
+    for (const double factor : {1., 2.5}) {
+      auto own = requested;
+      own.tolerance = factor * options.tolerance;
+      if (own.max_edge_tolerance <= own.tolerance ||
+          (factor > 1 && stored.vertex <= options.tolerance))
+        break;
+      auto next = ExportShape(model, body, own);
+      if (next.ok()) return next;
+    }
   return shape;
 }
 openparasolid::Result<StepDocument> ExportBody(

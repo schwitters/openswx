@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "model_test_helpers.h"
+#include "openparasolid/brep.h"
 
 namespace openparasolid {
 namespace {
@@ -20,6 +21,26 @@ TEST(ParasolidModel, RetainsTransmittedEdgeTolerancesWithoutInferringDefaults) {
   EXPECT_DOUBLE_EQ(*result.value().FindNode(NodeId{1})->edge_tolerance, 2.5e-7);
   EXPECT_FALSE(result.value().FindNode(NodeId{2})->edge_tolerance.has_value());
   EXPECT_FALSE(result.value().FindNode(NodeId{3})->edge_tolerance.has_value());
+}
+TEST(ParasolidModel, RetainsTransmittedVertexTolerances) {
+  ModelFixture f;
+  f.Add(18, 1, {Numbers("tolerance", {2.5e-5})});
+  f.Add(18, 2, {});
+  f.Add(16, 3, {Numbers("tolerance", {2.5e-5})});
+  const auto result = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(result.ok());
+  const auto& model = result.value();
+  ASSERT_TRUE(model.FindNode(NodeId{1})->vertex_tolerance.has_value());
+  EXPECT_DOUBLE_EQ(*model.FindNode(NodeId{1})->vertex_tolerance, 2.5e-5);
+  EXPECT_FALSE(model.FindNode(NodeId{2})->vertex_tolerance.has_value());
+  EXPECT_FALSE(model.FindNode(NodeId{3})->vertex_tolerance.has_value());
+  // Only used between the tolerance and the maximum.
+  EXPECT_EQ(VertexTolerance(model, NodeId{1}, 1e-6, 5e-5), 2.5e-5);
+  EXPECT_EQ(VertexTolerance(model, NodeId{1}, 3e-5, 5e-5), 3e-5);
+  EXPECT_EQ(VertexTolerance(model, NodeId{1}, 1e-6, 2e-5), 1e-6);
+  EXPECT_EQ(VertexTolerance(model, NodeId{1}, 1e-6, 0), 1e-6);
+  EXPECT_EQ(VertexTolerance(model, NodeId{2}, 1e-6, 5e-5), 1e-6);
+  EXPECT_EQ(VertexTolerance(model, NodeId{9}, 1e-6, 5e-5), 1e-6);
 }
 TEST(ParasolidModel, ResolvesForwardNullCyclicAndTypedReferences) {
   ModelFixture f;

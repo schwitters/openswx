@@ -277,6 +277,10 @@ struct FaceTraversalOptions {
   /// When enabled by an explicit caller, use each source EDGE tolerance for
   /// that fin's curve/vertex checks and adjacent loop joins.
   bool use_source_edge_tolerances = false;
+  /// Greatest source VERTEX tolerance to honor, in source length units. The
+  /// curve of a tolerant fin may then miss its vertices by their tolerances, if
+  /// its ends do not match them otherwise. Zero honors none.
+  double max_vertex_tolerance = 0;
 };
 
 /// Reads a FACE's null-terminated loop list and all listed boundaries. Retains

@@ -65,6 +65,14 @@ struct ValidatedBodyTopology {
 /// failure.
 [[nodiscard]] Result<ValidatedBodyTopology> ValidateBodyTopology(
     const Model& model, NodeId body, const BodyValidationOptions& options = {});
+/// @brief How far a curve may end from a vertex.
+///
+/// This is the tolerance stored with the vertex if it is above `tolerance` and
+/// at most `max_vertex_tolerance`, otherwise `tolerance`.
+/// @see @ref xt_vertexschema "XT 5.3.10: Vertex (p. 97)"
+[[nodiscard]] double VertexTolerance(const Model& model, NodeId vertex,
+                                     double tolerance,
+                                     double max_vertex_tolerance);
 /// @brief Caller-selected directed curve interval for one source FIN.
 ///
 /// @see @ref xt_halfedge "XT 4.3.8: Halfedge (p. 29)", @ref xt_trim

@@ -481,11 +481,33 @@ std::map<uint32_t, Fins> FinsOfEdges(const BodyGeometryBinding& body) {
         edges[fin.use.edge.value].push_back(&fin);
   return edges;
 }
+constexpr unsigned kMaxDegree = 3;
+bool BoundsPlane(const Model& model, const Fins& fins) {
+  return std::any_of(fins.begin(), fins.end(), [&](const auto* fin) {
+    const auto* surface = Object(model, fin->surface);
+    return surface && std::holds_alternative<PlaneGeometry>(surface->payload);
+  });
+}
+// Whether an edge with two curves is between a plane and a B-surface whose
+// parameter lines are not supported as bounds of a plane.
+bool HasUnsupportedLine(const Model& model, const Fins& fins) {
+  return BoundsPlane(model, fins) &&
+         std::any_of(fins.begin(), fins.end(), [&](const auto* fin) {
+           const auto* object = Object(model, fin->surface);
+           const auto* surface =
+               object ? std::get_if<NurbsSurfaceGeometry>(&object->payload)
+                      : nullptr;
+           return fin->use.fin_curve.value && surface &&
+                  (surface->controls.rational ||
+                   surface->u.degree > kMaxDegree ||
+                   surface->v.degree > kMaxDegree);
+         });
+}
 // The spline of an accurate edge if it has a degree above three, or if it is
 // rational and bounds a plane.
 const NurbsCurveGeometry* UnsupportedSpline(const Model& model,
                                             const Fins& fins) {
-  constexpr unsigned kMaxTrims = 64, kMaxDegree = 3;
+  constexpr unsigned kMaxTrims = 64;
   const auto& front = *fins.front();
   if (front.use.fin_curve.value) return nullptr;
   const auto* curve = Object(model, front.curve);
@@ -497,11 +519,8 @@ const NurbsCurveGeometry* UnsupportedSpline(const Model& model,
   const auto* spline =
       curve ? std::get_if<NurbsCurveGeometry>(&curve->payload) : nullptr;
   if (!spline) return nullptr;
-  const bool flat = std::any_of(fins.begin(), fins.end(), [&](const auto* fin) {
-    const auto* surface = Object(model, fin->surface);
-    return surface && std::holds_alternative<PlaneGeometry>(surface->payload);
-  });
-  return spline->axis.degree > kMaxDegree || (flat && spline->controls.rational)
+  return spline->axis.degree > kMaxDegree ||
+                 (spline->controls.rational && BoundsPlane(model, fins))
              ? spline
              : nullptr;
 }
@@ -614,7 +633,8 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
     const Model& model, NodeId edge,
     const std::vector<const BoundFinGeometry*>& fins,
     const std::map<uint32_t, Vector3>& vertices, double tolerance, double limit,
-    bool trace, uint64_t& checks) {
+    double max_vertex_tolerance, bool trace, bool replace_splines,
+    uint64_t& checks) {
   using Return = Result<std::optional<IntersectionCurveRecovery>>;
   const bool closed =
       std::all_of(fins.begin(), fins.end(), [](const auto* fin) {
@@ -642,9 +662,14 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
     if (!use.value()) return Return::Ok(std::nullopt);
     uses.push_back(std::move(*use.value()));
   }
+  const bool flat = replace_splines && BoundsPlane(model, fins);
   // Lines first, then circles and the parameter lines of the B-surfaces.
-  std::stable_sort(uses.begin(), uses.end(), [](const Use &a, const Use &b) {
-    const auto rank = [](const Use &use) {
+  std::stable_sort(uses.begin(), uses.end(), [&](const Use& a, const Use& b) {
+    const auto rank = [&](const Use& use) {
+      const bool unsupported =
+          !use.circle &&
+          (use.curve.axis.degree > kMaxDegree || use.curve.controls.rational);
+      if (flat && unsupported) return 4;
       return use.curve.axis.control_count == 2   ? 0
              : use.circle                        ? 1
              : use.on_spline && !use.approximate ? 2
@@ -686,7 +711,8 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
         const auto point = EvaluateCurve(m.geometry, parameter);
         if (!point.ok()) return Return::Err(point.error());
         if (found == vertices.end() ||
-            Length(point.value().position, found->second) > tolerance)
+            Length(point.value().position, found->second) >
+                VertexTolerance(model, vertex, tolerance, max_vertex_tolerance))
           error = {ErrorCode::kUnsupportedFormat, 0,
                    "Tolerant spline edge misses its vertices"};
       }
@@ -704,7 +730,8 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
         const auto point = EvaluateCurve(own.value()->geometry, parameter);
         if (!point.ok()) return Return::Err(point.error());
         if (found == vertices.end() ||
-            Length(point.value().position, found->second) > tolerance)
+            Length(point.value().position, found->second) >
+                VertexTolerance(model, vertex, tolerance, max_vertex_tolerance))
           error = {ErrorCode::kUnsupportedFormat, 0,
                    "Tolerant spline edge misses its vertices"};
       }
@@ -765,7 +792,7 @@ Result<std::optional<NurbsCurveGeometry>> TraceIntersection(
 Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
     uint64_t& remaining_checks, const std::set<uint32_t>* traced_edges,
-    double max_edge_tolerance) {
+    double max_edge_tolerance, bool replace_splines) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
   const auto edges = FinsOfEdges(body);
   std::map<uint32_t, Vector3> vertices;
@@ -783,7 +810,8 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
       continue;
     auto recovered =
         Recover(model, NodeId{id}, fins, vertices, tolerance, tolerance,
-                traced_edges != nullptr, remaining_checks);
+                max_edge_tolerance, traced_edges != nullptr, replace_splines,
+                remaining_checks);
     const auto* edge = model.FindNode(NodeId{id});
     const double stored = edge ? edge->edge_tolerance.value_or(0) : 0;
     const bool failed = recovered.ok() ? !recovered.value() && traced_edges
@@ -792,9 +820,10 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
     if (failed && stored > tolerance && stored <= max_edge_tolerance) {
       // The comparison needs some room beyond the stored value.
       constexpr double kRoom = 1.125;
-      auto coarse = Recover(model, NodeId{id}, fins, vertices, tolerance,
-                            std::min(kRoom * stored, max_edge_tolerance), true,
-                            remaining_checks);
+      auto coarse =
+          Recover(model, NodeId{id}, fins, vertices, tolerance,
+                  std::min(kRoom * stored, max_edge_tolerance),
+                  max_edge_tolerance, true, replace_splines, remaining_checks);
       if (coarse.ok() ? coarse.value().has_value()
                       : coarse.error().code == ErrorCode::kResourceLimit)
         recovered = std::move(coarse);
@@ -816,7 +845,8 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
 }
 Result<std::vector<IntersectionCurveRecovery>> RecoverSurfaceCurves(
     const Model& model, const BodyGeometryBinding& body, double tolerance,
-    uint64_t& remaining_checks, bool replace_splines) {
+    uint64_t& remaining_checks, bool replace_splines,
+    double max_vertex_tolerance) {
   using Return = Result<std::vector<IntersectionCurveRecovery>>;
   const double allowance = tolerance / 1024;
   const auto edges = FinsOfEdges(body);
@@ -865,7 +895,9 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverSurfaceCurves(
       const auto found = vertices.find(vertex.value);
       const auto point = EvaluateCurve(m.geometry, parameter_at);
       return found != vertices.end() && point.ok() &&
-             Length(point.value().position, found->second) <= tolerance;
+             Length(point.value().position, found->second) <=
+                 VertexTolerance(model, vertex, tolerance,
+                                 max_vertex_tolerance);
     };
     if (!meets(front.use.start_vertex, m.first) ||
         !meets(front.use.end_vertex, m.last))
@@ -884,7 +916,8 @@ bool HasUnsupportedSplines(const Model& model,
                            const BodyGeometryBinding& body) {
   const auto edges = FinsOfEdges(body);
   return std::any_of(edges.begin(), edges.end(), [&](const auto& edge) {
-    return UnsupportedSpline(model, edge.second) != nullptr;
+    return UnsupportedSpline(model, edge.second) != nullptr ||
+           HasUnsupportedLine(model, edge.second);
   });
 }
 }  // namespace openswstep::internal

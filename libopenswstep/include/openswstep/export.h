@@ -57,7 +57,9 @@ struct ExportOptions {
   /// do not meet within `tolerance`. Each face is then checked with the edge
   /// curve that lies on it, while STEP gets only one of these curves. It can be
   /// beside the other face by about the transmitted tolerance, which the STEP
-  /// length uncertainty records. Zero rejects such edges.
+  /// length uncertainty records. Zero rejects such edges. The same limit holds
+  /// for transmitted VERTEX tolerances: the edges around such a vertex can end
+  /// beside it, and their faces are checked with the widest gap between them.
   /// SolidWorksExportOptions() allows 50 micrometres.
   double max_edge_tolerance = 0;
   /// Product name, printable ASCII, at most 1024 bytes. Quotes are escaped.

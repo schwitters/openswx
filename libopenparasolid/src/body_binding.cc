@@ -21,7 +21,7 @@ ParseError Error(const char* message, ErrorCode code) {
 // different fin curves may use unrelated parameterizations of the same edge.
 std::optional<ParseError> CheckSharedEndpoints(
     const Model& model, NodeId body, const std::vector<FaceTrimming>& faces,
-    double tolerance) {
+    double tolerance, double max_vertex_tolerance) {
   struct Reference {
     const BoundFinGeometry* fin;
     std::optional<std::array<Vector3, 2>> endpoints;
@@ -62,7 +62,15 @@ std::optional<ParseError> CheckSharedEndpoints(
         for (std::size_t i = 0; i < sample.value().size(); ++i) {
           const auto& a = (*reference.endpoints)[i];
           const auto& b = sample.value()[i];
-          if (std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) > tolerance) {
+          const bool at_start =
+              (i == 0) == (fin.use.sense == TopologySense::kForward);
+          const double at_vertex = VertexTolerance(
+              model, at_start ? fin.use.start_vertex : fin.use.end_vertex,
+              tolerance, max_vertex_tolerance);
+          // Both curves can miss an inaccurate vertex to opposite sides.
+          const double allowed =
+              at_vertex > tolerance ? 2 * at_vertex : tolerance;
+          if (std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) > allowed) {
             auto error = Error("Shared edge fin endpoints exceed tolerance",
                                ErrorCode::kInvalidRecord);
             const auto* node = model.FindNode(fin.use.fin);
@@ -175,7 +183,8 @@ Result<BodyFaceBinding> Bind(
     return Result<BodyFaceBinding>::Err(
         Error("Intervals reference fins outside selected body faces",
               ErrorCode::kInvalidOptions));
-  if (auto error = CheckSharedEndpoints(model, body, bindings, tolerance))
+  if (auto error = CheckSharedEndpoints(model, body, bindings, tolerance,
+                                        options.face.max_vertex_tolerance))
     return Result<BodyFaceBinding>::Err(std::move(*error));
   return Result<BodyFaceBinding>::Ok(
       {std::move(topology).value(), std::move(bindings)});

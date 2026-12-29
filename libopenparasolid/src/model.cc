@@ -94,8 +94,8 @@ std::optional<uint8_t> TopologyByte(const DecodedNode& node,
   }
   return value;
 }
-std::optional<double> EdgeTolerance(const DecodedNode& node,
-                                    const TypeDefinition& schema) {
+std::optional<double> Tolerance(const DecodedNode& node,
+                                const TypeDefinition& schema) {
   std::optional<double> value;
   bool found = false;
   for (std::size_t i = 0; i < schema.fields.size(); ++i) {
@@ -521,8 +521,9 @@ std::optional<ParseError> ModelAssembler::ValidateAndIndex() {
          node.node_type == 12
              ? TopologyByte(node, schema, "body_type", FieldType::kByte)
              : std::nullopt,
-         node.node_type == 16 ? EdgeTolerance(node, schema) : std::nullopt,
-         std::nullopt});
+         node.node_type == 16 ? Tolerance(node, schema) : std::nullopt,
+         std::nullopt,
+         node.node_type == 18 ? Tolerance(node, schema) : std::nullopt});
   }
   return std::nullopt;
 }

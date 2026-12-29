@@ -727,44 +727,54 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
                    determinant = aa * bb - ab * ab;
       if (!std::isfinite(determinant) || determinant <= 1e-12 * aa * bb)
         return false;
-      // Dual basis, scaled so that both parameters weigh the same.
-      const double scale = std::sqrt(aa / bb);
+      // Dual basis. Any weight of the parameters proves the same. Both weigh
+      // the same first; narrow fans whose generators differ in length need
+      // another ratio.
       const auto eu =
           Sub(Scale(du, bb / determinant), Scale(dv, ab / determinant));
-      const auto ev =
-          Scale(Sub(Scale(dv, aa / determinant), Scale(du, ab / determinant)),
-                1 / scale);
-      for (unsigned i = i0; i <= i1; ++i)
-        for (unsigned j = j0; j <= j1; ++j) {
-          const auto& c = cells[std::size_t{i % nu} * nv + j].jet;
-          const auto positive = [&](const auto& along) {
-            const auto m00 = along(c.u, c.us, eu),
-                       m01 = b::Mul(along(c.v, c.vs, eu), b::Exact(scale)),
-                       m10 = along(c.u, c.us, ev),
-                       m11 = b::Mul(along(c.v, c.vs, ev), b::Exact(scale));
-            const auto mixed = b::Add(m01, m10);
-            const auto bound =
-                std::max(std::abs(mixed.low), std::abs(mixed.high));
-            return b::Valid(m00) && b::Valid(m11) && b::Valid(mixed) &&
-                   m00.low > 0 && m11.low > 0 &&
-                   bound * bound < 4 * m00.low * m11.low;
-          };
-          // The box of a derivative that only changes its length contains
-          // other directions, too. Its coefficients do not.
-          if (!positive([](const V& box, const std::vector<V>&, Vector3 axis) {
-                return b::Dot(box, b::Vec(axis));
-              }) &&
-              (c.us.empty() ||
-               !positive(
-                   [](const V&, const std::vector<V>& hull, Vector3 axis) {
-                     I out{b::kInfinity, -b::kInfinity};
-                     for (const auto& v : hull)
-                       out = Hull(out, b::Dot(v, b::Vec(axis)));
-                     return out;
-                   })))
-            return false;
-        }
-      return true;
+      const auto other =
+          Sub(Scale(dv, aa / determinant), Scale(du, ab / determinant));
+      const auto proven = [&](double scale) {
+        const auto ev = Scale(other, 1 / scale);
+        for (unsigned i = i0; i <= i1; ++i)
+          for (unsigned j = j0; j <= j1; ++j) {
+            const auto& c = cells[std::size_t{i % nu} * nv + j].jet;
+            const auto positive = [&](const auto& along) {
+              const auto m00 = along(c.u, c.us, eu),
+                         m01 = b::Mul(along(c.v, c.vs, eu), b::Exact(scale)),
+                         m10 = along(c.u, c.us, ev),
+                         m11 = b::Mul(along(c.v, c.vs, ev), b::Exact(scale));
+              const auto mixed = b::Add(m01, m10);
+              const auto bound =
+                  std::max(std::abs(mixed.low), std::abs(mixed.high));
+              return b::Valid(m00) && b::Valid(m11) && b::Valid(mixed) &&
+                     m00.low > 0 && m11.low > 0 &&
+                     bound * bound < 4 * m00.low * m11.low;
+            };
+            // The box of a derivative that only changes its length contains
+            // other directions, too. Its coefficients do not.
+            if (!positive(
+                    [](const V& box, const std::vector<V>&, Vector3 axis) {
+                      return b::Dot(box, b::Vec(axis));
+                    }) &&
+                (c.us.empty() ||
+                 !positive(
+                     [](const V&, const std::vector<V>& hull, Vector3 axis) {
+                       I out{b::kInfinity, -b::kInfinity};
+                       for (const auto& v : hull)
+                         out = Hull(out, b::Dot(v, b::Vec(axis)));
+                       return out;
+                     })))
+              return false;
+          }
+        return true;
+      };
+      const double balanced = std::sqrt(aa / bb);
+      constexpr std::array<double, 7> kRatios{1,   4,      16,     64,
+                                              256, 1. / 4, 1. / 16};
+      return std::any_of(kRatios.begin(), kRatios.end(), [&](double ratio) {
+        return proven(ratio * balanced);
+      });
     };
     // Rectangles of cells whose hulls cannot be separated.
     bool valid = true;

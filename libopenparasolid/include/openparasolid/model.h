@@ -468,6 +468,10 @@ struct ModelNode {
   /// SDL/TYSA_COLOUR_2 (BODY). Absent if there is none, if its values are
   /// invalid, or if several attributes contradict each other.
   std::optional<Colour> colour = std::nullopt;
+  /// Transmitted scalar VERTEX.tolerance in source length units, when present.
+  /// The same reservations as for `edge_tolerance` apply.
+  /// @see @ref xt_vertexschema "XT 5.3.10: Vertex (p. 97)"
+  std::optional<double> vertex_tolerance = std::nullopt;
   /// Integer of the attribute SWEntUnchanged of a FACE. SolidWorks stores it
   /// with the display mesh of the face, too. Absent if there is none, or if
   /// several attributes contradict each other.

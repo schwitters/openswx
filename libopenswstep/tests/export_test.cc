@@ -8,6 +8,7 @@
 #include <chrono>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <regex>
 #include <set>
@@ -4371,6 +4372,116 @@ TEST(OpenSwStep, ExportsEdgesWithinTheirOwnToleranceOnRequest) {
     options.max_edge_tolerance = invalid;
     EXPECT_FALSE(Export(loft(0, 2.1e-5), options).ok());
   }
+}
+// A vertex lies beside the ends of its edges.
+TEST(OpenSwStep, ExportsVerticesWithinTheirOwnToleranceOnRequest) {
+  constexpr uint32_t kVertex = 204;
+  constexpr double kAway = 2e-5, kStored = 2.5e-5, kMost = 5e-5;
+  const auto prism = [](double away, double stored) {
+    auto f = test::TwistedPrism(0, false);
+    const auto at = [&](const char* name) {
+      return test::PointerValue(f, kVertex, name);
+    };
+    const auto point = at("point");
+    std::vector<test::ModelField> fields{
+        test::Pointer("owner", at("owner"), 12),
+        test::Pointer("previous", at("previous"), 18),
+        test::Pointer("next", at("next"), 18),
+        test::Pointer("halfedge", at("halfedge"), 17),
+        test::Pointer("point", point, 29),
+        test::Numbers("tolerance", {stored})};
+    test::RemoveNode(f, kVertex);
+    f.Add(18, kVertex, std::move(fields));
+    for (auto& node : f.report.nodes)
+      if (node.index == point)
+        for (auto& field : node.fields)
+          if (field.values.size() == 3)
+            field.values[0] = std::get<double>(field.values[0]) + away;
+    return f;
+  };
+  auto options = Options();
+  options.tolerance = 1e-6;
+  EXPECT_FALSE(Export(prism(kAway, kStored), options).ok());
+  options.max_edge_tolerance = kMost;
+  const auto accurate = Export(prism(0, kStored), options);
+  ASSERT_TRUE(accurate.ok()) << accurate.error().message;
+  EXPECT_EQ(accurate.value().statistics.length_uncertainty, options.tolerance);
+  for (const double away : {kAway, -kAway}) {
+    const auto result = Export(prism(away, kStored), options);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 6u);
+    EXPECT_EQ(result.value().statistics.edges, 12u);
+    EXPECT_EQ(result.value().statistics.vertices, 8u);
+    EXPECT_GE(result.value().statistics.length_uncertainty, kAway);
+    EXPECT_LT(result.value().statistics.length_uncertainty, kStored);
+    CheckReferences(result.value());
+  }
+  // Farther away than stored, or than allowed.
+  EXPECT_FALSE(Export(prism(kAway, 1e-5), options).ok());
+  EXPECT_FALSE(Export(prism(6e-5, 7e-5), options).ok());
+  options.use_source_edge_tolerances = false;
+  EXPECT_FALSE(Export(prism(kAway, kStored), options).ok());
+}
+// The parameter lines of the sides are rational, which planes do not support.
+// The curves on the planes serve as edges instead.
+TEST(OpenSwStep, ExportsTolerantEdgesBetweenPlanesAndRationalSurfaces) {
+  auto f = test::TwistedPrism(0, false);
+  constexpr std::array<double, 4> kWeights{1, 1.5, 2, 1.25};
+  std::map<uint32_t, std::vector<openparasolid::ScalarValue>> weighted;
+  for (auto& node : f.report.nodes) {
+    const auto& names = f.report.schemas[node.schema_index].definition.fields;
+    if (node.node_type == 126)
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        if (names[i].name == "rational") node.fields[i].values = {true};
+        if (names[i].name == "vertex_dim") node.fields[i].values = {int64_t{4}};
+      }
+    if (node.node_type != 45 || node.fields[0].values.size() != 12) continue;
+    auto& controls = weighted[node.index];
+    for (std::size_t i = 0; i < kWeights.size(); ++i) {
+      for (std::size_t k = 0; k < 3; ++k)
+        controls.emplace_back(
+            std::get<double>(node.fields[0].values[3 * i + k]) * kWeights[i]);
+      controls.emplace_back(kWeights[i]);
+    }
+  }
+  ASSERT_EQ(weighted.size(), 4u);
+  for (auto& [id, controls] : weighted) {
+    test::RemoveNode(f, id);
+    f.Add(45, id,
+          {test::Array("vertices", openparasolid::FieldType::kDouble,
+                       std::move(controls))});
+  }
+  auto options = Options();
+  options.tolerance = 1e-6;
+  const auto result = Export(f, options);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 6u);
+  EXPECT_EQ(result.value().statistics.edges, 12u);
+  EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE"),
+            std::string::npos);
+  EXPECT_EQ(result.value().text.find("RATIONAL_B_SPLINE_CURVE"),
+            std::string::npos);
+  CheckReferences(result.value());
+}
+TEST(OpenSwStep, AcceptsTrimsThatEndJustBesideTheKnots) {
+  const auto prism = [](double beyond) {
+    auto f = test::TwistedPrism(0, false);
+    for (auto& node : f.report.nodes) {
+      if (node.node_type != 133) continue;
+      const auto& names = f.report.schemas[node.schema_index].definition.fields;
+      for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i].name == "parm_2") node.fields[i].values = {1 + beyond};
+    }
+    return f;
+  };
+  auto options = Options();
+  options.tolerance = 1e-6;
+  const auto exact = Export(prism(0), options);
+  ASSERT_TRUE(exact.ok()) << exact.error().message;
+  const auto beside = Export(prism(2e-6), options);
+  ASSERT_TRUE(beside.ok()) << beside.error().message;
+  EXPECT_EQ(beside.value().text, exact.value().text);
+  EXPECT_FALSE(Export(prism(1e-3), options).ok());
 }
 TEST(OpenSwStep, ExportsSliversThatEndAtOneVertex) {
   auto options = Options();

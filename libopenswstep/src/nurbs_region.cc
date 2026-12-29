@@ -388,10 +388,13 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
         CertifyRegularNurbsSurface(surface, r, tolerance, checks, band, true);
   if (!regular.ok()) return Return::Err(regular.error());
   // Bands and coils can have several turns along V.
+  constexpr unsigned kCells = 32, kCoarseCells = 8, kMostCells = 256;
   const auto rows = static_cast<unsigned>(surface.v.knots.size() - 1);
-  const std::array<unsigned, 2> cells{
-      32 * refinement,
-      refinement * (band || coiled ? std::clamp(4 * rows, 32u, 256u) : 32u)};
+  const unsigned along_v =
+      band || coiled ? std::clamp(4 * rows, kCells, kMostCells) : kCells;
+  const std::array<unsigned, 2> cells =
+      refinement ? std::array{kCells * refinement, along_v * refinement}
+                 : std::array{kCoarseCells, along_v / (kCells / kCoarseCells)};
   auto flux = Flux::Prepare(surface, r, volume_origin, cells, checks);
   if (!flux.ok()) return Return::Err(flux.error());
   auto integral = std::move(flux).value();

@@ -233,6 +233,35 @@ TEST(NurbsPatch, AcceptsAnApexWithCurvedGenerators) {
                                   kBase * kHeight);
   }
 }
+// Three generators from an apex, `angle` apart. The one in the middle is longer
+// by a factor, and all of them are bent.
+TEST(NurbsPatch, AcceptsNarrowFansWithGeneratorsOfDifferentLengths) {
+  const auto certify = [](double angle, double factor) {
+    constexpr double kLength = .01, kLift = .005;
+    NurbsSurfaceGeometry fan;
+    fan.u = fan.v = Axis(2, 3, {0, 1}, {3, 3});
+    fan.controls.dimension = 3;
+    for (int i = -1; i <= 1; ++i)
+      for (int j = 0; j < 3; ++j) {
+        const double length = kLength * (1 - j / 2.) * (i ? 1 : factor);
+        for (const double v :
+             {length * std::cos(i * angle), length * std::sin(i * angle),
+              j == 1 ? kLift : 0})
+          fan.controls.values.push_back(v);
+      }
+    uint64_t checks = 20000000;
+    return internal::CertifyRegularNurbsSurface(fan, {0, 1, 0, 1}, 1e-6,
+                                                checks);
+  };
+  for (const double angle : {.02, .1, .4})
+    for (const double factor : {1., 2., 3.}) {
+      const auto result = certify(angle, factor);
+      EXPECT_TRUE(result.ok()) << angle << ' ' << factor << ' '
+                               << (result.ok() ? "" : result.error().message);
+    }
+  // Without any width, it is no surface.
+  EXPECT_FALSE(certify(0, 2).ok());
+}
 TEST(NurbsPatch, RejectsAnApexBehindASelfIntersection) {
   // The generator crosses itself on the way to the axis.
   const auto loop = Bent({{.002, -.002}, {.03, .03}, {.03, -.03}, {0, .01}});

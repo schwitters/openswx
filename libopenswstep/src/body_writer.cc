@@ -167,7 +167,8 @@ class BodyWriter {
         writer_(options),
         polygon_checks_remaining_(checks),
         refinement_(refinement),
-        fine_tolerance_(fine_tolerance) {
+        fine_tolerance_(fine_tolerance),
+        tolerance_(options.tolerance) {
     for (const auto& recovery : intersections) {
       recovered_curves_.emplace(
           recovery.edge.value,
@@ -210,6 +211,10 @@ class BodyWriter {
   Result<Id> Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
                   double first, double last);
   Id Vertex(NodeId id);
+  double EndTolerance(NodeId vertex) const;
+  // The widest gap at the corners of a face if an edge misses its vertex by
+  // more than the tolerance of the body, otherwise that one.
+  Result<double> FaceTolerance(const FaceTrimming& face) const;
   Result<bool> PrepareFaces();
   Result<bool> PrepareSplineSweepFace(FaceData& face);
   Result<bool> PrepareNurbsPatchFace(FaceData& face,
@@ -288,8 +293,11 @@ class BodyWriter {
   std::vector<FaceComponent> components_;
   std::vector<std::size_t> shell_of_;  // of each face of a solid
   uint64_t polygon_checks_remaining_;
-  unsigned refinement_;    // of the volumes of curved faces
+  unsigned refinement_;    // of the volumes of curved faces, zero is coarse
   double fine_tolerance_;  // of narrow faces, or zero
+  double tolerance_;       // of the face that is being prepared
+  // Of the faces whose edges miss their vertices.
+  std::map<uint32_t, double> face_tolerances_;
   bool unresolved_volume_ = false;
   bool solid_ = false;
   // Common origin of the volume integrals of analytic patches.
@@ -446,7 +454,8 @@ Result<Id> BodyWriter::Edge(NodeId edge, NodeId curve, NodeId start, NodeId end,
       const auto& q = position->second;
       if (std::hypot(static_cast<long double>(p.x) - q.x,
                      static_cast<long double>(p.y) - q.y,
-                     static_cast<long double>(p.z) - q.z) > options_.tolerance)
+                     static_cast<long double>(p.z) - q.z) >
+          EndTolerance(vertex))
         return Result<Id>::Err(Error(
             edge, ErrorCode::kUnsupportedFormat,
             "Restricted spline endpoints exceed source length tolerance"));
@@ -568,8 +577,8 @@ Result<std::vector<ConicBoundary>> BodyWriter::ConicLoops(
         uses_[fin.use.edge.value].push_back(
             {faces_.size(), fin.use.sense == TopologySense::kForward});
       }
-      const auto cut = CombineCircularCut(arcs, options_.tolerance,
-                                          polygon_checks_remaining_);
+      const auto cut =
+          CombineCircularCut(arcs, tolerance_, polygon_checks_remaining_);
       if (!cut.ok())
         return Return::Err(Error(face.source->face, cut.error().code,
                                  cut.error().message.c_str()));
@@ -586,7 +595,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
   const auto loops = ConicLoops(face);
   if (!loops.ok()) return Result<bool>::Err(loops.error());
   if (face.sphere) {
-    double cut_tolerance = options_.tolerance;
+    double cut_tolerance = tolerance_;
     if (face.spherical_spun) {
       // The spherical support is independent of its polar frame. Align the
       // canonical frame with the saved cut, even for a cut oblique to SPUN's
@@ -595,7 +604,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
       face.sphere->x_axis = loops.value().front().x_axis;
     } else {
       const auto frame =
-          ReframeSphereCuts(loops.value(), *face.sphere, options_.tolerance);
+          ReframeSphereCuts(loops.value(), *face.sphere, tolerance_);
       if (!frame.ok())
         return Result<bool>::Err(Error(face.source->face, frame.error().code,
                                        frame.error().message.c_str()));
@@ -629,7 +638,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
     if (meridians) {
       const auto band =
           ValidateTorusMeridians(loops.value(), *face.torus, face.natural_sense,
-                                 options_.tolerance, polygon_checks_remaining_);
+                                 tolerance_, polygon_checks_remaining_);
       if (!band.ok())
         return Result<bool>::Err(Error(face.source->face, band.error().code,
                                        band.error().message.c_str()));
@@ -640,7 +649,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
     }
     const auto band =
         ValidateTorusLoops(loops.value(), *face.torus, face.natural_sense,
-                           options_.tolerance, polygon_checks_remaining_);
+                           tolerance_, polygon_checks_remaining_);
     if (!band.ok())
       return Result<bool>::Err(Error(face.source->face, band.error().code,
                                      band.error().message.c_str()));
@@ -652,7 +661,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
   if (face.cone) {
     const auto band =
         ValidateConeLoops(loops.value(), *face.cone, face.natural_sense,
-                          options_.tolerance, polygon_checks_remaining_);
+                          tolerance_, polygon_checks_remaining_);
     if (!band.ok())
       return Result<bool>::Err(Error(face.source->face, band.error().code,
                                      band.error().message.c_str()));
@@ -664,7 +673,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
   if (face.cylinder) {
     const auto height =
         ValidateCylinderLoops(loops.value(), *face.cylinder, face.natural_sense,
-                              options_.tolerance, polygon_checks_remaining_);
+                              tolerance_, polygon_checks_remaining_);
     if (!height.ok())
       return Result<bool>::Err(Error(face.source->face, height.error().code,
                                      height.error().message.c_str()));
@@ -675,7 +684,7 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
   }
   const auto boundary =
       ValidatePlanarConics(loops.value(), *face.plane, face.natural_sense,
-                           options_.tolerance, polygon_checks_remaining_);
+                           tolerance_, polygon_checks_remaining_);
   // Ellipses beside other loops need the general certificate.
   if (!boundary.ok() && boundary.error().code == ErrorCode::kUnsupportedFormat)
     return PrepareSimplePlanarFace(face);
@@ -834,7 +843,7 @@ Result<bool> BodyWriter::PrepareSimplePlanarFace(
   }
   auto region =
       ValidateSimplePlanarRegion(loops, *face.plane, face.natural_sense,
-                                 options_.tolerance, polygon_checks_remaining_);
+                                 tolerance_, polygon_checks_remaining_);
   if (!region.ok() && fine_tolerance_ > 0 &&
       region.error().code != ErrorCode::kResourceLimit) {
     // The face can be too narrow for the coarse tolerance of an edge elsewhere.
@@ -919,8 +928,8 @@ Result<bool> BodyWriter::PrepareTouchingHolesFace(FaceData& face) {
   long double removed = 0;
   for (const auto& hole : holes) {
     const auto center = hole.circle.center;
-    const double radius = hole.circle.radius, clear = options_.tolerance,
-                 contact = options_.tolerance / 1024;
+    const double radius = hole.circle.radius, clear = tolerance_,
+                 contact = tolerance_ / 1024;
     for (const auto& loop : split.loops)
       for (const auto& fin : loop.fins) {
         if (fin.use.fin == hole.fin) continue;
@@ -1071,7 +1080,7 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   if ((inward || spline) && basic_outer && face.source->loops.size() > 1) {
     const auto region = ValidateConvexCurvedHoles(
         curved_loops, polygons, holes, *face.plane, face.natural_sense,
-        options_.tolerance, polygon_checks_remaining_);
+        tolerance_, polygon_checks_remaining_);
     if (!region.ok()) {
       if (region.error().code == ErrorCode::kUnsupportedFormat) {
         // A rectangular envelope can escape an outer circle even when the
@@ -1102,8 +1111,8 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   const auto& curves = curved_loops.front();
   if (!holes.empty() || !polygons.empty()) {
     const auto boundary = ValidateConvexPlanarHoles(
-        curves, polygons, holes, *face.plane, face.natural_sense,
-        options_.tolerance, polygon_checks_remaining_);
+        curves, polygons, holes, *face.plane, face.natural_sense, tolerance_,
+        polygon_checks_remaining_);
     if (!boundary.ok() &&
         boundary.error().code == ErrorCode::kUnsupportedFormat)
       return PrepareSimplePlanarFace(face);
@@ -1137,7 +1146,7 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   if (curves.size() == 4 && reverse_circle) {
     const auto boundary =
         ValidateAnnularSector(curves, *face.plane, face.natural_sense,
-                              options_.tolerance, polygon_checks_remaining_);
+                              tolerance_, polygon_checks_remaining_);
     // Four edges with a reversed arc can have any other shape, too.
     if (!boundary.ok() &&
         (boundary.error().code == ErrorCode::kUnsupportedFormat ||
@@ -1155,7 +1164,7 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
   }
   auto boundary =
       ValidateConvexPlanarLoop(curves, *face.plane, face.natural_sense,
-                               options_.tolerance, polygon_checks_remaining_);
+                               tolerance_, polygon_checks_remaining_);
   if (!boundary.ok() &&
       boundary.error().code == ErrorCode::kUnsupportedFormat && spline)
     return PrepareSimplePlanarFace(face);
@@ -1171,9 +1180,9 @@ Result<bool> BodyWriter::PrepareCurvedPlanarFace(FaceData& face) {
       return PrepareSimplePlanarFace(face);
     }
     if (curves.size() >= 3)
-      boundary = ValidateMinorArcPlanarLoop(
-          curves, *face.plane, face.natural_sense, options_.tolerance,
-          polygon_checks_remaining_);
+      boundary =
+          ValidateMinorArcPlanarLoop(curves, *face.plane, face.natural_sense,
+                                     tolerance_, polygon_checks_remaining_);
   }
   if (!boundary.ok() && boundary.error().code == ErrorCode::kUnsupportedFormat)
     return PrepareSimplePlanarFace(face);
@@ -1214,8 +1223,8 @@ Result<bool> BodyWriter::PrepareAnalyticPatchFace(FaceData& face) {
                                       ? GeometryPayload{*face.cylinder}
                                       : GeometryPayload{*face.torus};
   const auto patch = ValidateAnalyticPatch(
-      curves, support, face.natural_sense, volume_origin_, options_.tolerance,
-      polygon_checks_remaining_, refinement_);
+      curves, support, face.natural_sense, volume_origin_, tolerance_,
+      polygon_checks_remaining_, std::max(refinement_, 1u));
   if (!patch.ok())
     return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                    patch.error().message.c_str()));
@@ -1258,7 +1267,7 @@ Result<bool> BodyWriter::PrepareCylinderBandFace(FaceData& face) {
   }
   const auto band =
       ValidateCylinderBand(loops, *face.cylinder, face.natural_sense,
-                           options_.tolerance, polygon_checks_remaining_);
+                           tolerance_, polygon_checks_remaining_);
   if (!band.ok())
     return Result<bool>::Err(Error(face.source->face, band.error().code,
                                    band.error().message.c_str()));
@@ -1292,9 +1301,8 @@ Result<bool> BodyWriter::PrepareRuledPatchFace(FaceData& face) {
         {faces_.size(), fin.use.sense == TopologySense::kForward});
   }
   if (face.cone) {
-    const auto patch =
-        ValidateConePatch(curves, *face.cone, face.natural_sense,
-                          options_.tolerance, polygon_checks_remaining_);
+    const auto patch = ValidateConePatch(curves, *face.cone, face.natural_sense,
+                                         tolerance_, polygon_checks_remaining_);
     if (!patch.ok())
       return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                      patch.error().message.c_str()));
@@ -1303,7 +1311,7 @@ Result<bool> BodyWriter::PrepareRuledPatchFace(FaceData& face) {
   } else {
     const auto patch =
         ValidateCylinderPatch(curves, *face.cylinder, face.natural_sense,
-                              options_.tolerance, polygon_checks_remaining_);
+                              tolerance_, polygon_checks_remaining_);
     if (!patch.ok())
       return Result<bool>::Err(Error(face.source->face, patch.error().code,
                                      patch.error().message.c_str()));
@@ -1350,7 +1358,7 @@ Result<bool> BodyWriter::PrepareConeApexFace(FaceData& face) {
       ReadConicLoop(face.source->face, face.source->loops[1 - apex_index]);
   if (!circle.ok()) return Result<bool>::Err(circle.error());
   const auto band = ValidateConeApex(circle.value(), point.value(), *face.cone,
-                                     face.natural_sense, options_.tolerance,
+                                     face.natural_sense, tolerance_,
                                      polygon_checks_remaining_);
   if (!band.ok())
     return Result<bool>::Err(Error(face.source->face, band.error().code,
@@ -1379,7 +1387,7 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
     curves.push_back({&basis.value()->payload, fin.start, fin.end});
   }
   auto patch = RecognizeSplineSweepPatch(model_, face.source->surface, curves,
-                                         face.natural_sense, options_.tolerance,
+                                         face.natural_sense, tolerance_,
                                          polygon_checks_remaining_);
   if (!patch.ok())
     return Result<bool>::Err(Error(face.source->face, patch.error().code,
@@ -1394,9 +1402,8 @@ Result<bool> BodyWriter::PrepareSplineSweepFace(FaceData& face) {
       const auto* spline =
           std::get_if<NurbsCurveGeometry>(&basis.value()->payload);
       if (!spline) continue;
-      const auto pc = BuildRationalStripPcurve(*face.spline_sweep, *spline,
-                                               options_.tolerance,
-                                               polygon_checks_remaining_);
+      const auto pc = BuildRationalStripPcurve(
+          *face.spline_sweep, *spline, tolerance_, polygon_checks_remaining_);
       if (!pc.ok()) return Result<bool>::Err(pc.error());
       strips.emplace_back(fin.use.edge.value, pc.value());
     }
@@ -1613,7 +1620,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
                        d.z - level * cone.axis.z);
         apex = 1;
       }
-      if (!(distance <= options_.tolerance))
+      if (!(distance <= tolerance_))
         return Result<bool>::Err(
             Error(face.source->face, ErrorCode::kUnsupportedFormat,
                   "Isolated vertex is not at an apex or a pole"));
@@ -1637,8 +1644,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
       const auto basis = Basis(fin.curve);
       if (!basis.ok()) return Result<bool>::Err(basis.error());
       const auto* circle = std::get_if<CircleGeometry>(&basis.value()->payload);
-      if (circle && loop.fins.size() == 1 &&
-          !(circle->radius > options_.tolerance))
+      if (circle && loop.fins.size() == 1 && !(circle->radius > tolerance_))
         return Result<bool>::Err(
             Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
                   "Analytic region has a circle within the tolerance"));
@@ -1667,9 +1673,9 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
                                   : face.sphere ? GeometryPayload{*face.sphere}
                                                 : GeometryPayload{*face.torus};
   auto region = ValidateAnalyticRegion(
-      loops, support, face.natural_sense, volume_origin_, options_.tolerance,
+      loops, support, face.natural_sense, volume_origin_, tolerance_,
       polygon_checks_remaining_, face.ring ? &*face.ring : nullptr, apex,
-      refinement_, touching);
+      std::max(refinement_, 1u), touching);
   if (!region.ok() && face.sphere &&
       region.error().code != ErrorCode::kResourceLimit) {
     // Errors in the other frames would hide the one in the source frame.
@@ -1687,7 +1693,7 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
           sum = {sum.x + d.x, sum.y + d.y, sum.z + d.z};
         }
     const double length = std::hypot(sum.x, sum.y, sum.z);
-    if (std::isfinite(length) && length > options_.tolerance) {
+    if (std::isfinite(length) && length > tolerance_) {
       const Vector3 m{sum.x / length, sum.y / length, sum.z / length};
       const Vector3 other = std::abs(m.x) < .6   ? Vector3{1, 0, 0}
                             : std::abs(m.y) < .6 ? Vector3{0, 1, 0}
@@ -1705,8 +1711,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
         turned.x_axis = m;
         region = ValidateAnalyticRegion(
             loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
-            options_.tolerance, polygon_checks_remaining_, nullptr, false,
-            refinement_);
+            tolerance_, polygon_checks_remaining_, nullptr, false,
+            std::max(refinement_, 1u));
         if (region.ok()) {
           // Readers only find the right side of a cap in its own frame.
           if (!region.value().outer_loop) face.sphere = turned;
@@ -1723,8 +1729,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
         turned.x_axis = x;
         region = ValidateAnalyticRegion(
             loops, GeometryPayload{turned}, face.natural_sense, volume_origin_,
-            options_.tolerance, polygon_checks_remaining_, nullptr, false,
-            refinement_);
+            tolerance_, polygon_checks_remaining_, nullptr, false,
+            std::max(refinement_, 1u));
         if (region.ok()) {
           if (!region.value().outer_loop) face.sphere = turned;
           break;
@@ -1783,7 +1789,7 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
       {ErrorCode::kUnsupportedFormat, 0, "Spline patches have one loop"});
   if (loops.size() == 1)
     patch = ValidateNurbsPatch(loops.front(), surface, face.natural_sense,
-                               volume_origin_, options_.tolerance,
+                               volume_origin_, tolerance_,
                                polygon_checks_remaining_);
   if (patch.ok()) {
     face.nurbs_patch = std::move(patch).value();
@@ -1792,29 +1798,29 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
     if (error.code != ErrorCode::kResourceLimit) {
       // Other edges than parameter lines need the general proof.
       auto region = ValidateNurbsRegion(loops, surface, face.natural_sense,
-                                        volume_origin_, options_.tolerance,
+                                        volume_origin_, tolerance_,
                                         polygon_checks_remaining_, refinement_);
       if (!region.ok() && loops.size() == 2 &&
           region.error().code != ErrorCode::kResourceLimit) {
         auto band = ValidateNurbsBand(loops, surface, face.natural_sense,
-                                      volume_origin_, options_.tolerance,
+                                      volume_origin_, tolerance_,
                                       polygon_checks_remaining_, refinement_);
         if (!band.ok()) error.message += "; band: " + band.error().message;
         if (band.ok()) region = std::move(band);
       }
       if (!region.ok() && region.error().code != ErrorCode::kResourceLimit) {
-        const auto moved = MoveNurbsSeam(loops, surface, options_.tolerance,
+        const auto moved = MoveNurbsSeam(loops, surface, tolerance_,
                                          polygon_checks_remaining_);
         if (moved.ok()) {
           if (loops.size() == 1)
-            patch = ValidateNurbsPatch(
-                loops.front(), moved.value(), face.natural_sense,
-                volume_origin_, options_.tolerance, polygon_checks_remaining_);
+            patch = ValidateNurbsPatch(loops.front(), moved.value(),
+                                       face.natural_sense, volume_origin_,
+                                       tolerance_, polygon_checks_remaining_);
           region = patch.ok()
                        ? Result<NurbsRegion>::Ok({patch.value(), std::nullopt})
                        : ValidateNurbsRegion(
                              loops, moved.value(), face.natural_sense,
-                             volume_origin_, options_.tolerance,
+                             volume_origin_, tolerance_,
                              polygon_checks_remaining_, refinement_);
         }
       }
@@ -1847,9 +1853,8 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
       if (!basis.ok()) return Result<bool>::Err(basis.error());
       curves.push_back({&basis.value()->payload, fin.start, fin.end});
     }
-  const auto blend =
-      FitBlendFace(model_, face.source->surface, curves, options_.tolerance,
-                     polygon_checks_remaining_);
+  const auto blend = FitBlendFace(model_, face.source->surface, curves,
+                                  tolerance_, polygon_checks_remaining_);
   if (!blend.ok())
     return Result<bool>::Err(Error(face.source->face, blend.error().code,
                                    blend.error().message.c_str()));
@@ -1876,8 +1881,8 @@ Result<bool> BodyWriter::PrepareSweepAsNurbsFace(
   if (!loops.ok()) return Result<bool>::Err(loops.error());
   const auto section = Basis(sweep.section);
   if (!section.ok()) return Result<bool>::Err(section.error());
-  const auto surface = SweepAsNurbs(sweep, section.value()->payload,
-                                    loops.value(), options_.tolerance);
+  const auto surface =
+      SweepAsNurbs(sweep, section.value()->payload, loops.value(), tolerance_);
   if (!surface.ok())
     return Result<bool>::Err(Error(face.source->face, surface.error().code,
                                    surface.error().message.c_str()));
@@ -1889,15 +1894,85 @@ Result<bool> BodyWriter::PrepareSpunAsNurbsFace(
   if (!loops.ok()) return Result<bool>::Err(loops.error());
   const auto profile = Geometry(spun.profile);
   if (!profile.ok()) return Result<bool>::Err(profile.error());
-  const auto surface = SpunAsNurbs(spun, profile.value()->payload,
-                                   loops.value(), options_.tolerance);
+  const auto surface =
+      SpunAsNurbs(spun, profile.value()->payload, loops.value(), tolerance_);
   if (!surface.ok())
     return Result<bool>::Err(Error(face.source->face, surface.error().code,
                                    surface.error().message.c_str()));
   return PrepareNurbsPatchFace(face, surface.value());
 }
+double BodyWriter::EndTolerance(NodeId vertex) const {
+  return openparasolid::VertexTolerance(
+      model_, vertex, options_.tolerance,
+      options_.use_source_edge_tolerances ? options_.max_edge_tolerance : 0);
+}
+Result<double> BodyWriter::FaceTolerance(const FaceTrimming& face) const {
+  using Return = Result<double>;
+  double widest = 0;
+  bool misses = false;
+  for (const auto& loop : face.loops) {
+    std::optional<Vector3> first, previous;
+    const auto distance = [](Vector3 a, Vector3 b) {
+      return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    };
+    for (const auto& fin : loop.fins) {
+      const bool inaccurate =
+          EndTolerance(fin.use.start_vertex) > options_.tolerance ||
+          EndTolerance(fin.use.end_vertex) > options_.tolerance;
+      if (!inaccurate && !previous && loop.fins.size() == 1) continue;
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Return::Err(basis.error());
+      const auto& payload = basis.value()->payload;
+      const auto evaluate = [&](double parameter) {
+        // These need the model, or even the settings of their solver.
+        if (std::holds_alternative<IntersectionCurveGeometry>(payload) &&
+            fin.intersection)
+          return EvaluateCurve(model_, fin.curve, parameter, *fin.intersection);
+        return std::holds_alternative<SurfaceCurveGeometry>(payload)
+                   ? EvaluateCurve(model_, fin.curve, parameter)
+                   : EvaluateCurve(payload, parameter);
+      };
+      const auto start = evaluate(fin.start), end = evaluate(fin.end);
+      if (!start.ok()) return Return::Err(start.error());
+      if (!end.ok()) return Return::Err(end.error());
+      const auto from = start.value().position, to = end.value().position;
+      for (const auto& [vertex, at] : {std::pair{fin.use.start_vertex, from},
+                                       std::pair{fin.use.end_vertex, to}}) {
+        const auto point = points_.find(vertex.value);
+        if (point == points_.end()) continue;
+        const double gap = distance(point->second, at);
+        widest = std::max(widest, gap);
+        misses = misses || gap > options_.tolerance;
+      }
+      if (previous) widest = std::max(widest, distance(*previous, from));
+      if (!first) first = from;
+      previous = to;
+    }
+    if (first && previous)
+      widest = std::max(widest, distance(*previous, *first));
+  }
+  if (!misses) return Return::Ok(options_.tolerance);
+  // The proofs need some room beyond the gap itself.
+  constexpr double kRoom = 1.125;
+  return Return::Ok(std::max(options_.tolerance, kRoom * widest));
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
+    tolerance_ = options_.tolerance;
+    if (options_.use_source_edge_tolerances &&
+        options_.max_edge_tolerance > options_.tolerance) {
+      const auto own = FaceTolerance(source);
+      if (!own.ok()) return Result<bool>::Err(own.error());
+      if (own.value() > options_.max_edge_tolerance)
+        return Result<bool>::Err(
+            Error(source.face, ErrorCode::kUnsupportedFormat,
+                  "Edges end too far from each other at a vertex"));
+      if (own.value() > options_.tolerance) {
+        tolerance_ = own.value();
+        face_tolerances_.emplace(source.face.value, tolerance_);
+        writer_.IncludeSourceTolerance(tolerance_);
+      }
+    }
     const auto surface = Geometry(source.surface);
     if (!surface.ok()) return Result<bool>::Err(surface.error());
     const auto* plane = std::get_if<PlaneGeometry>(&surface.value()->payload);
@@ -1911,8 +1986,8 @@ Result<bool> BodyWriter::PrepareFaces() {
     if (swept) {
       const auto section = Geometry(swept->section);
       if (!section.ok()) return Result<bool>::Err(section.error());
-      if (const auto flat = FlatSweep(*swept, section.value()->payload,
-                                      options_.tolerance / 1024)) {
+      if (const auto flat =
+              FlatSweep(*swept, section.value()->payload, tolerance_ / 1024)) {
         plane = &flat_sweeps_.emplace_back(*flat);
         swept = nullptr;
       }
@@ -1943,18 +2018,17 @@ Result<bool> BodyWriter::PrepareFaces() {
                   "B-spline generator"));
       } else if (ellipse) {
         const auto recognized =
-            RecognizeSpunEllipse(*spun, *ellipse, options_.tolerance);
+            RecognizeSpunEllipse(*spun, *ellipse, tolerance_);
         if (!recognized.ok())
           return Result<bool>::Err(Error(source.face, recognized.error().code,
                                          recognized.error().message.c_str()));
         ring = recognized.value();
       } else if (const auto spherical =
-                     RecognizeSpunSphere(*spun, *circle, options_.tolerance);
+                     RecognizeSpunSphere(*spun, *circle, tolerance_);
                  spherical.ok()) {
         spun_sphere = spherical.value();
       } else {
-        const auto recognized =
-            RecognizeSpunTorus(*spun, *circle, options_.tolerance);
+        const auto recognized = RecognizeSpunTorus(*spun, *circle, tolerance_);
         // The torus route excludes most bounded profiles. Do not replace a
         // spherical-domain or invalid-frame failure with its unrelated error.
         if (spherical.error().code != ErrorCode::kUnsupportedFormat ||
@@ -2009,7 +2083,7 @@ Result<bool> BodyWriter::PrepareFaces() {
       // A complete sphere. Validate the frame like every other support.
       const auto sample = EvaluateSurface(GeometryPayload{*face.sphere}, 0, 0);
       if (!sample.ok()) return Result<bool>::Err(sample.error());
-      if (face.sphere->radius <= options_.tolerance)
+      if (face.sphere->radius <= tolerance_)
         return Result<bool>::Err(Error(source.face,
                                        ErrorCode::kUnsupportedFormat,
                                        "Complete sphere is degenerate"));
@@ -2031,10 +2105,10 @@ Result<bool> BodyWriter::PrepareFaces() {
       if (!ring_torus || face.ring ||
           !std::isfinite(ring_torus->major_radius) ||
           !std::isfinite(ring_torus->minor_radius) ||
-          ring_torus->minor_radius <= options_.tolerance ||
+          ring_torus->minor_radius <= tolerance_ ||
           static_cast<long double>(ring_torus->major_radius) -
                   ring_torus->minor_radius <=
-              options_.tolerance)
+              tolerance_)
         return Result<bool>::Err(
             Error(source.face, ErrorCode::kUnsupportedFormat,
                   "Boundary-free faces require a complete SPHERE or regular "
@@ -2183,7 +2257,7 @@ Result<bool> BodyWriter::PrepareFaces() {
     std::vector<std::size_t> polygon_indices;
     // The loops through the ends of the lines instead of the vertices.
     std::vector<std::vector<Vector3>> lines;
-    const double fine = options_.tolerance / 16;
+    const double fine = tolerance_ / 16;
     for (std::size_t i = 0; i < source.loops.size(); ++i) {
       const auto& loop = source.loops[i];
       if (loop.fins.size() == 1) {
@@ -2242,8 +2316,8 @@ Result<bool> BodyWriter::PrepareFaces() {
     }
     if (!circles.empty()) {
       const auto boundary = ValidateMixedPlanarLoops(
-          face.polygons, circles, *plane, face.natural_sense,
-          options_.tolerance, polygon_checks_remaining_);
+          face.polygons, circles, *plane, face.natural_sense, tolerance_,
+          polygon_checks_remaining_);
       if (!boundary.ok() &&
           boundary.error().code == ErrorCode::kUnsupportedFormat) {
         // Ellipses need the general certificate.
@@ -2266,7 +2340,7 @@ Result<bool> BodyWriter::PrepareFaces() {
     }
     auto boundary =
         ValidatePlanarLoops(face.polygons, *plane, face.natural_sense,
-                            options_.tolerance, polygon_checks_remaining_);
+                            tolerance_, polygon_checks_remaining_);
     // Slivers can be narrower than the tolerance, which other faces of the body
     // need, and end at one vertex. The lines themselves are more accurate.
     if (!boundary.ok() && boundary.error().code != ErrorCode::kResourceLimit) {
@@ -2481,6 +2555,17 @@ Result<BodyWriter::Volume> BodyWriter::EnclosedVolume(
           const auto gap = GapVolume6(fin, origin);
           if (!gap.ok()) return Result<Volume>::Err(gap.error());
           volume_error += gap.value();
+        }
+    // Corners that are open by the tolerance of their face.
+    if (const auto open = face_tolerances_.find(face.source->face.value);
+        open != face_tolerances_.end())
+      for (const auto& loop : face.source->loops)
+        for (const auto& fin : loop.fins) {
+          const auto point = points_.find(fin.use.start_vertex.value);
+          if (point == points_.end()) continue;
+          const auto d = Difference(point->second, origin);
+          const long double gap = open->second;
+          volume_error += 2 * gap * gap * (std::hypot(d.x, d.y, d.z) + gap);
         }
     if (face.analytic_patch || face.nurbs_patch) {
       const auto sign = face.natural_sense != reversed_[i] ? 1.L : -1.L;
@@ -3103,8 +3188,9 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
     if (!material.ok()) return Result<BodyShape>::Err(material.error());
   }
   uint64_t remaining = options.max_polygon_checks;
-  const auto splines = RecoverTolerantSplines(
-      model, body, options.tolerance, remaining, nullptr, max_edge_tolerance);
+  const auto splines =
+      RecoverTolerantSplines(model, body, options.tolerance, remaining, nullptr,
+                             max_edge_tolerance, replace_splines);
   if (!splines.ok()) return Result<BodyShape>::Err(splines.error());
   std::set<uint32_t> spline_edges;
   for (const auto& edge : splines.value()) spline_edges.insert(edge.edge.value);
@@ -3118,8 +3204,9 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
     std::set<uint32_t> edges;
     for (const auto &[edge, error] : unsupported)
       edges.insert(edge);
-    auto traced = RecoverTolerantSplines(model, body, options.tolerance,
-                                         remaining, &edges, max_edge_tolerance);
+    auto traced =
+        RecoverTolerantSplines(model, body, options.tolerance, remaining,
+                               &edges, max_edge_tolerance, replace_splines);
     if (!traced.ok()) {
       auto error = traced.error();
       if (error.code == ErrorCode::kUnsupportedFormat) {
@@ -3137,8 +3224,9 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
   const auto knot_lines =
       RecoverSplineIntersections(model, body, options.tolerance, remaining);
   if (!knot_lines.ok()) return Result<BodyShape>::Err(knot_lines.error());
-  const auto surface_curves = RecoverSurfaceCurves(
-      model, body, options.tolerance, remaining, replace_splines);
+  const auto surface_curves =
+      RecoverSurfaceCurves(model, body, options.tolerance, remaining,
+                           replace_splines, max_edge_tolerance);
   if (!surface_curves.ok())
     return Result<BodyShape>::Err(surface_curves.error());
   std::set<uint32_t> knot_edges;
@@ -3163,14 +3251,16 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
   curves.insert(curves.end(), blend_edges.value().begin(),
                 blend_edges.value().end());
   const auto build = [&](const BodyGeometryBinding& binding) {
-    BodyWriter writer(model, binding, options, recovered.value(), remaining,
-                      curves, 1, fine_tolerance);
-    auto shape = writer.Build();
-    if (shape.ok() || !writer.unresolved_volume()) return shape;
-    constexpr unsigned kRefinement = 4;
-    return BodyWriter(model, binding, options, recovered.value(), remaining,
-                      curves, kRefinement, fine_tolerance)
-        .Build();
+    // Most volumes are clear from coarse bounds, which take much less time.
+    constexpr std::array<unsigned, 3> kRefinements{0, 1, 4};
+    auto shape = Result<BodyShape>::Err({ErrorCode::kUnsupportedFormat, 0, ""});
+    for (const unsigned refinement : kRefinements) {
+      BodyWriter writer(model, binding, options, recovered.value(), remaining,
+                        curves, refinement, fine_tolerance);
+      shape = writer.Build();
+      if (shape.ok() || !writer.unresolved_volume()) break;
+    }
+    return shape;
   };
   if (recovered.value().empty() && curves.empty()) return build(body);
   auto normalized = body;

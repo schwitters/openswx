@@ -7,9 +7,12 @@
 
 namespace openparasolid::internal {
 // Shared interval inference for real fins and validated primary wire anchors.
-// Does not replace subsequent curve/vertex/surface membership checks.
+// Does not replace subsequent curve/vertex/surface membership checks. Trimmed
+// curves of tolerant fins may miss their vertices by the tolerances of these up
+// to `max_vertex_tolerance`, if their ends do not match otherwise.
 [[nodiscard]] Result<FinParameterInterval> InferFinInterval(
     const Model& model, const FinUse& use, double tolerance,
-    const std::optional<IntersectionEvaluationOptions>& intersection);
+    const std::optional<IntersectionEvaluationOptions>& intersection,
+    double max_vertex_tolerance = 0);
 }  // namespace openparasolid::internal
 #endif  // OPENPARASOLID_SRC_BREP_INTERNAL_H_

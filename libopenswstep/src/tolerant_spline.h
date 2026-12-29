@@ -38,14 +38,18 @@ LiftParameterCurve(const openparasolid::Model& model,
 //
 // An edge that cannot be recovered within `tolerance` may be as inaccurate as
 // the tolerance that is stored with it, if that is at most
-// `max_edge_tolerance`. Its ends must still meet the vertices within
-// `tolerance`.
+// `max_edge_tolerance`. The ends must meet the vertices within `tolerance` or,
+// up to the same maximum, the tolerance that is stored with the vertex.
+//
+// With `replace_splines`, a parameter line of a B-surface that is not supported
+// as the bound of a plane becomes the curve only if no other one can.
 [[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
 RecoverTolerantSplines(const openparasolid::Model& model,
                        const openparasolid::BodyGeometryBinding& body,
                        double tolerance, uint64_t& remaining_checks,
                        const std::set<uint32_t>* traced_edges = nullptr,
-                       double max_edge_tolerance = 0);
+                       double max_edge_tolerance = 0,
+                       bool replace_splines = false);
 // Replaces an open intersection of any two surfaces by cubic pieces within
 // `allowance`, which is only sampled. The checks of the faces must prove that
 // the curve stays on their surfaces. Returns nothing if this fails.
@@ -65,8 +69,9 @@ TraceIntersection(const openparasolid::Model& model,
 RecoverSurfaceCurves(const openparasolid::Model& model,
                      const openparasolid::BodyGeometryBinding& body,
                      double tolerance, uint64_t& remaining_checks,
-                     bool replace_splines = false);
-// Whether the body has edges with such splines.
+                     bool replace_splines = false,
+                     double max_vertex_tolerance = 0);
+// Whether the body has edges that `replace_splines` can make a difference for.
 [[nodiscard]] bool HasUnsupportedSplines(
     const openparasolid::Model& model,
     const openparasolid::BodyGeometryBinding& body);

@@ -13,6 +13,15 @@
 #include "brep_internal.h"
 #include "evaluate_internal.h"
 namespace openparasolid {
+double VertexTolerance(const Model& model, NodeId vertex, double tolerance,
+                       double max_vertex_tolerance) {
+  const auto* node = model.FindNode(vertex);
+  if (!node || !node->vertex_tolerance ||
+      !(*node->vertex_tolerance > tolerance) ||
+      !(*node->vertex_tolerance <= max_vertex_tolerance))
+    return tolerance;
+  return *node->vertex_tolerance;
+}
 namespace {
 using Ids = std::unordered_set<uint32_t>;
 ParseError Error(const char* message, uint64_t offset = 0,
@@ -580,14 +589,43 @@ Result<CurveEvaluation> SampleCurve(
   return intersection ? EvaluateCurve(model, curve, parameter, *intersection)
                       : EvaluateCurve(model, curve, parameter);
 }
+// The limits of a trimmed spline. Files contain some that are beside the knots
+// by rounding; these are moved onto the first or last knot.
+std::array<double, 2> WithinKnots(const Model& model,
+                                  const TrimmedCurveGeometry& trim) {
+  constexpr double kMaxOverrun = 1e-5;
+  std::array<double, 2> limits{trim.parameter_1, trim.parameter_2};
+  const auto* basis = Geometry(model, trim.basis_curve);
+  if (basis)
+    if (const auto* on_surface =
+            std::get_if<SurfaceCurveGeometry>(&basis->payload))
+      basis = Geometry(model, on_surface->parameter_curve);
+  const auto* spline =
+      basis ? std::get_if<NurbsCurveGeometry>(&basis->payload) : nullptr;
+  if (!spline) return limits;
+  const auto domain = internal::NurbsCurveDomain(*spline);
+  if (!domain.ok()) return limits;
+  const auto [low, high] = domain.value();
+  for (double& limit : limits) {
+    const double moved = std::clamp(limit, low, high);
+    if (std::abs(limit - moved) <= kMaxOverrun * (high - low)) limit = moved;
+  }
+  return limits;
+}
 Result<FinParameterInterval> TrimInterval(
     const Model& model, NodeId curve_id, const TrimmedCurveGeometry& trim,
     const FinUse& use, double tolerance,
-    const std::optional<IntersectionEvaluationOptions>& intersection) {
-  const auto first =
-      SampleCurve(model, curve_id, trim.parameter_1, intersection);
-  const auto second =
-      SampleCurve(model, curve_id, trim.parameter_2, intersection);
+    const std::optional<IntersectionEvaluationOptions>& intersection,
+    double max_vertex_tolerance) {
+  std::array<double, 2> limits{trim.parameter_1, trim.parameter_2};
+  auto first = SampleCurve(model, curve_id, limits[0], intersection);
+  auto second = SampleCurve(model, curve_id, limits[1], intersection);
+  if (!first.ok() || !second.ok()) {
+    // The stored points still have to match the moved limits below.
+    limits = WithinKnots(model, trim);
+    first = SampleCurve(model, curve_id, limits[0], intersection);
+    second = SampleCurve(model, curve_id, limits[1], intersection);
+  }
   if (!first.ok()) return Result<FinParameterInterval>::Err(first.error());
   if (!second.ok()) return Result<FinParameterInterval>::Err(second.error());
   if (Distance(first.value().position, trim.point_1) > tolerance ||
@@ -606,11 +644,23 @@ Result<FinParameterInterval> TrimInterval(
     const auto end = Point(model, use.end_vertex);
     if (!start.ok()) return Result<FinParameterInterval>::Err(start.error());
     if (!end.ok()) return Result<FinParameterInterval>::Err(end.error());
-    forward = Distance(first.value().position, start.value()) <= tolerance &&
-              Distance(second.value().position, end.value()) <= tolerance;
-    const bool backward =
-        Distance(second.value().position, start.value()) <= tolerance &&
-        Distance(first.value().position, end.value()) <= tolerance;
+    const auto matches = [&](const CurveEvaluation& from,
+                             const CurveEvaluation& to, double at_start,
+                             double at_end) {
+      return Distance(from.position, start.value()) <= at_start &&
+             Distance(to.position, end.value()) <= at_end;
+    };
+    forward = matches(first.value(), second.value(), tolerance, tolerance);
+    bool backward =
+        matches(second.value(), first.value(), tolerance, tolerance);
+    if (!forward && !backward) {
+      const double at_start = VertexTolerance(model, use.start_vertex,
+                                              tolerance, max_vertex_tolerance),
+                   at_end = VertexTolerance(model, use.end_vertex, tolerance,
+                                            max_vertex_tolerance);
+      forward = matches(first.value(), second.value(), at_start, at_end);
+      backward = matches(second.value(), first.value(), at_start, at_end);
+    }
     if (forward == backward)
       return Result<FinParameterInterval>::Err(Error(
           "Ambiguous or nonmatching fin trim endpoints", 0,
@@ -621,15 +671,16 @@ Result<FinParameterInterval> TrimInterval(
     return Result<FinParameterInterval>::Err(
         Error("Vertex-free edge trim is not closed within tolerance"));
   }
-  return Result<FinParameterInterval>::Ok(
-      {use.fin, forward ? trim.parameter_1 : trim.parameter_2,
-       forward ? trim.parameter_2 : trim.parameter_1});
+  return Result<FinParameterInterval>::Ok({use.fin,
+                                           forward ? limits[0] : limits[1],
+                                           forward ? limits[1] : limits[0]});
 }
 }  // namespace
 namespace internal {
 Result<FinParameterInterval> InferFinInterval(
     const Model& model, const FinUse& use, double tolerance,
-    const std::optional<IntersectionEvaluationOptions>& intersection) {
+    const std::optional<IntersectionEvaluationOptions>& intersection,
+    double max_vertex_tolerance) {
   const NodeId curve_id = use.fin_curve.value ? use.fin_curve : use.edge_curve;
   const auto* curve = Geometry(model, curve_id);
   if (!curve)
@@ -645,7 +696,8 @@ Result<FinParameterInterval> InferFinInterval(
       std::holds_alternative<EllipseGeometry>(curve->payload))
     return ConicInterval(model, *curve, use, tolerance);
   if (const auto* trim = std::get_if<TrimmedCurveGeometry>(&curve->payload))
-    return TrimInterval(model, curve_id, *trim, use, tolerance, intersection);
+    return TrimInterval(model, curve_id, *trim, use, tolerance, intersection,
+                        max_vertex_tolerance);
   if (!use.start_vertex.value || !use.end_vertex.value)
     return Result<FinParameterInterval>::Err(
         Error("Curve interval needs explicit endpoints", 0,
@@ -974,6 +1026,7 @@ Result<FaceTrimming> BindFaceTrimming(
     }
     std::optional<Vector3> first_position, previous_end;
     double first_tolerance = tolerance, previous_tolerance = tolerance;
+    bool inaccurate_first = false;
     for (const auto& use : loop.fins) {
       auto found = parameters.find(use.fin.value);
       if (found == parameters.end())
@@ -1009,32 +1062,42 @@ Result<FaceTrimming> BindFaceTrimming(
                            p.end,
                            intersection};
       for (double fraction : {0., 0.5, 1.}) {
+        const NodeId vertex = fraction == 0   ? use.start_vertex
+                              : fraction == 1 ? use.end_vertex
+                                              : NodeId{};
+        const double end_tolerance = VertexTolerance(
+            model, vertex, fin_tolerance.value(), options.max_vertex_tolerance);
+        // At an inaccurate vertex, a curve can also end beside the surface.
         auto sample =
             EvaluateBoundFin(model, fin, fraction, fin_tolerance.value());
+        if (!sample.ok() && end_tolerance > fin_tolerance.value())
+          sample = EvaluateBoundFin(model, fin, fraction, end_tolerance);
         if (!sample.ok()) return Result<FaceTrimming>::Err(sample.error());
         const auto& position = sample.value().curve.position;
         if (fraction == 0) {
+          // Both ends can miss an inaccurate vertex to opposite sides.
+          const double join_tolerance =
+              end_tolerance > fin_tolerance.value()
+                  ? previous_tolerance + end_tolerance
+                  : std::max(previous_tolerance, end_tolerance);
           if (previous_end &&
-              Distance(*previous_end, position) >
-                  std::max(previous_tolerance, fin_tolerance.value()))
+              Distance(*previous_end, position) > join_tolerance)
             return Result<FaceTrimming>::Err(
                 Error("Fin endpoints do not join within face loop tolerance"));
           if (!first_position) {
             first_position = position;
-            first_tolerance = fin_tolerance.value();
+            first_tolerance = end_tolerance;
+            inaccurate_first = end_tolerance > fin_tolerance.value();
           }
         } else if (fraction == 1) {
           previous_end = position;
-          previous_tolerance = fin_tolerance.value();
+          previous_tolerance = end_tolerance;
         }
-        const NodeId vertex = fraction == 0   ? use.start_vertex
-                              : fraction == 1 ? use.end_vertex
-                                              : NodeId{};
         if (vertex.value) {
           auto point = Point(model, vertex);
           if (!point.ok()) return Result<FaceTrimming>::Err(point.error());
           if (Distance(point.value(), sample.value().curve.position) >
-              fin_tolerance.value())
+              end_tolerance)
             return Result<FaceTrimming>::Err(
                 Error("Fin interval endpoint disagrees with vertex"));
         }
@@ -1044,7 +1107,8 @@ Result<FaceTrimming> BindFaceTrimming(
     }
     if (first_position && previous_end &&
         Distance(*previous_end, *first_position) >
-            std::max(first_tolerance, previous_tolerance))
+            (inaccurate_first ? first_tolerance + previous_tolerance
+                              : std::max(first_tolerance, previous_tolerance)))
       return Result<FaceTrimming>::Err(
           Error("Face loop does not close within tolerance"));
     result.loops.push_back(std::move(out));
@@ -1100,7 +1164,8 @@ Result<FaceTrimming> BindFaceTrimmingWithOverrides(
       if (!fin_tolerance.ok())
         return Result<FaceTrimming>::Err(fin_tolerance.error());
       const auto interval = internal::InferFinInterval(
-          model, use, fin_tolerance.value(), intersection);
+          model, use, fin_tolerance.value(), intersection,
+          options.max_vertex_tolerance);
       if (!interval.ok()) return Result<FaceTrimming>::Err(interval.error());
       intervals.push_back(interval.value());
     }

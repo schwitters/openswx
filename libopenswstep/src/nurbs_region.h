@@ -26,7 +26,8 @@ struct NurbsRegion {
 //   parameter rectangle around the loops.
 // The volume is enclosed by interval bounds on a grid, which is coarse: it only
 // has to decide the orientation of a closed shell. `refinement` divides its
-// cells further along both parameters if that does not suffice.
+// cells further along both parameters if that does not suffice; zero starts
+// with a much coarser grid.
 [[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
