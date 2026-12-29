@@ -838,9 +838,10 @@ swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
   are left out, as SolidWorks does, and reported as `hidden_bodies`;
   `include_hidden_bodies` or `--hidden-bodies` exports them. A body counts as
   hidden if the file stores no display mesh for any of its faces, but complete
-  meshes for the other bodies. The file stores them only for the configuration
-  that was active when it was saved. In other configurations all bodies are
-  exported.
+  meshes for the other bodies. This also leaves out outdated bodies that the
+  file still contains but SolidWorks no longer shows. The file stores the meshes
+  only for the configuration that was active when it was saved. In other
+  configurations all bodies are exported.
 
 `ModelDocument::issues` lists every component that is missing or doubtful with
 its path in the assembly, file, configuration, reason and number of uses. A part

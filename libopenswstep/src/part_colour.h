@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "openparasolid/model.h"
+#include "hidden_bodies.h"
 #include "openswx/container.h"
 #include "step_writer.h"
 
@@ -27,8 +28,9 @@ std::vector<openparasolid::Colour> ReadDisplayedColours(
     std::span<const uint8_t> data);
 struct PartAppearance {
   std::map<uint32_t, openparasolid::Colour> colours;  // by configuration index
-  // Of the active configuration. Both are in ascending order.
+  // Of the active configuration. Faces and colours are in ascending order.
   std::vector<uint32_t> displayed_faces;
+  std::vector<DisplayedBody> displayed_bodies;
   std::vector<openparasolid::Colour> displayed_colours;
 
   std::optional<openparasolid::Colour> ColourOf(uint32_t configuration) const;

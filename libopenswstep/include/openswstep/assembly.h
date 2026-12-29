@@ -87,7 +87,8 @@ enum class ModelExportIssueKind {
   /// Exported without a change that the assembly makes to the part, for example
   /// a hole through several parts.
   kUnsupportedAssemblyFeature,
-  /// Hidden bodies of a part were left out. The document is still complete.
+  /// Hidden or outdated bodies of a part, which SolidWorks does not show, were
+  /// left out. The document is still complete.
   kHiddenBodies
 };
 

@@ -466,9 +466,14 @@ class ModelExporter {
     std::string error;
     bool hidden = false;
   };
+  // What the part displays; empty if this is not known.
+  struct Display {
+    std::span<const uint32_t> faces;
+    std::span<const internal::DisplayedBody> bodies;
+  };
   void Convert(const openswx::ParasolidPayload& data,
                std::span<const openparasolid::NodeId> selected,
-               std::span<const uint32_t> displayed_faces,
+               const Display& display,
                std::vector<Body>& bodies) const {
     const auto fail = [&](const std::string& message) {
       bodies.insert(bodies.end(), selected.size(),
@@ -482,7 +487,8 @@ class ModelExporter {
         openparasolid::ModelBuilder::Build(parsed.value(), options_.body.model);
     if (!model.ok()) return fail(model.error().message);
     const auto hidden =
-        internal::FindHiddenBodies(model.value(), selected, displayed_faces);
+        internal::FindHiddenBodies(
+        model.value(), selected, display.faces, display.bodies);
     for (std::size_t i = 0; i < selected.size(); ++i) {
       const auto body = selected[i];
       auto shape = internal::ExportShapeWithRetries(
@@ -596,10 +602,11 @@ class ModelExporter {
     const auto& geometry = resolved.value();
     const auto extraction = openswx::ExtractParasolidStreams(*source.container);
     // The file stores the display of the active configuration only.
-    std::span<const uint32_t> displayed_faces;
+    Display display;
     if (!options_.include_hidden_bodies &&
         configuration == source.document->active_configuration)
-      displayed_faces = source.appearance.displayed_faces;
+      display = {source.appearance.displayed_faces,
+                 source.appearance.displayed_bodies};
     std::vector<Body> bodies;
     for (const auto& candidate : geometry.candidates) {
       if (!candidate.selected_body_source) continue;
@@ -609,7 +616,7 @@ class ModelExporter {
           selected.push_back(openparasolid::NodeId{body.body_id});
       if (selected.empty()) continue;
       Convert(extraction.payloads[candidate.payload_index], selected,
-              displayed_faces, bodies);
+              display, bodies);
     }
     if (configuration == source.document->active_configuration)
       for (auto& body : bodies)

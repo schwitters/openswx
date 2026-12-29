@@ -91,6 +91,7 @@ PartAppearance ReadPartAppearance(const openswx::ContainerInspection& part) {
       continue;
     if (stream.name == "Contents/DisplayLists") {
       result.displayed_faces = ReadDisplayedFaces(stream.decoded_data);
+      result.displayed_bodies = ReadDisplayedBodies(stream.decoded_data);
       result.displayed_colours = ReadDisplayedColours(stream.decoded_data);
       continue;
     }

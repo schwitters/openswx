@@ -477,6 +477,43 @@ Bytes Display(const std::vector<uint32_t>& keys) {
   }
   return out;
 }
+// The stream "Contents/DisplayLists" with the meshes of these bodies. The first
+// body announces `extra` faces more than it has.
+Bytes DisplayMeshes(const std::vector<std::vector<uint32_t>>& bodies,
+                    uint16_t extra = 0) {
+  constexpr uint16_t kBodyClass = 0x8123, kFaceClass = kBodyClass + 2;
+  Bytes out(3, 0xaa);
+  const auto define = [&](std::string_view name) {
+    AppendU16(out, 0xffff);
+    AppendU16(out, 1);
+    AppendU16(out, static_cast<uint16_t>(name.size()));
+    AppendAll(out, Text(name));
+  };
+  bool long_header = false;
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    if (i == 0)
+      define("uoTempBodyTessData_c");
+    else
+      AppendU16(out, kBodyClass);
+    AppendU16(out,
+              static_cast<uint16_t>(bodies[i].size() + (i == 0 ? extra : 0)));
+    for (std::size_t j = 0; j < bodies[i].size(); ++j) {
+      if (i == 0 && j == 0)
+        define("uoTempFaceTessData_c");
+      else
+        AppendU16(out, kFaceClass);
+      AppendU32(out, 48);
+      AppendU32(out, 1);
+      if (long_header) AppendAll(out, Bytes(32, 0));
+      long_header = !long_header;
+      for (const uint32_t value : {4u, 8u, 2u, 1u, 7u}) AppendU32(out, value);
+      for (const uint32_t value : {0u, 1u, bodies[i][j], 0u, 1u, 0u, 0u, 0u})
+        AppendU32(out, value);
+      AppendAll(out, Bytes(5, 0xaa));
+    }
+  }
+  return out;
+}
 // Gives a part the configurations "Default", which is exported, and "Other".
 // If `swapped`, each one has the partition with the number of the other one.
 void SetActive(Streams& streams, const std::string& active,
@@ -503,6 +540,84 @@ void SetActive(Streams& streams, const std::string& active,
             "<swModelList>" +
             models + "</swModelList><swConfigurationList>" + configurations +
             "</swConfigurationList></swSolidWorks>")});
+}
+TEST_F(AssemblyTest, LeavesOutBodiesWithoutMeshes) {
+  // The key of a face is a number of the feature and one of the change.
+  constexpr uint32_t kFirst = 0x230000 + 90, kStep = 0x10000;
+  const auto keys = [](std::vector<uint32_t> features, uint32_t shift = 0) {
+    for (auto& key : features) key = kFirst + key * kStep + shift;
+    return features;
+  };
+  const std::vector<uint32_t> current{0, 1, 3, 4, 7, 9};
+  const std::vector<uint32_t> outdated{0, 0, 2, 2, 2, 0};
+  const auto body = [&](const std::vector<uint32_t>& first,
+                        const std::vector<uint32_t>& second) {
+    auto result = Both(Box(), Box(5, 2));
+    std::vector<uint32_t> faces;
+    for (const auto& node : result.report.nodes)
+      if (node.node_type == 14) faces.push_back(node.index);
+    auto all = first;
+    all.insert(all.end(), second.begin(), second.end());
+    EXPECT_EQ(faces.size(), all.size());
+    for (uint32_t i = 0; i < faces.size() && i < all.size(); ++i)
+      result.DisplayKey(20000 + 10 * i, faces[i], all[i]);
+    return result;
+  };
+  const auto run = [&](const test::ModelFixture& fixture,
+                       const Bytes& display) {
+    auto streams = PartStreams(fixture);
+    if (!display.empty()) streams.push_back({"Contents/DisplayLists", display});
+    SetActive(streams, "Default");
+    Write("part.sldprt", streams);
+    ModelExportOptions options;
+    options.configuration = "Default";
+    auto document = Export("part.sldprt", options);
+    EXPECT_TRUE(document.complete());
+    return document;
+  };
+  const auto part = body(keys(current), keys(outdated));
+  const auto expect_one = [&](const Bytes& display, const std::string& text) {
+    const auto document = run(part, display);
+    EXPECT_EQ(Kinds(document), Issues{Kind::kHiddenBodies});
+    EXPECT_EQ(document.statistics.bodies, 1u);
+    EXPECT_EQ(document.text, text);
+  };
+  const auto expect_both = [&](const test::ModelFixture& fixture,
+                               const Bytes& display) {
+    const auto document = run(fixture, display);
+    EXPECT_EQ(Kinds(document), Issues{});
+    EXPECT_EQ(document.statistics.bodies, 2u);
+  };
+  const auto first = run(Box(), {}).text;
+  // Same keys, although the bodies share some; renumbered; past the end of the
+  // numbers.
+  expect_one(DisplayMeshes({keys(current)}), first);
+  expect_one(DisplayMeshes({keys(current, 0x4500012)}), first);
+  expect_one(DisplayMeshes({keys(current, 0u - kFirst - 2 * kStep + 5)}),
+             first);
+  // Both are displayed, each one with a shift of its own.
+  const auto other = body(keys(current), keys({0, 2, 4, 5, 6, 8}));
+  expect_both(other, DisplayMeshes({keys({0, 2, 4, 5, 6, 8}, 0x7700003),
+                                    keys(current, 0x4500012)}));
+
+  // A mesh is missing, or a body is displayed that is not stored.
+  expect_both(part, DisplayMeshes({keys(current, 0x4500012)}, 1));
+  expect_both(part, DisplayMeshes({keys(current, 0x4500012), keys({1, 2})}));
+  expect_both(part, DisplayMeshes({keys({0, 1, 3, 4, 7, 8}, 0x4500012)}));
+  expect_both(part, DisplayMeshes({keys({0, 1, 3, 4, 7}, 0x4500012)}));
+  // Too few different keys.
+  expect_both(part, DisplayMeshes({keys(outdated, 0x4500012)}));
+  // Both bodies fit.
+  expect_both(body(keys(current), keys(current, 0x300)),
+              DisplayMeshes({keys(current, 0x4500012)}));
+  // Damaged at any place.
+  const auto display = DisplayMeshes({keys(current, 0x4500012)});
+  for (std::size_t size = 0; size < display.size(); size += 7) {
+    const auto last = display.begin() + static_cast<std::ptrdiff_t>(size);
+    const auto document = run(part, Bytes(display.begin(), last));
+    if (size + 5 < display.size() - 32)
+      EXPECT_EQ(document.statistics.bodies, 2u) << size;
+  }
 }
 TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
   // Faces 101 to 106 and 107 to 112.

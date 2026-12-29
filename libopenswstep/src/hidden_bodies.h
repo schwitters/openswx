@@ -15,15 +15,28 @@ namespace openswstep::internal {
 // key that is absent does not belong to a displayed face.
 std::vector<uint32_t> ReadDisplayedFaces(std::span<const uint8_t> data);
 
+// The keys of the faces of one displayed body, in ascending order. Several
+// faces can have the same key.
+using DisplayedBody = std::vector<uint32_t>;
+
+// Reads all displayed bodies from the same stream. Returns nothing unless every
+// body has as many meshes as it announces, and every mesh has exactly one key.
+std::vector<DisplayedBody> ReadDisplayedBodies(std::span<const uint8_t> data);
+
 // Finds the hidden ones among all solid and sheet bodies of a part. SolidWorks
-// saves the meshes of the displayed bodies only. This proves something only if
-// every body is displayed either completely or not at all, and at least one is
-// displayed. Otherwise no body is reported as hidden.
+// saves the meshes of the displayed bodies only. This proves something only in
+// two cases; otherwise no body is reported as hidden:
+// - Every body is displayed either completely or not at all, and at least one
+// is
+//   displayed.
+// - Each displayed body is exactly one of the bodies. Its keys can differ from
+//   those of the body by a constant, because SolidWorks can renumber the faces
+//   without saving the meshes again.
 //
-// `displayed` must come from the configuration of the bodies.
+// `faces` and `displayed` must come from the configuration of the bodies.
 std::vector<bool> FindHiddenBodies(
     const openparasolid::Model& model,
     std::span<const openparasolid::NodeId> bodies,
-    std::span<const uint32_t> displayed);
+    std::span<const uint32_t> faces, std::span<const DisplayedBody> displayed);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_HIDDEN_BODIES_H_
