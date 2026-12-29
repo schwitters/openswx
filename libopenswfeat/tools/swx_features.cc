@@ -33,8 +33,9 @@ constexpr int kUsage = 2;
 void PrintUsage(std::ostream& out) {
   out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
          "PART.SLDPRT...\n"
-         "  --dimensions  Print the dimensions and the end conditions of each\n"
-         "                feature, too.\n"
+         "  --dimensions  Print the dimensions, the start and end conditions "
+         "and\n"
+         "                their references of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "The environment variables "
       << swx_features::kDimensionsVariable << " and "
@@ -106,6 +107,23 @@ const char* StartDirection(const openswfeat::Extrusion& extrusion) {
   return *extrusion.is_start_offset_reversed ? "reversed" : "default";
 }
 
+void PrintReference(
+    const Feature& feature, const char* place,
+    const std::optional<openswfeat::ExtrusionReference>& reference) {
+  if (!reference) return;
+  std::cout << "reference\t" << feature.id.value << "\t" << place << "\t";
+  if (reference->feature_id)
+    std::cout << reference->feature_id->value;
+  else
+    std::cout << "-";
+  std::cout << "\t";
+  if (const auto& point = reference->point)
+    std::cout << NumberText(point->x) << " " << NumberText(point->y) << " "
+              << NumberText(point->z) << "\n";
+  else
+    std::cout << "-\n";
+}
+
 void PrintExtrusion(const Feature& feature) {
   if (!feature.extrusion) return;
   const auto& extrusion = *feature.extrusion;
@@ -116,6 +134,9 @@ void PrintExtrusion(const Feature& feature) {
             << (extrusion.cuts_outside ? "outside" : "-") << "\t"
             << ToString(extrusion.start) << "\t" << StartDirection(extrusion)
             << "\n";
+  PrintReference(feature, "end", extrusion.end_reference);
+  PrintReference(feature, "second end", extrusion.second_end_reference);
+  PrintReference(feature, "start", extrusion.start_reference);
 }
 
 void PrintHole(const Feature& feature) {

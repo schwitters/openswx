@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions and the end conditions of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 
 An option overrides its variable, also with `=0`.
@@ -43,8 +43,9 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Other dimensions of sketches, sketches | Not read |
-| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the faces or vertices that they refer to |
-| Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit. Not the face or vertex that they refer to |
+| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
+| Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
+| Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. Not which face of the feature it is |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -149,6 +150,30 @@ u32 that are 0 or 1. Their meaning is not known. The first u32 of the object is:
 
 The direction is only read if the dimension has the usual size. A text in it, for
 example, changes the size, and the direction is then unknown.
+
+The references of the ends are between both objects, in the order of the
+directions. That of the start is directly behind its condition. All classes of
+references have the same fields:
+
+| Size | Contents |
+| --- | --- |
+| | Tag of the reference, such as `moSingleFaceRef_w`, `moPlaneRef_w` or `moPointRef_w` |
+| | Two more tags |
+| 4 | u32, 2 |
+| 39 | Not known |
+| 36 | 16 bytes 0xff and 20 zeros |
+| 4 | u16 version, u16 zero. Not in all files |
+
+A reference to a plane or a point of a sketch continues with the u32 number of this
+feature and its u32 time. One to a face or a vertex of a body has a list instead. It
+begins with the bytes `7d c3 94 25 ad 49 b2 54`, which are repeated, and has these
+fields for each face: u16 zero, tag, u16 zero, tag, u16, u32 number of the feature,
+u32 time and further numbers. The first face is the selected one, and its neighbours
+follow. Of a vertex, all of them are faces that meet there.
+
+A point follows the number -12345, which is stored three times as an i32: u32 zero,
+u16 version, 14 zeros, u32 0xffffffff in newer files, and three f64 in metres. In
+files with a version below 10000, the fields are different and the point is not read.
 
 The objects have no name. They are recognised by the number of their class, and belong
 to the last feature before it. Cosmetic threads in between are skipped, because

@@ -4,8 +4,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -149,6 +151,125 @@ INSTANTIATE_TEST_SUITE_P(Values, OffsetDirectionTest,
                                          DirectionCase{5, 1, 3, std::nullopt},
                                          DirectionCase{5, {}, 0, std::nullopt},
                                          DirectionCase{0, 1, 0, std::nullopt}));
+
+// Reads the last of three features.
+std::optional<Extrusion> ReadWithReferences(const StoredExtrusion& extrusion) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = 0});
+  in.Feature("moExtrusion_c", 40, "Second");
+  in.Extrusion({.start = 0});
+  in.Feature("moCut_c", 50, "Third");
+  in.Extrusion(extrusion);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  if (!stream || stream->features.size() < 4) return std::nullopt;
+  return stream->features[3].extrusion;
+}
+
+constexpr std::array<double, 3> kStoredPoint{0.005, -0.09, 0.03};
+constexpr Point kPoint{0.005, -0.09, 0.03};
+
+TEST(ExtrusionReferenceTest, ReadsFacesOfBothEndsAndOfTheStart) {
+  const auto extrusion =
+      ReadWithReferences({.end = 4,
+                          .second_end = 5,
+                          .is_single = false,
+                          .start = 1,
+                          .end_references = {{.feature = 32}, {.feature = 40}},
+                          .start_reference = {{.feature = 32}}});
+  ASSERT_TRUE(extrusion);
+  EXPECT_EQ(extrusion->end_reference,
+            (ExtrusionReference{FeatureId{32}, std::nullopt}));
+  EXPECT_EQ(extrusion->second_end_reference,
+            (ExtrusionReference{FeatureId{40}, std::nullopt}));
+  EXPECT_EQ(extrusion->start_reference,
+            (ExtrusionReference{FeatureId{32}, std::nullopt}));
+}
+
+TEST(ExtrusionReferenceTest, ReferenceOfOnlyTheSecondEnd) {
+  const auto extrusion =
+      ReadWithReferences({.end = 0,
+                          .second_end = 4,
+                          .is_single = false,
+                          .start = 0,
+                          .end_references = {{.feature = 40}}});
+  ASSERT_TRUE(extrusion);
+  EXPECT_FALSE(extrusion->end_reference);
+  ASSERT_TRUE(extrusion->second_end_reference);
+  EXPECT_EQ(extrusion->second_end_reference->feature_id, FeatureId{40});
+}
+
+TEST(ExtrusionReferenceTest, VertexOnlyHasThePoint) {
+  const auto extrusion = ReadWithReferences(
+      {.end = 3,
+       .start = 0,
+       .end_references = {{.feature = 40, .point = kStoredPoint}}});
+  ASSERT_TRUE(extrusion);
+  EXPECT_EQ(extrusion->end_reference,
+            (ExtrusionReference{std::nullopt, kPoint}));
+}
+
+TEST(ExtrusionReferenceTest, SketchPointHasTheSketchAndThePoint) {
+  const auto extrusion = ReadWithReferences(
+      {.end = 0,
+       .start = 2,
+       .start_reference = {
+           {.feature = 40, .is_on_body = false, .point = kStoredPoint}}});
+  ASSERT_TRUE(extrusion);
+  EXPECT_EQ(extrusion->start_reference,
+            (ExtrusionReference{FeatureId{40}, kPoint}));
+}
+
+TEST(ExtrusionReferenceTest, AbsentIfNotCertain) {
+  using References = std::vector<StoredReferenceFields>;
+  const std::pair<const char*, References> cases[] = {
+      {"none stored", {}},
+      {"more than ends", {{.feature = 32}, {.feature = 40}}},
+      {"not a feature", {{.feature = 77}}},
+      {"the extrusion itself", {{.feature = 50}}},
+      {"old plane", {{.feature = 40, .is_on_body = false, .version = 5000}}},
+  };
+  for (const auto& [name, references] : cases) {
+    const auto extrusion = ReadWithReferences(
+        {.end = 4, .start = 0, .end_references = references});
+    ASSERT_TRUE(extrusion) << name;
+    EXPECT_EQ(extrusion->end, EndCondition::kUpToSurface) << name;
+    EXPECT_FALSE(extrusion->end_reference) << name;
+  }
+}
+
+TEST(ExtrusionReferenceTest, PointOfOldOrDamagedFileIsAbsent) {
+  constexpr double kNotANumber = std::numeric_limits<double>::quiet_NaN();
+  const StoredReferenceFields cases[] = {
+      {.feature = 40, .point = kStoredPoint, .version = 5000},
+      {.feature = 40, .point = {{0.0, kNotANumber, 0.0}}},
+      {.feature = 40, .point = {{0.0, 0.0, 1e30}}},
+  };
+  for (const auto& reference : cases) {
+    const auto extrusion = ReadWithReferences(
+        {.end = 3, .start = 0, .end_references = {reference}});
+    ASSERT_TRUE(extrusion);
+    EXPECT_FALSE(extrusion->end_reference);
+  }
+}
+
+// The stream can end anywhere.
+TEST(ExtrusionReferenceTest, TruncatedStream) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = 0});
+  in.Feature("moCut_c", 40, "Second");
+  const std::size_t begin = in.out.size();
+  in.Extrusion({.end = 3,
+                .start = 2,
+                .end_references = {{.feature = 32, .point = kStoredPoint}},
+                .start_reference = {{.feature = 32, .point = kStoredPoint}}});
+  for (std::size_t size = begin; size < in.out.size(); ++size) {
+    const auto stream =
+        internal::ReadFeatureStream(std::span(in.out).first(size));
+    ASSERT_TRUE(stream) << size;
+  }
+}
 
 TEST(ExtrusionTest, StartIsUnknownWithoutProof) {
   auto in = Start();

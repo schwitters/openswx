@@ -7,6 +7,8 @@
 /// @brief Where extruded bosses and cuts start and end.
 #include <optional>
 
+#include "openswfeat/feature_id.h"
+
 namespace openswfeat {
 
 enum class EndCondition {
@@ -34,6 +36,24 @@ enum class StartCondition {
   kOffset,
 };
 
+/// In metres, in the coordinates of the part.
+struct Point {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  bool operator==(const Point&) const = default;
+};
+
+/// The face, plane, vertex or point where an extrusion starts or ends.
+struct ExtrusionReference {
+  /// The feature that made the face, the plane, or the sketch with the point.
+  /// Absent for a vertex of a body, and if it cannot be read for certain.
+  std::optional<FeatureId> feature_id;
+  /// Only for a vertex or a point. Absent if it cannot be read for certain.
+  std::optional<Point> point;
+  bool operator==(const ExtrusionReference&) const = default;
+};
+
 struct Extrusion {
   EndCondition end = EndCondition::kUnknown;
   /// Present if the feature is extruded to both sides of its sketch.
@@ -47,6 +67,12 @@ struct Extrusion {
   /// direction. Nothing if it does not start at an offset, or if this is not
   /// known.
   std::optional<bool> is_start_offset_reversed = std::nullopt;
+  /// Absent if there is none, or if it cannot be read for certain.
+  std::optional<ExtrusionReference> end_reference = std::nullopt;
+  /// The same for the second direction.
+  std::optional<ExtrusionReference> second_end_reference = std::nullopt;
+  /// The same for the start.
+  std::optional<ExtrusionReference> start_reference = std::nullopt;
   bool operator==(const Extrusion&) const = default;
 };
 

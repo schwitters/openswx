@@ -6,8 +6,10 @@
 #include <array>
 #include <map>
 #include <set>
+#include <utility>
 
 #include "object_stream.h"
+#include "reference_stream.h"
 
 // An extrusion stores its ends in one object:
 //
@@ -176,15 +178,23 @@ std::size_t FindNextFeature(std::span<const uint8_t> data,
   return next == owners.end() ? data.size() : next->begin;
 }
 
+// Where a moFromEndSpec_c is stored, with its condition.
+struct StoredStart {
+  std::size_t begin = 0;
+  std::size_t end = 0;
+  StartCondition condition = StartCondition::kUnknown;
+};
+
 // Sets the starts of the extrusions that are known.
-void ReadStarts(std::span<const uint8_t> data,
-                const std::vector<ClassDeclaration>& declarations,
-                const ResolvedClasses& classes,
-                const std::vector<ObjectOwner>& owners,
-                ExtrusionStream& result) {
+std::vector<StoredStart> ReadStarts(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
+    ExtrusionStream& result) {
   constexpr uint32_t kMaxCondition = 32;
+  std::vector<StoredStart> stored;
   const auto index = FindDeclaration(declarations, "moFromEndSpec_c");
-  if (!index) return;
+  if (!index) return stored;
   const auto& declaration = declarations[*index];
   std::vector<Tag> objects;
   std::set<uint32_t> proved;
@@ -212,6 +222,7 @@ void ReadStarts(std::span<const uint8_t> data,
     if (owner == nullptr || object.end + 4 > data.size()) continue;
     const auto start = ToStartCondition(U32At(data, object.end));
     starts[owner->feature_index].insert(start);
+    stored.push_back({object.begin, object.end + 4, start});
     if (start == StartCondition::kOffset)
       directions[owner->feature_index].insert(ReadOffsetDirection(
           data, object.end + 4, FindNextFeature(data, owners, object.begin)));
@@ -224,6 +235,60 @@ void ReadStarts(std::span<const uint8_t> data,
         directions[feature].size() == 1)
       extrusion->is_start_offset_reversed = *directions[feature].begin();
   }
+  return stored;
+}
+
+bool HasReference(EndCondition condition) {
+  return condition == EndCondition::kUpToVertex ||
+         condition == EndCondition::kUpToSurface ||
+         condition == EndCondition::kOffsetFromSurface;
+}
+
+// Nothing if neither the feature nor the point is known.
+std::optional<ExtrusionReference> ToReference(const StoredReference& stored,
+                                              bool is_point) {
+  ExtrusionReference result;
+  if (is_point) result.point = stored.point;
+  if (stored.feature_number && !(is_point && stored.is_on_body))
+    result.feature_id = FeatureId{*stored.feature_number};
+  if (!result.feature_id && !result.point) return std::nullopt;
+  return result;
+}
+
+// Sets the references of one stored extrusion. Those of the ends are between
+// its two objects, and that of the start is behind the second one.
+//
+// @param at Where the fields of the moEndSpec_c begin.
+// @param next Where the next feature begins.
+void ReadReferences(std::span<const uint8_t> data, std::size_t at,
+                    std::size_t next, const std::vector<StoredStart>& starts,
+                    Extrusion& extrusion) {
+  const auto is_inside = [&](const StoredStart& start) {
+    return start.begin > at && start.begin < next;
+  };
+  // The end of the references is only known with exactly one start.
+  if (std::ranges::count_if(starts, is_inside) != 1) return;
+  const auto& start = *std::ranges::find_if(starts, is_inside);
+
+  const auto ends = FindReferences(data, at, start.begin);
+  const bool has_first = HasReference(extrusion.end);
+  const bool has_second =
+      extrusion.second_end && HasReference(*extrusion.second_end);
+  const std::size_t count = (has_first ? 1U : 0U) + (has_second ? 1U : 0U);
+  if (ends.size() == count) {
+    if (has_first)
+      extrusion.end_reference =
+          ToReference(ends.front(), extrusion.end == EndCondition::kUpToVertex);
+    if (has_second)
+      extrusion.second_end_reference = ToReference(
+          ends.back(), *extrusion.second_end == EndCondition::kUpToVertex);
+  }
+
+  const bool starts_at_point = start.condition == StartCondition::kVertex;
+  if (!starts_at_point && start.condition != StartCondition::kSurface) return;
+  const auto behind = FindReferences(data, start.end, next);
+  if (behind.size() == 1)
+    extrusion.start_reference = ToReference(behind.front(), starts_at_point);
 }
 
 }  // namespace
@@ -248,6 +313,7 @@ ExtrusionStream ReadExtrusions(
   }
 
   std::set<std::size_t> contradictory;
+  std::vector<std::pair<std::size_t, std::size_t>> stored;
   for (const std::size_t position : positions) {
     const auto extrusion = ReadExtrusion(data, position);
     if (!extrusion) continue;
@@ -260,10 +326,31 @@ ExtrusionStream ReadExtrusions(
     if (known && *known != *extrusion)
       contradictory.insert(owner->feature_index);
     known = extrusion;
+    stored.emplace_back(owner->feature_index, position);
   }
   for (const std::size_t feature : contradictory)
     result.features[feature].reset();
-  ReadStarts(data, declarations, classes, owners, result);
+  const auto starts = ReadStarts(data, declarations, classes, owners, result);
+
+  // A feature that is stored several times must have the same references.
+  std::map<std::size_t, Extrusion> read;
+  for (const auto& [feature, position] : stored) {
+    if (!result.features[feature]) continue;
+    auto extrusion = *result.features[feature];
+    ReadReferences(data, position, FindNextFeature(data, owners, position),
+                   starts, extrusion);
+    const auto [known, is_new] = read.try_emplace(feature, extrusion);
+    if (is_new) continue;
+    const auto keep_same = [](auto& first, const auto& second) {
+      if (first != second) first.reset();
+    };
+    keep_same(known->second.end_reference, extrusion.end_reference);
+    keep_same(known->second.second_end_reference,
+              extrusion.second_end_reference);
+    keep_same(known->second.start_reference, extrusion.start_reference);
+  }
+  for (const auto& [feature, extrusion] : read)
+    result.features[feature] = extrusion;
   return result;
 }
 

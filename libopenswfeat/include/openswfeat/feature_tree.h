@@ -8,7 +8,6 @@
 ///
 /// Everything here comes from the binary object streams. The XML summary that
 /// SolidWorks stores as well is not used, because it can be outdated.
-#include <compare>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,19 +15,13 @@
 
 #include "openswfeat/dimension.h"
 #include "openswfeat/extrusion.h"
+#include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/revolution.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
 namespace openswfeat {
-
-/// Object number of a feature. It is the same in all configurations of a part,
-/// but means nothing in another part.
-struct FeatureId {
-  uint32_t value = 0;
-  auto operator<=>(const FeatureId&) const = default;
-};
 
 enum class Suppression {
   kUnknown,

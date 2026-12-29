@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -251,6 +252,25 @@ void ReadHoles(std::span<const uint8_t> data,
   }
 }
 
+// An extrusion can only refer to features in front of it. Other numbers were
+// not read correctly.
+void RemoveUnknownReferences(std::vector<Feature>& features,
+                             std::size_t index) {
+  auto& extrusion = features[index].extrusion;
+  if (!extrusion) return;
+  const auto known = std::span(features).first(index);
+  for (auto* reference :
+       {&extrusion->end_reference, &extrusion->second_end_reference,
+        &extrusion->start_reference}) {
+    if (!*reference || !(*reference)->feature_id) continue;
+    if (std::ranges::find(known, *(*reference)->feature_id, &Feature::id) !=
+        known.end())
+      continue;
+    (*reference)->feature_id.reset();
+    if (!(*reference)->point) reference->reset();
+  }
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -298,6 +318,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   for (std::size_t i = 0; i < result.features.size(); ++i) {
     auto& [read, unreadable] = dimensions.features[i];
     result.features[i].extrusion = extrusions.features[i];
+    RemoveUnknownReferences(result.features, i);
     if (!extrusions.features[i] &&
         IsExtrusionClass(result.features[i].class_name))
       ++result.unreadable_extrusions;

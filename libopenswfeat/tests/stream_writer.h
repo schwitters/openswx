@@ -4,6 +4,7 @@
 #define OPENSWFEAT_TESTS_STREAM_WRITER_H_
 
 // Writers for artificial object streams.
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -102,6 +103,14 @@ class FeatureWriter : public ObjectWriter {
   }
 };
 
+struct StoredReferenceFields {
+  uint32_t feature = 0;
+  /// A face or a vertex, and not a plane or a sketch.
+  bool is_on_body = true;
+  std::optional<std::array<double, 3>> point;
+  uint16_t version = 18000;
+};
+
 struct StoredExtrusion {
   uint32_t end = 0;
   uint32_t second_end = 0;
@@ -110,6 +119,9 @@ struct StoredExtrusion {
   bool is_reversed = false;
   std::optional<uint32_t> start;
   std::vector<uint32_t> start_flags{1, 0, 0};
+  /// Written between the ends and the start.
+  std::vector<StoredReferenceFields> end_references;
+  std::optional<StoredReferenceFields> start_reference;
   /// Written behind the dimension of the offset.
   std::optional<uint32_t> offset_direction;
   /// The number of characters in the last text of this dimension.
@@ -119,6 +131,51 @@ struct StoredExtrusion {
 class ExtrusionWriter : public FeatureWriter {
  public:
   using FeatureWriter::FeatureWriter;
+
+  void Reference(const StoredReferenceFields& reference) {
+    const auto face = [this](uint32_t feature) {
+      AppendU16(out, 0);
+      AppendU16(out, 0x8101);
+      AppendU16(out, 0);
+      AppendU16(out, 0x8102);
+      AppendU16(out, 7);
+      AppendU32(out, feature);
+      AppendU32(out, 0x6b33861f);
+      AppendU32(out, 1);
+    };
+    AppendU16(out, 0x8103);
+    AppendU16(out, 0x8104);
+    AppendU16(out, 0x8105);
+    AppendU32(out, 2);
+    AppendZeros(out, 39);
+    out.insert(out.end(), 16, 0xff);
+    AppendZeros(out, 20);
+    AppendU16(out, reference.version);
+    AppendU16(out, 0);
+    if (reference.is_on_body) {
+      AppendZeros(out, 20);
+      for (int i = 0; i < 2; ++i)
+        out.insert(out.end(), {0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54});
+      face(reference.feature);
+      // A neighbour, which must not be taken.
+      face(reference.feature + 1);
+    } else {
+      AppendU32(out, reference.feature);
+      AppendU32(out, 0x6b33861f);
+    }
+    AppendZeros(out, 12);
+    if (!reference.point) return;
+    for (int i = 0; i < 3; ++i) AppendU32(out, 0xffffcfc7);
+    AppendU32(out, 0);
+    AppendU16(out, reference.version);
+    AppendZeros(out, 14);
+    AppendU32(out, 0xffffffff);
+    for (const double value : *reference.point) {
+      const auto bits = std::bit_cast<uint64_t>(value);
+      AppendU32(out, static_cast<uint32_t>(bits));
+      AppendU32(out, static_cast<uint32_t>(bits >> 32));
+    }
+  }
 
   void Extrusion(const StoredExtrusion& extrusion) {
     Object("moEndSpec_c");
@@ -130,10 +187,13 @@ class ExtrusionWriter : public FeatureWriter {
     AppendU32(out, extrusion.end);
     AppendU32(out, extrusion.second_end);
     AppendZeros(out, 8);
+    for (const auto& reference : extrusion.end_references) Reference(reference);
+    AppendZeros(out, 8);
     if (!extrusion.start) return;
     for (const uint32_t flag : extrusion.start_flags) AppendU32(out, flag);
     Object("moFromEndSpec_c");
     AppendU32(out, *extrusion.start);
+    if (extrusion.start_reference) Reference(*extrusion.start_reference);
     AppendZeros(out, 28);
     if (!extrusion.offset_direction) return;
     const auto text = [&](uint8_t size) {

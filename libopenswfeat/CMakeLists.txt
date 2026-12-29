@@ -21,6 +21,7 @@ add_library(openswfeat STATIC
   src/extrusion_stream.cc
   src/hole_stream.cc
   src/object_search.cc
+  src/reference_stream.cc
   src/revolution_stream.cc
   src/face_history.cc
   src/feature_stream.cc
