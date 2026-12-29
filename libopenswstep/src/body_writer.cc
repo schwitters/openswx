@@ -2370,7 +2370,7 @@ Result<bool> BodyWriter::PrepareFaces() {
 Result<bool> BodyWriter::CheckVertexLinks() {
   // Each polygon corner links its incoming and outgoing edges at one vertex.
   // A manifold vertex has one connected cycle (interior) or chain (boundary).
-  // Edge valence alone would miss two sheets/shells pinched at a vertex.
+  // Edge valence alone would miss two shells of a solid pinched at a vertex.
   // Distinguish the two ends of a closed edge at its single seam vertex.
   // Collapsing both ends to the edge ID would falsely report four-valence
   // when a circular edge is shared by a cap and a cylindrical mantle.
@@ -2411,10 +2411,13 @@ Result<bool> BodyWriter::CheckVertexLinks() {
                                        ErrorCode::kUnsupportedFormat,
                                        "Nonmanifold vertex link"));
     }
-    if ((solid_ && ends != 0) || (ends != 0 && ends != 2))
-      return Result<bool>::Err(
-          Error(NodeId{vertex}, ErrorCode::kUnsupportedFormat,
-                "Vertex link is not a single manifold cycle or chain"));
+    // The parts of a sheet can touch in a vertex. Every edge has at most two
+    // neighbors here, so that each part is a cycle or a chain by itself.
+    if (!solid_) continue;
+    if (ends != 0)
+      return Result<bool>::Err(Error(NodeId{vertex},
+                                     ErrorCode::kUnsupportedFormat,
+                                     "Vertex link of a solid is not closed"));
     std::set<uint64_t> visited{link.begin()->first};
     std::vector<uint64_t> pending{link.begin()->first};
     for (std::size_t i = 0; i < pending.size(); ++i) {

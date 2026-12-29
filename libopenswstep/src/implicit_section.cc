@@ -801,6 +801,29 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
       if (parameters[i] + period < last)
         knots.push_back(parameters[i] + period);
   knots.push_back(last);
+  // At the tip of a spindle torus, the surface has no normal. All points close
+  // to a solved chart point are close to both surfaces, though. Beside the tip,
+  // only narrow tubes are free of the opposite side.
+  std::vector<Vector3> solved;
+  for (std::size_t end = 0; end < ends.size(); ++end) {
+    if (!ends[end]) continue;
+    const auto point = sample(end ? parameters.back() : parameters.front());
+    if (!point.ok()) return Return::Err(point.error());
+    solved.push_back(point.value().position);
+  }
+  const auto certified_at_tip = [&](const Cubic& p) {
+    constexpr double kReach = 64;  // times the tolerance
+    const auto within = [&](Vector3 center, double distance) {
+      return std::ranges::all_of(p, [&](Vector3 control) {
+        return Length(Sub(control, center)) <= distance;
+      });
+    };
+    return std::ranges::any_of(solved, [&](Vector3 center) {
+      return within(center, tolerance / 4 - options.solve_tolerance) ||
+             (within(center, kReach * tolerance) &&
+              CertifiedPair(supports, p, tolerance / 32, checks));
+    });
+  };
   NurbsCurveGeometry curve;
   curve.axis.degree = 3;
   curve.axis.knots.push_back(first);
@@ -845,7 +868,8 @@ Result<IntersectionCurveRecovery> RecoverImplicitIntersection(
                             (ends[1] && part.b > parameters.back());
       if (CertifiedPair(supports, p, tolerance / 4, checks) ||
           (singular && FollowsSurface(supports[0], p, tolerance / 4, checks) &&
-           FollowsSurface(supports[1], p, tolerance / 4, checks))) {
+           FollowsSurface(supports[1], p, tolerance / 4, checks)) ||
+          certified_at_tip(p)) {
         if (values.size() > 300000)
           return Return::Err({ErrorCode::kResourceLimit, 0,
                               "Surface intersection control limit exceeded"});

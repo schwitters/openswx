@@ -1253,11 +1253,46 @@ TEST(OpenSwStep, PropagatesSheetOrientationAndChecksVertexLinks) {
   ASSERT_TRUE(sheet.ok()) << sheet.error().message;
   EXPECT_EQ(sheet.value().statistics.shells, 1);
   EXPECT_EQ(sheet.value().statistics.edges, 5);
-  const auto pinched = Export(test::Polyhedron(
-      {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}},
-      {{0, 1, 2}, {0, 3, 4}}));
-  ASSERT_FALSE(pinched.ok());
-  EXPECT_EQ(pinched.error().code, ErrorCode::kUnsupportedFormat);
+}
+TEST(OpenSwStep, WritesSheetsWhoseFacesTouchInAVertex) {
+  // Two faces, and the same faces connected elsewhere by a third one.
+  for (const bool connected : {false, true}) {
+    std::vector<std::vector<unsigned>> faces{{0, 1, 2}, {0, 3, 4}};
+    std::vector<Vector3> points{
+        {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}};
+    if (connected) {
+      // Beside the plane of the other two.
+      points = {{0, 0, 0}, {1, 0, 1}, {1, 1, 1}, {-1, 1, 1}, {-1, 0, 1}};
+      faces = {{0, 1, 2}, {0, 3, 4}, {2, 1, 4, 3}};
+    }
+    const auto result = Export(test::Polyhedron(points, faces));
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.shells, connected ? 1u : 2u);
+    EXPECT_EQ(result.value().statistics.faces, faces.size());
+    EXPECT_EQ(result.value().statistics.vertices, 5u);
+    CheckReferences(result.value());
+  }
+  // Two tetrahedra with one common vertex are no manifold solid.
+  const auto solid = Export(test::Polyhedron({{0, 0, 0},
+                                              {1, 0, 1},
+                                              {0, 1, 1},
+                                              {-1, -1, 1},
+                                              {1, 0, -1},
+                                              {-1, -1, -1},
+                                              {0, 1, -1}},
+                                             {{0, 2, 1},
+                                              {0, 3, 2},
+                                              {0, 1, 3},
+                                              {1, 2, 3},
+                                              {0, 5, 4},
+                                              {0, 6, 5},
+                                              {0, 4, 6},
+                                              {4, 5, 6}},
+                                             true));
+  ASSERT_FALSE(solid.ok());
+  EXPECT_NE(solid.error().message.find("Disconnected vertex link"),
+            std::string::npos)
+      << solid.error().message;
 }
 TEST(OpenSwStep, HandlesNegativeSurfaceAndFaceSenses) {
   auto f = test::Square();

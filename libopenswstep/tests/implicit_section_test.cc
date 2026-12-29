@@ -911,6 +911,72 @@ TEST(AnalyticRegion, AcceptsLoopsWithACommonVertex) {
   // They also run along each other.
   EXPECT_FALSE(validate(0, true, .5).ok());
 }
+TEST(AnalyticRegion, BoundsSectorsWithACornerAtATorusPole) {
+  // Between the equator, a pole and two meridians, on both sheets.
+  constexpr double kPi = std::numbers::pi, kMinor = 2, kTolerance = 1e-4;
+  for (const double major : {-1., 1., 2e-4})
+    for (const int side : {1, -1})
+      for (const double turn : {.7, 4.5}) {
+        SCOPED_TRACE(::testing::Message()
+                     << major << ' ' << side << ' ' << turn);
+        const TorusGeometry torus{
+            {0, 0, 0}, {0, 0, 1}, major, kMinor, {1, 0, 0}};
+        const double end = std::acos(-major / kMinor);
+        const auto meridian = [&](double angle) -> GeometryPayload {
+          const Vector3 out{std::cos(angle), std::sin(angle), 0};
+          // The parameter is the angle around the tube.
+          return CircleGeometry{{major * out.x, major * out.y, 0},
+                                {side * out.y, -side * out.x, 0},
+                                out,
+                                kMinor};
+        };
+        const auto first = meridian(.3), last = meridian(.3 + turn);
+        const GeometryPayload equator =
+            CircleGeometry{{}, {0, 0, 1}, {1, 0, 0}, major + kMinor};
+        // Counterclockwise around the outward normal on the upper side.
+        std::vector<internal::PlanarCurve> loop{
+            {&equator, .3, .3 + turn}, {&last, 0, end}, {&first, end, 0}};
+        if (side < 0)
+          loop = {{&equator, .3 + turn, .3}, {&first, 0, end}, {&last, end, 0}};
+        const auto validate = [&](bool natural) {
+          uint64_t checks = 100000000;
+          const std::vector<std::vector<internal::PlanarCurve>> loops{loop};
+          return internal::ValidateAnalyticRegion(loops, torus, natural, {},
+                                                  kTolerance, checks);
+        };
+        const auto region = validate(true);
+        if (major == 2e-4) {
+          // The surface is almost flat at this pole.
+          EXPECT_FALSE(region.ok());
+          continue;
+        }
+        ASSERT_TRUE(region.ok()) << region.error().message;
+        EXPECT_EQ(region.value().outer_loop, 0u);
+        // The other faces of this sector contain the origin.
+        const double height = kMinor * std::sin(end),
+                     area = major * major * height +
+                            major * kMinor * kMinor *
+                                (end + std::sin(end) * std::cos(end)) +
+                            kMinor * kMinor * height -
+                            height * height * height / 3;
+        const auto& volume = region.value().patch.volume6;
+        EXPECT_LE(volume.low, 3 * turn * area);
+        EXPECT_GE(volume.high, 3 * turn * area);
+        EXPECT_LT(volume.high - volume.low, .1);
+        // Everything else, with the other pole, is not supported.
+        EXPECT_FALSE(validate(false).ok());
+        // The corner misses the pole.
+        for (auto& curve : loop) {
+          if (curve.start == end) curve.start = end - .01;
+          if (curve.end == end) curve.end = end - .01;
+        }
+        EXPECT_FALSE(validate(true).ok());
+        // Another corner at the other pole.
+        loop = {{&first, -end, end}, {&last, end, -end}};
+        EXPECT_FALSE(validate(true).ok());
+        EXPECT_FALSE(validate(false).ok());
+      }
+}
 TEST(AnalyticRegion, AcceptsCurvesThatStopInACusp) {
   // The upper edge of a cylinder is a helix up and down again. At the ends of
   // its spans, the curve rests: the control points there coincide.
@@ -961,10 +1027,14 @@ enum class Pair {
   kTorus,
   kPlane,
   kEllipticRing,
-  kSingular
+  kSingular,
+  kTip
 };
 // Generator x = 3 + cos(t), z = .6 * sin(t) in the plane y = kPlaneOffset.
 constexpr double kPlaneOffset = .4;
+// Radii of the torus and the cylinder that meet in its tip: the first one, with
+// a negative sign, and twice this value.
+constexpr double kTipRadius = .01;
 double Residual(Pair pair, Vector3 p) {
   const double rho = std::hypot(p.x, p.y);
   switch (pair) {
@@ -988,15 +1058,19 @@ double Residual(Pair pair, Vector3 p) {
     }
     case Pair::kPlane:
       return std::hypot(rho - 2, (2 * p.x + p.z) / std::sqrt(5.));
+    case Pair::kTip:
+      return std::hypot(std::hypot(rho + kTipRadius, p.z) - 2 * kTipRadius,
+                        std::hypot(p.x - 2 * kTipRadius, p.y) - 2 * kTipRadius);
     case Pair::kSingular:
       break;
   }
   return std::hypot(rho - 1, std::hypot(p.y, p.z) - 1);
 }
-// With `singular`, the two cylinders cross at the start of the open curve, and
-// the chart begins just behind this point.
+// With `singular`, the two cylinders cross at the start of the open curve, or
+// it starts at the tip of the inner sheet of a spindle torus. The chart begins
+// just behind this point.
 RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
-                         double base = 0) {
+                         double base = 0, double gap = 1e-6) {
   RingFixture out;
   auto& f = out.f;
   const auto vector = [](const char* name, Vector3 v) {
@@ -1023,6 +1097,11 @@ RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
     f.Add(54, 20,
           {vector("center", {}), vector("axis", z), vector("x_axis", x),
            Numbers("major_radius", {3}), Numbers("minor_radius", {1}), sense});
+  else if (pair == Pair::kTip)
+    f.Add(54, 20,
+          {vector("center", {}), vector("axis", z), vector("x_axis", x),
+           Numbers("major_radius", {-kTipRadius}),
+           Numbers("minor_radius", {2 * kTipRadius}), sense});
   else if (pair == Pair::kEllipticRing) {
     f.Add(32, 22,
           {vector("center", {3, kPlaneOffset, 0}), vector("normal", y),
@@ -1047,6 +1126,11 @@ RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
     f.Add(50, 21,
           {vector("origin", {}), vector("normal", {2 / root, 0, 1 / root}),
            vector("x_axis", y), sense});
+  else if (pair == Pair::kTip)
+    // The axis of the torus lies on this cylinder.
+    f.Add(51, 21,
+          {vector("origin", {2 * kTipRadius, 0, 0}), vector("axis", z),
+           Numbers("radius", {2 * kTipRadius}), vector("x_axis", x), sense});
   else
     cylinder(21, x, y,
              pair == Pair::kTorus || pair == Pair::kEllipticRing ? .5 : 1);
@@ -1072,7 +1156,14 @@ RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
                       kPlaneOffset * kPlaneOffset - p.y * p.y);
     else if (pair == Pair::kTorus)
       p.x = std::sqrt(std::pow(3 + std::sqrt(1 - p.z * p.z), 2) - p.y * p.y);
-    else
+    else if (pair == Pair::kTip) {
+      const double part = i == 0 ? gap : 3. * i / kCount,
+                   angle = std::numbers::pi / 3 * (1 - part),
+                   distance = 2 * std::cos(angle) - 1, side = distance / 4;
+      p = {kTipRadius * distance * side,
+           kTipRadius * distance * std::sqrt(1 - side * side),
+           kTipRadius * 2 * std::sin(angle)};
+    } else
       p.x = std::abs(p.z);
     out.points.push_back(p);
     for (double value : {p.x, p.y, p.z}) values.emplace_back(value);
@@ -1099,7 +1190,9 @@ RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
       f.Add(41, id,
             {ByteValue("type", 'T', FieldType::kCharacter),
              Array("positions", FieldType::kIntersectionPoint,
-                   {0., 1., 0., p.x, p.y, p.z})});
+                   {0., pair == Pair::kTip ? 0. : 1.,
+                    pair == Pair::kTip ? kTipRadius * std::sqrt(3.) : 0., p.x,
+                    p.y, p.z})});
       continue;
     }
     f.Add(41, id,
@@ -1112,9 +1205,10 @@ RingFixture Intersection(Pair pair, bool ring, bool swap, bool singular = false,
 }
 Result<internal::IntersectionCurveRecovery> RecoverPair(
     Pair pair, bool ring, uint64_t& checks, bool swap = false, double turn = 0,
-    bool singular = false, double beyond = 0, double base = 0) {
+    bool singular = false, double beyond = 0, double base = 0,
+    double gap = 1e-6) {
   using Return = Result<internal::IntersectionCurveRecovery>;
-  const auto fixture = Intersection(pair, ring, swap, singular, base);
+  const auto fixture = Intersection(pair, ring, swap, singular, base, gap);
   const auto model = ModelBuilder::Build(fixture.f.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-8, 1e-10};
@@ -1123,7 +1217,8 @@ Result<internal::IntersectionCurveRecovery> RecoverPair(
                                                options.solve_tolerance);
   // The order of the supports determines the direction of the chart.
   if (!chart.ok() && !swap)
-    return RecoverPair(pair, ring, checks, true, turn, singular, beyond, base);
+    return RecoverPair(pair, ring, checks, true, turn, singular, beyond, base,
+                       gap);
   if (!chart.ok()) return Return::Err(chart.error());
   double first = chart.value().parameterization.parameters.front(),
          last = chart.value().parameterization.parameters.back();
@@ -1243,6 +1338,30 @@ TEST(ImplicitIntersection, ClosesRingsWithRoundedParameters) {
     rounded = rounded || low + (high - low) != high;
   }
   EXPECT_TRUE(rounded);
+}
+TEST(ImplicitIntersection, ReachesTheTipOfASpindleTorus) {
+  uint64_t checks = 100000000;
+  const auto result = RecoverPair(Pair::kTip, false, checks, false, 0, true);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  const auto& curve = std::get<NurbsCurveGeometry>(result.value().geometry);
+  const double low = curve.axis.knots.front(), high = curve.axis.knots.back();
+  for (unsigned i = 0; i <= 1000; ++i) {
+    // Most points at the tip.
+    const double s = i / 1000.;
+    const auto at = EvaluateCurve(curve, std::lerp(low, high, s * s * s));
+    ASSERT_TRUE(at.ok());
+    EXPECT_LT(Residual(Pair::kTip, at.value().position), 1e-7);
+  }
+  const auto start = EvaluateCurve(curve, low);
+  ASSERT_TRUE(start.ok());
+  const auto& p = start.value().position;
+  EXPECT_LT(std::hypot(p.x, p.y, p.z - kTipRadius * std::sqrt(3.)), 1e-7);
+  // The curve ends at the tip.
+  EXPECT_FALSE(
+      RecoverPair(Pair::kTip, false, checks, false, 0, true, 1e-3).ok());
+  // The first point of the chart is too far away from the tip.
+  EXPECT_FALSE(
+      RecoverPair(Pair::kTip, false, checks, false, 0, true, 0, 0, 1e-5).ok());
 }
 TEST(ImplicitIntersection, ReachesTheSingularPointBehindTheChart) {
   uint64_t checks = 10000000;
