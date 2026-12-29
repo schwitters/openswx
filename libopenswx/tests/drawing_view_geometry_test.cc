@@ -4336,6 +4336,38 @@ TEST(DrawingViewGeometryTest, PlacesFlatEdgesInTheOnlyViewTheyFit) {
   EXPECT_FALSE(draws_from(ambiguous.value(), 0.3, 0.1));
 }
 
+// The edges of both views are in the plane of the sheet. Those of the narrow
+// one have the height of the wide one as well.
+TEST(DrawingViewGeometryTest, PrefersViewThatFlatEdgesFillInBothDirections) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"D\"/>"
+                         "</Sheet></Keywords>";
+  auto definition = PlacementFixture("V");
+  auto narrow = PlacementFixture("D", {0, 0, -1, 0, 1, 0, 1, 0, 0}, 0.4);
+  SetF64(narrow, 432u, 0.37);
+  SetF64(narrow, 448u, 0.43);
+  definition.insert(definition.end(), narrow.begin(), narrow.end());
+  constexpr double kMargin = 1.0 / 12.0;
+  auto cache = UnnamedBucketFixture();
+  cache.resize(24u);
+  AppendFlatBucket(cache, {-0.05 + 0.14 * kMargin, -0.05 + 0.14 * kMargin},
+                   {0.09 - 0.14 * kMargin, 0.09 - 0.14 * kMargin});
+  cache.erase(cache.begin() + 24, cache.begin() + 26);
+  AppendFlatBucket(cache, {-0.03 + 0.06 * kMargin, -0.05 + 0.14 * kMargin},
+                   {0.03 - 0.06 * kMargin, 0.09 - 0.14 * kMargin});
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *wide = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *other = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(wide, nullptr);
+  ASSERT_NE(other, nullptr);
+  EXPECT_NEAR(wide->start.x, 0.05 + 0.14 * kMargin, 1e-9);
+  EXPECT_NEAR(other->start.x, 0.37 + 0.06 * kMargin, 1e-9);
+}
+
 TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
   const auto result = DrawFlatBuckets({{{{-0.05, -0.05}, {-0.01, 0.09}}},
                                        {{{0.02, -0.05}, {0.09, 0.09}}}});

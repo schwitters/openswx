@@ -147,6 +147,41 @@ ByteVector Items(const std::vector<ByteVector>& objects) {
   return data;
 }
 
+struct StoredItem {
+  std::string_view item_class;
+  /// 0x8000 and the number of the class, 0 if the class has its name here.
+  uint32_t reference = 0;
+  uint32_t number = 0;
+};
+
+/// Items of older versions, whose objects have their own storages.
+ByteVector ItemsWithStorages(const std::vector<StoredItem>& items,
+                             bool has_name, std::size_t end_size) {
+  ByteVector data;
+  Append(data, items.size(), 4);
+  for (const StoredItem& item : items) {
+    if (item.reference == 0) {
+      Append(data, 0xFFFF, 4);
+      Append(data, item.item_class.size(), 2);
+      data.insert(data.end(), item.item_class.begin(), item.item_class.end());
+    } else {
+      Append(data, item.reference, 2);
+    }
+    Append(data, 0x100, 4);
+    Append(data, item.number, 4);
+    Append(data, 1, 4);
+    Append(data, 0, 2);
+    Append(data, 1, 4);
+    Append(data, 0x5500, 2);
+    for (const double value : {0.1, 0.05, 0.0, 0.3, 0.01, 0.0})
+      AppendF64(data, value);
+    data.resize(data.size() + 54);
+    if (has_name) data.insert(data.end(), {0xFF, 0xFE, 0xFF, 1, 'N', 0});
+    data.resize(data.size() + end_size);
+  }
+  return data;
+}
+
 RasterImage2D Image(const OleItems& items, std::size_t index) {
   const auto* image = std::get_if<RasterImage2D>(&items.entities[index]);
   EXPECT_NE(image, nullptr);
@@ -247,6 +282,71 @@ TEST(DrawingOleItemsTest, ReportsUnsupportedObjects) {
   EXPECT_TRUE(result.value().entities.empty());
   EXPECT_EQ(result.value().unsupported,
             (std::vector<uint32_t>{7, 8, 9, 10, 11}));
+}
+
+TEST(DrawingOleItemsTest, ReadsObjectsWithTheirOwnStorages) {
+  const ByteVector native = Native(PaletteBitmap(), 14 + 40 + 8);
+  const ByteVector presentation = Presentation(3);
+  std::vector<EmbeddedObject> embedded(3);
+  embedded[0].number = 1;
+  embedded[0].native = native;
+  embedded[1].number = 5;
+  embedded[1].presentation = presentation;
+  embedded[2].number = 6;
+  embedded[2].native = native;
+  // Classes and items have a common number, so the pictures have class 3.
+  const std::vector<StoredItem> items = {{"CEditBomItem", 0, 1},
+                                         {"CRectItem", 0, 5},
+                                         {"CRectItem", 0x8003, 6},
+                                         {"CEditBomItem", 0x8001, 7},
+                                         {"CWordRectItem", 0, 8},
+                                         {"CRectItem", 0x8003, 9}};
+  for (const auto& [has_name, end_size] :
+       {std::pair(true, 12u), std::pair(true, 4u), std::pair(false, 0u)}) {
+    const auto result = DrawingGeometryReader::ReadOleItems(
+        ItemsWithStorages(items, has_name, end_size), embedded);
+    ASSERT_TRUE(result.ok()) << result.error();
+    ASSERT_EQ(result.value().entities.size(), 2u);
+    const RasterImage2D image = Image(result.value(), 0);
+    EXPECT_NEAR(image.bottom_left.x, 0.1, 1e-12);
+    EXPECT_NEAR(image.width, 0.2, 1e-12);
+    EXPECT_EQ(image.rgba, Image(result.value(), 1).rgba);
+    // The last one has no storage.
+    EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{9}));
+  }
+}
+
+TEST(DrawingOleItemsTest, SkipsItemThatNeverHadAnObject) {
+  const std::vector<StoredItem> items = {{"CEditBomItem", 0, 1},
+                                         {"CRectItem", 0, 5}};
+  ByteVector data = ItemsWithStorages(items, true, 12);
+  // The fields between the class and the flags of the rectangle are missing.
+  const auto begin = data.begin() + 4 + 6 + 12;
+  data.erase(begin, begin + 4 + 4 + 10);
+  const ByteVector native = Native(PaletteBitmap(), 14 + 40 + 8);
+  EmbeddedObject object;
+  object.number = 5;
+  object.native = native;
+  const auto result =
+      DrawingGeometryReader::ReadOleItems(data, std::span(&object, 1u));
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().entities.size(), 1u);
+  EXPECT_TRUE(result.value().unsupported.empty());
+}
+
+TEST(DrawingOleItemsTest, RejectsUnknownItemsWithStorages) {
+  const auto is_ok = [](const std::vector<StoredItem>& items,
+                        std::size_t end_size) {
+    return DrawingGeometryReader::ReadOleItems(
+               ItemsWithStorages(items, true, end_size))
+        .ok();
+  };
+  EXPECT_TRUE(is_ok({{"CRectItem", 0, 1}}, 12));
+  EXPECT_FALSE(is_ok({{"CRectItem", 0, 1}}, 8));
+  EXPECT_FALSE(is_ok({{"COtherItem", 0, 1}}, 12));
+  EXPECT_FALSE(is_ok({{"CRectItem", 0x8001, 1}}, 12));
+  // The number of the first item, not of its class.
+  EXPECT_FALSE(is_ok({{"CRectItem", 0, 1}, {"CRectItem", 0x8002, 2}}, 12));
 }
 
 TEST(DrawingOleItemsTest, RejectsDamagedStreams) {

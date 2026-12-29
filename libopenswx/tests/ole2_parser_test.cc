@@ -97,6 +97,22 @@ TEST(Ole2ParserTest, StripsPropertySetPrefix) {
   EXPECT_TRUE(streams.empty());
 }
 
+TEST(Ole2ParserTest, KeepsContentAndPictureOfEmbeddedObject) {
+  for (const auto& [stored, name] :
+       {std::pair("\x01" "Ole10Native", "Ole10Native"),
+        std::pair("\x02OlePres000", "OlePres000")}) {
+    StreamMap streams;
+    ASSERT_TRUE(
+        ParseOle2Format(SingleStreamFile(stored, Bytes("object")), streams));
+    EXPECT_EQ(streams[name], Bytes("object"));
+  }
+  // Pictures for other purposes.
+  StreamMap streams;
+  ASSERT_TRUE(ParseOle2Format(
+      SingleStreamFile("\x02OlePres001", Bytes("icon")), streams));
+  EXPECT_TRUE(streams.empty());
+}
+
 TEST(Ole2ParserTest, DecompressesZipAndZlbStreams) {
   const auto payload = Bytes("compressed payload");
   StreamMap streams;

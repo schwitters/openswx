@@ -395,7 +395,21 @@ struct DrawingViewPlacement {
   uint64_t name_offset = 0;
 };
 
-/// The embedded objects of a drawing.
+/// The streams of an object with its own storage "Embedding <number>" in the
+/// drawing. Missing streams are empty.
+struct EmbeddedObject {
+  uint32_t number = 0;
+  /// Ole10Native
+  std::span<const uint8_t> native;
+  /// OlePres000
+  std::span<const uint8_t> presentation;
+  /// CONTENTS
+  std::span<const uint8_t> contents;
+};
+
+/// The embedded objects of a drawing. The table from which SolidWorks fills a
+/// parts list and the design journal are not among them, because the sheet does
+/// not show them.
 struct OleItems {
   /// Their pictures, from bottom to top.
   std::vector<DrawingEntity> entities;
@@ -634,12 +648,15 @@ class DrawingGeometryReader {
       std::string_view sheet_name);
 
   /// Reads the embedded objects themselves from the stream Contents/OleItems.
+  /// Older versions store only their rectangles there, and the objects in
+  /// storages of their own, which `embedded` contains.
   /// Most drawings have no PNG previews for ReadOleImages. The stream does not
   /// tell the sheet of an object, so use it only for drawings with one sheet.
   /// Supported are bitmaps and Windows metafiles with filled areas, lines, texts
   /// and bitmaps.
   [[nodiscard]] static Result<OleItems> ReadOleItems(
-      std::span<const uint8_t> ole_items);
+      std::span<const uint8_t> ole_items,
+      std::span<const EmbeddedObject> embedded = {});
 
   /// Reads the Thin, Normal and Thick..Thick6 print widths stored in
   /// Contents/Printing. Values are returned in swLineWeights_e order 0..7.

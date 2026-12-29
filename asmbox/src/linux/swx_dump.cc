@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +28,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -510,6 +513,38 @@ const openswx::StreamInfo* FindDecodedStream(
     if (fallback == nullptr) fallback = &stream;
   }
   return fallback;
+}
+
+/// The objects that a drawing of an older version stores in storages of their
+/// own, "Embedding 1" and so on.
+std::vector<openswx::EmbeddedObject> FindEmbeddedObjects(
+    const openswx::ContainerInspection& inspection) {
+  constexpr std::string_view kStorage = "Embedding ";
+  std::map<uint32_t, openswx::EmbeddedObject> objects;
+  for (const auto& stream : inspection.streams) {
+    const std::string_view path = stream.name;
+    const std::size_t slash = path.find('/');
+    if (!path.starts_with(kStorage) || slash == std::string_view::npos ||
+        stream.status != openswx::StreamDecodeStatus::kDecoded)
+      continue;
+    const char* const end = path.data() + slash;
+    uint32_t number = 0;
+    const auto read =
+        std::from_chars(path.data() + kStorage.size(), end, number);
+    if (read.ec != std::errc{} || read.ptr != end) continue;
+    openswx::EmbeddedObject& object = objects[number];
+    object.number = number;
+    const std::string_view name = path.substr(slash + 1);
+    if (name == "Ole10Native")
+      object.native = stream.decoded_data;
+    else if (name == "OlePres000")
+      object.presentation = stream.decoded_data;
+    else if (name == "CONTENTS")
+      object.contents = stream.decoded_data;
+  }
+  std::vector<openswx::EmbeddedObject> result;
+  for (const auto& [number, object] : objects) result.push_back(object);
+  return result;
 }
 
 bool WriteTextFile(const std::filesystem::path& path,
@@ -1265,8 +1300,10 @@ int main(int argc, char* argv[]) {
       }
     } else if (const openswx::StreamInfo* objects = FindDecodedStream(
                    inspection.value(), "Contents/OleItems")) {
+      const std::vector<openswx::EmbeddedObject> embedded =
+          FindEmbeddedObjects(inspection.value());
       auto read = openswx::DrawingGeometryReader::ReadOleItems(
-          objects->decoded_data);
+          objects->decoded_data, embedded);
       if (!read.ok()) {
         std::cerr << "Warning: " << read.error() << "\n";
       } else if (geometry.sheet_count == 1) {

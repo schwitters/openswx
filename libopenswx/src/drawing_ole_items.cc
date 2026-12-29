@@ -79,6 +79,17 @@ Entities ReadStaticPicture(Bytes stream, const Picture& picture) {
   return ReadBitmapFile(stream, picture);
 }
 
+Entities ReadObject(const EmbeddedObject& object, const Picture& picture) {
+  // The first four bytes of a native object are its size.
+  if (object.native.size() > 4) {
+    if (auto entities = ReadBitmapFile(object.native.subspan(4), picture))
+      return entities;
+  }
+  if (auto entities = ReadPresentation(object.presentation, picture))
+    return entities;
+  return ReadStaticPicture(object.contents, picture);
+}
+
 Entities ReadObject(Bytes compound_file, const Picture& picture) {
   const auto root = internal::ReadCompoundFile(compound_file);
   if (!root) return std::nullopt;
@@ -89,14 +100,11 @@ Entities ReadObject(Bytes compound_file, const Picture& picture) {
         });
     return entry != root->children.end() ? Bytes(entry->data) : Bytes();
   };
-  // The first four bytes of a native object are its size.
-  if (const Bytes native = find(u"\u0001Ole10Native"); native.size() > 4) {
-    if (auto entities = ReadBitmapFile(native.subspan(4), picture))
-      return entities;
-  }
-  if (auto entities = ReadPresentation(find(u"\u0002OlePres000"), picture))
-    return entities;
-  return ReadStaticPicture(find(u"CONTENTS"), picture);
+  EmbeddedObject object;
+  object.native = find(u"\u0001Ole10Native");
+  object.presentation = find(u"\u0002OlePres000");
+  object.contents = find(u"CONTENTS");
+  return ReadObject(object, picture);
 }
 
 bool IsPlausible(Vec2 point) {
@@ -105,13 +113,89 @@ bool IsPlausible(Vec2 point) {
          std::abs(point.x) <= kMaximum && std::abs(point.y) <= kMaximum;
 }
 
+/// The table behind a parts list and the design journal are not on the sheet.
+enum class ItemClass { kPicture, kNotOnSheet };
+
+/// The class of each item. The first item of a class has its name, the others
+/// refer to it by its number, which counts classes and items.
+class ItemClasses {
+ public:
+  std::optional<ItemClass> Read(RecordReader& reader) {
+    const uint32_t tag = reader.U16();
+    std::optional<ItemClass> result;
+    if (tag == kNewClass) {
+      reader.Take(2);
+      const Bytes name = reader.Take(reader.U16());
+      if (Equals(name, "CRectItem"))
+        result = ItemClass::kPicture;
+      else if (Equals(name, "CEditBomItem") || Equals(name, "CWordRectItem"))
+        result = ItemClass::kNotOnSheet;
+      if (result) known_.emplace_back(kReference | next_++, *result);
+    } else {
+      result = Find(tag);
+    }
+    ++next_;
+    return reader.ok() ? result : std::nullopt;
+  }
+
+  /// Whether an item can begin here.
+  [[nodiscard]] bool CanRead(RecordReader reader) const {
+    const uint32_t tag = reader.U16();
+    return reader.ok() && (tag == kNewClass || Find(tag));
+  }
+
+ private:
+  static constexpr uint32_t kNewClass = 0xFFFF;
+  static constexpr uint32_t kReference = 0x8000;
+
+  static bool Equals(Bytes bytes, std::string_view text) {
+    return std::equal(bytes.begin(), bytes.end(), text.begin(), text.end());
+  }
+
+  [[nodiscard]] std::optional<ItemClass> Find(uint32_t tag) const {
+    for (const auto& [reference, item_class] : known_) {
+      if (reference == tag) return item_class;
+    }
+    return std::nullopt;
+  }
+
+  std::vector<std::pair<uint32_t, ItemClass>> known_;
+  uint32_t next_ = 1;
+};
+
+/// The bytes at the end of an item depend on the version.
+enum class ItemEnd { kNothing, kNameAnd4Bytes, kNameAnd12Bytes };
+
+std::optional<ItemEnd> SkipItemEnd(RecordReader& reader,
+                                   const ItemClasses& classes, bool is_last) {
+  constexpr std::array<uint8_t, 3> kStringMarker = {0xFF, 0xFE, 0xFF};
+  const auto is_end = [&](const RecordReader& end) {
+    return end.ok() && (is_last ? end.rest().empty() : classes.CanRead(end));
+  };
+  RecordReader name = reader;
+  const Bytes marker = name.Take(kStringMarker.size());
+  if (name.ok() && std::equal(marker.begin(), marker.end(),
+                              kStringMarker.begin(), kStringMarker.end())) {
+    name.Take(name.U8() * std::size_t{2});
+    for (const auto& [size, item_end] :
+         {std::pair(12u, ItemEnd::kNameAnd12Bytes),
+          std::pair(4u, ItemEnd::kNameAnd4Bytes)}) {
+      RecordReader end = name;
+      end.Take(size);
+      if (is_end(end)) {
+        reader = end;
+        return item_end;
+      }
+    }
+  }
+  if (is_end(reader)) return ItemEnd::kNothing;
+  return std::nullopt;
+}
+
 }  // namespace
 
-Result<OleItems> DrawingGeometryReader::ReadOleItems(Bytes stream) {
-  constexpr uint32_t kNewClass = 0xFFFF;
-  constexpr uint32_t kKnownClass = 0x8001;
-  constexpr std::string_view kClassName = "CRectItem";
-  constexpr std::array<uint8_t, 3> kStringMarker = {0xFF, 0xFE, 0xFF};
+Result<OleItems> DrawingGeometryReader::ReadOleItems(
+    Bytes stream, std::span<const EmbeddedObject> embedded) {
   const auto error = [] {
     return Result<OleItems>::Err("OLE items have an unknown layout");
   };
@@ -120,26 +204,30 @@ Result<OleItems> DrawingGeometryReader::ReadOleItems(Bytes stream) {
   RecordReader reader(stream);
   const uint32_t count = reader.U32();
   if (!reader.ok()) return error();
+  ItemClasses classes;
+  std::optional<ItemEnd> first_end;
   for (uint32_t index = 0; index < count; ++index) {
-    const uint32_t tag = reader.U16();
-    if (tag == kNewClass && index == 0) {
-      reader.Take(2);
-      const Bytes name = reader.Take(reader.U16());
-      if (!std::equal(name.begin(), name.end(), kClassName.begin(),
-                      kClassName.end()))
-        return error();
-    } else if (tag != kKnownClass || index == 0) {
-      return error();
+    const auto item_class = classes.Read(reader);
+    if (!item_class) return error();
+    // An item that never had an object begins with the flags of the rectangle.
+    constexpr uint32_t kRectangleFlags = 0x5500;
+    uint32_t number = 0;
+    if (RecordReader(reader).U16() != kRectangleFlags) {
+      reader.Take(4);
+      number = reader.U32();
     }
-    reader.Take(4);
-    const uint32_t number = reader.U32();
     // An item without an object has only the rectangle.
     Bytes object;
+    bool has_storage = false;
     RecordReader ahead = reader;
     const bool known_flags = ahead.U32() <= 1 && ahead.U16() <= 1;
-    if (ahead.U32() == 1 && known_flags) {
-      object = ahead.Take(ahead.U32());
-      reader = ahead;
+    if (ahead.U32() == 1 && known_flags && ahead.ok()) {
+      // The size of the object follows. If it has its own storage, the next
+      // fields give a size beyond the end.
+      RecordReader inside = ahead;
+      object = inside.Take(inside.U32());
+      has_storage = !inside.ok();
+      reader = has_storage ? ahead : inside;
     }
     // Flags, two opposite corners in sheet metres, the size in 0.01 mm, more
     // flags, two scales and a name.
@@ -147,14 +235,12 @@ Result<OleItems> DrawingGeometryReader::ReadOleItems(Bytes stream) {
     std::array<double, 6> corners{};
     for (double& value : corners) value = reader.F64();
     reader.Take(54);
-    const Bytes marker = reader.Take(kStringMarker.size());
-    if (!std::equal(marker.begin(), marker.end(), kStringMarker.begin(),
-                    kStringMarker.end()))
-      return error();
-    reader.Take(reader.U8() * std::size_t{2});
-    reader.Take(12);
     if (!reader.ok()) return error();
-    if (object.empty()) continue;
+    const auto item_end = SkipItemEnd(reader, classes, index + 1 == count);
+    if (!item_end || (index > 0 && item_end != first_end)) return error();
+    first_end = item_end;
+    if (*item_class == ItemClass::kNotOnSheet) continue;
+    if (object.empty() && !has_storage) continue;
 
     const Vec2 first = {corners[0], corners[1]};
     const Vec2 second = {corners[3], corners[4]};
@@ -166,7 +252,15 @@ Result<OleItems> DrawingGeometryReader::ReadOleItems(Bytes stream) {
     picture.source = "Contents/OleItems/" + std::to_string(number);
     const bool placed = IsPlausible(first) && IsPlausible(second) &&
                         first.x != second.x && first.y != second.y;
-    auto entities = placed ? ReadObject(object, picture) : std::nullopt;
+    Entities entities;
+    if (placed && has_storage) {
+      const auto found =
+          std::find_if(embedded.begin(), embedded.end(),
+                       [&](const auto& item) { return item.number == number; });
+      if (found != embedded.end()) entities = ReadObject(*found, picture);
+    } else if (placed) {
+      entities = ReadObject(object, picture);
+    }
     if (!entities) {
       items.unsupported.push_back(number);
       continue;

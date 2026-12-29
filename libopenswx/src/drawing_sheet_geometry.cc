@@ -2150,6 +2150,8 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     bool part = false;
     // Only the place on the sheet tells the view.
     bool placed = false;
+    // All sides have the distance that SolidWorks leaves around the edges.
+    bool fills = false;
   };
   // Whether the bucket has the name of a view that has another bucket at its
   // own scale.
@@ -2211,10 +2213,16 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
           placement.renamed && !has_bucket &&
           (fit->detail_sides == 1 || enlarges_another_view(i));
       if (fit->cut_sides >= 3 || fit->detail_sides >= 2 || can_be_detail)
-        candidates.push_back({i, j, false, fit->detail_sides == 0});
+        candidates.push_back({i, j, false, fit->detail_sides == 0, false,
+                              fit->detail_sides == 4});
       else if (outside_as_model)
         placed.push_back({i, j, false, true, true});
     }
+    // The edges can have the height of another view, but not its width.
+    if (std::count_if(candidates.begin(), candidates.end(),
+                      [](const Match &match) { return match.fills; }) == 1)
+      std::erase_if(candidates,
+                    [](const Match &match) { return !match.fills; });
     if (candidates.size() == 1u)
       matches.push_back(candidates.front());
     else if (candidates.empty() && placed.size() == 1u &&

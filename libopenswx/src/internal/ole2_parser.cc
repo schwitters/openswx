@@ -507,6 +507,9 @@ void OleReader::PopulateStreams(StreamMap& out) {
     // OLE property set names start with \x05, e.g. "\x05SummaryInformation".
     std::string_view name = node.name;
     if (name.starts_with('\x05')) name.remove_prefix(1);
+    // The content and the picture of an embedded object.
+    if (name == "\x01Ole10Native" || name == "\x02OlePres000")
+      name.remove_prefix(1);
     // Skip other entries with control characters (OLE2 metadata).
     if (std::any_of(name.begin(), name.end(), [](char c) {
           return static_cast<unsigned char>(c) < 0x20;
