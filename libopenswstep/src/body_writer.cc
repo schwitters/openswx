@@ -2040,10 +2040,16 @@ Result<bool> BodyWriter::PrepareFaces() {
              (spun->start_parameter || spun->end_parameter)))
           return Result<bool>::Err(Error(source.face, spherical.error().code,
                                          spherical.error().message.c_str()));
-        if (!recognized.ok())
+        if (recognized.ok()) {
+          spun_torus = recognized.value();
+        } else if (const auto beside =
+                       RecognizeSpunCircle(*spun, *circle, tolerance_);
+                   beside.ok()) {
+          ring = beside.value();
+        } else {
           return Result<bool>::Err(Error(source.face, recognized.error().code,
                                          recognized.error().message.c_str()));
-        spun_torus = recognized.value();
+        }
       }
     }
     if (!plane && !cylinder && !cone && !torus && !sphere && !spun_torus &&
@@ -2812,9 +2818,12 @@ Id BodyWriter::Surface(const FaceData& face) {
     const auto frame =
         writer_.Placement(ellipse.center, ellipse.normal, ellipse.x_axis);
     const auto generator =
-        writer_.Add("ELLIPSE(''," + Reference(frame) + ',' +
-                    writer_.Number(ellipse.major_radius) + ',' +
-                    writer_.Number(ellipse.minor_radius) + ')');
+        ellipse.major_radius == ellipse.minor_radius
+            ? writer_.Add("CIRCLE(''," + Reference(frame) + ',' +
+                          writer_.Number(ellipse.major_radius) + ')')
+            : writer_.Add("ELLIPSE(''," + Reference(frame) + ',' +
+                          writer_.Number(ellipse.major_radius) + ',' +
+                          writer_.Number(ellipse.minor_radius) + ')');
     const auto axis =
         writer_.Add("AXIS1_PLACEMENT(''," +
                     Reference(writer_.Point(ring.torus.center)) + ',' +
@@ -3113,7 +3122,16 @@ Result<BodyShape> BodyWriter::Build() {
   for (const auto& vertex : body_.vertices)
     points_.emplace(vertex.vertex.value, vertex.position);
   if (!points_.empty()) {
-    volume_origin_ = points_.begin()->second;
+    // The volume errors grow with the distance from this point.
+    auto low = points_.begin()->second, high = low;
+    for (const auto& [id, p] : points_) {
+      low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+      high = {std::max(high.x, p.x), std::max(high.y, p.y),
+              std::max(high.z, p.z)};
+    }
+    volume_origin_ = {std::midpoint(low.x, high.x),
+                      std::midpoint(low.y, high.y),
+                      std::midpoint(low.z, high.z)};
   } else {
     for (const auto& face : body_.faces) {
       if (face.loops.empty() || face.loops.front().fins.empty()) continue;

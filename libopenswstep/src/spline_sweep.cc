@@ -323,9 +323,16 @@ Result<NurbsSurfaceGeometry> SweepAsNurbs(
     return Return::Err({ErrorCode::kUnsupportedFormat, 0, message});
   };
   NurbsCurveGeometry curve;
+  std::optional<EllipseGeometry> ellipse;
+  if (const auto* conic = std::get_if<EllipseGeometry>(&section))
+    ellipse = *conic;
+  else if (const auto* circle = std::get_if<CircleGeometry>(&section))
+    // Swept at an angle to its normal, or the surface would be a cylinder.
+    ellipse = {circle->center, circle->normal, circle->x_axis, circle->radius,
+               circle->radius};
   if (const auto* spline = std::get_if<NurbsCurveGeometry>(&section)) {
     curve = *spline;
-  } else if (const auto* ellipse = std::get_if<EllipseGeometry>(&section)) {
+  } else if (ellipse) {
     // Four quarters, each with the corner of its tangents.
     const auto &c = ellipse->center, &n = ellipse->normal, &x = ellipse->x_axis;
     const Vector3 y{n.y * x.z - n.z * x.y, n.z * x.x - n.x * x.z,
@@ -481,13 +488,13 @@ Result<NurbsSurfaceGeometry> SpunAsNurbs(
       if (!angles(*edge.geometry, edge.start, edge.end, previous, bounds))
         return failure("Spun boundary cannot be evaluated");
   const double margin = (bounds[1] - bounds[0]) / 16,
-               low = bounds[0] - own[1] - margin,
-               high = bounds[1] - own[0] + margin;
+               low = bounds[0] - own[1] - margin;
+  double high = bounds[1] - own[0] + margin;
   if (!std::isfinite(low) || !std::isfinite(high) || !(low < high))
     return failure("Spun boundary has no extent");
   constexpr double kMaxTurn = 2 * kPi - .01;
-  if (high - low > kMaxTurn)
-    return failure("Spun face with a spline profile runs around its axis");
+  const bool closed = high - low > kMaxTurn;
+  if (closed) high = low + 2 * kPi;
   // Arcs up to a quarter, each with the corner of its tangents.
   const auto arcs = static_cast<uint32_t>(std::ceil((high - low) / (kPi / 2)));
   const double half = (high - low) / arcs / 2, weight = std::cos(half);
@@ -507,7 +514,9 @@ Result<NurbsSurfaceGeometry> SpunAsNurbs(
     const Vector3 d{p[0] - w * b.x, p[1] - w * b.y, p[2] - w * b.z};
     const auto [x, y] = split(d);
     for (uint32_t j = 0; j < out.v.control_count; ++j) {
-      const double angle = low + j * half, c = std::cos(angle),
+      // A closed surface ends exactly where it starts.
+      const bool again = closed && j + 1 == out.v.control_count;
+      const double angle = again ? low : low + j * half, c = std::cos(angle),
                    s = std::sin(angle), k = j % 2 ? weight : 1;
       // The corner is farther from the axis by the inverse of its weight.
       const auto value = [&](double base, double all, double r, double q) {

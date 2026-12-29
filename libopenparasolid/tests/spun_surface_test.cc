@@ -171,6 +171,41 @@ TEST(ParasolidSpunSurface, InvertsEllipticRingsAlsoBesideTheAxis) {
         InvertSurface(model.value(), NodeId{20}, {20, 0, 0}, 1e-6).ok());
   }
 }
+TEST(ParasolidSpunSurface, InvertsCirclesWhosePlaneMissesTheAxis) {
+  for (int kind = 0; kind < 4; ++kind) {
+    ModelFixture f;
+    if (kind == 3) {
+      // The same as the first one in a turned frame.
+      Spun(f, 1, {}, {}, {1, 2, 3}, {0, .6, .8});
+      Circle(f, {4, 2.4, 2.7}, {0, .8, -.6}, {.8, .36, .48});
+    } else {
+      Spun(f);
+      Circle(f, {kind == 2 ? -3. : 3., kind == 1 ? -.5 : .5, 0});
+    }
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (double u : {-3., -.8, 0., 1.7, 3.})
+      for (double v : {-2.7, 0., .6, 2.9}) {
+        SCOPED_TRACE(::testing::Message() << kind << ' ' << u << ' ' << v);
+        const auto point = EvaluateSurface(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(point.ok());
+        const auto inverse = InvertSurface(model.value(), NodeId{20},
+                                           point.value().position, 1e-12);
+        ASSERT_TRUE(inverse.ok()) << inverse.error().message;
+        EXPECT_NEAR(inverse.value().u, u, 1e-11);
+        EXPECT_NEAR(inverse.value().v, v, 1e-11);
+      }
+  }
+  // The circle crosses the plane through the axis that it is parallel to.
+  ModelFixture f;
+  Spun(f);
+  Circle(f, {.5, 2, 0});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  const auto inverse = InvertSurface(model.value(), NodeId{20}, {2, 0, 0}, 1);
+  ASSERT_FALSE(inverse.ok());
+  EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
+}
 TEST(ParasolidSpunSurface, RejectsIrregularEllipticRings) {
   for (int kind = 0; kind < 3; ++kind) {
     ModelFixture f;

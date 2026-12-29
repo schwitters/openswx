@@ -26,5 +26,9 @@ struct EllipticRing {
 [[nodiscard]] openparasolid::Result<EllipticRing> RecognizeSpunEllipse(
     const openparasolid::SpunSurfaceGeometry& spun,
     const openparasolid::EllipseGeometry& ellipse, double tolerance);
+// The same for a circle whose plane misses the axis.
+[[nodiscard]] openparasolid::Result<EllipticRing> RecognizeSpunCircle(
+    const openparasolid::SpunSurfaceGeometry& spun,
+    const openparasolid::CircleGeometry& circle, double tolerance);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_SPUN_ELLIPSE_H_

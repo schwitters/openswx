@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -366,6 +367,200 @@ TEST(OpenSwStepSweptIntersection, TracesOpenIntersectionsOfOtherSurfaces) {
     }
     // A vertex is beside the end of the curve.
     EXPECT_FALSE(RecoverInBody(two_spans, straight_sweep, 1.001).ok());
+  }
+}
+// A complete ring without vertices between two faces: a cylinder along Y with
+// the radius .2 cuts the sweep y = x^2, or the plane x = 3 cuts a torus with
+// the radii 3 and 1, which is stored as a spun circle.
+Result<std::vector<internal::IntersectionCurveRecovery>> RecoverRing(
+    bool torus, bool same_sense, uint64_t checks = 100000000) {
+  using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
+  const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+  const auto vector = [](const char* name, Vector3 v) {
+    return Numbers(name, {v.x, v.y, v.z}, FieldType::kVector);
+  };
+  // The order of the surfaces determines the direction of the chart.
+  auto error = Return::Err({ErrorCode::kInvalidRecord, 0, ""});
+  for (const bool swap : {false, true}) {
+    auto f = SweptPlaneFixture();
+    std::erase_if(f.report.nodes, [&](const auto& node) {
+      return node.index >= (torus ? 20u : 21u);
+    });
+    if (torus) {
+      f.Add(31, 22,
+            {vector("center", {3, 0, 0}), vector("normal", {0, 1, 0}),
+             vector("x_axis", {1, 0, 0}), Numbers("radius", {1}), sense});
+      const auto null_vector = [](const char* name) -> ModelField {
+        return {{name, FieldType::kVector},
+                {std::monostate{}, std::monostate{}, std::monostate{}}};
+      };
+      const auto null_number = [](const char* name) -> ModelField {
+        return {{name, FieldType::kDouble}, {std::monostate{}}};
+      };
+      f.Add(
+          68, 20,
+          {Pointer("profile", 22, 1008), vector("base", {}),
+           vector("axis", {0, 0, 1}), null_vector("start"), null_vector("end"),
+           null_vector("x_axis"), null_number("start_param"),
+           null_number("end_param"), null_number("scale"), sense});
+      f.Add(50, 21,
+            {vector("origin", {3, 0, 0}), vector("normal", {1, 0, 0}),
+             vector("x_axis", {0, 1, 0}), sense});
+    } else {
+      f.Add(51, 21,
+            {vector("origin", {.5, 0, 0}), vector("axis", {0, 1, 0}),
+             Numbers("radius", {.2}), vector("x_axis", {1, 0, 0}), sense});
+    }
+    constexpr unsigned kCount = 48;
+    std::vector<ScalarValue> points;
+    for (unsigned i = 0; i <= kCount; ++i) {
+      const double t = 2 * std::numbers::pi * (i % kCount) / kCount;
+      Vector3 p{.5 + .2 * std::cos(t), 0, .2 * std::sin(t)};
+      p.y = p.x * p.x;
+      if (torus) {
+        p.x = 3;
+        p.y = std::sqrt(7.) * std::cos(t);
+        const double inside = std::hypot(p.x, p.y) - 3;
+        p.z = std::copysign(std::sqrt(std::max(0., 1 - inside * inside)),
+                            std::sin(t));
+      }
+      for (const double value : {p.x, p.y, p.z}) points.emplace_back(value);
+    }
+    const std::vector<ScalarValue> seam(points.begin(), points.begin() + 3);
+    f.Add(38, 30,
+          {{{"surface", FieldType::kPointer, 1006, 2, true},
+            {uint64_t{swap ? 20u : 21u}, uint64_t{swap ? 21u : 20u}}},
+           Pointer("chart", 31, 40),
+           Pointer("start", 32, 41),
+           Pointer("end", 32, 41),
+           sense});
+    f.Add(40, 31,
+          {Numbers("base_parameter", {0}),
+           Numbers("base_scale", {1}),
+           Integer("chart_count", kCount + 1),
+           Numbers("chordal_error", {.1}),
+           Numbers("angular_error", {1}),
+           {{"parameter_error", FieldType::kDouble, 0, 2, true},
+            {std::monostate{}, std::monostate{}}},
+           Array("positions", FieldType::kIntersectionPoint, points)});
+    f.Add(41, 32,
+          {ByteValue("type", 'H', FieldType::kCharacter),
+           Array("positions", FieldType::kIntersectionPoint, seam)});
+    const auto model = ModelBuilder::Build(f.report);
+    if (!model.ok()) return Return::Err(model.error());
+    const IntersectionEvaluationOptions options{1e-7, 1e-10};
+    const auto chart = EvaluateIntersectionChart(model.value(), NodeId{30},
+                                                 options.chart_tolerance,
+                                                 options.solve_tolerance);
+    if (!chart.ok()) {
+      error = Return::Err(chart.error());
+      continue;
+    }
+    const auto& range = chart.value().parameterization.parameters;
+    BodyGeometryBinding body;
+    for (const bool second : {false, true}) {
+      BoundFinGeometry fin;
+      fin.use.fin = NodeId{second ? 51u : 50u};
+      fin.use.edge = NodeId{40};
+      fin.use.sense = second && !same_sense ? TopologySense::kReverse
+                                            : TopologySense::kForward;
+      fin.face = NodeId{second ? 71u : 70u};
+      fin.surface = NodeId{second ? 21u : 20u};
+      fin.curve = NodeId{30};
+      fin.start = second ? range.back() : range.front();
+      fin.end = second ? range.front() : range.back();
+      fin.intersection = options;
+      body.faces.push_back(
+          {fin.face, fin.surface, '+', {{NodeId{80}, {fin}, {}}}});
+    }
+    return internal::RecoverIntersectionCurves(model.value(), body, 1e-6,
+                                               checks);
+  }
+  return error;
+}
+TEST(OpenSwStepSweptIntersection, TracesRingsWithoutVertices) {
+  for (const bool torus : {false, true}) {
+    SCOPED_TRACE(torus);
+    const auto result = RecoverRing(torus, false);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    ASSERT_EQ(result.value().size(), 1u);
+    const auto& edge = result.value().front();
+    ASSERT_EQ(edge.uses.size(), 2u);
+    EXPECT_EQ(edge.uses[0].start, edge.uses[1].end);
+    EXPECT_EQ(edge.uses[0].end, edge.uses[1].start);
+    const auto& c = std::get<NurbsCurveGeometry>(edge.geometry).controls.values;
+    EXPECT_TRUE(std::equal(c.begin(), c.begin() + 3, c.end() - 3, c.end()));
+    double width = 0;
+    for (unsigned i = 0; i <= 1000; ++i) {
+      const auto at = EvaluateCurve(
+          edge.geometry,
+          std::lerp(edge.uses[0].start, edge.uses[0].end, i / 1000.));
+      ASSERT_TRUE(at.ok());
+      const auto& p = at.value().position;
+      if (torus) {
+        EXPECT_NEAR(p.x, 3, 1e-6);
+        EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - 3, p.z), 1, 1e-6);
+      } else {
+        EXPECT_NEAR(p.y, p.x * p.x, 1e-6);
+        EXPECT_NEAR(std::hypot(p.x - .5, p.z), .2, 1e-6);
+      }
+      width = std::max(width, p.z);
+    }
+    EXPECT_NEAR(width, torus ? 1 : .2, 1e-4);
+    // Both faces run along the ring in the same direction.
+    EXPECT_FALSE(RecoverRing(torus, true).ok());
+    const auto limited = RecoverRing(torus, false, 1);
+    ASSERT_FALSE(limited.ok());
+    EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
+  }
+}
+TEST(OpenSwStepSweptIntersection, ClosesSurfacesOfCompleteTurns) {
+  // z = 2u and the radius 1 + 2u(1 - u), about an axis beside the origin.
+  const Vector3 base{5, 0, 0};
+  NurbsCurveGeometry profile;
+  profile.axis.degree = 2;
+  profile.axis.control_count = 3;
+  profile.axis.knots = {0, 1};
+  profile.axis.multiplicities = {3, 3};
+  profile.controls.dimension = 3;
+  profile.controls.values = {6, 0, 0, 7, 0, 1, 6, 0, 2};
+  SpunSurfaceGeometry spun;
+  spun.base = base;
+  spun.axis = {0, 0, 1};
+  constexpr double kPi = std::numbers::pi;
+  const GeometryPayload low = CircleGeometry{base, {0, 0, 1}, {1, 0, 0}, 1},
+                        high =
+                            CircleGeometry{{5, 0, 2}, {0, 0, 1}, {1, 0, 0}, 1};
+  const auto spin = [&](double part) {
+    const std::vector<std::vector<internal::PlanarCurve>> loops{
+        {{&low, 0, 2 * kPi * part}}, {{&high, 2 * kPi * part, 0}}};
+    return internal::SpunAsNurbs(spun, profile, loops, 1e-6);
+  };
+  const auto complete = spin(1), quarter = spin(.25);
+  ASSERT_TRUE(complete.ok()) << complete.error().message;
+  ASSERT_TRUE(quarter.ok()) << quarter.error().message;
+  for (const bool closed : {false, true}) {
+    const auto& surface = closed ? complete.value() : quarter.value();
+    const double first = surface.v.knots.front(), last = surface.v.knots.back();
+    if (closed)
+      EXPECT_NEAR(last - first, 2 * kPi, 1e-14);
+    else
+      EXPECT_LT(last - first, kPi);
+    for (const double u : {0., .3, 1.}) {
+      for (unsigned i = 0; i <= 40; ++i) {
+        const auto at = EvaluateSurface(GeometryPayload{surface}, u,
+                                        std::lerp(first, last, i / 40.));
+        ASSERT_TRUE(at.ok());
+        const auto& p = at.value().position;
+        EXPECT_NEAR(std::hypot(p.x - 5, p.y), 1 + 2 * u * (1 - u), 1e-12);
+        EXPECT_NEAR(p.z, 2 * u, 1e-12);
+      }
+    }
+    // The last row of controls is exactly the first one.
+    const auto& c = surface.controls.values;
+    const std::size_t row = 4 * std::size_t{surface.v.control_count};
+    EXPECT_EQ(std::equal(c.begin(), c.begin() + 4, c.begin() + row - 4),
+              closed);
   }
 }
 TEST(OpenSwStepSweptIntersection, WritesSweepsAsExactBSurfaces) {

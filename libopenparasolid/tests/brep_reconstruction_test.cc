@@ -298,6 +298,40 @@ TEST(ParasolidChartFinIntervals,
     }
   }
 }
+TEST(ParasolidChartFinIntervals, UsesTheClosestOfNeighboringChartPoints) {
+  // Charts can have several points within the tolerance of a vertex.
+  const auto bind = [](double vertex, const std::vector<Vector3>& points) {
+    auto f = IntersectionFace(false, false, points);
+    for (auto& n : f.report.nodes)
+      if (n.index == 200) n.fields[0].values = {vertex, 0., 0.};
+    const auto model = ModelBuilder::Build(f.report);
+    EXPECT_TRUE(model.ok());
+    return BindFaceTrimming(model.value(), NodeId{30}, 1e-2, {},
+                            IntersectionEvaluationOptions{1e-12, 1e-12});
+  };
+  const std::vector<Vector3> close{
+      {0, 0, 0}, {.004, 0, 0}, {.008, 0, 0}, {.5, 0, 0}, {1, 0, 0}};
+  for (const double vertex : {0., .004, .008}) {
+    const auto result = bind(vertex, close);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_NEAR(result.value().loops[0].fins[0].start, vertex, 1e-12);
+    EXPECT_NEAR(result.value().loops[0].fins[0].end, 1, 1e-12);
+  }
+  // An arc that comes back to its first vertex without being closed.
+  std::vector<Vector3> turn;
+  for (const double angle : {0., 1.2, 2.4, 3.6, 4.8, 6.28})
+    turn.push_back({std::cos(angle), std::sin(angle), 0});
+  auto f = IntersectionFace(false, true, turn);
+  for (auto& n : f.report.nodes)
+    if (n.index == 201) n.fields[0].values = {turn[2].x, turn[2].y, 0.};
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  const auto apart =
+      BindFaceTrimming(model.value(), NodeId{30}, 1e-2, {},
+                       IntersectionEvaluationOptions{1e-12, 1e-12});
+  ASSERT_FALSE(apart.ok());
+  EXPECT_EQ(apart.error().code, ErrorCode::kUnsupportedFormat);
+}
 TEST(ParasolidChartFinIntervals,
      HonorsEdgeSenseAndRejectsUnknownOrContradictoryOrder) {
   for (int mode = 0; mode < 3; ++mode) {

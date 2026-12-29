@@ -48,15 +48,16 @@ struct SplineSweepPatch {
 [[nodiscard]] openparasolid::Result<long double> SplineSweepVolume6(
     const SplineSweepPatch& patch, openparasolid::Vector3 origin,
     uint64_t& remaining_checks, long double* error = nullptr);
-// Returns the exact B-surface of a sweep with a B-spline or an ellipse as its
-// section, wide enough for a face with the given boundary curves. U runs along
-// the section, V along the sweep, so that dS/du x dS/dv has the same direction.
+// Returns the exact B-surface of a sweep with a B-spline, an ellipse or a
+// circle as its section, wide enough for a face with the given boundary curves.
+// U runs along the section, V along the sweep, so that dS/du x dS/dv has the
+// same direction.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 SweepAsNurbs(const openparasolid::SweptSurfaceGeometry& sweep,
              const openparasolid::GeometryPayload& section,
              std::span<const std::vector<PlanarCurve>> loops, double tolerance);
 // The same for a surface of revolution with a B-spline as its profile. V runs
-// around the axis. Boundaries all around the axis are not supported.
+// around the axis. Boundaries all around the axis get a closed surface.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 SpunAsNurbs(const openparasolid::SpunSurfaceGeometry& spun,
             const openparasolid::GeometryPayload& profile,

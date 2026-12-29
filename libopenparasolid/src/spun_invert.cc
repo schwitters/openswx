@@ -114,6 +114,9 @@ int ArcSide(const SpunSurfaceGeometry& spun, long double major,
   if (a <= limit && b <= limit && !contains(farthest)) return -1;
   return 0;
 }
+Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
+                                           const EllipseGeometry& ellipse,
+                                           Vector3 point);
 Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
                                    const CircleGeometry& circle,
                                    Vector3 point) {
@@ -140,11 +143,16 @@ Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
   for (auto& value : radial) value /= major;
   const auto normal = Components(circle.normal);
   constexpr long double kMeridianTolerance = 1e-10L;
-  if (std::abs(Dot(normal, axis)) > kMeridianTolerance ||
-      std::abs(Dot(normal, radial)) > kMeridianTolerance)
+  if (std::abs(Dot(normal, axis)) > kMeridianTolerance)
     return Result<SurfaceParameterSeed>::Err(
-        Error("Spun circle must lie in a meridian plane",
+        Error("Spun circle plane must be parallel to the axis",
               ErrorCode::kUnsupportedFormat));
+  if (std::abs(Dot(normal, radial)) > kMeridianTolerance)
+    // The plane misses the axis.
+    return EllipticStart(spun,
+                         {circle.center, circle.normal, circle.x_axis,
+                          circle.radius, circle.radius},
+                         point);
   const auto side = Cross(axis, radial);
   Vector relative{static_cast<long double>(point.x) - circle.center.x,
                   static_cast<long double>(point.y) - circle.center.y,

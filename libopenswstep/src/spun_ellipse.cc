@@ -97,4 +97,16 @@ Result<EllipticRing> RecognizeSpunEllipse(const SpunSurfaceGeometry& spun,
   }
   return Return::Ok(std::move(out));
 }
+Result<EllipticRing> RecognizeSpunCircle(const SpunSurfaceGeometry& spun,
+                                         const CircleGeometry& circle,
+                                         double tolerance) {
+  // Validates the frame of the circle before another one replaces it.
+  const auto sample = EvaluateCurve(GeometryPayload{circle}, 0);
+  if (!sample.ok()) return Result<EllipticRing>::Err(sample.error());
+  // Every diameter is an axis of the circle, so take the one along the axis.
+  return RecognizeSpunEllipse(
+      spun,
+      {circle.center, circle.normal, spun.axis, circle.radius, circle.radius},
+      tolerance);
+}
 }  // namespace openswstep::internal

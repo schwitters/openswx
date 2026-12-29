@@ -201,7 +201,17 @@ std::optional<BoundFinGeometry> OtherSide(const Model& model,
   other.surface = surfaces[1 - *own];
   return other;
 }
-// Open intersections of other surfaces.
+// Whether a surface of revolution is a sphere, so that a plane cuts a circle.
+bool IsSpunSphere(const Model& model, const GeometryObject& support,
+                  double tolerance) {
+  const auto* spun = std::get_if<SpunSurfaceGeometry>(&support.payload);
+  if (!spun) return false;
+  const auto profile = Geometry(model, spun->profile);
+  if (!profile.ok()) return false;
+  const auto* circle = std::get_if<CircleGeometry>(&profile.value()->payload);
+  return circle && RecognizeSpunSphere(*spun, *circle, tolerance).ok();
+}
+// Open intersections of other surfaces, and rings without vertices.
 Result<IntersectionCurveRecovery> RecoverOpenIntersection(
     const Model& model, const std::vector<const BoundFinGeometry*>& uses,
     const std::vector<BoundBodyVertex>& vertices, double tolerance,
@@ -217,6 +227,21 @@ Result<IntersectionCurveRecovery> RecoverOpenIntersection(
   if (!curve.value())
     return Return::Err(Unsupported("Open intersection cannot be traced"));
   IntersectionCurveRecovery out{a.use.edge, std::move(*curve.value()), {}};
+  if (!a.use.start_vertex.value && !a.use.end_vertex.value) {
+    // The ring closes at the seam of its chart. Its ends are solved apart from
+    // each other, so give the last one the position of the first.
+    auto& ring = std::get<NurbsCurveGeometry>(out.geometry).controls.values;
+    if (ring.size() < 6)
+      return Return::Err(Unsupported("Intersection ring has no extent"));
+    const auto last = ring.end() - 3;
+    if (std::hypot(last[0] - ring[0], last[1] - ring[1], last[2] - ring[2]) >
+        tolerance / 64)
+      return Return::Err(Unsupported("Intersection ring does not close"));
+    std::copy_n(ring.begin(), 3, last);
+    for (const auto* use : uses)
+      out.uses.push_back({use->use.fin, use->start, use->end});
+    return Return::Ok(std::move(out));
+  }
   for (const auto& [vertex, parameter] :
        {std::pair{a.use.start_vertex, a.start},
         std::pair{a.use.end_vertex, a.end}}) {
@@ -253,9 +278,21 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
       const auto& payload = support.value()->payload;
       plane = plane || std::holds_alternative<PlaneGeometry>(payload);
       round = round || std::holds_alternative<SphereGeometry>(payload) ||
-              std::holds_alternative<SpunSurfaceGeometry>(payload);
+              IsSpunSphere(model, *support.value(), tolerance);
     }
     return !(plane && round);
+  };
+  // Neither procedure for planes applies to the rings of two curved surfaces.
+  const auto is_curved_ring = [&](const GeometryObject& curve,
+                                  const BoundFinGeometry& fin) {
+    if (fin.use.start_vertex.value || fin.use.end_vertex.value) return false;
+    const auto& surfaces =
+        std::get<IntersectionCurveGeometry>(curve.payload).surfaces;
+    return std::none_of(surfaces.begin(), surfaces.end(), [&](NodeId id) {
+      const auto support = Geometry(model, id);
+      return !support.ok() ||
+             std::holds_alternative<PlaneGeometry>(support.value()->payload);
+    });
   };
   std::set<uint32_t> general, other;
   std::map<uint32_t, std::vector<const BoundFinGeometry*>> edges;
@@ -298,6 +335,8 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverIntersectionCurves(
               fin.use.start_vertex == fin.use.end_vertex)
             return Return::Err(Unsupported(
                 "Intersection circle requires complete accurate ring loops"));
+          other.insert(fin.use.edge.value);
+        } else if (is_curved_ring(*geometry.value(), fin)) {
           other.insert(fin.use.edge.value);
         }
         edges[fin.use.edge.value].push_back(&fin);

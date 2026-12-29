@@ -414,47 +414,57 @@ Result<FinParameterInterval> ChartInterval(
   if (!chart.ok()) return Result<FinParameterInterval>::Err(chart.error());
   const auto& positions =
       std::get<IntersectionCurveGeometry>(curve.payload).chart.positions;
-  std::optional<std::size_t> first, last;
+  // The chart point of a vertex, if any. Charts can start with points that are
+  // closer to each other than the tolerance. Successive matches are the same
+  // place on the curve, where the closest one is used, unless the vertices
+  // themselves are too close to tell their points apart.
   // A partial edge may end at either parameter occurrence of a proven closed
   // help seam. Reuse the full-period certificate and choose the occurrence
-  // from the recorded traversal direction; interior duplicate matches remain
-  // ambiguous and no nearest-point or payload-order heuristic is used.
-  for (std::size_t i = 0; i < positions.size(); ++i) {
-    if (Distance(positions[i], start.value()) <= tolerance) {
-      if (first) {
-        if (*first != 0 || i + 1 != positions.size())
-          return Result<FinParameterInterval>::Err(
-              Error("Ambiguous intersection start chart point", 0,
-                    ErrorCode::kUnsupportedFormat));
+  // from the recorded traversal direction; separate interior matches remain
+  // ambiguous and no payload-order heuristic is used.
+  using Match = Result<std::optional<std::size_t>>;
+  const bool distinct = Distance(start.value(), end.value()) > 2 * tolerance;
+  const auto match = [&](Vector3 point, bool is_start) -> Match {
+    std::optional<std::size_t> found, previous;
+    bool at_front = false;
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+      if (Distance(positions[i], point) > tolerance) continue;
+      if (!found) {
+        found = i;
+        at_front = i == 0;
+      } else if (distinct && *previous + 1 == i &&
+                 Distance(positions[*previous], positions[i]) <= tolerance) {
+        if (Distance(positions[i], point) < Distance(positions[*found], point))
+          found = i;
+      } else {
+        if (!at_front || i + 1 != positions.size())
+          return Match::Err(
+              Error(is_start ? "Ambiguous intersection start chart "
+                               "point"
+                             : "Ambiguous intersection end chart point",
+                    0, ErrorCode::kUnsupportedFormat));
         auto seam_use = use;
-        seam_use.end_vertex = seam_use.start_vertex;
+        if (is_start)
+          seam_use.end_vertex = seam_use.start_vertex;
+        else
+          seam_use.start_vertex = seam_use.end_vertex;
         const auto period = ClosedChartInterval(model, curve, seam_use,
                                                 tolerance, *intersection);
-        if (!period.ok())
-          return Result<FinParameterInterval>::Err(period.error());
-        first = period.value().end > period.value().start ? 0 : i;
-      } else {
-        first = i;
+        if (!period.ok()) return Match::Err(period.error());
+        const bool increasing = period.value().end > period.value().start;
+        found = increasing == is_start ? 0 : i;
       }
+      previous = i;
     }
-    if (Distance(positions[i], end.value()) <= tolerance) {
-      if (last) {
-        if (*last != 0 || i + 1 != positions.size())
-          return Result<FinParameterInterval>::Err(
-              Error("Ambiguous intersection end chart point", 0,
-                    ErrorCode::kUnsupportedFormat));
-        auto seam_use = use;
-        seam_use.start_vertex = seam_use.end_vertex;
-        const auto period = ClosedChartInterval(model, curve, seam_use,
-                                                tolerance, *intersection);
-        if (!period.ok())
-          return Result<FinParameterInterval>::Err(period.error());
-        last = period.value().end > period.value().start ? i : 0;
-      } else {
-        last = i;
-      }
-    }
-  }
+    return Match::Ok(found);
+  };
+  const auto first_match = match(start.value(), true);
+  if (!first_match.ok())
+    return Result<FinParameterInterval>::Err(first_match.error());
+  const auto last_match = match(end.value(), false);
+  if (!last_match.ok())
+    return Result<FinParameterInterval>::Err(last_match.error());
+  const auto &first = first_match.value(), &last = last_match.value();
   const auto& parameters = chart.value().parameterization.parameters;
   // A vertex at a terminator lies beyond the chart, but close to its end.
   const auto terminal = [&](Vector3 point,

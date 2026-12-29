@@ -2440,6 +2440,72 @@ TEST(OpenSwStep, ExportsEllipticRingSectors) {
   test::Set(wrong, 702, "sense", '-');
   EXPECT_FALSE(Export(wrong).ok());
 }
+TEST(OpenSwStep, ExportsRingsOfCirclesBesideTheAxis) {
+  for (const double offset : {.2, -.2})
+    for (const bool reverse : {false, true})
+      for (const bool major : {false, true}) {
+        SCOPED_TRACE(::testing::Message()
+                     << offset << ' ' << reverse << ' ' << major);
+        auto f = test::EllipticRingSector(1, offset, reverse, major);
+        // Store the ellipses with equal radii as circles.
+        std::vector<openparasolid::DecodedNode> ellipses;
+        for (const auto& node : f.report.nodes)
+          if (node.node_type == 32) ellipses.push_back(node);
+        ASSERT_EQ(ellipses.size(), 3u);
+        for (const auto& node : ellipses) {
+          test::RemoveNode(f, node.index);
+          const auto copy = [&](std::size_t i, const char* name) {
+            auto field = test::Numbers(name, {0, 0, 0}, FieldType::kVector);
+            field.values = node.fields[i].values;
+            return field;
+          };
+          f.Add(31, node.index,
+                {copy(0, "center"), copy(1, "normal"), copy(2, "x_axis"),
+                 test::Numbers("radius", {1}),
+                 test::ByteValue("sense", '+', FieldType::kCharacter)});
+        }
+        for (const auto& source : {f, test::RotateAndTranslate(f)}) {
+          const auto result = Export(source);
+          ASSERT_TRUE(result.ok()) << result.error().message;
+          EXPECT_EQ(result.value().statistics.faces, 3u);
+          EXPECT_EQ(result.value().statistics.solids, 1u);
+          EXPECT_NE(result.value().text.find("=SURFACE_OF_REVOLUTION("),
+                    std::string::npos);
+          EXPECT_EQ(result.value().text.find("=ELLIPSE("), std::string::npos);
+          CheckReferences(result.value());
+        }
+        test::Set(f, 702, "sense", reverse ? '+' : '-');
+        EXPECT_FALSE(Export(f).ok());
+      }
+}
+TEST(OpenSwStep, RecognizesSpunCirclesBesideTheAxis) {
+  SpunSurfaceGeometry spun;
+  spun.axis = {0, 0, 1};
+  // The reference direction of the circle does not matter.
+  const CircleGeometry circle{
+      {3, .2, 5}, {0, 1, 0}, {std::cos(.3), 0, std::sin(.3)}, 1};
+  const auto ring = internal::RecognizeSpunCircle(spun, circle, 1e-7);
+  ASSERT_TRUE(ring.ok()) << ring.error().message;
+  EXPECT_DOUBLE_EQ(ring.value().torus.major_radius, 3);
+  EXPECT_DOUBLE_EQ(ring.value().torus.minor_radius, 1);
+  EXPECT_DOUBLE_EQ(ring.value().axial_radius, 1);
+  EXPECT_DOUBLE_EQ(std::abs(ring.value().plane_offset), .2);
+  const auto rejected = [&](auto change) {
+    auto s = spun;
+    auto c = circle;
+    change(s, c);
+    EXPECT_FALSE(internal::RecognizeSpunCircle(s, c, 1e-7).ok());
+  };
+  rejected([](auto& s, auto&) { s.start_parameter = 0; });
+  rejected([](auto&, auto& c) { c.center.x = 1; });
+  rejected([](auto&, auto& c) { c.radius = 0; });
+  // The frame of the circle is checked although another one replaces it.
+  rejected([](auto&, auto& c) { c.x_axis = {2, 0, 0}; });
+  rejected([](auto&, auto& c) {
+    c.normal = {0, std::cos(.1), std::sin(.1)};
+    c.x_axis = {1, 0, 0};
+  });
+}
 TEST(OpenSwStep, RecognizesAlignedSpunEllipsesOnly) {
   SpunSurfaceGeometry spun;
   spun.axis = {0, 0, 1};
@@ -2650,6 +2716,34 @@ TEST(OpenSwStep, ExportsSweptEllipsesAsBSurfaces) {
            test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
            test::Numbers("major_radius", {major}),
            test::Numbers("minor_radius", {3}),
+           test::ByteValue("sense", '+', FieldType::kCharacter)});
+    f.Add(67, 702,
+          {test::Pointer("section", 9000, 1008), test::Numbers("scale", {1}),
+           test::Numbers("sweep", {0, 0, 1}, FieldType::kVector),
+           test::ByteValue("sense", '+', FieldType::kCharacter)});
+    return Export(f);
+  };
+  const auto result = tube(6);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 3u);
+  EXPECT_EQ(result.value().statistics.solids, 1u);
+  EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE"),
+            std::string::npos);
+  CheckReferences(result.value());
+  // The edges leave the surface.
+  EXPECT_FALSE(tube(6.001).ok());
+}
+TEST(OpenSwStep, ExportsObliquelySweptCirclesAsBSurfaces) {
+  // A circle whose plane is tilted by 60 degrees to the ends of the tube.
+  const auto tube = [](double radius) {
+    auto f = test::EllipticProfile(test::Cylinder());
+    test::RemoveNode(f, 702);
+    f.Add(31, 9000,
+          {test::Numbers("center", {0, 0, 1}, FieldType::kVector),
+           test::Numbers("normal", {0, -std::sqrt(3.) / 2, .5},
+                         FieldType::kVector),
+           test::Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           test::Numbers("radius", {radius}),
            test::ByteValue("sense", '+', FieldType::kCharacter)});
     f.Add(67, 702,
           {test::Pointer("section", 9000, 1008), test::Numbers("scale", {1}),
@@ -5229,6 +5323,44 @@ TEST(OpenSwStep, ExportsTurnedFacesWithSplineProfiles) {
     auto wrong = source;
     test::Set(wrong, 704, "sense", '+');
     EXPECT_FALSE(Export(wrong).ok());
+  }
+}
+TEST(OpenSwStep, ExportsCompleteTurnsOfSplineProfiles) {
+  // A barrel with the radius 3 at its ends and `middle` as the middle control.
+  const auto barrel = [](double middle, double end, char sense) {
+    auto f = test::Cylinder();
+    test::RemoveNode(f, 702);
+    test::AddBCurve(f, 9000, 2, 3, {3., 0., 0., middle, 0., 1., end, 0., 2.},
+                    {0., 1.});
+    const auto null_vector = [](const char* name) -> test::ModelField {
+      return {{name, FieldType::kVector},
+              {std::monostate{}, std::monostate{}, std::monostate{}}};
+    };
+    const auto null_number = [](const char* name) -> test::ModelField {
+      return {{name, FieldType::kDouble}, {std::monostate{}}};
+    };
+    f.Add(68, 702,
+          {test::Pointer("profile", 9000, 1008),
+           test::Numbers("base", {0, 0, 0}, FieldType::kVector),
+           test::Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           null_vector("start"), null_vector("end"), null_vector("x_axis"),
+           null_number("start_param"), null_number("end_param"),
+           null_number("scale"),
+           test::ByteValue("sense", sense, FieldType::kCharacter)});
+    return f;
+  };
+  for (const double middle : {2., 4.}) {
+    SCOPED_TRACE(middle);
+    const auto result = Export(barrel(middle, 3, '-'));
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_EQ(result.value().statistics.faces, 3u);
+    EXPECT_NE(result.value().text.find("RATIONAL_B_SPLINE_SURFACE("),
+              std::string::npos);
+    CheckReferences(result.value());
+    // Turned inside out, and with an edge beside the surface.
+    EXPECT_FALSE(Export(barrel(middle, 3, '+')).ok());
+    EXPECT_FALSE(Export(barrel(middle, 3.001, '-')).ok());
   }
 }
 }  // namespace
