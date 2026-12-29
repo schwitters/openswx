@@ -108,6 +108,12 @@ struct StoredExtrusion {
   bool is_single = true;
   bool cuts_outside = false;
   bool is_reversed = false;
+  std::optional<uint32_t> start;
+  std::vector<uint32_t> start_flags{1, 0, 0};
+  /// Written behind the dimension of the offset.
+  std::optional<uint32_t> offset_direction;
+  /// The number of characters in the last text of this dimension.
+  uint8_t offset_text_size = 0;
 };
 
 class ExtrusionWriter : public FeatureWriter {
@@ -124,6 +130,27 @@ class ExtrusionWriter : public FeatureWriter {
     AppendU32(out, extrusion.end);
     AppendU32(out, extrusion.second_end);
     AppendZeros(out, 8);
+    if (!extrusion.start) return;
+    for (const uint32_t flag : extrusion.start_flags) AppendU32(out, flag);
+    Object("moFromEndSpec_c");
+    AppendU32(out, *extrusion.start);
+    AppendZeros(out, 28);
+    if (!extrusion.offset_direction) return;
+    const auto text = [&](uint8_t size) {
+      out.insert(out.end(), {0xff, 0xfe, 0xff, size});
+      for (; size > 0; --size) AppendU16(out, 'x');
+    };
+    for (const uint32_t value : {8, 16, 1, 1}) AppendU32(out, value);
+    AppendZeros(out, 328);
+    text(0);
+    text(0);
+    AppendU32(out, 0xffffffff);
+    AppendZeros(out, 8);
+    text(0);
+    AppendZeros(out, 40);
+    text(extrusion.offset_text_size);
+    AppendZeros(out, 54);
+    AppendU32(out, *extrusion.offset_direction);
   }
 };
 

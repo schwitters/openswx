@@ -100,6 +100,12 @@ void PrintDimensions(const Feature& feature) {
               << "\n";
 }
 
+const char* StartDirection(const openswfeat::Extrusion& extrusion) {
+  if (extrusion.start != openswfeat::StartCondition::kOffset) return "-";
+  if (!extrusion.is_start_offset_reversed) return "unknown";
+  return *extrusion.is_start_offset_reversed ? "reversed" : "default";
+}
+
 void PrintExtrusion(const Feature& feature) {
   if (!feature.extrusion) return;
   const auto& extrusion = *feature.extrusion;
@@ -107,7 +113,9 @@ void PrintExtrusion(const Feature& feature) {
             << ToString(extrusion.end) << "\t"
             << (extrusion.second_end ? ToString(*extrusion.second_end) : "-")
             << "\t" << (extrusion.is_reversed ? "reversed" : "-") << "\t"
-            << (extrusion.cuts_outside ? "outside" : "-") << "\n";
+            << (extrusion.cuts_outside ? "outside" : "-") << "\t"
+            << ToString(extrusion.start) << "\t" << StartDirection(extrusion)
+            << "\n";
 }
 
 void PrintHole(const Feature& feature) {

@@ -6,8 +6,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "feature_stream.h"
@@ -77,6 +79,94 @@ TEST(ExtrusionTest, DirectionAndSide) {
   EXPECT_FALSE(boss->cuts_outside);
   EXPECT_FALSE(cut->is_reversed);
   EXPECT_TRUE(cut->cuts_outside);
+}
+
+struct StartCase {
+  uint32_t stored;
+  StartCondition expected;
+};
+class StartConditionTest : public testing::TestWithParam<StartCase> {};
+
+// The flags of the third extrusion are zeros, which prove nothing on their own.
+TEST_P(StartConditionTest, ReadsEachExtrusion) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = 0});
+  in.Feature("moCut_c", 40, "Second");
+  in.Extrusion({.start = GetParam().stored, .start_flags = {1, 1, 1}});
+  in.Feature("moCut_c", 50, "Third");
+  in.Extrusion({.start = GetParam().stored, .start_flags = {0, 0, 0}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->unreadable_extrusions, 0);
+  for (const auto& [index, expected] :
+       {std::pair{1, StartCondition::kSketchPlane},
+        std::pair{2, GetParam().expected}, std::pair{3, GetParam().expected}}) {
+    const auto& extrusion =
+        stream->features.at(static_cast<std::size_t>(index)).extrusion;
+    ASSERT_TRUE(extrusion);
+    EXPECT_EQ(extrusion->start, expected) << index;
+  }
+}
+INSTANTIATE_TEST_SUITE_P(
+    Values, StartConditionTest,
+    testing::Values(StartCase{0, StartCondition::kSketchPlane},
+                    StartCase{5, StartCondition::kOffset},
+                    StartCase{1, StartCondition::kSurface},
+                    StartCase{2, StartCondition::kVertex},
+                    StartCase{3, StartCondition::kUnknown},
+                    StartCase{9, StartCondition::kUnknown}));
+
+struct DirectionCase {
+  uint32_t start;
+  std::optional<uint32_t> stored;
+  uint8_t text_size;
+  std::optional<bool> expected;
+};
+class OffsetDirectionTest : public testing::TestWithParam<DirectionCase> {};
+
+// The feature behind it has a direction, too. It must not be taken.
+TEST_P(OffsetDirectionTest, ReadsDirection) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = GetParam().start,
+                .offset_direction = GetParam().stored,
+                .offset_text_size = GetParam().text_size});
+  in.Feature("moCut_c", 40, "Second");
+  in.Extrusion({.start = 5, .offset_direction = 1});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& first = stream->features.at(1).extrusion;
+  const auto& second = stream->features.at(2).extrusion;
+  ASSERT_TRUE(first && second);
+  EXPECT_EQ(first->is_start_offset_reversed, GetParam().expected);
+  EXPECT_EQ(second->is_start_offset_reversed, true);
+}
+INSTANTIATE_TEST_SUITE_P(Values, OffsetDirectionTest,
+                         testing::Values(DirectionCase{5, 0, 0, false},
+                                         DirectionCase{5, 1, 0, true},
+                                         DirectionCase{5, 2, 0, std::nullopt},
+                                         DirectionCase{5, 1, 3, std::nullopt},
+                                         DirectionCase{5, {}, 0, std::nullopt},
+                                         DirectionCase{0, 1, 0, std::nullopt}));
+
+TEST(ExtrusionTest, StartIsUnknownWithoutProof) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = 5});
+  in.Feature("moCut_c", 40, "Zeros");
+  in.Extrusion({.start = 5, .start_flags = {0, 0, 0}});
+  in.Feature("moCut_c", 50, "None");
+  in.Extrusion({});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto start = [&](std::size_t index) {
+    const auto& extrusion = stream->features.at(index).extrusion;
+    return extrusion ? std::optional(extrusion->start) : std::nullopt;
+  };
+  EXPECT_EQ(start(1), StartCondition::kOffset);
+  EXPECT_EQ(start(2), StartCondition::kUnknown);
+  EXPECT_EQ(start(3), StartCondition::kUnknown);
 }
 
 // Two blind directions are stored as zeros, which can be anything.
@@ -160,7 +250,7 @@ TEST(ExtrusionTest, DoesNotGuessTheNumberOfTheClass) {
 TEST(ExtrusionTest, DamagedStreams) {
   auto in = Start();
   in.Feature("moExtrusion_c", 32, "Boss");
-  in.Extrusion({.end = 6});
+  in.Extrusion({.end = 6, .start = 5});
   in.Feature("moCut_c", 40, "Cut");
   in.Extrusion({.end = 1, .second_end = 1, .is_single = false});
   for (std::size_t size = 0; size < in.out.size(); ++size)

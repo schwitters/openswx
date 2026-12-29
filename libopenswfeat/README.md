@@ -43,7 +43,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Other dimensions of sketches, sketches | Not read |
-| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the start condition and the faces or vertices that they refer to |
+| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the faces or vertices that they refer to |
+| Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit. Not the face or vertex that they refer to |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -136,7 +137,20 @@ An extruded boss or cut has an object `moEndSpec_c`:
 | 16 | u32, end condition as in `swEndConditions_e` |
 | 20 | u32, end condition of the second direction |
 
-The object has no name. It is recognised by the number of its class, and belongs
+The start is in an object `moFromEndSpec_c`. In front of it are a u32 zero and three
+u32 that are 0 or 1. Their meaning is not known. The first u32 of the object is:
+
+| Value | Start |
+| --- | --- |
+| 0 | Plane of the sketch |
+| 1 | Surface, face or plane. The reference follows |
+| 2 | Vertex. The reference follows |
+| 5 | Offset. Its dimension follows, and then a u32 that is 1 if the direction is reversed |
+
+The direction is only read if the dimension has the usual size. A text in it, for
+example, changes the size, and the direction is then unknown.
+
+The objects have no name. They are recognised by the number of their class, and belong
 to the last feature before it. Cosmetic threads in between are skipped, because
 they are stored inside the feature that they belong to.
 

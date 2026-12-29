@@ -2,6 +2,9 @@
 // Copyright (c) 2026 openswx contributors
 #include "extrusion_stream.h"
 
+#include <algorithm>
+#include <array>
+#include <map>
 #include <set>
 
 #include "object_stream.h"
@@ -12,8 +15,13 @@
 //   u32 one if a cut removes the outside, u32 one if the direction is reversed,
 //   u16 zero, u32 end condition, u32 end condition of the second direction
 //
-// The object has no name. Once its class is declared, it is only recognised by
-// its class number.
+// Its start is in another object:
+//
+//   u32 zero, three u32 zero or one, object moFromEndSpec_c,
+//   u32 start condition
+//
+// The objects have no name. Once their class is declared, they are only
+// recognised by the class number.
 
 namespace openswfeat::internal {
 
@@ -90,6 +98,134 @@ std::optional<uint32_t> FindNumber(std::span<const uint8_t> data,
   return *numbers.begin();
 }
 
+StartCondition ToStartCondition(uint32_t value) {
+  switch (value) {
+    case 0:
+      return StartCondition::kSketchPlane;
+    case 1:
+      return StartCondition::kSurface;
+    case 2:
+      return StartCondition::kVertex;
+    case 5:
+      return StartCondition::kOffset;
+    default:
+      return StartCondition::kUnknown;
+  }
+}
+
+// How well the fields in front of a moFromEndSpec_c fit.
+enum class Fit { kNone, kPossible, kProved };
+
+Fit FitsInFront(std::span<const uint8_t> data, std::size_t at) {
+  constexpr std::size_t kSizeBefore = 16;
+  if (at < kSizeBefore) return Fit::kNone;
+  Cursor in(data, at - kSizeBefore);
+  in.Zeros(4);
+  const uint32_t first = in.U32(), second = in.U32(), third = in.U32();
+  if (!in.ok() || first > 1 || second > 1 || third > 1) return Fit::kNone;
+  // Zeros alone can be anything.
+  return first == 1 ? Fit::kProved : Fit::kPossible;
+}
+
+// Reads the direction of an offset. It is behind the dimension of the offset:
+//
+//   Byte  Contents
+//      0  u32 8, u32 16, u32 one, u32 one
+//    344  two empty texts, u32 0xffffffff, 8 zeros, empty text
+//    408  empty text, 54 zeros
+//    466  u32, 1 if the direction is reversed
+//
+// @param begin,end Where the dimension can be.
+// @return Nothing if the fields do not fit, for example because of a text.
+std::optional<bool> ReadOffsetDirection(std::span<const uint8_t> data,
+                                        std::size_t begin, std::size_t end) {
+  constexpr std::array<uint8_t, 16> kStart{8, 0, 0, 0, 16, 0, 0, 0,
+                                           1, 0, 0, 0, 1,  0, 0, 0};
+  constexpr std::size_t kTexts = 344;
+  constexpr std::size_t kLastText = 408;
+  const auto range = data.first(end).subspan(begin);
+  const auto found = std::ranges::search(range, kStart);
+  if (found.empty()) return std::nullopt;
+  const auto start =
+      begin + static_cast<std::size_t>(found.begin() - range.begin());
+
+  // Reading fails at the end of the range.
+  Cursor in(data.first(end), start);
+  in.Skip(kTexts);
+  bool fits = in.Text().empty();
+  fits = in.Text().empty() && fits;
+  fits = in.U32() == 0xffffffff && fits;
+  in.Zeros(8);
+  fits = in.Text().empty() && fits;
+  if (!in.ok() || !fits) return std::nullopt;
+  in.Skip(start + kLastText - in.at());
+  fits = in.Text().empty();
+  in.Zeros(54);
+  const uint32_t is_reversed = in.U32();
+  if (!in.ok() || !fits || is_reversed > 1) return std::nullopt;
+  return is_reversed == 1;
+}
+
+// Where the next feature begins that is not a thread.
+std::size_t FindNextFeature(std::span<const uint8_t> data,
+                            const std::vector<ObjectOwner>& owners,
+                            std::size_t at) {
+  const auto next = std::ranges::find_if(owners, [&](const ObjectOwner& owner) {
+    return owner.begin > at && !owner.is_thread;
+  });
+  return next == owners.end() ? data.size() : next->begin;
+}
+
+// Sets the starts of the extrusions that are known.
+void ReadStarts(std::span<const uint8_t> data,
+                const std::vector<ClassDeclaration>& declarations,
+                const ResolvedClasses& classes,
+                const std::vector<ObjectOwner>& owners,
+                ExtrusionStream& result) {
+  constexpr uint32_t kMaxCondition = 32;
+  const auto index = FindDeclaration(declarations, "moFromEndSpec_c");
+  if (!index) return;
+  const auto& declaration = declarations[*index];
+  std::vector<Tag> objects;
+  std::set<uint32_t> proved;
+  if (!classes.ranges.empty())
+    for (const auto& tag :
+         FindTags(data, declaration.end, data.size(), classes.ranges[*index])) {
+      const auto fit = FitsInFront(data, tag.begin);
+      if (fit == Fit::kNone || tag.end + 4 > data.size() ||
+          U32At(data, tag.end) > kMaxCondition)
+        continue;
+      objects.push_back(tag);
+      if (fit == Fit::kProved) proved.insert(tag.number);
+    }
+  if (proved.size() == 1)
+    std::erase_if(
+        objects, [&](const Tag& tag) { return tag.number != *proved.begin(); });
+  else
+    objects.clear();
+  objects.push_back({0, declaration.begin, declaration.end});
+
+  std::map<std::size_t, std::set<StartCondition>> starts;
+  std::map<std::size_t, std::set<std::optional<bool>>> directions;
+  for (const auto& object : objects) {
+    const auto* owner = FindOwner(owners, object.begin);
+    if (owner == nullptr || object.end + 4 > data.size()) continue;
+    const auto start = ToStartCondition(U32At(data, object.end));
+    starts[owner->feature_index].insert(start);
+    if (start == StartCondition::kOffset)
+      directions[owner->feature_index].insert(ReadOffsetDirection(
+          data, object.end + 4, FindNextFeature(data, owners, object.begin)));
+  }
+  for (const auto& [feature, conditions] : starts) {
+    auto& extrusion = result.features[feature];
+    if (!extrusion || conditions.size() != 1) continue;
+    extrusion->start = *conditions.begin();
+    if (extrusion->start == StartCondition::kOffset &&
+        directions[feature].size() == 1)
+      extrusion->is_start_offset_reversed = *directions[feature].begin();
+  }
+}
+
 }  // namespace
 
 ExtrusionStream ReadExtrusions(
@@ -127,6 +263,7 @@ ExtrusionStream ReadExtrusions(
   }
   for (const std::size_t feature : contradictory)
     result.features[feature].reset();
+  ReadStarts(data, declarations, classes, owners, result);
   return result;
 }
 
@@ -156,6 +293,22 @@ const char* ToString(EndCondition condition) noexcept {
       return "through all both";
     case EndCondition::kUpToNext:
       return "up to next";
+  }
+  return "invalid";
+}
+
+const char* ToString(StartCondition condition) noexcept {
+  switch (condition) {
+    case StartCondition::kUnknown:
+      return "unknown";
+    case StartCondition::kSketchPlane:
+      return "sketch plane";
+    case StartCondition::kSurface:
+      return "surface";
+    case StartCondition::kVertex:
+      return "vertex";
+    case StartCondition::kOffset:
+      return "offset";
   }
   return "invalid";
 }
