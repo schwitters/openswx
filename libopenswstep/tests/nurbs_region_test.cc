@@ -550,6 +550,39 @@ TEST(NurbsBand, RejectsOtherLoopsAndSurfaces) {
   ASSERT_FALSE(limited.ok());
   EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
 }
+TEST(NurbsBand, ReusesProofsOfTheSameSurface) {
+  const auto rings = Rings();
+  const std::vector loops{rings[0].Curves(), rings[1].Curves()};
+  internal::ProvenSurfaces proven;
+  const auto spent = [&](double tolerance, internal::ProvenSurfaces* known) {
+    constexpr uint64_t kChecks = 1000000000;
+    uint64_t checks = kChecks;
+    EXPECT_TRUE(internal::ValidateNurbsBand(loops, Cylinder(), true, {},
+                                            tolerance, checks, 1, known)
+                    .ok());
+    return kChecks - checks;
+  };
+  const auto first = spent(kTolerance, nullptr);
+  EXPECT_EQ(spent(kTolerance, &proven), first);
+  EXPECT_LT(spent(kTolerance, &proven), first);
+}
+TEST(ProvenSurfaces, OnlyContainsExactlyTheSameProof) {
+  const std::array<double, 4> r{0, 1, 0, 1};
+  const auto surface = HalfCylinder();
+  internal::ProvenSurfaces proven;
+  EXPECT_FALSE(proven.Contains(surface, r, kTolerance, false));
+  proven.Add(surface, r, kTolerance, false);
+  EXPECT_TRUE(proven.Contains(surface, r, kTolerance, false));
+  EXPECT_FALSE(proven.Contains(surface, r, kTolerance, true));
+  EXPECT_FALSE(proven.Contains(surface, r, 2 * kTolerance, false));
+  EXPECT_FALSE(proven.Contains(surface, {0, 1, 0, .5}, kTolerance, false));
+  auto other = surface;
+  other.controls.values.back() += 1e-12;
+  EXPECT_FALSE(proven.Contains(other, r, kTolerance, false));
+  other = surface;
+  other.v.knots.back() *= 2;
+  EXPECT_FALSE(proven.Contains(other, r, kTolerance, false));
+}
 TEST(NurbsBand, RejectsSectionsThatCrossThemselves) {
   // Closed sections with their own bottom and top as rings.
   const std::vector<std::vector<std::array<double, 2>>> sections{

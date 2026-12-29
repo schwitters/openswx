@@ -170,7 +170,8 @@ class BodyWriter {
              const ExportOptions& options,
              std::span<const CircularEdgeRecovery> recoveries, uint64_t checks,
              std::span<const IntersectionCurveRecovery> intersections = {},
-             unsigned refinement = 1, double fine_tolerance = 0)
+             unsigned refinement = 1, double fine_tolerance = 0,
+             ProvenSurfaces* proven = nullptr)
       : model_(model),
         body_(body),
         options_(options),
@@ -178,6 +179,7 @@ class BodyWriter {
         polygon_checks_remaining_(checks),
         refinement_(refinement),
         fine_tolerance_(fine_tolerance),
+        proven_(proven),
         tolerance_(options.tolerance) {
     for (const auto& recovery : intersections) {
       recovered_curves_.emplace(
@@ -311,6 +313,7 @@ class BodyWriter {
   uint64_t polygon_checks_remaining_;
   unsigned refinement_;    // of the volumes of curved faces, zero is coarse
   double fine_tolerance_;  // of narrow faces, or zero
+  ProvenSurfaces* proven_;  // or null
   double tolerance_;       // of the face that is being prepared
   // Of the faces whose edges miss their vertices.
   std::map<uint32_t, double> face_tolerances_;
@@ -1890,14 +1893,14 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
     auto error = patch.error();
     if (error.code != ErrorCode::kResourceLimit) {
       // Other edges than parameter lines need the general proof.
-      auto region = ValidateNurbsRegion(loops, surface, face.natural_sense,
-                                        volume_origin_, tolerance_,
-                                        polygon_checks_remaining_, refinement_);
+      auto region = ValidateNurbsRegion(
+          loops, surface, face.natural_sense, volume_origin_, tolerance_,
+          polygon_checks_remaining_, refinement_, proven_);
       if (!region.ok() && loops.size() == 2 &&
           region.error().code != ErrorCode::kResourceLimit) {
-        auto band = ValidateNurbsBand(loops, surface, face.natural_sense,
-                                      volume_origin_, tolerance_,
-                                      polygon_checks_remaining_, refinement_);
+        auto band = ValidateNurbsBand(
+            loops, surface, face.natural_sense, volume_origin_, tolerance_,
+            polygon_checks_remaining_, refinement_, proven_);
         if (!band.ok()) error.message += "; band: " + band.error().message;
         if (band.ok()) region = std::move(band);
       }
@@ -1914,7 +1917,7 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
                        : ValidateNurbsRegion(
                              loops, moved.value(), face.natural_sense,
                              volume_origin_, tolerance_,
-                             polygon_checks_remaining_, refinement_);
+                             polygon_checks_remaining_, refinement_, proven_);
         }
       }
       if (region.ok()) {
@@ -3414,11 +3417,12 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
                 blend_edges.value().end());
   const auto build = [&](const BodyGeometryBinding& binding) {
     // Most volumes are clear from coarse bounds, which take much less time.
-    constexpr std::array<unsigned, 3> kRefinements{0, 1, 4};
+    constexpr std::array<unsigned, 4> kRefinements{0, 1, 2, 4};
     auto shape = Result<BodyShape>::Err({ErrorCode::kUnsupportedFormat, 0, ""});
+    ProvenSurfaces proven;
     for (const unsigned refinement : kRefinements) {
       BodyWriter writer(model, binding, options, recovered.value(), remaining,
-                        curves, refinement, fine_tolerance);
+                        curves, refinement, fine_tolerance, &proven);
       shape = writer.Build();
       if (shape.ok() || !writer.unresolved_volume()) break;
     }

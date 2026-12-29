@@ -236,7 +236,26 @@ bool Join(const Piece& a, const Piece& b, double tolerance) {
   const auto overlap = std::max(0.L, -Dot(start - end, n));
   return overlap * ratio_a <= tolerance && overlap * ratio_b <= tolerance;
 }
+// Whether the boxes around two hulls already separate them. Most pairs of
+// pieces are far from each other, and all other axes take much longer.
+bool BoxesApart(const Piece& a, const Piece& b, double tolerance) {
+  for (const auto axis : {&Point::x, &Point::y}) {
+    const auto range = [&](const Piece& piece) {
+      auto low = piece.p[0].*axis, high = low;
+      for (unsigned i = 1; i <= piece.degree; ++i) {
+        low = std::min(low, piece.p[i].*axis);
+        high = std::max(high, piece.p[i].*axis);
+      }
+      return std::pair{low, high};
+    };
+    const auto [low_a, high_a] = range(a);
+    const auto [low_b, high_b] = range(b);
+    if (low_b - high_a > tolerance || low_a - high_b > tolerance) return true;
+  }
+  return false;
+}
 bool Separate(const Piece& a, const Piece& b, double tolerance) {
+  if (BoxesApart(a, b, tolerance)) return true;
   for (const auto* hull : {&a, &b}) {
     for (unsigned i = 0; i <= hull->degree; ++i) {
       for (unsigned j = i + 1; j <= hull->degree; ++j) {
@@ -498,10 +517,14 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
       return adjacent_proven(b, a);
     return corner_proven(a, b) || corner_proven(b, a);
   };
+  // All pairs with a piece before this one are proven. That stays true when a
+  // piece is split, since its parts lie within its hull.
+  std::size_t begin = 0;
   while (true) {
     std::optional<std::size_t> refine;
     std::string stage = "monotonicity";
-    for (std::size_t i = 0; i < pieces.size() && !refine; ++i) {
+    for (std::size_t i = begin; i < pieces.size() && !refine; ++i) {
+      begin = i;
       if (!Spend(remaining_checks)) return Return::Err(Limit());
       if (!tiny[pieces[i].parent] && !Monotone(pieces[i])) {
         refine = i;
@@ -520,6 +543,7 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
       for (std::size_t k = i + 2; k < pieces.size(); ++k) {
         if (i == 0 && k + 1 == pieces.size()) continue;
         if (!Spend(remaining_checks)) return Return::Err(Limit());
+        if (BoxesApart(pieces[i], pieces[k], tolerance)) continue;
         if (!proven(pieces[i], pieces[k]) &&
             !Separate(pieces[i], pieces[k], tolerance)) {
           stage = "nonadjacent separation (parents " +
@@ -534,6 +558,13 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
       }
     }
     if (!refine) break;
+    // The far part of a split piece is no longer adjacent to the piece in front
+    // of it, which needs a proof of its own. The first piece is also adjacent
+    // to the last one.
+    if (*refine < begin || *refine + 1 == pieces.size())
+      begin = 0;
+    else if (begin)
+      --begin;
     if (!Split(pieces, *refine, remaining_checks))
       return Return::Err(
           remaining_checks

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "bernstein.h"
 #include "nurbs_wire.h"
 #include "openparasolid/evaluate.h"
 
@@ -205,13 +207,25 @@ Result<std::vector<Vector3>> ControlPoints(const GeometryPayload& curve,
 // end.
 bool InTube(const std::vector<Vector3>& points, Vector3 origin, Vector3 axis,
             double radius) {
-  long double before = -b::kInfinity;
+  using Real = long double;
+  // Each sum below has at most six rounded terms of at most this size times
+  // the length of the difference.
+  constexpr Real kError = 16 * std::numeric_limits<Real>::epsilon();
+  const Real size = std::hypot(Real{axis.x}, Real{axis.y}, Real{axis.z});
+  Real before = -b::kInfinity;
   for (const auto& p : points) {
-    const auto d = b::Diff(p, origin);
-    const auto along = b::Dot(d, b::Vec(axis));
-    if (along.low <= before) return false;
-    before = along.high;
-    if (b::Length(b::Cross(d, b::Vec(axis))) > radius) return false;
+    const Real x = Real{p.x} - origin.x, y = Real{p.y} - origin.y,
+               z = Real{p.z} - origin.z;
+    const Real along = x * axis.x + y * axis.y + z * axis.z,
+               error =
+                   kError * size * (std::abs(x) + std::abs(y) + std::abs(z));
+    // Also false for numbers that are not finite.
+    if (!(along - error > before)) return false;
+    before = along + error;
+    const Real cx = y * axis.z - z * axis.y, cy = z * axis.x - x * axis.z,
+               cz = x * axis.y - y * axis.x;
+    const Real distance = std::sqrt(cx * cx + cy * cy + cz * cz);
+    if (!(distance * (1 + kError) + 2 * error <= radius)) return false;
   }
   return true;
 }
@@ -432,36 +446,9 @@ struct Tensor {
   I& At(unsigned i, unsigned j) { return c[i * (q + 1) + j]; }
   const I& At(unsigned i, unsigned j) const { return c[i * (q + 1) + j]; }
 };
-long double Choose(unsigned n, unsigned k) {
-  long double out = 1;
-  for (unsigned i = 1; i <= k; ++i) out = out * (n + 1 - i) / i;
-  return out;
-}
 Tensor Product(const Tensor& a, const Tensor& c) {
-  // With the binomials as factors, the coefficients multiply like those of
-  // power series. Binomials of these degrees are exact in long double.
-  const auto binomial = [](const Tensor& t, unsigned i, unsigned j) {
-    return b::Exact(Choose(t.p, i) * Choose(t.q, j));
-  };
-  const auto scaled = [&](const Tensor& t) {
-    Tensor out(t.p, t.q);
-    for (unsigned i = 0; i <= t.p; ++i)
-      for (unsigned j = 0; j <= t.q; ++j)
-        out.At(i, j) = b::Mul(t.At(i, j), binomial(t, i, j));
-    return out;
-  };
-  const auto x = scaled(a), y = scaled(c);
   Tensor out(a.p + c.p, a.q + c.q);
-  for (unsigned i = 0; i <= a.p; ++i)
-    for (unsigned k = 0; k <= c.p; ++k)
-      for (unsigned j = 0; j <= a.q; ++j)
-        for (unsigned l = 0; l <= c.q; ++l) {
-          auto& sum = out.At(i + k, j + l);
-          sum = b::Add(sum, b::Mul(x.At(i, j), y.At(k, l)));
-        }
-  for (unsigned i = 0; i <= out.p; ++i)
-    for (unsigned j = 0; j <= out.q; ++j)
-      out.At(i, j) = b::Div(out.At(i, j), binomial(out, i, j));
+  out.c = MultiplyBernstein({a.p, a.q, a.c}, {c.p, c.q, c.c});
   return out;
 }
 void Accumulate(Tensor& a, const Tensor& c, bool subtract) {
@@ -572,7 +559,7 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
       if (!bezier.ok()) return Return::Err(bezier.error());
       if (!b::Spend(checks, 64)) return Return::Err(Limit());
       const auto [h, w] = Relative(bezier.value(), origin);
-      const auto square = Product(w, w);
+      const auto square = s.controls.rational ? Product(w, w) : w;
       const auto du =
                      b::Sub(b::Exact(s.u.knots[i + 1]), b::Exact(s.u.knots[i])),
                  dv =
@@ -639,6 +626,175 @@ bool IsCoil(const NurbsSurfaceGeometry& s) {
   }
   return false;
 }
+struct Grid {
+  unsigned nu = 0, nv = 0;
+  std::vector<Cell> cells;
+  // Rows beyond the last one continue across the seam.
+  const Cell& At(unsigned i, unsigned j) const {
+    return cells[std::size_t{i % nu} * nv + j];
+  }
+};
+bool Separated(const Cell& x, const Cell& y) {
+  const auto gap = Sub(y.center, x.center);
+  // The part of a tangent across the other one separates oblique strips.
+  const auto across = [](Vector3 a, Vector3 c) {
+    const double square = Dot(c, c);
+    return square > 0 ? Sub(a, Scale(c, Dot(a, c) / square)) : a;
+  };
+  for (const Vector3 axis :
+       {Vector3{1, 0, 0}, Vector3{0, 1, 0}, Vector3{0, 0, 1}, gap, x.du, x.dv,
+        y.du, y.dv, across(x.du, x.dv), across(x.dv, x.du), across(y.du, y.dv),
+        across(y.dv, y.du)}) {
+    const auto p = b::Dot(x.jet.p, b::Vec(axis)),
+               q = b::Dot(y.jet.p, b::Vec(axis));
+    if (p.high < q.low || q.high < p.low) return true;
+  }
+  return false;
+}
+// Whether the map described at Injective() is injective on a rectangle of
+// cells.
+bool Monotone(const Grid& grid, unsigned i0, unsigned j0, unsigned i1,
+              unsigned j1) {
+  // Average tangents of the rectangle give the plane and the linear map.
+  Vector3 du{}, dv{};
+  for (unsigned i = i0; i <= i1; ++i)
+    for (unsigned j = j0; j <= j1; ++j) {
+      const auto& c = grid.At(i, j);
+      du = {du.x + c.du.x, du.y + c.du.y, du.z + c.du.z};
+      dv = {dv.x + c.dv.x, dv.y + c.dv.y, dv.z + c.dv.z};
+    }
+  const double aa = Dot(du, du), ab = Dot(du, dv), bb = Dot(dv, dv),
+               determinant = aa * bb - ab * ab;
+  if (!std::isfinite(determinant) || determinant <= 1e-12 * aa * bb)
+    return false;
+  // Dual basis. Any weight of the parameters proves the same. Both weigh
+  // the same first; narrow fans whose generators differ in length need
+  // another ratio.
+  const auto eu = Sub(Scale(du, bb / determinant), Scale(dv, ab / determinant));
+  const auto other =
+      Sub(Scale(dv, aa / determinant), Scale(du, ab / determinant));
+  const auto proven = [&](double scale) {
+    const auto ev = Scale(other, 1 / scale);
+    for (unsigned i = i0; i <= i1; ++i)
+      for (unsigned j = j0; j <= j1; ++j) {
+        const auto& c = grid.At(i, j).jet;
+        const auto positive = [&](const auto& along) {
+          const auto m00 = along(c.u, c.us, eu),
+                     m01 = b::Mul(along(c.v, c.vs, eu), b::Exact(scale)),
+                     m10 = along(c.u, c.us, ev),
+                     m11 = b::Mul(along(c.v, c.vs, ev), b::Exact(scale));
+          const auto mixed = b::Add(m01, m10);
+          const auto bound =
+              std::max(std::abs(mixed.low), std::abs(mixed.high));
+          return b::Valid(m00) && b::Valid(m11) && b::Valid(mixed) &&
+                 m00.low > 0 && m11.low > 0 &&
+                 bound * bound < 4 * m00.low * m11.low;
+        };
+        // The box of a derivative that only changes its length contains
+        // other directions, too. Its coefficients do not.
+        if (!positive([](const V& box, const std::vector<V>&, Vector3 axis) {
+              return b::Dot(box, b::Vec(axis));
+            }) &&
+            (c.us.empty() ||
+             !positive([](const V&, const std::vector<V>& hull, Vector3 axis) {
+               I out{b::kInfinity, -b::kInfinity};
+               for (const auto& v : hull)
+                 out = Hull(out, b::Dot(v, b::Vec(axis)));
+               return out;
+             })))
+          return false;
+      }
+    return true;
+  };
+  const double balanced = std::sqrt(aa / bb);
+  constexpr std::array<double, 7> kRatios{1, 4, 16, 64, 256, 1. / 4, 1. / 16};
+  return std::any_of(kRatios.begin(), kRatios.end(),
+                     [&](double ratio) { return proven(ratio * balanced); });
+}
+// The cell over a complete patch, or nothing if it has no bounds.
+Result<std::optional<Cell>> MakeCell(const NurbsSurfaceGeometry& patch,
+                                     Vector3 origin, uint64_t& checks) {
+  using Return = Result<std::optional<Cell>>;
+  if (!b::Spend(checks, patch.controls.values.size()))
+    return Return::Err(Limit());
+  auto jet = Enclose(patch, origin, checks);
+  if (!jet.ok()) return Return::Err(jet.error());
+  Cell cell{std::move(jet).value(), {}, {}, {}};
+  for (unsigned k = 0; k < 3; ++k)
+    if (!b::Valid(cell.jet.p[k]) || !b::Valid(cell.jet.u[k]) ||
+        !b::Valid(cell.jet.v[k]))
+      return Return::Ok(std::nullopt);
+  const auto middle = [](const V& v) {
+    return Vector3{static_cast<double>(std::midpoint(v[0].low, v[0].high)),
+                   static_cast<double>(std::midpoint(v[1].low, v[1].high)),
+                   static_cast<double>(std::midpoint(v[2].low, v[2].high))};
+  };
+  cell.center = middle(cell.jet.p);
+  cell.du = middle(cell.jet.u);
+  cell.dv = middle(cell.jet.v);
+  return Return::Ok(std::move(cell));
+}
+// Splits the patch into cells. Most of the time of a certificate is spent here,
+// so that it stops with nothing at the first cell that rules out the grid: one
+// without bounds, or one that is not regular together with its neighbours.
+Result<std::optional<Grid>> MakeGrid(const NurbsSurfaceGeometry& s,
+                                     const Rectangle& r,
+                                     const std::array<unsigned, 2>& size,
+                                     uint64_t& checks) {
+  using Return = Result<std::optional<Grid>>;
+  Grid grid{size[0], size[1], {}};
+  grid.cells.reserve(std::size_t{grid.nu} * grid.nv);
+  const auto origin = Points(Side(s, 0), false).front();
+  const auto edge = [](const SplineAxis& axis, double low, double high,
+                       unsigned i, unsigned n) {
+    return i == n
+               ? high
+               : Snap(axis, std::lerp(low, high, static_cast<double>(i) / n));
+  };
+  for (unsigned i = 0; i < grid.nu; ++i) {
+    const auto strip =
+        RestrictAxis(s, true, edge(s.u, r[0], r[1], i, grid.nu),
+                     edge(s.u, r[0], r[1], i + 1, grid.nu), checks);
+    if (!strip.ok()) return Return::Err(strip.error());
+    for (unsigned j = 0; j < grid.nv; ++j) {
+      const auto part =
+          RestrictAxis(strip.value(), false, edge(s.v, r[2], r[3], j, grid.nv),
+                       edge(s.v, r[2], r[3], j + 1, grid.nv), checks);
+      if (!part.ok()) return Return::Err(part.error());
+      auto cell = MakeCell(part.value(), origin, checks);
+      if (!cell.ok()) return Return::Err(cell.error());
+      if (!cell.value()) return Return::Ok(std::nullopt);
+      grid.cells.push_back(*std::move(cell).value());
+      constexpr std::uint64_t kNeighbours = 4;
+      if (!b::Spend(checks, 16 * kNeighbours)) return Return::Err(Limit());
+      if (!Monotone(grid, i ? i - 1 : 0, j ? j - 1 : 0, i, j))
+        return Return::Ok(std::nullopt);
+    }
+  }
+  return Return::Ok(std::move(grid));
+}
+// Whether each two cells are separated or lie in an injective rectangle.
+Result<bool> IsSimple(const Grid& grid, bool closed_u, uint64_t& checks) {
+  using Return = Result<bool>;
+  const auto& [nu, nv, cells] = grid;
+  for (std::size_t a = 0; a < cells.size(); ++a)
+    for (std::size_t c = a; c < cells.size(); ++c) {
+      if (!b::Spend(checks, 4)) return Return::Err(Limit());
+      auto i0 = static_cast<unsigned>(a / nv),
+           i1 = static_cast<unsigned>(c / nv);
+      // The shorter way between the cells can cross the seam.
+      if (closed_u && 2 * (i1 - i0) > nu) i0 = std::exchange(i1, i0 + nu);
+      const auto ja = static_cast<unsigned>(a % nv),
+                 jc = static_cast<unsigned>(c % nv);
+      const auto j0 = std::min(ja, jc), j1 = std::max(ja, jc);
+      if ((i1 > i0 + 1 || j1 > j0 + 1) && Separated(cells[a], cells[c]))
+        continue;
+      if (!b::Spend(checks, 16 * std::uint64_t{i1 - i0 + 1} * (j1 - j0 + 1)))
+        return Return::Err(Limit());
+      if (!Monotone(grid, i0, j0, i1, j1)) return Return::Ok(false);
+    }
+  return Return::Ok(true);
+}
 // The patch is split into cells. Two cells are either separated by a plane, or
 // the projection of their common parameter rectangle to a plane, followed by a
 // fixed linear map, has a Jacobian with a positive definite symmetric part
@@ -675,148 +831,12 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
   if (!closed_u)
     grids =
         coils ? grids.last(kCoilGrids) : grids.first(grids.size() - kCoilGrids);
-  const auto origin = Points(Side(s, 0), false).front();
-  for (const auto& [nu, nv] : grids) {
-    std::vector<Cell> cells;
-    cells.reserve(std::size_t{nu} * nv);
-    const auto edge = [](const SplineAxis& axis, double low, double high,
-                         unsigned i, unsigned n) {
-      return i == n
-                 ? high
-                 : Snap(axis, std::lerp(low, high, static_cast<double>(i) / n));
-    };
-    bool resolved = true;
-    for (unsigned i = 0; i < nu; ++i) {
-      const auto strip = RestrictAxis(s, true, edge(s.u, r[0], r[1], i, nu),
-                                      edge(s.u, r[0], r[1], i + 1, nu), checks);
-      if (!strip.ok()) return Return::Err(strip.error());
-      for (unsigned j = 0; j < nv; ++j) {
-        const auto part =
-            RestrictAxis(strip.value(), false, edge(s.v, r[2], r[3], j, nv),
-                         edge(s.v, r[2], r[3], j + 1, nv), checks);
-        if (!part.ok()) return Return::Err(part.error());
-        if (!b::Spend(checks, part.value().controls.values.size()))
-          return Return::Err(Limit());
-        const auto jet = Enclose(part.value(), origin, checks);
-        if (!jet.ok()) return Return::Err(jet.error());
-        Cell cell{jet.value(), {}, {}, {}};
-        for (unsigned k = 0; k < 3; ++k)
-          resolved = resolved && b::Valid(cell.jet.p[k]) &&
-                     b::Valid(cell.jet.u[k]) && b::Valid(cell.jet.v[k]);
-        const auto middle = [](const V& v) {
-          return Vector3{
-              static_cast<double>(std::midpoint(v[0].low, v[0].high)),
-              static_cast<double>(std::midpoint(v[1].low, v[1].high)),
-              static_cast<double>(std::midpoint(v[2].low, v[2].high))};
-        };
-        if (resolved) {
-          cell.center = middle(cell.jet.p);
-          cell.du = middle(cell.jet.u);
-          cell.dv = middle(cell.jet.v);
-        }
-        cells.push_back(std::move(cell));
-      }
-    }
-    if (!resolved) continue;
-    const auto separated = [](const Cell& x, const Cell& y) {
-      const auto gap = Sub(y.center, x.center);
-      // The part of a tangent across the other one separates oblique strips.
-      const auto across = [](Vector3 a, Vector3 c) {
-        const double square = Dot(c, c);
-        return square > 0 ? Sub(a, Scale(c, Dot(a, c) / square)) : a;
-      };
-      for (const Vector3 axis :
-           {Vector3{1, 0, 0}, Vector3{0, 1, 0}, Vector3{0, 0, 1}, gap, x.du,
-            x.dv, y.du, y.dv, across(x.du, x.dv), across(x.dv, x.du),
-            across(y.du, y.dv), across(y.dv, y.du)}) {
-        const auto p = b::Dot(x.jet.p, b::Vec(axis)),
-                   q = b::Dot(y.jet.p, b::Vec(axis));
-        if (p.high < q.low || q.high < p.low) return true;
-      }
-      return false;
-    };
-    const auto monotone = [&](unsigned i0, unsigned j0, unsigned i1,
-                              unsigned j1) {
-      // Average tangents of the rectangle give the plane and the linear map.
-      Vector3 du{}, dv{};
-      for (unsigned i = i0; i <= i1; ++i)
-        for (unsigned j = j0; j <= j1; ++j) {
-          const auto& c = cells[std::size_t{i % nu} * nv + j];
-          du = {du.x + c.du.x, du.y + c.du.y, du.z + c.du.z};
-          dv = {dv.x + c.dv.x, dv.y + c.dv.y, dv.z + c.dv.z};
-        }
-      const double aa = Dot(du, du), ab = Dot(du, dv), bb = Dot(dv, dv),
-                   determinant = aa * bb - ab * ab;
-      if (!std::isfinite(determinant) || determinant <= 1e-12 * aa * bb)
-        return false;
-      // Dual basis. Any weight of the parameters proves the same. Both weigh
-      // the same first; narrow fans whose generators differ in length need
-      // another ratio.
-      const auto eu =
-          Sub(Scale(du, bb / determinant), Scale(dv, ab / determinant));
-      const auto other =
-          Sub(Scale(dv, aa / determinant), Scale(du, ab / determinant));
-      const auto proven = [&](double scale) {
-        const auto ev = Scale(other, 1 / scale);
-        for (unsigned i = i0; i <= i1; ++i)
-          for (unsigned j = j0; j <= j1; ++j) {
-            const auto& c = cells[std::size_t{i % nu} * nv + j].jet;
-            const auto positive = [&](const auto& along) {
-              const auto m00 = along(c.u, c.us, eu),
-                         m01 = b::Mul(along(c.v, c.vs, eu), b::Exact(scale)),
-                         m10 = along(c.u, c.us, ev),
-                         m11 = b::Mul(along(c.v, c.vs, ev), b::Exact(scale));
-              const auto mixed = b::Add(m01, m10);
-              const auto bound =
-                  std::max(std::abs(mixed.low), std::abs(mixed.high));
-              return b::Valid(m00) && b::Valid(m11) && b::Valid(mixed) &&
-                     m00.low > 0 && m11.low > 0 &&
-                     bound * bound < 4 * m00.low * m11.low;
-            };
-            // The box of a derivative that only changes its length contains
-            // other directions, too. Its coefficients do not.
-            if (!positive(
-                    [](const V& box, const std::vector<V>&, Vector3 axis) {
-                      return b::Dot(box, b::Vec(axis));
-                    }) &&
-                (c.us.empty() ||
-                 !positive(
-                     [](const V&, const std::vector<V>& hull, Vector3 axis) {
-                       I out{b::kInfinity, -b::kInfinity};
-                       for (const auto& v : hull)
-                         out = Hull(out, b::Dot(v, b::Vec(axis)));
-                       return out;
-                     })))
-              return false;
-          }
-        return true;
-      };
-      const double balanced = std::sqrt(aa / bb);
-      constexpr std::array<double, 7> kRatios{1,   4,      16,     64,
-                                              256, 1. / 4, 1. / 16};
-      return std::any_of(kRatios.begin(), kRatios.end(), [&](double ratio) {
-        return proven(ratio * balanced);
-      });
-    };
-    // Rectangles of cells whose hulls cannot be separated.
-    bool valid = true;
-    for (std::size_t a = 0; a < cells.size() && valid; ++a)
-      for (std::size_t c = a; c < cells.size() && valid; ++c) {
-        if (!b::Spend(checks, 4)) return Return::Err(Limit());
-        auto i0 = static_cast<unsigned>(a / nv),
-             i1 = static_cast<unsigned>(c / nv);
-        // The shorter way between the cells can cross the seam.
-        if (closed_u && 2 * (i1 - i0) > nu) i0 = std::exchange(i1, i0 + nu);
-        const auto ja = static_cast<unsigned>(a % nv),
-                   jc = static_cast<unsigned>(c % nv);
-        const auto j0 = std::min(ja, jc), j1 = std::max(ja, jc);
-        if (i1 > i0 + 1 || j1 > j0 + 1)
-          if (separated(cells[a], cells[c])) continue;
-        if (!b::Spend(checks, 16 * std::uint64_t{i1 - i0 + 1} * (j1 - j0 + 1)))
-          return Return::Err(Limit());
-        valid = monotone(i0, j0, i1, j1);
-      }
-    if (valid) return Return::Ok(true);
+  for (const auto& size : grids) {
+    const auto grid = MakeGrid(s, r, size, checks);
+    if (!grid.ok()) return Return::Err(grid.error());
+    if (!grid.value()) continue;
+    const auto simple = IsSimple(*grid.value(), closed_u, checks);
+    if (!simple.ok() || simple.value()) return simple;
   }
   return Return::Err(
       Failure("Spline patch is not certified as regular and simple"));
@@ -1118,6 +1138,28 @@ Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
   const auto jet = Enclose(part.value(), origin, checks);
   if (!jet.ok()) return Return::Err(jet.error());
   return Return::Ok({jet.value().p, jet.value().u, jet.value().v});
+}
+bool ProvenSurfaces::Contains(const NurbsSurfaceGeometry& surface,
+                              const std::array<double, 4>& rectangle,
+                              double tolerance, bool closed_u) const {
+  const auto same_axis = [](const SplineAxis& x, const SplineAxis& y) {
+    return x.degree == y.degree && x.control_count == y.control_count &&
+           x.knots == y.knots && x.multiplicities == y.multiplicities;
+  };
+  return std::ranges::any_of(entries_, [&](const Entry& entry) {
+    return entry.closed_u == closed_u && entry.tolerance == tolerance &&
+           entry.rectangle == rectangle &&
+           entry.surface.controls.rational == surface.controls.rational &&
+           entry.surface.controls.dimension == surface.controls.dimension &&
+           same_axis(entry.surface.u, surface.u) &&
+           same_axis(entry.surface.v, surface.v) &&
+           entry.surface.controls.values == surface.controls.values;
+  });
+}
+void ProvenSurfaces::Add(const NurbsSurfaceGeometry& surface,
+                         const std::array<double, 4>& rectangle,
+                         double tolerance, bool closed_u) {
+  entries_.push_back({surface, rectangle, tolerance, closed_u});
 }
 Result<bool> CertifyRegularNurbsSurface(const NurbsSurfaceGeometry& surface,
                                         const std::array<double, 4>& r,

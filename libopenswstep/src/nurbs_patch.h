@@ -5,6 +5,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "convex_boundary.h"
 #include "step_writer.h"
@@ -68,6 +69,27 @@ struct SurfaceBounds {
     const openparasolid::NurbsSurfaceGeometry& surface,
     const std::array<double, 4>& rectangle, double tolerance, uint64_t& checks,
     bool closed_u = false, bool coils = false);
+// Surfaces with this proof. A body is prepared again with finer bounds of its
+// volume if they do not suffice, and then needs the same proofs again.
+class ProvenSurfaces {
+ public:
+  [[nodiscard]] bool Contains(
+      const openparasolid::NurbsSurfaceGeometry& surface,
+      const std::array<double, 4>& rectangle, double tolerance,
+      bool closed_u) const;
+  void Add(const openparasolid::NurbsSurfaceGeometry& surface,
+           const std::array<double, 4>& rectangle, double tolerance,
+           bool closed_u);
+
+ private:
+  struct Entry {
+    openparasolid::NurbsSurfaceGeometry surface;
+    std::array<double, 4> rectangle;
+    double tolerance;
+    bool closed_u;
+  };
+  std::vector<Entry> entries_;
+};
 // The side of the surface that is a point: V low, U high, V high or U low.
 [[nodiscard]] std::optional<unsigned> CollapsedSide(
     const openparasolid::NurbsSurfaceGeometry& surface, double tolerance);

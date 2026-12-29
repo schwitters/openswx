@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "bernstein.h"
 #include "nurbs_wire.h"
 #include "openparasolid/evaluate.h"
 
@@ -161,25 +162,9 @@ std::array<double, 4> Domain(const NurbsSurfaceGeometry& s) {
 // --- Composition ----------------------------------------------------------
 // Bernstein coefficients of a polynomial of any degree.
 using Polynomial = std::vector<I>;
-long double Choose(std::size_t n, std::size_t k) {
-  long double out = 1;
-  for (std::size_t i = 1; i <= k; ++i)
-    out =
-        out * static_cast<long double>(n + 1 - i) / static_cast<long double>(i);
-  return std::round(out);
-}
 Polynomial Product(const Polynomial& a, const Polynomial& c) {
-  const auto p = a.size() - 1, q = c.size() - 1;
-  Polynomial out(p + q + 1);
-  // Binomials of these degrees are exact in long double.
-  for (std::size_t i = 0; i <= p; ++i)
-    for (std::size_t j = 0; j <= q; ++j)
-      out[i + j] = b::Add(
-          out[i + j],
-          b::Mul(b::Exact(Choose(p, i) * Choose(q, j)), b::Mul(a[i], c[j])));
-  for (std::size_t i = 0; i <= p + q; ++i)
-    out[i] = b::Div(out[i], b::Exact(Choose(p + q, i)));
-  return out;
+  return MultiplyBernstein({0, static_cast<unsigned>(a.size() - 1), a},
+                           {0, static_cast<unsigned>(c.size() - 1), c});
 }
 Polynomial Sum(const Polynomial& a, const Polynomial& c) {
   Polynomial out(a.size());

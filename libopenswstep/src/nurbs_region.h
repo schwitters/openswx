@@ -27,12 +27,13 @@ struct NurbsRegion {
 // The volume is enclosed by interval bounds on a grid, which is coarse: it only
 // has to decide the orientation of a closed shell. `refinement` divides its
 // cells further along both parameters if that does not suffice; zero starts
-// with a much coarser grid.
+// with a much coarser grid. Proofs of the surface that are already in `proven`
+// are skipped, and new ones are added.
 [[nodiscard]] openparasolid::Result<NurbsRegion> ValidateNurbsRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
-    unsigned refinement = 1);
+    unsigned refinement = 1, ProvenSurfaces* proven = nullptr);
 // The part of a closed B-surface around loops that do not wind around it, but
 // may cross its seam. It is open and has the same points.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
@@ -48,6 +49,6 @@ MoveNurbsSeam(std::span<const std::vector<PlanarCurve>> loops,
     std::span<const std::vector<PlanarCurve>> loops,
     const openparasolid::NurbsSurfaceGeometry& surface, bool natural_sense,
     openparasolid::Vector3 volume_origin, double tolerance, uint64_t& checks,
-    unsigned refinement = 1);
+    unsigned refinement = 1, ProvenSurfaces* proven = nullptr);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_NURBS_REGION_H_

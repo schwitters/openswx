@@ -251,7 +251,7 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
                              NurbsSurfaceGeometry surface, bool natural_sense,
                              Vector3 volume_origin, double tolerance, bool band,
                              uint64_t& checks, unsigned refinement,
-                             bool coils = false) {
+                             ProvenSurfaces* proven, bool coils = false) {
   using Return = Result<NurbsRegion>;
   const double conic = tolerance / 64;
   std::vector<std::vector<Curve>> curves;
@@ -378,8 +378,13 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
       region = std::move(close);
   }
   if (!region.ok()) return Return::Err(region.error());
+  const bool known = proven && proven->Contains(surface, r, tolerance, band);
   auto regular =
-      CertifyRegularNurbsSurface(surface, r, tolerance, checks, band);
+      known ? Result<bool>::Ok(true)
+            : CertifyRegularNurbsSurface(surface, r, tolerance, checks, band);
+  // Not for coils, which also need another grid below.
+  if (proven && !known && regular.ok())
+    proven->Add(surface, r, tolerance, band);
   const bool coiled = !regular.ok() && coils &&
                       regular.error().code != ErrorCode::kResourceLimit;
   if (coiled)
@@ -591,7 +596,7 @@ Result<NurbsRegion> ValidateNurbsRegion(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,
     Vector3 volume_origin, double tolerance, uint64_t& checks,
-    unsigned refinement) {
+    unsigned refinement, ProvenSurfaces* proven) {
   auto surface = PrepareNurbsSurface(source, tolerance);
   if (!surface.ok()) return Result<NurbsRegion>::Err(surface.error());
   // The loops must close without crossing a seam.
@@ -603,14 +608,15 @@ Result<NurbsRegion> ValidateNurbsRegion(
              v = Unfold(smooth, false, tolerance / 4);
   // A surface that turns back is not searched thoroughly: without the turns it
   // is better, even if it could be proven as it is.
-  auto region = Validate(loops, std::move(open), natural_sense, volume_origin,
-                         tolerance, false, checks, refinement, !u && !v);
+  auto region =
+      Validate(loops, std::move(open), natural_sense, volume_origin, tolerance,
+               false, checks, refinement, proven, !u && !v);
   if (region.ok() || region.error().code == ErrorCode::kResourceLimit ||
       (!u && !v))
     return region;
   auto unfolded =
       Validate(loops, std::move(smooth), natural_sense, volume_origin,
-               tolerance, false, checks, refinement, true);
+               tolerance, false, checks, refinement, proven, true);
   return unfolded.ok() ? std::move(unfolded) : std::move(region);
 }
 Result<NurbsSurfaceGeometry> MoveNurbsSeam(
@@ -683,7 +689,7 @@ Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,
     Vector3 volume_origin, double tolerance, uint64_t& checks,
-    unsigned refinement) {
+    unsigned refinement, ProvenSurfaces* proven) {
   using Return = Result<NurbsRegion>;
   auto prepared = PrepareNurbsSurface(source, tolerance);
   if (!prepared.ok()) return Return::Err(prepared.error());
@@ -797,7 +803,7 @@ Result<NurbsRegion> ValidateNurbsBand(
   // Swapping the parameters turns the natural normal around.
   auto region =
       Validate(parts, std::move(turn).value(), natural_sense != transposed,
-               volume_origin, tolerance, true, checks, refinement);
+               volume_origin, tolerance, true, checks, refinement, proven);
   if (!region.ok()) return region;
   auto patch = std::move(region).value().patch;
   if (transposed) patch.volume6 = b::Mul(patch.volume6, b::Exact(-1));
