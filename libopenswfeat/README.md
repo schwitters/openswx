@@ -44,7 +44,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Other dimensions of sketches, sketches | Not read |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the start condition and the faces or vertices that they refer to |
-| End conditions of holes and revolutions | Not read |
+| End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
+| End conditions of revolutions and simple holes | Not read |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -137,6 +138,25 @@ An extruded boss or cut has an object `moEndSpec_c`:
 The object has no name. It is recognised by the number of its class, and belongs
 to the last feature before it. Cosmetic threads in between are skipped, because
 they are stored inside the feature that they belong to.
+
+## Holes
+
+The hole wizard stores the end condition in front of the names of the dimensions
+of the hole:
+
+| Contents |
+| --- |
+| at least 18 zeros |
+| u32, end condition as in `swEndConditions_e` |
+| the object that the hole reaches: `moSingleFaceRef_w`, `moPointRef_w` or none |
+| f64, a length |
+| u32, 1 |
+| two or more names in the language of SolidWorks, such as `Hole Dia.` |
+| u32, type of the hole |
+
+The object is not understood. It is searched backwards from the names, up to the
+last text. If there is more than one candidate, the hole counts as unreadable.
+The sketches, threads and alignment groups of a hole are stored inside it.
 
 ## Faces
 

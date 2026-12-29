@@ -19,7 +19,6 @@
 // its class number.
 
 namespace openswfeat::internal {
-namespace {
 
 EndCondition ToEndCondition(uint32_t value) {
   switch (value) {
@@ -45,6 +44,8 @@ EndCondition ToEndCondition(uint32_t value) {
       return EndCondition::kUnknown;
   }
 }
+
+namespace {
 
 // Fails if the fields do not fit.
 std::optional<Extrusion> ReadExtrusion(std::span<const uint8_t> data,

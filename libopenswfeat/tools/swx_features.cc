@@ -110,10 +110,17 @@ void PrintExtrusion(const Feature& feature) {
             << (extrusion.cuts_outside ? "outside" : "-") << "\n";
 }
 
+void PrintHole(const Feature& feature) {
+  if (!feature.hole) return;
+  std::cout << "hole\t" << feature.id.value << "\t"
+            << ToString(feature.hole->end) << "\n";
+}
+
 bool ConcernsDimensions(openswfeat::LimitationCode code) {
   using openswfeat::LimitationCode;
   return code == LimitationCode::kDimensionsWithoutFeature ||
          code == LimitationCode::kUnreadableExtrusions ||
+         code == LimitationCode::kUnreadableHoles ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -125,6 +132,7 @@ void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
               << (feature.rolled_back ? "rolled back" : "-") << "\n";
     if (!with_dimensions) continue;
     PrintExtrusion(feature);
+    PrintHole(feature);
     PrintDimensions(feature);
   }
 }

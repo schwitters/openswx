@@ -14,6 +14,9 @@
 
 namespace openswfeat::internal {
 
+/// @param value As in swEndConditions_e of the API.
+[[nodiscard]] EndCondition ToEndCondition(uint32_t value);
+
 /// A feature that an extrusion can follow.
 struct ExtrusionOwner {
   std::size_t begin = 0;

@@ -127,6 +127,56 @@ class ExtrusionWriter : public FeatureWriter {
   }
 };
 
+enum class StoredReference { kNone, kFace, kVertex };
+
+struct StoredHole {
+  uint32_t end = 0;
+  StoredReference reference = StoredReference::kNone;
+  std::size_t zeros = 30;  // in front of the end
+  uint32_t type = 230;
+  std::vector<std::string> names{"Hole Dia.", "Hole Depth"};
+};
+
+class HoleWriter : public FeatureWriter {
+ public:
+  using FeatureWriter::FeatureWriter;
+
+  void Hole(const StoredHole& hole) {
+    AppendU16(out, 1);
+    AppendZeros(out, hole.zeros);
+    AppendU32(out, hole.end);
+    switch (hole.reference) {
+      case StoredReference::kNone:
+        AppendU16(out, 0);
+        break;
+      case StoredReference::kFace:
+        Object("moSingleFaceRef_w");
+        Tag(kOtherTag);
+        Reference();
+        break;
+      case StoredReference::kVertex:
+        Object("moPointRef_w");
+        Object("moCompVertex_c");
+        Reference();
+        break;
+    }
+    AppendZeros(out, 8);
+    AppendU32(out, 1);
+    for (const auto& name : hole.names) AppendText(out, name);
+    AppendU32(out, hole.type);
+    AppendZeros(out, 8);
+  }
+
+ private:
+  // Ends with zeros, so that it looks like a blind end without a reference.
+  void Reference() {
+    Tag(kOtherTag);
+    AppendU32(out, 2);
+    out.insert(out.end(), 40, 0xff);
+    AppendZeros(out, 8);
+  }
+};
+
 struct StoredTolerance {
   uint32_t type = 0;
   double upper = 0;

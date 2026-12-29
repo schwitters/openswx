@@ -14,6 +14,7 @@
 #include "class_numbers.h"
 #include "dimension_stream.h"
 #include "extrusion_stream.h"
+#include "hole_stream.h"
 #include "object_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
@@ -24,12 +25,18 @@
 namespace openswfeat::internal {
 namespace {
 
+constexpr std::string_view kHoleClass = "moHoleWzd_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
 constexpr std::size_t kReservedSize = 4;  // in front of the text of a feature
 
 struct Node {
   KnownObject object;
   Feature feature;
+};
+
+struct StoredFeature {
+  std::size_t begin = 0;
+  std::size_t feature_index = 0;  // in the result
 };
 
 struct NamedObjects {
@@ -178,6 +185,20 @@ bool IsExtrusionClass(std::string_view name) {
   return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
 }
 
+// Whether a feature can be stored inside the hole in front of it. Something
+// that can be the next hole is never a part.
+bool CanBePartOfHole(const Feature& feature) {
+  const auto is_part = [](std::string_view name) {
+    return name.ends_with("ProfileFeature_c") ||
+           name.ends_with("CosmeticThread_c") || name == "moAlignGroup_c";
+  };
+  if (!feature.class_name.empty()) return is_part(feature.class_name);
+  const auto& possible = feature.possible_classes;
+  return std::any_of(possible.begin(), possible.end(), is_part) &&
+         std::find(possible.begin(), possible.end(), kHoleClass) ==
+             possible.end();
+}
+
 ExtrusionOwner ToExtrusionOwner(const Node& node, std::size_t feature_index) {
   const auto& feature = node.feature;
   const auto& possible = feature.possible_classes;
@@ -191,6 +212,35 @@ ExtrusionOwner ToExtrusionOwner(const Node& node, std::size_t feature_index) {
           : IsExtrusionClass(feature.class_name);
   owner.is_thread = feature.class_name.ends_with("CosmeticThread_c");
   return owner;
+}
+
+// Reads the holes of the hole wizard. A feature can be stored several times.
+//
+// @param stored The features in the order of the stream.
+void ReadHoles(std::span<const uint8_t> data,
+               const std::vector<ClassDeclaration>& declarations,
+               const ResolvedClasses& classes,
+               const std::vector<StoredFeature>& stored,
+               FeatureStream& result) {
+  std::map<std::size_t, std::set<std::optional<EndCondition>>> ends;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index] = stored[i];
+    if (result.features[index].class_name != kHoleClass) continue;
+    const auto next = std::find_if(
+        stored.begin() + static_cast<std::ptrdiff_t>(i) + 1, stored.end(),
+        [&](const StoredFeature& other) {
+          return !CanBePartOfHole(result.features[other.feature_index]);
+        });
+    const std::size_t end = next == stored.end() ? data.size() : next->begin;
+    const auto hole = ReadHole(data, declarations, classes, begin, end);
+    ends[index].insert(hole ? std::optional(hole->end) : std::nullopt);
+  }
+  for (const auto& [index, conditions] : ends) {
+    if (conditions.size() == 1 && *conditions.begin())
+      result.features[index].hole = Hole{**conditions.begin()};
+    else
+      ++result.unreadable_holes;
+  }
 }
 
 }  // namespace
@@ -211,6 +261,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   FeatureStream result;
   std::vector<DimensionOwner> owners;
   std::vector<ExtrusionOwner> extrusion_owners;
+  std::vector<StoredFeature> stored;
   // Flat patterns can be stored several times.
   std::map<std::pair<FeatureId, std::string>, std::size_t> indices;
   for (auto& node : nodes) {
@@ -218,6 +269,7 @@ std::optional<FeatureStream> ReadFeatureStream(
         {node.feature.id, node.feature.name}, result.features.size());
     owners.push_back(ToOwner(node, known->second));
     extrusion_owners.push_back(ToExtrusionOwner(node, known->second));
+    stored.push_back({node.object.begin, known->second});
     if (is_new) result.features.push_back(std::move(node.feature));
   }
   auto dimensions =
@@ -237,6 +289,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
+  ReadHoles(data, declarations, classes, stored, result);
   return result;
 }
 

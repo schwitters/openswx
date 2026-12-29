@@ -93,6 +93,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_extrusions > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableExtrusions, configuration.index});
+  if (stream->unreadable_holes > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableHoles, configuration.index});
 }
 
 // The list of the document replaces what the configuration has stored.
@@ -180,6 +183,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "dimensions without feature";
     case LimitationCode::kUnreadableExtrusions:
       return "unreadable extrusions";
+    case LimitationCode::kUnreadableHoles:
+      return "unreadable holes";
     case LimitationCode::kUnreadableSharedDimensions:
       return "unreadable shared dimensions";
   }
