@@ -720,6 +720,16 @@ private:
   std::vector<LineStyleReference> line_styles_;
 };
 
+// The line style before the ID of an object ends with the scale -1 and a zero.
+constexpr std::array<uint8_t, 8> kStyleEnd = {0x00, 0x00, 0x80, 0xBF,
+                                              0x00, 0x00, 0x00, 0x00};
+bool FollowsLineStyle(std::span<const uint8_t> definition, std::size_t offset) {
+  return offset >= kStyleEnd.size() &&
+         std::equal(kStyleEnd.begin(), kStyleEnd.end(),
+                    definition.begin() +
+                        static_cast<std::ptrdiff_t>(offset - kStyleEnd.size()));
+}
+
 // Each object keeps the schema version of the release that created it. A
 // drawing therefore mixes versions, and a missing one drops its annotations as
 // soon as any other object of the sheet is recognized.
@@ -729,6 +739,13 @@ bool IsObjectSchemaVersion(uint16_t version) {
   return (version >= 5000u && version <= 25000u && version % 1000u == 0u) ||
          std::find(kIrregular.begin(), kIrregular.end(), version) !=
              kIrregular.end();
+}
+
+// Behind a line style, the place is certain, so that all versions count. Old
+// objects have irregular ones, such as 2200 and 4400.
+bool IsPlausibleSchemaVersion(uint16_t version) {
+  constexpr uint16_t kOldest = 1000u, kNewest = 25000u;
+  return version >= kOldest && version <= kNewest;
 }
 
 // Finds the IDs of notes that contain other objects, such as a balloon within a
@@ -741,11 +758,7 @@ FindIdsBeforeLinkedObjects(std::span<const uint8_t> definition) {
   constexpr std::string_view kClass = "moLinkedDispObjArray_c";
   constexpr std::array<uint8_t, 6> kDeclaration = {
       0xFF, 0xFF, 0x01, 0x00, static_cast<uint8_t>(kClass.size()), 0x00};
-  // The line style before the ID ends with the scale -1 and a zero.
-  constexpr std::array<uint8_t, 8> kStyleEnd = {0x00, 0x00, 0x80, 0xBF,
-                                                0x00, 0x00, 0x00, 0x00};
   constexpr uint16_t kMaximumLinks = 256u;
-  const std::size_t prefix = kStyleEnd.size() + 4u;
   std::vector<std::size_t> ids;
   const auto name = std::search(definition.begin(), definition.end(),
                                 kClass.begin(), kClass.end());
@@ -756,10 +769,7 @@ FindIdsBeforeLinkedObjects(std::span<const uint8_t> definition) {
     return ids;
   const std::size_t declaration = name_offset - kDeclaration.size();
   const auto follows_style = [&](std::size_t offset) {
-    return offset >= prefix &&
-           std::equal(kStyleEnd.begin(), kStyleEnd.end(),
-                      definition.begin() +
-                          static_cast<std::ptrdiff_t>(offset - prefix));
+    return offset >= 4u && FollowsLineStyle(definition, offset - 4u);
   };
   if (!std::equal(kDeclaration.begin(), kDeclaration.end(),
                   definition.begin() +
@@ -1243,7 +1253,10 @@ Result<std::vector<uint32_t>> DrawingGeometryReader::ReadDisplayObjectIds(
             definition.begin() + static_cast<std::ptrdiff_t>(offset + 4u))) {
       continue;
     }
-    if (IsObjectSchemaVersion(ReadU16Le(definition, offset + 10u)))
+    const uint16_t version = ReadU16Le(definition, offset + 10u);
+    if (IsObjectSchemaVersion(version) ||
+        (IsPlausibleSchemaVersion(version) &&
+         FollowsLineStyle(definition, offset)))
       add(offset);
   }
   return Result<std::vector<uint32_t>>::Ok(

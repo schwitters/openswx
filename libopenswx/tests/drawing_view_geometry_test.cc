@@ -4102,6 +4102,35 @@ TEST(DrawingViewGeometryTest, ReadsLegacySchemaVersionDisplayObjectIds) {
   EXPECT_EQ(ids.value()[6], 6700u);
 }
 
+TEST(DrawingViewGeometryTest, ReadsIdsOfAllVersionsBehindLineStyles) {
+  const std::vector<uint8_t> style_end = {0, 0, 0x80, 0xBF, 0, 0, 0, 0};
+  std::vector<uint8_t> def;
+  AppendUtf16(def, "Sheet1");
+  const auto add = [&](uint32_t id, uint16_t version, bool styled) {
+    def.resize(def.size() + 16u, 0u);
+    if (styled)
+      def.insert(def.end(), style_end.begin(), style_end.end());
+    else
+      def.insert(def.end(), style_end.size(), 0x11u);
+    AppendU32(def, id);
+    def.insert(def.end(), {0, 0, 0, 0, 0, 0, static_cast<uint8_t>(version),
+                           static_cast<uint8_t>(version >> 8)});
+  };
+  add(501u, 2200u, true);
+  add(502u, 4400u, true);
+  add(503u, 1000u, true);
+  // Elsewhere, only known versions prove an object.
+  add(504u, 2200u, false);
+  // Not versions.
+  add(505u, 999u, true);
+  add(506u, 25001u, true);
+  const std::vector<std::string> sheets = {"Sheet1"};
+  const auto ids =
+      DrawingGeometryReader::ReadDisplayObjectIds(def, sheets, "Sheet1");
+  ASSERT_TRUE(ids.ok()) << ids.error();
+  EXPECT_EQ(ids.value(), (std::vector<uint32_t>{501u, 502u, 503u}));
+}
+
 TEST(DrawingViewGeometryTest, ReadsIdsOfNotesWithLinkedObjects) {
   const auto style_end = [](std::vector<uint8_t> &data) {
     data.insert(data.end(), {0, 0, 0x80, 0xBF, 0, 0, 0, 0});
