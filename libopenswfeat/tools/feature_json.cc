@@ -26,6 +26,7 @@ Json ToJson(const openswfeat::Tolerance& tolerance);
 Json ToJson(const openswfeat::Dimension& dimension);
 Json ToJson(const openswfeat::ExtrusionReference& reference);
 Json ToJson(const openswfeat::FaceStep& step);
+Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
@@ -150,6 +151,17 @@ Json ToJson(const openswfeat::Revolution& revolution) {
   return {{"end", ToString(revolution.end)},
           {"second_end", NameToJson(revolution.second_end)},
           {"reversed", FlagToJson(revolution.is_reversed)}};
+}
+
+Json ToJson(const openswfeat::Edge& edge) {
+  return {{"faces",
+           {{{"face", ListToJson(edge.first_face)}},
+            {{"face", ListToJson(edge.second_face)}}}}};
+}
+
+Json ToJson(const openswfeat::ReplacedEdges& replaced) {
+  return {{"edges", ListToJson(replaced.edges)},
+          {"unreadable", replaced.unreadable}};
 }
 
 // Writes the parts of a sketch. The points of a plane sketch have two
@@ -333,6 +345,8 @@ Json ToJson(const Feature& feature) {
   if (feature.extrusion) json["extrusion"] = ToJson(*feature.extrusion);
   if (feature.hole) json["hole"] = ToJson(*feature.hole);
   if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
+  if (feature.replaced_edges)
+    json["replaced_edges"] = ToJson(*feature.replaced_edges);
   if (!feature.dimensions.empty())
     json["dimensions"] = ListToJson(feature.dimensions);
   if (!feature.unreadable_dimensions.empty())
@@ -368,22 +382,38 @@ Json FaceToJson(const PartFace& face, const std::vector<Feature>& features) {
   return {{"node", face.node}, {"histories", std::move(histories)}};
 }
 
-// Adds the faces of the saved bodies that a reference means.
-void AddNodes(const std::optional<openswfeat::ExtrusionReference>& reference,
+// Adds the faces of the saved bodies that have these steps.
+void AddNodes(const std::vector<openswfeat::FaceStep>& steps,
               const std::vector<PartFace>& faces, Json& json) {
-  if (!reference || reference->face.empty()) return;
   Json nodes = Json::array();
   for (const auto& face : faces)
     if (std::ranges::any_of(face.histories, [&](const auto& history) {
-          return openswfeat::IsSameFace(history.steps, reference->face);
+          return openswfeat::IsSameFace(history.steps, steps);
         }))
       nodes.push_back(face.node);
   json["nodes"] = std::move(nodes);
 }
 
+void AddNodes(const std::optional<openswfeat::ExtrusionReference>& reference,
+              const std::vector<PartFace>& faces, Json& json) {
+  if (reference && !reference->face.empty())
+    AddNodes(reference->face, faces, json);
+}
+
+void AddNodes(const openswfeat::ReplacedEdges& replaced,
+              const std::vector<PartFace>& faces, Json& json) {
+  for (std::size_t i = 0; i < replaced.edges.size(); ++i) {
+    Json& written = json["edges"][i]["faces"];
+    AddNodes(replaced.edges[i].first_face, faces, written[0]);
+    AddNodes(replaced.edges[i].second_face, faces, written[1]);
+  }
+}
+
 void AddNodes(const std::vector<Feature>& features,
               const std::vector<PartFace>& faces, Json& json) {
   for (std::size_t i = 0; i < features.size(); ++i) {
+    if (const auto& replaced = features[i].replaced_edges)
+      AddNodes(*replaced, faces, json[i]["replaced_edges"]);
     const auto& extrusion = features[i].extrusion;
     if (!extrusion) continue;
     Json& written = json[i]["extrusion"];

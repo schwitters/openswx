@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "openswfeat/dimension.h"
+#include "openswfeat/edge.h"
 #include "openswfeat/extrusion.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
@@ -69,6 +70,10 @@ struct Feature {
   /// a revolution if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadableRevolutions.
   std::optional<Revolution> revolution;
+  /// What a fillet or chamfer replaces. Absent for other features, and for a
+  /// fillet or chamfer if it cannot be read for certain. The latter is reported
+  /// as LimitationCode::kUnreadableEdges, also if only some edges are missing.
+  std::optional<ReplacedEdges> replaced_edges;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -128,6 +133,8 @@ enum class LimitationCode {
   /// not
   /// known.
   kUnreadableRevolutions,
+  /// Some edges of fillets and chamfers of a configuration cannot be read.
+  kUnreadableEdges,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
   /// Some plane sketches of a configuration cannot be read.

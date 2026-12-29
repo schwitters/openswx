@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswfeat/edge.h"
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "feature_stream.h"
+#include "stream_writer.h"
+
+namespace openswfeat {
+namespace {
+
+using namespace test;  // NOLINT: the writers are only for tests
+
+using StoredFace = std::vector<StoredStep>;
+
+const std::string kEnd = "moEndFace3IntSurfIdRep_c";
+const std::string kSide = "moFromSktEnt3IntSurfIdRep_c";
+const std::string kFilletFace = "moFilletSurfIdRep_c";
+constexpr uint32_t kNoNumber = 0xffffffff;
+
+const StoredFace kTop{{kEnd, 32, {1, 0, 0}}};
+const StoredFace kLeft{{kSide, 32, {5, kNoNumber, 0}}};
+const StoredFace kRight{{kSide, 32, {6, kNoNumber, 0}}};
+const StoredFace kRound{{kFilletFace, 40, {1}}};
+
+EdgeWriter Start() {
+  EdgeWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moICE_c", 32, "Block");
+  in.Extrusion({.start = 0});
+  return in;
+}
+
+struct Stored {
+  std::string class_name = "Fillet_c";
+  std::vector<StoredEdge> edges;
+};
+
+std::optional<internal::FeatureStream> Read(const std::vector<Stored>& all) {
+  auto in = Start();
+  uint32_t id = 40;
+  for (const auto& stored : all) {
+    in.Feature(stored.class_name, id, "Edges" + std::to_string(id));
+    for (const auto& edge : stored.edges) in.Edge(edge);
+    ++id;
+  }
+  return internal::ReadFeatureStream(in.out);
+}
+
+// Feature, position of the feature, kind and first number of a face.
+using Side = std::tuple<uint32_t, std::size_t, uint32_t, uint32_t>;
+
+Side ToSide(const std::vector<FaceStep>& face) {
+  const auto& step = face.front();
+  return {step.feature_id.value, step.feature_index.value_or(99), step.kind,
+          step.numbers.front()};
+}
+
+std::vector<std::pair<Side, Side>> Sides(const ReplacedEdges& replaced) {
+  std::vector<std::pair<Side, Side>> result;
+  for (const auto& edge : replaced.edges)
+    result.emplace_back(ToSide(edge.first_face), ToSide(edge.second_face));
+  return result;
+}
+
+constexpr Side kTopSide{32, 1, 81, 1}, kLeftSide{32, 1, 83, 5},
+    kRightSide{32, 1, 83, 6};
+
+TEST(ReplacedEdgesTest, AreBetweenTheFirstTwoFaces) {
+  for (const std::string name : {"Fillet_c", "Chamfer_c", "VarFillet_c"}) {
+    const auto stream =
+        Read({{name,
+               {{.faces = {kTop, kLeft, kRight, kRight}},
+                {.faces = {kRight, kTop, kLeft, kLeft}},
+                {.faces = {kTop, kLeft, kRight}, .is_selected = true}}}});
+    ASSERT_TRUE(stream) << name;
+    EXPECT_EQ(stream->unreadable_edges, 0);
+    ASSERT_EQ(stream->features.size(), 3);
+    EXPECT_FALSE(stream->features[1].replaced_edges);
+    const auto& replaced = stream->features[2].replaced_edges;
+    ASSERT_TRUE(replaced) << name;
+    EXPECT_EQ(replaced->unreadable, 0);
+    EXPECT_EQ(Sides(*replaced),
+              (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide},
+                                                  {kRightSide, kTopSide}}));
+  }
+}
+
+TEST(ReplacedEdgesTest, CanBeAtTheFacesOfAnotherFillet) {
+  const auto stream =
+      Read({{"Fillet_c", {{.faces = {kTop, kLeft}}}},
+            {"Fillet_c", {{.faces = {kRound, kTop, kRight, kRight}}}}});
+  ASSERT_TRUE(stream && stream->features.size() == 4);
+  const auto& replaced = stream->features[3].replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(
+      Sides(*replaced),
+      (std::vector<std::pair<Side, Side>>{{Side{40, 2, 72, 1}, kTopSide}}));
+}
+
+TEST(ReplacedEdgesTest, CountsWhatCannotBeRead) {
+  const StoredFace unknown{{"moBackDraftSurfIdRep_c", 32, {1}}};
+  const StoredFace later{{kEnd, 99, {1, 0, 0}}};
+  const auto stream =
+      Read({{"Fillet_c",
+             {{.faces = {kTop, kLeft}},
+              {.faces = {kLeft, kRight}, .known_faces = {57, 60}},
+              {.faces = {kLeft, kRight}, .known_faces = {0}},
+              {.faces = {kTop, unknown}},
+              {.faces = {kTop, later}}}}});
+  ASSERT_TRUE(stream && stream->features.size() == 3);
+  EXPECT_EQ(stream->unreadable_edges, 1);
+  const auto& replaced = stream->features[2].replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->edges.size(), 1);
+  EXPECT_EQ(replaced->unreadable, 4);
+}
+
+TEST(ReplacedEdgesTest, AbsentIfTheyAreNotWhereTheyShouldBe) {
+  const StoredEdge edge{.faces = {kTop, kLeft}};
+  const StoredEdge selected{.faces = {kTop, kLeft}, .is_selected = true};
+  for (const auto& edges :
+       {std::vector<StoredEdge>{}, {selected}, {edge, selected, edge}}) {
+    const auto stream = Read({{"Fillet_c", edges}});
+    ASSERT_TRUE(stream && stream->features.size() == 3);
+    EXPECT_EQ(stream->unreadable_edges, 1);
+    EXPECT_FALSE(stream->features[2].replaced_edges);
+  }
+}
+
+// The two classes have the same number of numbers. Only the other faces with
+// the same class show which one it is.
+TEST(ReplacedEdgesTest, AllFacesTellTheirClassesTogether) {
+  constexpr uint32_t kFirst = 20, kSecond = 23;
+  ObjectWriter configuration(1);
+  for (const auto& name : {kSide, kEnd}) {
+    configuration.Object(name);
+    AppendZeros(configuration.out, 8);
+  }
+  const auto face = [](uint32_t class_number, uint32_t second_number) {
+    return StoredFace{{class_number, 32, {1, second_number, 0}}};
+  };
+  const auto read = [&](const std::vector<StoredEdge>& edges) {
+    auto in = Start();
+    in.Feature("Fillet_c", 40, "Fillet");
+    for (const auto& edge : edges) in.Edge(edge);
+    const auto stream = internal::ReadFeatureStream(in.out, configuration.out);
+    return stream ? stream->features.back().replaced_edges : std::nullopt;
+  };
+  const StoredEdge unclear{
+      .faces = {face(kFirst, kNoNumber), face(kFirst, kNoNumber)}};
+  auto replaced = read({unclear});
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->unreadable, 1);
+  // This can only be an end, and the class before it is then the side.
+  replaced = read({unclear, {.faces = {face(kSecond, 0), face(kSecond, 0)}}});
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->unreadable, 0);
+  ASSERT_EQ(replaced->edges.size(), 2);
+  EXPECT_EQ(replaced->edges[0].first_face.front().kind, 83);
+  EXPECT_EQ(replaced->edges[1].second_face.front().kind, 81);
+  // Here the order of the classes contradicts the faces. Each edge then has to
+  // tell its classes on its own.
+  replaced = read({unclear,
+                   {.faces = {face(kFirst, 0), face(kFirst, 0)}},
+                   {.faces = {face(kSecond, 0), face(kSecond, 0)}}});
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->edges.size(), 2);
+  EXPECT_EQ(replaced->unreadable, 1);
+}
+
+TEST(ReplacedEdgesTest, SurvivesTruncation) {
+  auto in = Start();
+  in.Feature("Fillet_c", 40, "Fillet");
+  const std::size_t begin = in.out.size();
+  in.Edge({.faces = {kTop, kLeft}});
+  for (std::size_t size = begin; size < in.out.size() - 12; ++size) {
+    const auto stream =
+        internal::ReadFeatureStream(std::span(in.out).first(size));
+    ASSERT_TRUE(stream);
+    const auto& replaced = stream->features.back().replaced_edges;
+    EXPECT_TRUE(!replaced || replaced->edges.empty()) << size;
+  }
+}
+
+}  // namespace
+}  // namespace openswfeat

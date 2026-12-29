@@ -22,6 +22,8 @@ struct FeatureStream {
   std::size_t unreadable_extrusions = 0;
   /// The same for revolutions.
   std::size_t unreadable_revolutions = 0;
+  /// Number of the fillets and chamfers of which edges cannot be read.
+  std::size_t unreadable_edges = 0;
   /// Number of the holes of the hole wizard that cannot be read.
   std::size_t unreadable_holes = 0;
   /// Number of the plane sketches that cannot be read.

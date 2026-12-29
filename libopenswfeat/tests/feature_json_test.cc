@@ -152,6 +152,28 @@ TEST(FeatureJsonTest, FindsTheFacesOfAReference) {
   EXPECT_FALSE(written["start_reference"].contains("nodes"));
 }
 
+TEST(FeatureJsonTest, FindsTheFacesOfEdges) {
+  openswfeat::FaceStep first, second;
+  first.feature_id = second.feature_id = FeatureId{32};
+  first.numbers = {1, 0};
+  second.numbers = {2, 0};
+  Feature feature;
+  feature.replaced_edges = {{{{first}, {second}}}, 2};
+  std::vector<ConfigurationFaces> faces{
+      openswx::Result<std::vector<PartFace>>::Ok(
+          {{5, {{{second}, openswfeat::FaceHistoryStatus::kComplete}}}})};
+  const Json written =
+      PartToJson("a", TreeWith(feature), NoDocument(),
+                 faces)["configurations"][0]["features"][0]["replaced_edges"];
+  EXPECT_EQ(written["unreadable"], 2);
+  ASSERT_EQ(written["edges"].size(), 1);
+  const Json& sides = written["edges"][0]["faces"];
+  ASSERT_EQ(sides.size(), 2);
+  EXPECT_EQ(sides[0]["face"][0]["numbers"], Json::array({1, 0}));
+  EXPECT_EQ(sides[0]["nodes"], Json::array());
+  EXPECT_EQ(sides[1]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {
   openswfeat::FeatureTree tree;
   tree.configurations.emplace_back().states = {

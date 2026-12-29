@@ -245,6 +245,46 @@ class ExtrusionWriter : public FeatureWriter {
   }
 };
 
+struct StoredEdge {
+  /// Those next to the edge, and then those at its ends.
+  std::vector<std::vector<StoredStep>> faces;
+  /// Numbers of objects that take the place of the first faces. Zero stands for
+  /// an empty entry.
+  std::vector<uint16_t> known_faces = {};
+  /// It is behind the fields of a reference.
+  bool is_selected = false;
+};
+
+class EdgeWriter : public ExtrusionWriter {
+ public:
+  using ExtrusionWriter::ExtrusionWriter;
+
+  void Edge(const StoredEdge& edge) {
+    if (edge.is_selected) {
+      AppendU16(out, 0x8105);
+      AppendU32(out, 2);
+      AppendZeros(out, 39);
+      out.insert(out.end(), 16, 0xff);
+      AppendZeros(out, 20);
+      AppendU16(out, 18000);
+      AppendU16(out, 0);
+    }
+    AppendU16(out, 0x8106);
+    AppendU32(out, 1);
+    AppendU32(out, 0);
+    AppendU32(out, static_cast<uint32_t>(edge.known_faces.size() +
+                                         edge.faces.size()));
+    AppendU32(out, 0x200);
+    AppendU32(out, 0x001e3934);
+    for (int i = 0; i < 2; ++i)
+      out.insert(out.end(), {0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54});
+    AppendU16(out, 0);
+    for (const uint16_t number : edge.known_faces) AppendU16(out, number);
+    for (const auto& face : edge.faces) Face(face);
+    AppendZeros(out, 12);
+  }
+};
+
 struct StoredRevolution {
   uint32_t end = 0;
   uint32_t second_end = 0;

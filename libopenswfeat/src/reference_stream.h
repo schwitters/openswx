@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-#include "class_numbers.h"
+#include "face_reader.h"
 #include "openswfeat/extrusion.h"
 
 namespace openswfeat::internal {
@@ -31,8 +31,12 @@ struct StoredReference {
 
 /// Finds the references in a part of the stream, in their order.
 [[nodiscard]] std::vector<StoredReference> FindReferences(
-    std::span<const uint8_t> data, const StreamClasses& classes,
-    std::size_t begin, std::size_t end);
+    std::span<const uint8_t> data, const FaceReader& reader, std::size_t begin,
+    std::size_t end);
+
+/// Finds where the common fields of the references end.
+[[nodiscard]] std::vector<std::size_t> FindReferenceEnds(
+    std::span<const uint8_t> data);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_REFERENCE_STREAM_H_

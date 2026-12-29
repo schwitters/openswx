@@ -74,6 +74,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
+| Edges of fillets and chamfers | Read as the two faces that meet at each edge, with one edge for each new face. What is not certain is counted as unreadable. Which edges were selected, and the radius of each edge, are not read |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -217,9 +218,13 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moMirPatternSurfIdRep_c` | 59 | 0, step | | | | |
 
 Classes with "step" have the next step, with the same fields, between the time and
-their own numbers. If the number of a class does not tell which one it is, the place
-of the next face shows how many numbers there are. The face is absent if several
-classes are still possible.
+their own numbers. The class of the second tag is always `moSurfaceIdRep_c`.
+
+The number of a class does not always tell which one it is. But it means the same one
+in the whole stream, and classes that are declared later have greater numbers. All
+lists of faces are therefore read together: each shows with the place of its next face
+how many numbers a class has. A face is absent if several classes are still possible.
+If the lists contradict each other, each face has to be clear on its own.
 
 A point follows the number -12345, which is stored three times as an i32: u32 zero,
 u16 version, 14 zeros, u32 0xffffffff in newer files, and three f64 in metres. In
@@ -228,6 +233,28 @@ files with a version below 10000, the fields are different and the point is not 
 The objects have no name. They are recognised by the number of their class, and belong
 to the last feature before it. Cosmetic threads in between are skipped, because
 they are stored inside the feature that they belong to.
+
+## Edges of fillets and chamfers
+
+The classes `Fillet_c`, `VarFillet_c` and `Chamfer_c` first have the list of their new
+faces and then, in the same order, the edge that each of them replaces:
+
+| Size | Contents |
+| --- | --- |
+| | Tag |
+| 8 | u32 one, u32 zero |
+| 4 | u32 number of entries |
+| 8 | Not known |
+| 18 | The mark of a list of faces and a u16 zero, as above |
+| | The entries |
+
+An entry is a face as above, a u16 zero, or the number of a face that is stored
+already. The edge is between the first two faces, and the others are at its ends. An
+edge counts as unreadable if one of the first two has only a number.
+
+The references to the selected edges follow. They have the same fields behind those
+that all references begin with, or only the number of an edge of the list. References
+of dimensions look the same as those of edges. This is why only the list is used.
 
 ## Sketches
 

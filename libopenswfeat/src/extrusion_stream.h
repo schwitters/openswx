@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "class_numbers.h"
+#include "face_reader.h"
 #include "object_search.h"
 #include "openswfeat/extrusion.h"
 
@@ -29,7 +30,8 @@ struct ExtrusionStream {
 /// @param feature_count Greater than the index of each feature.
 [[nodiscard]] ExtrusionStream ReadExtrusions(
     std::span<const uint8_t> data, const StreamClasses& stream_classes,
-    const std::vector<ObjectOwner>& owners, std::size_t feature_count);
+    const FaceReader& faces, const std::vector<ObjectOwner>& owners,
+    std::size_t feature_count);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_EXTRUSION_STREAM_H_

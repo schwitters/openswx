@@ -181,6 +181,30 @@ void PrintRevolution(const Feature& feature) {
     std::cout << "unknown\n";
 }
 
+// Each step as its feature, its kind and its numbers.
+std::string FaceText(const std::vector<openswfeat::FaceStep>& face) {
+  std::string text;
+  for (const auto& step : face) {
+    if (!text.empty()) text += ", ";
+    text +=
+        std::to_string(step.feature_id.value) + " " + std::to_string(step.kind);
+    for (const uint32_t number : step.numbers)
+      text += " " + std::to_string(number);
+  }
+  return text;
+}
+
+void PrintEdges(const Feature& feature) {
+  if (!feature.replaced_edges) return;
+  for (const auto& edge : feature.replaced_edges->edges)
+    std::cout << "edge\t" << feature.id.value << "\t"
+              << FaceText(edge.first_face) << "\t" << FaceText(edge.second_face)
+              << "\n";
+  if (const auto count = feature.replaced_edges->unreadable; count > 0)
+    std::cout << "unreadable edges\t" << feature.id.value << "\t" << count
+              << "\n";
+}
+
 std::string PointText(const openswfeat::SketchPoint& point, SketchKind kind) {
   std::string text = NumberText(point.x) + " " + NumberText(point.y);
   if (kind == SketchKind::kSpatial) text += " " + NumberText(point.z);
@@ -361,6 +385,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableExtrusions ||
          code == LimitationCode::kUnreadableHoles ||
          code == LimitationCode::kUnreadableRevolutions ||
+         code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -385,6 +410,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintExtrusion(feature);
     PrintHole(feature);
     PrintRevolution(feature);
+    PrintEdges(feature);
     PrintDimensions(feature);
   }
 }

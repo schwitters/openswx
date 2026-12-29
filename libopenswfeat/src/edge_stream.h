@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_SRC_EDGE_STREAM_H_
+#define OPENSWFEAT_SRC_EDGE_STREAM_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include "face_reader.h"
+#include "openswfeat/edge.h"
+
+namespace openswfeat::internal {
+
+/// Whether features of this class replace edges.
+[[nodiscard]] bool ReplacesEdges(std::string_view class_name);
+
+/// Reads the edges of one fillet or chamfer.
+///
+/// @param begin Where the feature begins.
+/// @param end Where the next one begins.
+/// @return The edges without FaceStep::feature_index. Nothing if they are not
+/// where they are expected.
+[[nodiscard]] std::optional<ReplacedEdges> ReadReplacedEdges(
+    std::span<const uint8_t> data, const FaceReader& faces, std::size_t begin,
+    std::size_t end);
+
+}  // namespace openswfeat::internal
+#endif  // OPENSWFEAT_SRC_EDGE_STREAM_H_

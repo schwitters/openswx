@@ -99,6 +99,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_revolutions > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableRevolutions, configuration.index});
+  if (stream->unreadable_edges > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableEdges, configuration.index});
   if (stream->unreadable_sketches > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableSketches, configuration.index});
@@ -199,6 +202,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable holes";
     case LimitationCode::kUnreadableRevolutions:
       return "unreadable revolutions";
+    case LimitationCode::kUnreadableEdges:
+      return "unreadable edges";
     case LimitationCode::kUnreadableSharedDimensions:
       return "unreadable shared dimensions";
     case LimitationCode::kUnreadableSketches:

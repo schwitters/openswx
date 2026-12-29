@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_SRC_FACE_READER_H_
+#define OPENSWFEAT_SRC_FACE_READER_H_
+
+// Reads the faces of a body that a feature refers to.
+//
+// A face has these fields for each step of its history:
+//
+//   tag, u16 zero, tag, u16, u32 feature number, u32 time, numbers
+//
+// The first tag is the class of the step, which tells how the numbers continue.
+// A pattern, a mirror, a shell or the like first has the next step as an object
+// of the same form, and then its own numbers.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "class_numbers.h"
+#include "object_stream.h"
+#include "openswfeat/face_step.h"
+
+namespace openswfeat::internal {
+
+/// These bytes are in front of every list of faces. A u16 zero follows them.
+inline constexpr std::array<uint8_t, 16> kFacesMark{
+    0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54,
+    0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54};
+/// From the end of the mark to the first face.
+inline constexpr std::size_t kFacesOffset = 2;
+
+/// Skips the tag of an object with a known class.
+[[nodiscard]] bool SkipTag(Cursor& in);
+/// Skips the tag of an object, also of one that declares its class.
+[[nodiscard]] bool SkipClass(Cursor& in, std::span<const uint8_t> data);
+
+/// Skips an entry of a list that is empty or that refers to an object stored
+/// earlier. Does nothing if there is a new object.
+/// @return Whether there was such an entry.
+bool SkipOtherEntry(Cursor& in);
+
+/// Knows the classes of the steps in a stream. A number means the same class
+/// everywhere, so that all faces of the stream together tell which one it is.
+class FaceReader {
+ public:
+  /// Both parameters have to outlive the reader.
+  FaceReader(std::span<const uint8_t> data, const StreamClasses& classes);
+
+  /// Reads the face with its first tag at the cursor and moves the cursor
+  /// behind it.
+  ///
+  /// @return The steps without FaceStep::feature_index. Empty if they cannot be
+  /// read for certain. The cursor has no useful position then.
+  [[nodiscard]] std::vector<FaceStep> Read(Cursor& in) const;
+
+ private:
+  /// A class of a step that a stream declares.
+  struct DeclaredStep {
+    std::string_view name;
+    std::size_t begin = 0;
+    /// The stream of the configuration declares it.
+    bool is_earlier = false;
+    ClassNumberRange range;
+  };
+  /// Positions in `declared_`, in ascending order. The numbers of the classes
+  /// have the same order.
+  using Candidates = std::vector<std::size_t>;
+
+  void CollectDeclarations(const StreamClasses& classes);
+  void Survey();
+  void SurveyFaces(Cursor in, uint32_t count);
+  void Order();
+  [[nodiscard]] Candidates FindClasses(uint32_t number, std::size_t at) const;
+  [[nodiscard]] Candidates ReadClass(Cursor& in, uint32_t& number) const;
+  [[nodiscard]] bool IsStep(std::size_t at) const;
+  void RemoveUnfit(Candidates& candidates, std::size_t at,
+                   std::size_t outer_numbers) const;
+
+  std::span<const uint8_t> data_;
+  std::vector<DeclaredStep> declared_;
+  /// What each class number can mean.
+  std::map<uint32_t, Candidates> by_number_;
+  bool has_contradiction_ = false;
+};
+
+}  // namespace openswfeat::internal
+#endif  // OPENSWFEAT_SRC_FACE_READER_H_

@@ -14,7 +14,9 @@
 
 #include "class_numbers.h"
 #include "dimension_stream.h"
+#include "edge_stream.h"
 #include "extrusion_stream.h"
+#include "face_reader.h"
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
@@ -331,6 +333,54 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
   }
 }
 
+// Sets FaceStep::feature_index of the steps of the edges. A feature can only
+// replace edges between faces that itself or a feature in front of it has made.
+// Others were not read correctly.
+void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
+                  ReplacedEdges& replaced) {
+  const auto known = std::span(features).first(index + 1);
+  const auto resolve = [&](std::vector<FaceStep>& face) {
+    for (auto& step : face)
+      if (const auto found =
+              std::ranges::find(known, step.feature_id, &Feature::id);
+          found != known.end())
+        step.feature_index = static_cast<std::size_t>(found - known.begin());
+    return face.front().feature_index.has_value();
+  };
+  replaced.unreadable += std::erase_if(replaced.edges, [&](Edge& edge) {
+    const bool has_first = resolve(edge.first_face);
+    return !resolve(edge.second_face) || !has_first;
+  });
+}
+
+// Reads the edges of fillets and chamfers. Those that are stored several times
+// must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadEdges(std::span<const uint8_t> data, const FaceReader& faces,
+               const std::vector<StoredFeature>& stored,
+               FeatureStream& result) {
+  std::set<std::size_t> read, unreadable;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index] = stored[i];
+    auto& feature = result.features[index];
+    if (!ReplacesEdges(feature.class_name)) continue;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    auto edges = ReadReplacedEdges(data, faces, begin, end);
+    if (edges) ResolveFaces(result.features, index, *edges);
+    const bool is_new = read.insert(index).second;
+    if (!edges || edges->unreadable > 0 ||
+        (!is_new && feature.replaced_edges != edges))
+      unreadable.insert(index);
+    if (is_new)
+      feature.replaced_edges = std::move(edges);
+    else if (feature.replaced_edges != edges)
+      feature.replaced_edges.reset();
+  }
+  result.unreadable_edges = unreadable.size();
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -369,9 +419,10 @@ std::optional<FeatureStream> ReadFeatureStream(
       ReadDimensions(data, declarations, classes.by_number, earlier,
                      named.parameters, owners, result.features.size());
   result.dimensions_without_feature = dimensions.without_feature;
-  const auto extrusions =
-      ReadExtrusions(data, {declarations, classes, earlier}, extrusion_owners,
-                     result.features.size());
+  const StreamClasses stream_classes{declarations, classes, earlier};
+  const FaceReader faces(data, stream_classes);
+  const auto extrusions = ReadExtrusions(
+      data, stream_classes, faces, extrusion_owners, result.features.size());
   result.unreadable_extrusions = extrusions.without_feature;
   const auto revolutions = ReadRevolutions(
       data, declarations, classes, revolution_owners, result.features.size());
@@ -390,6 +441,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
+  ReadEdges(data, faces, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;
