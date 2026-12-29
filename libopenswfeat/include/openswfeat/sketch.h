@@ -4,7 +4,7 @@
 #define OPENSWFEAT_SKETCH_H_
 
 /// @file
-/// @brief Geometry of plane sketches.
+/// @brief Geometry of sketches.
 
 #include <cstddef>
 #include <cstdint>
@@ -18,10 +18,21 @@
 
 namespace openswfeat {
 
+/// A direction with the length one.
+struct Direction {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+
+  bool operator==(const Direction&) const = default;
+};
+
 /// In metres, in the coordinates of the sketch.
 struct SketchPoint {
   double x = 0.0;
   double y = 0.0;
+  /// Always zero in a plane sketch.
+  double z = 0.0;
 
   bool operator==(const SketchPoint&) const = default;
 };
@@ -36,6 +47,8 @@ struct SketchLine {
 struct SketchCircle {
   SketchPoint center;
   double radius = 0.0;
+  /// Always this one in a plane sketch.
+  Direction normal{0.0, 0.0, 1.0};
 
   bool operator==(const SketchCircle&) const = default;
 };
@@ -44,9 +57,10 @@ struct SketchArc {
   SketchPoint center;
   SketchPoint start;
   SketchPoint end;
-  /// From the start to the end, seen from the side to which the normal of the
-  /// sketch points.
+  /// From the start to the end, seen from the side to which the normal points.
   bool is_clockwise = false;
+  /// Always this one in a plane sketch.
+  Direction normal{0.0, 0.0, 1.0};
 
   bool operator==(const SketchArc&) const = default;
 };
@@ -62,16 +76,89 @@ struct SketchEllipse {
   bool operator==(const SketchEllipse&) const = default;
 };
 
+struct SketchParabola {
+  SketchPoint focus;
+  SketchPoint apex;
+  SketchPoint start;
+  SketchPoint end;
+
+  bool operator==(const SketchParabola&) const = default;
+};
+
+/// A part of an ellipse, parabola or hyperbola.
+struct SketchConic {
+  SketchPoint start;
+  SketchPoint end;
+  /// Where the tangents at the ends meet.
+  SketchPoint vertex;
+  /// Between 0 and 1. The curve crosses the line from the middle of the ends to
+  /// the vertex at this part of its length. 0.5 is a parabola.
+  double rho = 0.0;
+
+  bool operator==(const SketchConic&) const = default;
+};
+
+struct SplinePole {
+  SketchPoint position;
+  double weight = 1.0;
+
+  bool operator==(const SplinePole&) const = default;
+};
+
+/// A B-spline.
+struct SketchSpline {
+  uint32_t degree = 0;
+  /// As many as poles, plus the degree, plus one. The curve lies between the
+  /// knots with the indices `degree` and `poles.size()`. Those of a closed
+  /// curve can continue on both sides.
+  std::vector<double> knots;
+  std::vector<SplinePole> poles;
+  /// Those that the user has placed. The curve starts at the first and ends at
+  /// the last one.
+  std::vector<SketchPoint> points;
+
+  bool operator==(const SketchSpline&) const = default;
+};
+
+/// Size of a font in points of 1/72 inch.
+struct FontPoints {
+  uint32_t value = 0;
+
+  bool operator==(const FontPoints&) const = default;
+};
+
+struct SketchTextFormat {
+  std::string font;
+  /// A length is the height of a capital letter.
+  std::variant<Length, FontPoints> height;
+  /// One for characters and gaps as they are in the font.
+  double width_factor = 1.0;
+  double spacing_factor = 1.0;
+
+  bool operator==(const SketchTextFormat&) const = default;
+};
+
+struct SketchText {
+  /// UTF-8.
+  std::string text;
+  /// Zero for a text along a curve.
+  SketchPoint position;
+  /// Absent if the text uses the format of the document.
+  std::optional<SketchTextFormat> format;
+
+  bool operator==(const SketchText&) const = default;
+};
+
 /// A curve that exists, but is not read.
 enum class UnreadCurve {
-  /// Such as a text, or a curve that is not known.
+  /// A curve that is not known.
   kOther,
-  kParabola,
   kSpline,
 };
 
 struct SketchCurve {
-  std::variant<UnreadCurve, SketchLine, SketchCircle, SketchArc, SketchEllipse>
+  std::variant<UnreadCurve, SketchLine, SketchCircle, SketchArc, SketchEllipse,
+               SketchParabola, SketchConic, SketchSpline, SketchText>
       geometry;
   /// Does not belong to the profile, such as a centre line.
   bool is_construction = false;
@@ -79,17 +166,8 @@ struct SketchCurve {
   bool operator==(const SketchCurve&) const = default;
 };
 
-/// A direction with the length one, in the coordinates of the part.
-struct Direction {
-  double x = 0.0;
-  double y = 0.0;
-  double z = 0.0;
-
-  bool operator==(const Direction&) const = default;
-};
-
 /// Where the sketch lies in the part. The normal is the cross product of the
-/// axes.
+/// axes, which are directions in the part.
 struct SketchPlacement {
   Point origin;
   Direction x_axis;
@@ -238,9 +316,16 @@ struct SketchConstraints {
   bool operator==(const SketchConstraints&) const = default;
 };
 
+enum class SketchKind {
+  kPlane,
+  /// A 3D sketch. It has the coordinates of the part.
+  kSpatial,
+};
+
 /// What the user has drawn. Geometry of a body or of another sketch that this
 /// sketch only refers to is left out.
 struct Sketch {
+  SketchKind kind = SketchKind::kPlane;
   std::vector<SketchCurve> curves;
   /// Points that the user has placed as such, not the ends and centres of
   /// curves.

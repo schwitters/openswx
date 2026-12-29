@@ -22,7 +22,7 @@ more:
 | --- | --- | --- |
 | `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
-| `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each plane sketch |
+| `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 
 An option overrides its variable, also with `=0`.
 
@@ -43,10 +43,10 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
-| Plane sketches | Read: lines, circles, arcs, ellipses, construction lines, points and the position in the part. Splines, parabolas and texts are listed, but without their shape. Some sketches have no stored geometry, such as most bend lines of flat patterns |
-| 3D sketches | Not read |
-| Dimensions of plane sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
-| Relations of plane sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
+| Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
+| 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
+| Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
+| Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. Not which face of the feature it is |
@@ -197,7 +197,7 @@ the points by their position in the list, counted from zero. The number of entri
 | 29 | u16, 1 for normal curves, 0 for construction lines |
 | 31 | f32 -1 |
 | 35 | u16 zero, or an object if the entry is a copy of geometry outside of the sketch. All that follows is then moved |
-| 37 | u16, bit 0 is set for deleted entries |
+| 37 | u16, bit 0 is set for deleted entries. Bit 2 is missing for helpers that SolidWorks does not show |
 | 48 | f64 1, 8 zeros. The zeros are not in older files |
 
 A point continues with a u16 mask, x, y and z (f64, metres) and a u16 that is 1 for
@@ -208,15 +208,50 @@ curve has these fields instead:
 | --- | --- |
 | 0 | u16 start, u16 end. Both are the same for closed curves |
 | 4 | u32, f64 -1 |
-| 16 | u16 0 for a line, 2 or 64 for a spline, or i32 1 (counterclockwise) or -1 for arcs and ellipses |
+| 16 | u16 0 for a line, or i32 1 (counterclockwise) or -1 for arcs and ellipses |
 | 20 | Arcs and ellipses: u16 centre |
-| 22 | Arcs: i32 -2. Ellipses: the ends of the axes (4 u16) |
+| 22 | Arcs: i32 -2. Ellipses: the ends of the axes (4 u16). Arcs of 3D sketches: u32 point, i32 -2 |
 
-A parabola looks like a line, but has twice i32 -2 at byte 24. The entries of slots
+A parabola has at byte 16 the u32 position of its focus and of its apex, twice i32 -2,
+f64 1 and f64 rho, which is 0.5. A conic has twice i32 -2, the u32 position of the
+point at rho and of the vertex, f64 1 and f64 rho. The vertex is where the tangents of
+the ends meet. The point divides the line from the middle of the ends to the vertex.
+
+A spline continues at byte 16 with:
+
+| Contents |
+| --- |
+| u16 kind (2, 36 and 3e hexadecimal have been seen), u16 zero, u16 order |
+| object with the list of its points: u16 number, and for each a tag, u16 position, i32 -1, u32 zero |
+| 86 bytes that are not understood |
+| u32 number of knots, the knots (f64) |
+| u32 number of poles, x, y and z of each (f64), u32 zero |
+| only if the poles have weights: i32 -1, u32 1, u32 1 |
+| u32 number of values, u32 2, or 3 in a 3D sketch, the start and the end of the curve (2 f64), the values (f64) |
+
+The values are the weights, else the parameters of the points. The knots of a closed
+curve continue on both sides of it. Some files have splines without knots and poles.
+They are listed as unread.
+
+A text continues at byte 16 with:
+
+| Contents |
+| --- |
+| object `moDimText_c`: the text, x, y and z (f64) |
+| u32 3 and u16 zero if it has the format of the document, else u32 1 and what follows |
+| object `utCharFormat_c`: the font (text) |
+| f64 height in metres, or -1 if the u32 behind it has the height in points |
+| 12 bytes, f64, f64 factor of the width, 16 bytes, f64 factor of the spacing |
+
+The entries of slots
 behind the curves are left out, because the curves are complete without them. A
 further list of points belongs to another sketch, such as the one of a note.
 
-The position of the sketch is stored behind the curves:
+The points of 3D sketches have a z and are in the coordinates of the part. The line
+from the centre of an arc to its additional point is the normal, against which the
+arc runs counterclockwise if its sense is 1.
+
+The position of a plane sketch is stored behind the curves:
 
 | Contents |
 | --- |
@@ -252,7 +287,7 @@ The link says what is connected:
 | u32 type as in `swConstraintType_e` |
 | u16 state: 2, or 3 for a dimension that only measures |
 | u16, 1 if the entry is outdated. SolidWorks does not show it |
-| 4 more bytes, or 6 for a relation |
+| Dimensions: u16, u16, which is 1 if 120 bytes with the plane of the dimension follow. Relations: 6 bytes |
 | for each reference: tag, u16 position, `ffffffff`, u32 zero |
 
 The class of a reference, such as `sgPointHandle`, `sgLineHandle` or `sgArcHandle`,

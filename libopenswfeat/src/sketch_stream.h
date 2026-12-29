@@ -13,7 +13,16 @@
 
 namespace openswfeat::internal {
 
-enum class EntryKind { kPoint, kLine, kArc, kEllipse, kParabola, kSpline };
+enum class EntryKind {
+  kPoint,
+  kLine,
+  kArc,
+  kEllipse,
+  kParabola,
+  kConic,
+  kSpline,
+  kText
+};
 
 /// What other parts of the sketch can refer to by a position in a list.
 struct SketchLayout {
@@ -24,7 +33,7 @@ struct SketchLayout {
   };
   std::vector<SketchReference> points;
   std::vector<List> curves;
-  /// Such as slots and texts.
+  /// Such as slots.
   bool has_other_entries = false;
   /// Behind the start of the last curve or point.
   std::size_t curves_end = 0;
@@ -41,9 +50,10 @@ struct StoredSketch {
   SketchLayout layout;
 };
 
-/// Reads the plane sketch that is stored from `begin` to `end`.
+/// Reads the sketch that is stored from `begin` to `end`.
 [[nodiscard]] StoredSketch ReadSketch(std::span<const uint8_t> data,
-                                      std::size_t begin, std::size_t end);
+                                      std::size_t begin, std::size_t end,
+                                      SketchKind sketch);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_SKETCH_STREAM_H_

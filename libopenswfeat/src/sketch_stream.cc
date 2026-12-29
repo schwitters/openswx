@@ -10,6 +10,7 @@
 
 #include "class_numbers.h"
 #include "object_stream.h"
+#include "sketch_curve_stream.h"
 
 // A sketch stores a list of points and then one or more lists of curves, which
 // refer to the points by their position. In front of each entry are:
@@ -36,8 +37,9 @@
 //   line:     u16 zero
 //   arc:      i32 1 or -1, u16 centre, i32 -2
 //   ellipse:  i32 1 or -1, u16 centre, 4 u16 ends of the axes
-//   spline:   u16 2 or 40
-//   parabola: u16 zero, u16, u16 2, u16, i32 -2, i32 -2
+// and for the others see sketch_curve_stream.cc.
+//
+// An arc of a 3D sketch has a u32 point on its axis behind the centre.
 //
 // Entries of slots follow behind the curves. They repeat what the curves
 // describe. A further list of points starts another sketch, such as the one of
@@ -55,10 +57,10 @@ constexpr std::size_t kCountOffset = 10;  // in front of the number
 constexpr std::size_t kMinusOneAt = 5;
 constexpr std::size_t kHeadSize = 64, kOldHeadSize = 56;
 constexpr std::size_t kObjectAt = 35, kFlagsAt = 37, kStateAt = 29, kOneAt = 48;
-constexpr uint32_t kDeleted = 1;       // bit of the flags
+constexpr uint32_t kDeleted = 1;  // bits of the flags
+constexpr uint32_t kIsVisible = 4;
 constexpr uint32_t kIsPlane = 1 << 4;  // bit of the mask of a point
 constexpr uint32_t kMaxMask = 0x7f;
-constexpr uint32_t kNone = 0xfffffffe;
 
 // Zero if the value is not within the data.
 uint32_t U32Or0(std::span<const uint8_t> data, std::size_t at) {
@@ -83,17 +85,12 @@ struct Entry {
   uint32_t count = 0;
   uint32_t state = 0;
   bool is_deleted = false;
+  /// Helper of a feature or of another curve that SolidWorks does not show.
+  bool is_hidden = false;
   /// The entry is a copy of something outside of the sketch.
   bool is_external = false;
 
   [[nodiscard]] bool IsUsed() const { return !is_deleted && !is_external; }
-};
-
-struct StoredPoint {
-  SketchPoint position;
-  uint32_t kind = 0;
-  /// Curves can also refer to copies and to deleted points.
-  bool is_known = false;
 };
 
 // Finds the head of which the number -1 is at `at`, five bytes behind its
@@ -127,7 +124,9 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   // The flags of the others are behind an object of unknown size.
   if (result.is_external) return result;
   if (F64Or0(data, begin + kOneAt) != 1.0) return {};
-  result.is_deleted = (U16At(data, begin + kFlagsAt) & kDeleted) != 0;
+  const uint32_t flags = U16At(data, begin + kFlagsAt);
+  result.is_deleted = (flags & kDeleted) != 0;
+  result.is_hidden = (flags & kIsVisible) == 0;
   result.body =
       begin + (HasZeros(data, begin + kOldHeadSize, kHeadSize - kOldHeadSize)
                    ? kHeadSize
@@ -149,7 +148,7 @@ std::vector<Entry> FindEntries(std::span<const uint8_t> data, std::size_t begin,
 // Finds the end of the head of a point with an object of unknown size. Zero if
 // it is not certain.
 std::size_t FindExternalBody(std::span<const uint8_t> data, std::size_t begin,
-                             std::size_t end) {
+                             std::size_t end, SketchKind sketch) {
   std::size_t result = 0;
   for (std::size_t at = begin + kOneAt; at + kHeadSize <= end; ++at) {
     if (F64Or0(data, at) != 1.0) continue;
@@ -157,7 +156,10 @@ std::size_t FindExternalBody(std::span<const uint8_t> data, std::size_t begin,
     if (HasZeros(data, body, kHeadSize - kOldHeadSize))
       body += kHeadSize - kOldHeadSize;
     const uint32_t mask = U16At(data, body);
-    if (mask > kMaxMask || (mask & kIsPlane) == 0) continue;
+    const bool is_plane = (mask & kIsPlane) != 0;
+    if (mask == 0 || mask > kMaxMask ||
+        is_plane != (sketch == SketchKind::kPlane))
+      continue;
     if (result != 0) return 0;
     result = body;
   }
@@ -168,16 +170,16 @@ bool IsCurve(std::span<const uint8_t> data, const Entry& entry) {
   return F64Or0(data, entry.body + 8) == -1.0;
 }
 
-// Nothing if an entry in use is not a point of a plane sketch.
+// Nothing if an entry in use is not a point of the sketch.
 //
 // @param end Where the next entry starts.
 std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data, Entry entry,
-                                     std::size_t end) {
+                                     std::size_t end, SketchKind sketch) {
   // Metres. Heights that are not zero are only rounding errors.
   constexpr double kMaxSize = 10'000, kMaxHeight = 1e-9;
   StoredPoint result;
   if (entry.is_external) {
-    entry.body = FindExternalBody(data, entry.begin, end);
+    entry.body = FindExternalBody(data, entry.begin, end, sketch);
     if (entry.body == 0) return result;
   }
   Cursor in(data, entry.body);
@@ -185,10 +187,13 @@ std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data, Entry entry,
   result.position.x = in.F64();
   result.position.y = in.F64();
   const double z = (mask & kIsPlane) != 0 ? 0.0 : in.F64();
+  const bool is_plane = sketch == SketchKind::kPlane;
+  if (!is_plane) result.position.z = z;
   result.kind = in.U16();
   result.is_known = true;
   if (entry.is_deleted) return result;
-  if (!in.ok() || mask > kMaxMask || !(std::abs(z) < kMaxHeight) ||
+  if (!in.ok() || mask > kMaxMask ||
+      !(std::abs(z) < (is_plane ? kMaxHeight : kMaxSize)) ||
       !(std::abs(result.position.x) < kMaxSize) ||
       !(std::abs(result.position.y) < kMaxSize))
     return {};
@@ -205,22 +210,34 @@ bool IsPointList(std::span<const uint8_t> data,
          });
 }
 
-using Points = std::vector<StoredPoint>;
-
-// Nothing if it is not one of the points.
-std::optional<SketchPoint> PointAt(const Points& points, uint32_t index) {
-  if (index >= points.size() || !points[index].is_known) return {};
-  return points[index].position;
-}
-
-double Distance(SketchPoint a, SketchPoint b) {
-  return std::hypot(a.x - b.x, a.y - b.y);
+// Nothing if the points do not have right angles, or if they do not have the
+// same distance from the centre.
+//
+// @param axis A point above the centre.
+std::optional<Direction> NormalOf(const SketchArc& arc,
+                                  const SketchPoint& axis) {
+  constexpr double kMaxCosine = 1e-6;
+  const auto& center = arc.center;
+  const double radius = Distance(center, arc.start);
+  const double length = Distance(center, axis);
+  if (!(length > 0) || !(radius > 0)) return {};
+  const Direction result{(axis.x - center.x) / length,
+                         (axis.y - center.y) / length,
+                         (axis.z - center.z) / length};
+  for (const auto& point : {arc.start, arc.end}) {
+    const double height = (point.x - center.x) * result.x +
+                          (point.y - center.y) * result.y +
+                          (point.z - center.z) * result.z;
+    if (std::abs(height) > kMaxCosine * radius) return {};
+  }
+  return result;
 }
 
 // Nothing if the fields contradict each other.
 std::optional<SketchCurve> ReadRound(std::span<const uint8_t> data,
                                      std::size_t body, const Points& points,
-                                     uint32_t start_index, uint32_t end_index) {
+                                     uint32_t start_index, uint32_t end_index,
+                                     SketchKind sketch) {
   constexpr std::size_t kSenseAt = 16;
   constexpr double kTolerance = 1e-6;  // metres
   Cursor in(data, body + kSenseAt);
@@ -230,15 +247,26 @@ std::optional<SketchCurve> ReadRound(std::span<const uint8_t> data,
   const auto end = PointAt(points, end_index);
   if (!center || !start || !end) return {};
   const bool is_closed = start_index == end_index;
-  const SketchArc arc{*center, *start, *end, is_clockwise};
+  SketchArc arc{*center, *start, *end, is_clockwise};
   SketchCurve result;
+  if (sketch == SketchKind::kSpatial) {
+    // Other curves than arcs have not been seen.
+    const auto axis = PointAt(points, in.U32());
+    if (U32Or0(data, in.at()) != kNone) {
+      result.geometry = UnreadCurve::kOther;
+      return result;
+    }
+    const auto normal = axis ? NormalOf(arc, *axis) : std::nullopt;
+    if (!normal) return {};
+    arc.normal = *normal;
+  }
   if (U32Or0(data, in.at()) == kNone) {
     const double radius = Distance(*center, *start);
     if (!(radius > 0) || std::abs(radius - Distance(*center, *end)) >
                              std::max(kTolerance, kTolerance * radius))
       return {};
     if (is_closed)
-      result.geometry = SketchCircle{*center, radius};
+      result.geometry = SketchCircle{*center, radius, arc.normal};
     else
       result.geometry = arc;
     return result;
@@ -254,31 +282,43 @@ std::optional<SketchCurve> ReadRound(std::span<const uint8_t> data,
 
 // Nothing if the fields contradict each other.
 std::optional<SketchCurve> ReadCurve(std::span<const uint8_t> data,
-                                     const Entry& entry, const Points& points) {
-  constexpr std::size_t kKindAt = 16, kCenterAt = 20, kFirstNoneAt = 24;
+                                     const Entry& entry, const Points& points,
+                                     SketchKind sketch) {
+  constexpr std::size_t kKindAt = 16, kCenterAt = 20;
   constexpr uint32_t kNoCenter = 0xffff;
   constexpr uint32_t kSpline = 2, kStyleSpline = 0x40;
   constexpr uint32_t kNormal = 1;  // state
-  if (entry.body + kFirstNoneAt > data.size()) return {};
+  if (entry.body + kCenterAt + 2 > data.size()) return {};
   const uint32_t start = U16At(data, entry.body);
   const uint32_t end = U16At(data, entry.body + 2);
   const uint32_t kind = U16At(data, entry.body + kKindAt);
   const uint32_t sense = U32At(data, entry.body + kKindAt);
   std::optional<SketchCurve> result = SketchCurve{};
   const bool is_round = sense == 1 || sense == 0xffffffff;
-  if (!IsCurve(data, entry) ||
-      (is_round && U16At(data, entry.body + kCenterAt) == kNoCenter)) {
+  const std::size_t fields = entry.body + kKindAt;
+  if (!IsCurve(data, entry)) {
     result->geometry = UnreadCurve::kOther;
+  } else if (IsConic(data, fields)) {
+    if (auto conic = ReadConic(data, fields, points, start, end))
+      result->geometry = std::move(*conic);
+    else
+      result->geometry = UnreadCurve::kOther;
+  } else if (is_round && U16At(data, entry.body + kCenterAt) == kNoCenter) {
+    // Has a list of points, but neither knots nor poles.
+    result->geometry = UnreadCurve::kSpline;
   } else if (is_round) {
-    result = ReadRound(data, entry.body, points, start, end);
+    result = ReadRound(data, entry.body, points, start, end, sketch);
+  } else if (auto spline =
+                 ReadSpline(data, fields, points, start, end, sketch)) {
+    result->geometry = std::move(*spline);
   } else if (kind == kSpline || kind == kStyleSpline) {
     result->geometry = UnreadCurve::kSpline;
-  } else if (kind == 0 && U32Or0(data, entry.body + kFirstNoneAt) == kNone) {
-    result->geometry = UnreadCurve::kParabola;
   } else if (kind == 0) {
     const auto a = PointAt(points, start), b = PointAt(points, end);
     if (!a || !b) return {};
     result->geometry = SketchLine{*a, *b};
+  } else if (auto text = ReadText(data, fields)) {
+    result->geometry = std::move(*text);
   } else {
     result->geometry = UnreadCurve::kOther;
   }
@@ -291,7 +331,6 @@ std::optional<EntryKind> KindOf(const SketchCurve& curve) {
   struct Kind {
     std::optional<EntryKind> operator()(UnreadCurve curve) const {
       if (curve == UnreadCurve::kSpline) return EntryKind::kSpline;
-      if (curve == UnreadCurve::kParabola) return EntryKind::kParabola;
       return {};
     }
     std::optional<EntryKind> operator()(const SketchLine&) const {
@@ -305,6 +344,18 @@ std::optional<EntryKind> KindOf(const SketchCurve& curve) {
     }
     std::optional<EntryKind> operator()(const SketchEllipse&) const {
       return EntryKind::kEllipse;
+    }
+    std::optional<EntryKind> operator()(const SketchParabola&) const {
+      return EntryKind::kParabola;
+    }
+    std::optional<EntryKind> operator()(const SketchConic&) const {
+      return EntryKind::kConic;
+    }
+    std::optional<EntryKind> operator()(const SketchSpline&) const {
+      return EntryKind::kSpline;
+    }
+    std::optional<EntryKind> operator()(const SketchText&) const {
+      return EntryKind::kText;
     }
   };
   return std::visit(Kind{}, curve.geometry);
@@ -415,7 +466,7 @@ std::optional<SketchPlacement> FindPlacement(std::span<const uint8_t> data,
 }  // namespace
 
 StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
-                        std::size_t end) {
+                        std::size_t end, SketchKind sketch) {
   constexpr uint32_t kPlacedPoint = 1;  // kind of a point
   end = std::min(end, data.size());
   if (begin >= end) return {};
@@ -429,13 +480,14 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   Points points;
   points.reserve(point_count);
   Sketch result;
+  result.kind = sketch;
   SketchLayout layout;
   layout.end = end;
   for (std::size_t i = 0; i < point_count; ++i) {
     if (entries[i].IsUsed() && IsCurve(data, entries[i])) return unreadable;
     const std::size_t entry_end =
         i + 1 < entries.size() ? entries[i + 1].begin : end;
-    const auto point = ReadPoint(data, entries[i], entry_end);
+    const auto point = ReadPoint(data, entries[i], entry_end, sketch);
     if (!point) return unreadable;
     points.push_back(*point);
     if (point->is_known)
@@ -469,13 +521,17 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
           list.entries.emplace_back(UnknownReference{});
         continue;
       }
-      const auto curve = ReadCurve(data, entries[next], points);
+      if (entries[next].is_hidden) {
+        list.entries.emplace_back(UnknownReference{});
+        continue;
+      }
+      auto curve = ReadCurve(data, entries[next], points, sketch);
       if (!curve) return unreadable;
       const auto kind = KindOf(*curve);
       is_other = is_other || !kind || (list.kind && list.kind != kind);
       list.kind = kind;
       list.entries.emplace_back(CurveReference{result.curves.size()});
-      result.curves.push_back(*curve);
+      result.curves.push_back(std::move(*curve));
     }
     if (is_other)
       layout.has_other_entries = true;
@@ -483,7 +539,10 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
       layout.curves.push_back(std::move(list));
     last = next - 1;
   }
-  result.placement = FindPlacement(data, entries[last].begin, end);
+  if (sketch == SketchKind::kSpatial)
+    result.placement = SketchPlacement{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+  else
+    result.placement = FindPlacement(data, entries[last].begin, end);
   layout.curves_end = entries[last].begin + kOldHeadSize;
   return {.has_geometry = true,
           .sketch = std::move(result),
@@ -496,17 +555,17 @@ namespace openswfeat {
 
 Point ToPart(const SketchPlacement& placement, SketchPoint point) noexcept {
   const auto& [origin, x, y] = placement;
-  return {origin.x + point.x * x.x + point.y * y.x,
-          origin.y + point.x * x.y + point.y * y.y,
-          origin.z + point.x * x.z + point.y * y.z};
+  const Direction normal{x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z,
+                         x.x * y.y - x.y * y.x};
+  return {origin.x + point.x * x.x + point.y * y.x + point.z * normal.x,
+          origin.y + point.x * x.y + point.y * y.y + point.z * normal.y,
+          origin.z + point.x * x.z + point.y * y.z + point.z * normal.z};
 }
 
 const char* ToString(UnreadCurve curve) noexcept {
   switch (curve) {
     case UnreadCurve::kOther:
       return "other";
-    case UnreadCurve::kParabola:
-      return "parabola";
     case UnreadCurve::kSpline:
       return "spline";
   }

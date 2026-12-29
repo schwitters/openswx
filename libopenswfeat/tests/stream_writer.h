@@ -431,6 +431,7 @@ struct StoredHead {
   bool is_deleted = false;
   /// A copy of geometry outside of the sketch.
   bool is_external = false;
+  bool is_hidden = false;
 };
 
 struct StoredArc {
@@ -440,6 +441,8 @@ struct StoredArc {
   bool is_clockwise = false;
   /// Only for ellipses.
   std::optional<std::array<uint16_t, 2>> axis_ends;
+  /// Only in 3D sketches.
+  std::optional<uint16_t> axis;
 };
 
 struct StoredLink {
@@ -448,6 +451,19 @@ struct StoredLink {
   std::vector<std::pair<std::string, uint16_t>> references;
   uint16_t state = 2;
   bool is_outdated = false;
+  /// In front of the references, only for dimensions.
+  bool has_plane = false;
+};
+
+struct StoredSpline {
+  uint16_t order = 0;
+  std::vector<uint16_t> points;
+  std::vector<double> knots;
+  std::vector<std::array<double, 3>> poles;
+  double begin = 0;
+  double end = 1;
+  std::vector<double> weights;
+  uint32_t dimension = 2;
 };
 
 enum class HeadForm { kNew, kOld, kOldest };
@@ -477,6 +493,70 @@ class SketchWriter : public FeatureWriter {
     Curve(start, end, 0, head);
     AppendZeros(out, 40);
   }
+  void Conic(uint16_t start, uint16_t end,
+             const std::array<uint32_t, 4>& positions, double rho) {
+    Curve(start, end, positions[0], {});
+    for (std::size_t i = 1; i < positions.size(); ++i)
+      AppendU32(out, positions[i]);
+    AppendF64(1);
+    AppendF64(rho);
+    AppendZeros(out, 40);
+  }
+  void Spline(const StoredSpline& spline) {
+    Curve(spline.points.front(), spline.points.back(), 2, {});
+    AppendU16(out, spline.order);
+    Object("modifSplineList_c");
+    AppendU16(out, static_cast<uint32_t>(spline.points.size()));
+    for (const uint16_t position : spline.points) {
+      Object("sgPointHandle");
+      AppendU16(out, position);
+      AppendU32(out, 0xffffffff);
+      AppendU32(out, 0);
+    }
+    AppendZeros(out, 86);
+    AppendU32(out, static_cast<uint32_t>(spline.knots.size()));
+    for (const double knot : spline.knots) AppendF64(knot);
+    AppendU32(out, static_cast<uint32_t>(spline.poles.size()));
+    for (const auto& pole : spline.poles)
+      for (const double value : pole) AppendF64(value);
+    AppendU32(out, 0);
+    if (!spline.weights.empty())
+      for (const uint32_t value : {0xffffffff, 1U, 1U}) AppendU32(out, value);
+    AppendU32(out, static_cast<uint32_t>(spline.weights.size()));
+    AppendU32(out, spline.dimension);
+    AppendF64(spline.begin);
+    AppendF64(spline.end);
+    for (const double weight : spline.weights) AppendF64(weight);
+    AppendZeros(out, 40);
+  }
+  // Without a font, the text has the format of the document.
+  void Text(std::string_view text, double x, double y, std::string_view font,
+            double height, uint32_t size_in_points) {
+    Head({});
+    AppendU32(out, 0);
+    AppendU32(out, 1);
+    AppendF64(-1);
+    Object("moDimText_c");
+    AppendText(out, text);
+    AppendF64(x);
+    AppendF64(y);
+    AppendF64(0);
+    AppendU32(out, font.empty() ? 3 : 1);
+    if (font.empty()) {
+      AppendU16(out, 0);
+    } else {
+      Object("utCharFormat_c");
+      AppendText(out, font);
+      AppendF64(height);
+      AppendU32(out, size_in_points);
+      AppendZeros(out, 12);
+      AppendF64(0.001);
+      AppendF64(0.8);
+      AppendZeros(out, 16);
+      AppendF64(1.2);
+    }
+    AppendZeros(out, 60);
+  }
   // A curve with fields that depend on its kind.
   void Other(uint32_t kind, const Bytes& fields) {
     Curve(0, 1, kind, {});
@@ -486,6 +566,7 @@ class SketchWriter : public FeatureWriter {
   void Arc(const StoredArc& arc, const StoredHead& head = {}) {
     Curve(arc.start, arc.end, arc.is_clockwise ? 0xffffffff : 1, head);
     AppendU16(out, arc.center);
+    if (arc.axis) AppendU32(out, *arc.axis);
     if (arc.axis_ends)
       for (int i = 0; i < 2; ++i)
         for (const uint16_t index : *arc.axis_ends) AppendU16(out, index);
@@ -558,7 +639,9 @@ class SketchWriter : public FeatureWriter {
     AppendU32(out, link.type);
     AppendU16(out, link.state);
     AppendU16(out, link.is_outdated ? 1 : 0);
-    AppendZeros(out, 4);
+    AppendU16(out, 0);
+    AppendU16(out, link.has_plane ? 1 : 0);
+    if (link.has_plane) out.insert(out.end(), 120, 0x11);
   }
   void References(const StoredLink& link) {
     for (const auto& [class_name, position] : link.references) {
@@ -624,7 +707,7 @@ class SketchWriter : public FeatureWriter {
     } else {
       AppendU16(out, 0);
     }
-    AppendU16(out, head.is_deleted ? 5 : 4);
+    AppendU16(out, (head.is_deleted ? 1 : 0) | (head.is_hidden ? 0 : 4));
     AppendZeros(out, 9);
     AppendF64(1);
     if (form == HeadForm::kNew) AppendZeros(out, 8);

@@ -23,6 +23,7 @@ add_library(openswfeat STATIC
   src/object_search.cc
   src/reference_stream.cc
   src/revolution_stream.cc
+  src/sketch_curve_stream.cc
   src/sketch_relation_stream.cc
   src/sketch_stream.cc
   src/face_history.cc
@@ -74,8 +75,10 @@ if(BUILD_TESTING)
     tests/hole_test.cc
     tests/options_test.cc
     tests/revolution_test.cc
+    tests/sketch_curve_test.cc
     tests/sketch_relation_test.cc
     tests/sketch_test.cc
+    tests/spatial_sketch_test.cc
     tools/options.cc
   )
   target_include_directories(libopenswfeat_tests PRIVATE

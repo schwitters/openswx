@@ -32,6 +32,7 @@ namespace {
 
 constexpr std::string_view kHoleClass = "moHoleWzd_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
+constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
 constexpr std::size_t kReservedSize = 4;  // in front of the text of a feature
 
@@ -180,7 +181,8 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
   owner.feature_index = feature_index;
   owner.is_folder =
       feature.is_folder_end || feature.class_name.ends_with("Folder_c");
-  owner.is_sketch = feature.class_name == kSketchClass;
+  owner.is_sketch = feature.class_name == kSketchClass ||
+                    feature.class_name == kSpatialSketchClass;
   owner.is_shell = feature.class_name == "moShell_c";
   return owner;
 }
@@ -279,10 +281,12 @@ void ReadSketches(std::span<const uint8_t> data,
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index] = stored[i];
     auto& feature = result.features[index];
-    if (feature.class_name != kSketchClass) continue;
+    const bool is_spatial = feature.class_name == kSpatialSketchClass;
+    if (feature.class_name != kSketchClass && !is_spatial) continue;
     all.insert(index);
     auto found =
-        ReadSketch(data, begin, FindSketchEnd(data, stored, i, result));
+        ReadSketch(data, begin, FindSketchEnd(data, stored, i, result),
+                   is_spatial ? SketchKind::kSpatial : SketchKind::kPlane);
     if (!found.has_geometry) continue;
     if (found.sketch)
       found.sketch->constraints = ReadSketchConstraints(

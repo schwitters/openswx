@@ -28,7 +28,8 @@
 //   for each reference: object, u16 position in its list, u32 ffffffff,
 //   u32 zero
 //
-// The link of a dimension has two u16 only.
+// The link of a dimension has two u16 only. If the second one is one, as in 3D
+// sketches, 120 bytes with the plane of the dimension follow.
 //
 // The state is 2, or 3 for a driven dimension. The entries that count the
 // instances of a pattern are not in a list of dimensions.
@@ -77,9 +78,12 @@ std::optional<StoredReference> ReadReference(Cursor& in) {
   return result;
 }
 
+enum class LinkOwner { kDimension, kRelation };
+
 // Nothing if there is no link at `at`.
 std::optional<Link> ReadLink(std::span<const uint8_t> data, std::size_t at,
-                             std::size_t unknown_size) {
+                             LinkOwner owner) {
+  constexpr std::size_t kPlaneSize = 120;
   constexpr uint32_t kMaxType =
       static_cast<uint32_t>(SketchRelationType::kSameCurveLength);
   constexpr uint32_t kMaxState = 4;
@@ -89,7 +93,12 @@ std::optional<Link> ReadLink(std::span<const uint8_t> data, std::size_t at,
   const uint32_t type = in.U32();
   result.state = in.U16();
   const uint32_t is_outdated = in.U16();
-  in.Skip(unknown_size);
+  if (owner == LinkOwner::kRelation) {
+    in.Skip(6);
+  } else {
+    in.Skip(2);
+    if (in.U16() == 1) in.Skip(kPlaneSize);
+  }
   if (!in.ok() || type == 0 || type > kMaxType || result.state == 0 ||
       result.state > kMaxState || is_outdated > 1)
     return {};
@@ -130,7 +139,9 @@ class ReferenceFinder {
       HandleClass{"sgArcHandle", EntryKind::kArc},
       HandleClass{"sgEllipseHandle", EntryKind::kEllipse},
       HandleClass{"sgParabolaHandle", EntryKind::kParabola},
+      HandleClass{"sgConicHandle", EntryKind::kConic},
       HandleClass{"sgSplineHandle", EntryKind::kSpline},
+      HandleClass{"sgTextHandle", EntryKind::kText},
   };
 
   // Finds the classes that the reference can have by its number.
@@ -175,7 +186,7 @@ class ReferenceFinder {
       const auto known =
           std::ranges::find(kHandleClasses, name, &HandleClass::name);
       if (known == kHandleClasses.end()) {
-        // Slots and texts have entries that are not read as curves.
+        // Slots have entries that are not read as curves.
         if (layout_.has_other_entries) return UnknownReference{};
         continue;
       }
@@ -216,7 +227,6 @@ struct StoredRelation {
 std::vector<StoredRelation> FindRelations(std::span<const uint8_t> data,
                                           std::size_t begin, std::size_t end) {
   constexpr std::size_t kCountOffset = 10;
-  constexpr std::size_t kUnknownSize = 6;
   std::vector<StoredRelation> result;
   for (std::size_t at = begin + kCountOffset; at + kOldGap < end; ++at) {
     if (data[at] != 0xff || Cursor(data, at).U32() != kMinusOne) continue;
@@ -224,7 +234,7 @@ std::vector<StoredRelation> FindRelations(std::span<const uint8_t> data,
       Cursor in(data, at + 4);
       in.Zeros(gap);
       if (!in.ok()) break;
-      auto link = ReadLink(data, in.at(), kUnknownSize);
+      auto link = ReadLink(data, in.at(), LinkOwner::kRelation);
       if (!link || link->references.empty()) continue;
       const uint32_t count = U32At(data, at - kCountOffset);
       result.push_back({std::move(*link), count});
@@ -280,7 +290,7 @@ struct StoredDimension {
 std::optional<StoredDimension> ReadStoredDimension(
     std::span<const uint8_t> data, const TagFinder& tags,
     const Parameter& parameter) {
-  constexpr std::size_t kUsesSize = 4, kCountSize = 2, kUnknownSize = 4;
+  constexpr std::size_t kUsesSize = 4, kCountSize = 2;
   Cursor uses(data, parameter.object.begin - kUsesSize);
   uses.Zeros(kUsesSize);
   const auto object = tags.EndingAt(parameter.object.begin - kUsesSize);
@@ -297,7 +307,7 @@ std::optional<StoredDimension> ReadStoredDimension(
     auto end = ReadParameterEnd(data, in.at());
     if (!end) continue;
     for (const std::size_t gap : {kOldGap, kNewGap}) {
-      auto link = ReadLink(data, end->end + gap, kUnknownSize);
+      auto link = ReadLink(data, end->end + gap, LinkOwner::kDimension);
       if (!link) continue;
       const auto kind = KindOfValue(link->type);
       if (kind == ValueKind::kNone || (kind == ValueKind::kCount) != is_count ||

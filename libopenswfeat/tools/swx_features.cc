@@ -26,6 +26,7 @@ namespace {
 
 using openswfeat::ConfigurationFeatures;
 using openswfeat::Feature;
+using openswfeat::SketchKind;
 
 constexpr int kError = 1;
 constexpr int kUsage = 2;
@@ -38,7 +39,7 @@ void PrintUsage(std::ostream& out) {
          "and\n"
          "                their references of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
-         "  --sketches    Print the geometry of each plane sketch, too.\n"
+         "  --sketches    Print the geometry of each sketch, too.\n"
          "The environment variables "
       << swx_features::kDimensionsVariable << ", "
       << swx_features::kFacesVariable << " and\n"
@@ -161,38 +162,110 @@ void PrintRevolution(const Feature& feature) {
     std::cout << "unknown\n";
 }
 
-std::string PointText(openswfeat::SketchPoint point) {
-  return NumberText(point.x) + " " + NumberText(point.y);
+std::string PointText(const openswfeat::SketchPoint& point, SketchKind kind) {
+  std::string text = NumberText(point.x) + " " + NumberText(point.y);
+  if (kind == SketchKind::kSpatial) text += " " + NumberText(point.z);
+  return text;
 }
 
-std::string ArcText(const openswfeat::SketchArc& arc) {
-  return PointText(arc.start) + "\t" + PointText(arc.end) + "\t" +
-         (arc.is_clockwise ? "clockwise" : "counterclockwise");
+// Empty for plane sketches, where all curves have the same normal.
+std::string NormalText(const openswfeat::Direction& normal, SketchKind kind) {
+  if (kind == SketchKind::kPlane) return {};
+  return "\t" + NumberText(normal.x) + " " + NumberText(normal.y) + " " +
+         NumberText(normal.z);
+}
+
+std::string ArcText(const openswfeat::SketchArc& arc, SketchKind kind) {
+  return PointText(arc.start, kind) + "\t" + PointText(arc.end, kind) + "\t" +
+         (arc.is_clockwise ? "clockwise" : "counterclockwise") +
+         NormalText(arc.normal, kind);
+}
+
+// Writes characters that would end the field or the line as escapes.
+std::string SingleLine(const std::string& text) {
+  std::string result;
+  for (const char c : text) {
+    if (c == '\t')
+      result += "\\t";
+    else if (c == '\n')
+      result += "\\n";
+    else if (c == '\r')
+      result += "\\r";
+    else if (c == '\\')
+      result += "\\\\";
+    else
+      result += c;
+  }
+  return result;
 }
 
 struct CurveText {
+  SketchKind kind;
+
   std::string operator()(openswfeat::UnreadCurve curve) const {
     return std::string("unread\t") + ToString(curve);
   }
   std::string operator()(const openswfeat::SketchLine& line) const {
-    return "line\t" + PointText(line.start) + "\t" + PointText(line.end);
+    return "line\t" + PointText(line.start, kind) + "\t" +
+           PointText(line.end, kind);
   }
   std::string operator()(const openswfeat::SketchCircle& circle) const {
-    return "circle\t" + PointText(circle.center) + "\t" +
-           NumberText(circle.radius);
+    return "circle\t" + PointText(circle.center, kind) + "\t" +
+           NumberText(circle.radius) + NormalText(circle.normal, kind);
   }
   std::string operator()(const openswfeat::SketchArc& arc) const {
-    return "arc\t" + PointText(arc.center) + "\t" + ArcText(arc);
+    return "arc\t" + PointText(arc.center, kind) + "\t" + ArcText(arc, kind);
   }
   std::string operator()(const openswfeat::SketchEllipse& ellipse) const {
-    return "ellipse\t" + PointText(ellipse.center) + "\t" +
-           PointText(ellipse.first_axis_end) + "\t" +
-           PointText(ellipse.second_axis_end) +
-           (ellipse.arc ? "\t" + ArcText(*ellipse.arc) : "");
+    return "ellipse\t" + PointText(ellipse.center, kind) + "\t" +
+           PointText(ellipse.first_axis_end, kind) + "\t" +
+           PointText(ellipse.second_axis_end, kind) +
+           (ellipse.arc ? "\t" + ArcText(*ellipse.arc, kind) : "");
+  }
+  std::string operator()(const openswfeat::SketchParabola& parabola) const {
+    return "parabola\t" + PointText(parabola.focus, kind) + "\t" +
+           PointText(parabola.apex, kind) + "\t" +
+           PointText(parabola.start, kind) + "\t" +
+           PointText(parabola.end, kind);
+  }
+  std::string operator()(const openswfeat::SketchConic& conic) const {
+    return "conic\t" + PointText(conic.start, kind) + "\t" +
+           PointText(conic.end, kind) + "\t" + PointText(conic.vertex, kind) +
+           "\t" + NumberText(conic.rho);
+  }
+  std::string operator()(const openswfeat::SketchSpline& spline) const {
+    std::string text = "spline\t" + std::to_string(spline.degree) + "\t";
+    for (const double knot : spline.knots) text += NumberText(knot) + " ";
+    text.back() = '\t';
+    for (const auto& [position, weight] : spline.poles)
+      text += PointText(position, kind) + " " + NumberText(weight) + ", ";
+    text.resize(text.size() - 2);
+    text += "\t";
+    for (const auto& point : spline.points)
+      text += PointText(point, kind) + ", ";
+    text.resize(text.size() - 2);
+    return text;
+  }
+  std::string operator()(const openswfeat::SketchText& text) const {
+    std::string result = "text\t" + PointText(text.position, kind) + "\t" +
+                         SingleLine(text.text);
+    if (!text.format) return result;
+    const auto& format = *text.format;
+    const auto* length = std::get_if<openswfeat::Length>(&format.height);
+    return result + "\t" + SingleLine(format.font) + "\t" +
+           (length != nullptr
+                ? NumberText(length->metres) + " m"
+                : std::to_string(
+                      std::get<openswfeat::FontPoints>(format.height).value) +
+                      " pt") +
+           "\t" + NumberText(format.width_factor) + "\t" +
+           NumberText(format.spacing_factor);
   }
 };
 
 struct ReferenceText {
+  SketchKind kind;
+
   std::string operator()(openswfeat::UnknownReference) const {
     return "unknown";
   }
@@ -200,7 +273,7 @@ struct ReferenceText {
     return "external";
   }
   std::string operator()(const openswfeat::SketchPoint& point) const {
-    return "point " + PointText(point);
+    return "point " + PointText(point, kind);
   }
   std::string operator()(const openswfeat::CurveReference& curve) const {
     return "curve " + std::to_string(curve.index);
@@ -208,10 +281,12 @@ struct ReferenceText {
 };
 
 std::string ReferencesText(
-    const std::vector<openswfeat::SketchReference>& references) {
+    const std::vector<openswfeat::SketchReference>& references,
+    SketchKind kind) {
   std::string text;
   for (const auto& reference : references)
-    text += (text.empty() ? "" : ", ") + std::visit(ReferenceText{}, reference);
+    text +=
+        (text.empty() ? "" : ", ") + std::visit(ReferenceText{kind}, reference);
   return text;
 }
 
@@ -222,7 +297,8 @@ void PrintConstraints(const Feature& feature) {
     std::cout << "sketch dimension\t" << feature.id.value << "\t"
               << ToString(dimension.type) << "\t"
               << (dimension.is_driven ? "driven" : "driving") << "\t"
-              << ReferencesText(dimension.references) << "\t";
+              << ReferencesText(dimension.references, feature.sketch->kind)
+              << "\t";
     PrintDimension(dimension.dimension);
   }
   for (const auto& name : constraints.unreadable_dimensions)
@@ -231,12 +307,15 @@ void PrintConstraints(const Feature& feature) {
   for (const auto& relation : constraints.relations)
     std::cout << "relation\t" << feature.id.value << "\t"
               << ToString(relation.type) << "\t"
-              << ReferencesText(relation.references) << "\n";
+              << ReferencesText(relation.references, feature.sketch->kind)
+              << "\n";
 }
 
 void PrintSketch(const Feature& feature) {
   if (!feature.sketch) return;
-  std::cout << "sketch\t" << feature.id.value;
+  const auto kind = feature.sketch->kind;
+  std::cout << (kind == SketchKind::kSpatial ? "3D sketch\t" : "sketch\t")
+            << feature.id.value;
   if (const auto& placement = feature.sketch->placement) {
     const auto& [origin, x, y] = *placement;
     std::cout << "\t" << NumberText(origin.x) << " " << NumberText(origin.y)
@@ -250,9 +329,9 @@ void PrintSketch(const Feature& feature) {
   for (const auto& curve : feature.sketch->curves)
     std::cout << "curve\t" << feature.id.value << "\t"
               << (curve.is_construction ? "construction" : "-") << "\t"
-              << std::visit(CurveText{}, curve.geometry) << "\n";
+              << std::visit(CurveText{kind}, curve.geometry) << "\n";
   for (const auto& point : feature.sketch->points)
-    std::cout << "point\t" << feature.id.value << "\t" << PointText(point)
+    std::cout << "point\t" << feature.id.value << "\t" << PointText(point, kind)
               << "\n";
   PrintConstraints(feature);
 }

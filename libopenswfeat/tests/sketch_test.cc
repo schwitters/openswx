@@ -102,10 +102,9 @@ TEST(SketchTest, ReadsEllipses) {
 TEST(SketchTest, ListsCurvesThatItDoesNotRead) {
   auto in = Start();
   AppendPoints(in);
-  in.Count(5);
+  in.Count(4);
   in.Other(2, {});
   in.Other(0x40, {});
-  in.Other(0, {2, 0, 5, 0, 0xfe, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff});
   in.Other(9, {});
   in.Other(1, {0xff, 0xff, 1, 0});  // without a centre
   const auto sketch = Read(std::move(in));
@@ -113,23 +112,23 @@ TEST(SketchTest, ListsCurvesThatItDoesNotRead) {
   EXPECT_EQ(sketch->curves, (std::vector<SketchCurve>{
                                 {UnreadCurve::kSpline, false},
                                 {UnreadCurve::kSpline, false},
-                                {UnreadCurve::kParabola, false},
                                 {UnreadCurve::kOther, false},
-                                {UnreadCurve::kOther, false},
+                                {UnreadCurve::kSpline, false},
                             }));
 }
 
-TEST(SketchTest, LeavesOutDeletedAndExternalEntries) {
+TEST(SketchTest, LeavesOutEntriesThatAreNotShown) {
   auto in = Start();
   in.Count(4);
   in.Point(0, 0, 1, {.is_external = true});
   in.Point(1, 0);
   in.Point(2, 0, 1, {.is_deleted = true});
   in.Point(3, 0);
-  in.Count(4);
+  in.Count(5);
   in.Line(1, 3, {.is_external = true});
   in.Line(1, 3);
   in.Line(9, 9, {.is_deleted = true});
+  in.Line(1, 3, {.is_hidden = true});
   in.Line(0, 1);
   const auto sketch = Read(std::move(in));
   ASSERT_TRUE(sketch);
@@ -293,7 +292,6 @@ TEST(SketchTest, CutStreams) {
 
 TEST(SketchTest, UnreadCurvesHaveNames) {
   EXPECT_EQ(std::string(ToString(UnreadCurve::kOther)), "other");
-  EXPECT_EQ(std::string(ToString(UnreadCurve::kParabola)), "parabola");
   EXPECT_EQ(std::string(ToString(UnreadCurve::kSpline)), "spline");
   EXPECT_EQ(std::string(ToString(static_cast<UnreadCurve>(99))), "invalid");
 }
