@@ -76,14 +76,16 @@ struct WholeView {
   double gap = 0.0;
 };
 
-// Some fields behind the placement are the unbroken rectangle, a zero, the
-// number -1, 19 bytes and the gap between the pieces.
+// Some fields behind the placement are the unbroken rectangle, a zero, a
+// number, 19 bytes and the gap between the pieces. The number is -1, or 0 in a
+// view that never had edges. Four bytes 0xFF precede the gap then.
 std::optional<WholeView> ReadWholeView(std::span<const uint8_t> definition,
                                        const DrawingViewPlacement& placement,
                                        bool along_y) {
   constexpr std::size_t kPlacementBytes = 88u;
   constexpr std::size_t kSearchBytes = 2048u;
-  constexpr std::size_t kMinusOne = 33u;
+  constexpr std::size_t kNumber = 33u;
+  constexpr std::size_t kOnes = 56u;
   constexpr std::size_t kGap = 60u;
   constexpr double kMaximumGapM = 0.2;
   const Rect2& clip = placement.clip_bounds;
@@ -91,7 +93,12 @@ std::optional<WholeView> ReadWholeView(std::span<const uint8_t> definition,
       static_cast<std::size_t>(placement.source_offset) + kPlacementBytes;
   const std::size_t end = std::min(definition.size(), begin + kSearchBytes);
   for (std::size_t offset = begin; offset + kGap + 8u <= end; ++offset) {
-    if (ReadF64(definition, offset + kMinusOne) != -1.0) continue;
+    const double number = ReadF64(definition, offset + kNumber);
+    const bool has_ones = std::all_of(
+        definition.begin() + static_cast<std::ptrdiff_t>(offset + kOnes),
+        definition.begin() + static_cast<std::ptrdiff_t>(offset + kGap),
+        [](uint8_t byte) { return byte == 0xFFu; });
+    if (number != -1.0 && !(number == 0.0 && has_ones)) continue;
     const Rect2 bounds{
         {ReadF64(definition, offset), ReadF64(definition, offset + 8u)},
         {ReadF64(definition, offset + 16u), ReadF64(definition, offset + 24u)}};

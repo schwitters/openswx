@@ -246,6 +246,63 @@ TEST(DrawingDetailOutlineTest, ClipsCroppedViewToTheOutlineItContains) {
   EXPECT_FALSE(ClipCroppedViews(outlines, views)[1]);
 }
 
+TEST(DrawingDetailOutlineTest, CropsRectangleBeyondTheModel) {
+  DetailOutline outline{false, {1, 0}, 0.5, 0.5};
+  outline.cropped = true;
+  outline.offset = 500;
+  // The model ends within the rectangle on the left and at the bottom.
+  std::vector<DrawingViewPlacement> views = {
+      Placement({{0.58, 0.22}, {0.7, 0.4}})};
+  views[0].name_offset = 100;
+  EXPECT_TRUE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+  EXPECT_NEAR(views[0].clip_bounds.min.x, 0.58, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.min.y, 0.22, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.max.x, 0.65, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.max.y, 0.30, 1e-12);
+  // The rectangle is somewhere else.
+  views[0].clip_bounds = {{0.7, 0.22}, {0.8, 0.4}};
+  EXPECT_FALSE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+}
+
+TEST(DrawingDetailOutlineTest, FindsOutlineAroundWholeModel) {
+  std::vector<DetailOutline> outlines = {{true, {3, 0}, 0.5, 0.5}};
+  outlines[0].offset = 500;
+  std::vector<DrawingViewPlacement> views(
+      2, Placement({{0.76, 0.21}, {0.83, 0.28}}));
+  views[0].name = "Parent";
+  views[0].name_offset = 100;
+  views[1].name = "Detail";
+  views[1].name_offset = 1000;
+  // The clip rectangle is within the circle, so it does not tell it.
+  auto detail = views[1];
+  EXPECT_FALSE(ClipToOutline(outlines, detail));
+  EXPECT_TRUE(ClipToOutlineAroundModel(outlines, views, detail));
+  EXPECT_TRUE(detail.round_clip);
+  EXPECT_NEAR(detail.clip_bounds.min.x, 0.75, 1e-12);
+  EXPECT_NEAR(detail.clip_bounds.max.y, 0.30, 1e-12);
+
+  // The outline does not contain the rectangle.
+  detail = views[1];
+  detail.clip_bounds.min.x = 0.74;
+  EXPECT_FALSE(ClipToOutlineAroundModel(outlines, views, detail));
+  // The view has its own center, so it is no detail.
+  detail = views[1];
+  outlines[0].center.x = 0;
+  detail.clip_bounds = {{0.46, 0.21}, {0.53, 0.28}};
+  EXPECT_FALSE(ClipToOutlineAroundModel(outlines, views, detail));
+  // The parent has another direction.
+  outlines[0].center.x = 3;
+  detail = views[1];
+  detail.model_to_view[0] = -1.0;
+  EXPECT_FALSE(ClipToOutlineAroundModel(outlines, views, detail));
+  // Two outlines are possible.
+  outlines.push_back(outlines[0]);
+  outlines[1].half_width = outlines[1].half_height = 0.6;
+  detail = views[1];
+  EXPECT_FALSE(ClipToOutlineAroundModel(outlines, views, detail));
+  EXPECT_EQ(detail.clip_bounds.max.x, 0.83);
+}
+
 TEST(DrawingDetailOutlineTest, KeepsViewWithoutOutlineOfItsOwn) {
   const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5}};
   // It contains the circle of a detail.

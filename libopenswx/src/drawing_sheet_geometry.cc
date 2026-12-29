@@ -9,6 +9,7 @@
 #include "drawing_line_pattern.h"
 #include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
+#include "drawing_section_views.h"
 #include "openswx/drawing_geometry.h"
 
 #include <algorithm>
@@ -840,6 +841,63 @@ bool IsEmpty(const DrawingComponent &component) {
   return is_initial(a.x, b.x) && is_initial(a.y, b.y) && is_initial(a.z, b.z);
 }
 
+/// The component of the shown assembly that the component is or belongs to. The
+/// views of a section have the section assembly above the shown one. Returns
+/// nothing for the shown assembly itself.
+std::string_view TopComponentName(std::string_view name) {
+  std::size_t end = name.find('/');
+  if (name.substr(0u, end).find("-SectionAssembly-") !=
+      std::string_view::npos) {
+    if (end == std::string_view::npos)
+      return {};
+    end = name.find('/', end + 1u);
+  }
+  return name.substr(0u, end);
+}
+
+using FaceGroups = std::map<uint64_t, std::vector<const FaceTessellation *>>;
+
+/// Finds the mesh of each component, by its group. A component without a mesh
+/// of its own refers to that of another one with the same model. Those that a
+/// section cuts have their own, which must not replace the whole model.
+std::map<const DrawingComponent *, uint64_t>
+FindMeshes(const FaceGroups &groups,
+           std::span<const DrawingComponent> components) {
+  using Model = std::pair<std::string_view, std::string_view>;
+  const auto model_of = [](const DrawingComponent &component) {
+    return Model{component.referenced_document, component.configuration};
+  };
+  const auto is_in_section = [](const DrawingComponent &component) {
+    return std::string_view(component.name).find("-SectionAssembly-") !=
+           std::string_view::npos;
+  };
+  std::map<const DrawingComponent *, uint64_t> meshes;
+  std::map<Model, uint64_t> whole, any;
+  std::vector<const DrawingComponent *> open;
+  for (const DrawingComponent &component : components) {
+    const Model model = model_of(component);
+    if (groups.contains(component.source_group_offset)) {
+      meshes[&component] = component.source_group_offset;
+      any[model] = component.source_group_offset;
+      if (!is_in_section(component))
+        whole[model] = component.source_group_offset;
+    } else if (const auto mesh = whole.find(model); mesh != whole.end()) {
+      meshes[&component] = mesh->second;
+    } else {
+      open.push_back(&component);
+    }
+  }
+  // The other component can also follow.
+  for (const DrawingComponent *component : open) {
+    const Model model = model_of(*component);
+    if (const auto mesh = whole.find(model); mesh != whole.end())
+      meshes[component] = mesh->second;
+    else if (const auto cut = any.find(model); cut != any.end())
+      meshes[component] = cut->second;
+  }
+  return meshes;
+}
+
 FaceTessellation Placed(const FaceTessellation &face,
                         const DrawingComponent &component) {
   FaceTessellation out = face;
@@ -980,20 +1038,10 @@ FacesForAssemblyView(std::span<const FaceTessellation> faces,
                      const CachedDrawingView &view, bool has_all_edges) {
   if (components.empty())
     return std::nullopt;
-  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  FaceGroups groups;
   for (const FaceTessellation &face : faces)
     groups[face.source_group_offset].push_back(&face);
-  // Later components of the same model refer to the faces of the first one.
-  std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
-  std::map<const DrawingComponent *, uint64_t> mesh_of;
-  for (const DrawingComponent &component : components) {
-    const std::pair<std::string_view, std::string_view> model{
-        component.referenced_document, component.configuration};
-    if (groups.contains(component.source_group_offset))
-      meshes[model] = component.source_group_offset;
-    if (const auto mesh = meshes.find(model); mesh != meshes.end())
-      mesh_of.emplace(&component, mesh->second);
-  }
+  const auto mesh_of = FindMeshes(groups, components);
 
   Bounds3 view_bounds;
   for (const Line3D &line : view.source_lines) {
@@ -1551,24 +1599,68 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
                          state.components.end(), same_place))
       return {};
   }
-  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  FaceGroups groups;
   for (const FaceTessellation &face : faces)
     groups[face.source_group_offset].push_back(&face);
-  // Later components of the same model refer to the faces of the first one.
-  std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
-  for (const DrawingComponent &component : components) {
-    if (groups.contains(component.source_group_offset))
-      meshes[{component.referenced_document, component.configuration}] =
-          component.source_group_offset;
-  }
+  const auto meshes = FindMeshes(groups, components);
   std::vector<FaceTessellation> placed;
   for (const DrawingComponent *component : found) {
-    const auto mesh =
-        meshes.find({component->referenced_document, component->configuration});
+    const auto mesh = meshes.find(component);
     if (mesh == meshes.end())
       continue;
     for (const FaceTessellation *face : groups[mesh->second])
       placed.push_back(Placed(*face, *component));
+  }
+  return placed;
+}
+
+// The faces of the assembly that the object of the view names, such as
+// "Assembly-1", for drawings without a list of the views. The object can also
+// name those of nested views, but behind its own. Returns nothing if the cache
+// has several states of the assembly.
+std::vector<FaceTessellation>
+FacesOfNamedAssembly(std::span<const uint8_t> definition,
+                     const DrawingViewPlacement &placement,
+                     std::span<const FaceTessellation> faces,
+                     std::span<const DrawingComponent> components) {
+  std::map<std::string_view, std::size_t> states;
+  for (const AssemblyState &state : GroupComponents(components))
+    ++states[state.name];
+  std::string_view named;
+  const std::size_t end = std::min(
+      definition.size(), static_cast<std::size_t>(placement.source_offset));
+  for (std::size_t offset = static_cast<std::size_t>(placement.name_offset);
+       named.empty() && offset + kUtf16Marker.size() < end; ++offset) {
+    if (!std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
+                    definition.begin() + static_cast<std::ptrdiff_t>(offset)))
+      continue;
+    const auto name = ReadUtf16Name(definition, offset, kUtf16Marker.size());
+    const std::size_t instance = name ? name->rfind('-') : std::string::npos;
+    if (instance == std::string::npos || instance + 1u == name->size() ||
+        name->find_first_not_of("0123456789", instance + 1u) !=
+            std::string::npos)
+      continue;
+    if (const auto state = states.find(name->substr(0u, instance));
+        state != states.end())
+      named = state->first;
+  }
+  if (named.empty() || states[named] != 1u)
+    return {};
+  FaceGroups groups;
+  for (const FaceTessellation &face : faces)
+    groups[face.source_group_offset].push_back(&face);
+  const auto meshes = FindMeshes(groups, components);
+  std::vector<FaceTessellation> placed;
+  for (const AssemblyState &state : GroupComponents(components)) {
+    if (state.name != named)
+      continue;
+    for (const DrawingComponent *component : state.components) {
+      const auto mesh = meshes.find(component);
+      if (mesh == meshes.end())
+        continue;
+      for (const FaceTessellation *face : groups[mesh->second])
+        placed.push_back(Placed(*face, *component));
+    }
   }
   return placed;
 }
@@ -1655,7 +1747,34 @@ std::string_view ValueOfView(const std::map<std::string, std::string> &values,
   return values.begin()->second;
 }
 
+// The boxes of the components of an assembly, by the component of the assembly
+// that they are or belong to.
+struct ComponentBoxes {
+  // Those of the parts.
+  std::map<std::string_view, Bounds3> parts;
+  // Those of the components of the assembly, which can be subassemblies.
+  std::map<std::string_view, Bounds3> top;
+
+  // The boxes around all of them apart from one component of the assembly.
+  std::array<Bounds3, 2> Without(std::string_view name) const {
+    std::array<Bounds3, 2> all;
+    std::size_t index = 0u;
+    for (const auto *boxes : {&parts, &top}) {
+      for (const auto &[owner, box] : *boxes) {
+        if (owner == name || !box.valid)
+          continue;
+        ExtendBounds(all[index], box.min);
+        ExtendBounds(all[index], box.max);
+      }
+      ++index;
+    }
+    return all;
+  }
+};
+
 // The complete models that fill the clip rectangle of the view, each one once.
+// A component of the assembly that is hidden in the view is left out, if the
+// rectangle proves it.
 std::vector<std::vector<FaceTessellation>>
 ModelsFillingView(const DrawingViewPlacement &placement,
                   std::span<const FaceTessellation> faces,
@@ -1669,9 +1788,12 @@ ModelsFillingView(const DrawingViewPlacement &placement,
   std::vector<std::vector<FaceTessellation>> models;
   // SolidWorks derives the rectangle of an assembly from the boxes of its
   // components. They can be larger than the mesh. That one is the best guess
-  // for components without a box.
-  std::vector<Bounds3> stored_bounds;
-  std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
+  // for components without a box. Whether the boxes of the subassemblies or of
+  // their parts count depends on the version.
+  std::map<std::size_t, ComponentBoxes> stored_boxes;
+  // The component of the assembly that each face belongs to.
+  std::map<std::size_t, std::vector<std::string_view>> face_owners;
+  FaceGroups groups;
   for (const FaceTessellation &face : faces)
     groups[face.source_group_offset].push_back(&face);
   // Meshes of components are only placed by their assembly.
@@ -1689,19 +1811,17 @@ ModelsFillingView(const DrawingViewPlacement &placement,
       model.push_back(*face);
   }
   if (!components.empty()) {
-    std::map<std::pair<std::string_view, std::string_view>, uint64_t> meshes;
-    for (const DrawingComponent &component : components) {
-      if (groups.contains(component.source_group_offset))
-        meshes[{component.referenced_document, component.configuration}] =
-            component.source_group_offset;
-    }
+    const auto meshes = FindMeshes(groups, components);
     for (const AssemblyState &state : GroupComponents(components)) {
       auto &model = models.emplace_back();
+      auto &owners = face_owners[models.size() - 1u];
       bool complete = true;
-      Bounds3 boxes;
+      ComponentBoxes boxes;
       for (const DrawingComponent *component : state.components) {
-        const auto mesh = meshes.find(
-            {component->referenced_document, component->configuration});
+        const std::string_view top = TopComponentName(component->name);
+        if (top == component->name && !IsEmpty(*component))
+          boxes.top[top] = StoredBounds(*component);
+        const auto mesh = meshes.find(component);
         if (mesh == meshes.end()) {
           complete &= IsSubassembly(state, *component) || IsEmpty(*component);
           continue;
@@ -1710,24 +1830,45 @@ ModelsFillingView(const DrawingViewPlacement &placement,
         const bool has_box = box.valid;
         for (const FaceTessellation *face : groups[mesh->second]) {
           model.push_back(Placed(*face, *component));
+          owners.push_back(top);
           if (has_box)
             continue;
           for (const Vec3 &vertex : model.back().vertices)
             ExtendBounds(box, vertex);
         }
         if (box.valid) {
-          ExtendBounds(boxes, box.min);
-          ExtendBounds(boxes, box.max);
+          ExtendBounds(boxes.parts[top], box.min);
+          ExtendBounds(boxes.parts[top], box.max);
         }
       }
-      stored_bounds.resize(models.size());
       if (complete)
-        stored_bounds.back() = boxes;
+        stored_boxes.emplace(models.size() - 1u, std::move(boxes));
     }
   }
-  stored_bounds.resize(models.size());
+  const auto fills = [&](const Bounds3 &bounds, double tolerance) {
+    return FillsClipBounds(placement, bounds, tolerance) ||
+           FillsClipBounds(placement, bounds, tolerance, kOldEnlargement);
+  };
+  const auto any_fills = [&](const std::array<Bounds3, 2> &bounds,
+                             double tolerance) {
+    return fills(bounds[0], tolerance) || fills(bounds[1], tolerance);
+  };
+  // The only component without which the others fill the view exactly.
+  const auto find_hidden = [&](const ComponentBoxes &boxes) {
+    std::string_view hidden;
+    for (const auto &[name, box] : boxes.parts) {
+      if (name.empty() || !any_fills(boxes.Without(name), kExactToleranceM))
+        continue;
+      if (!hidden.empty())
+        return std::string_view();
+      hidden = name;
+    }
+    return hidden;
+  };
   std::vector<std::vector<FaceTessellation>> found;
-  std::vector<bool> is_exact;
+  // How well each one fills the view.
+  enum class Fit { kClose, kExactWithoutHidden, kExact };
+  std::vector<Fit> fits;
   for (std::size_t index = 0u; index < models.size(); ++index) {
     std::vector<FaceTessellation> &model = models[index];
     Bounds3 bounds;
@@ -1735,11 +1876,30 @@ ModelsFillingView(const DrawingViewPlacement &placement,
       for (const Vec3 &vertex : face.vertices)
         ExtendBounds(bounds, vertex);
     }
-    if (!FillsClipBounds(placement, bounds, kToleranceM) &&
-        !FillsClipBounds(placement, bounds, kToleranceM, kOldEnlargement) &&
-        !FillsClipBounds(placement, stored_bounds[index], kToleranceM) &&
-        !FillsClipBounds(placement, stored_bounds[index], kToleranceM,
-                         kOldEnlargement))
+    Fit fit = Fit::kClose;
+    bool is_close = fills(bounds, kToleranceM);
+    if (FillsClipBounds(placement, bounds, kExactToleranceM))
+      fit = Fit::kExact;
+    if (const auto boxes = stored_boxes.find(index);
+        boxes != stored_boxes.end()) {
+      const std::array<Bounds3, 2> all = boxes->second.Without({});
+      is_close |= any_fills(all, kToleranceM);
+      if (any_fills(all, kExactToleranceM)) {
+        fit = Fit::kExact;
+      } else if (const std::string_view hidden = find_hidden(boxes->second);
+                 fit != Fit::kExact && !hidden.empty()) {
+        fit = Fit::kExactWithoutHidden;
+        is_close = true;
+        const std::vector<std::string_view> &owners = face_owners[index];
+        std::vector<FaceTessellation> shown;
+        for (std::size_t face = 0u; face < model.size(); ++face) {
+          if (owners[face] != hidden)
+            shown.push_back(std::move(model[face]));
+        }
+        model = std::move(shown);
+      }
+    }
+    if (!is_close)
       continue;
     // The same model can be stored again for another view.
     const auto is_same = [&](const std::vector<FaceTessellation> &other) {
@@ -1755,19 +1915,19 @@ ModelsFillingView(const DrawingViewPlacement &placement,
     };
     if (std::any_of(found.begin(), found.end(), is_same))
       continue;
-    is_exact.push_back(
-        FillsClipBounds(placement, bounds, kExactToleranceM) ||
-        FillsClipBounds(placement, stored_bounds[index], kExactToleranceM));
+    fits.push_back(fit);
     found.push_back(std::move(model));
   }
   // Configurations of a part can differ by less than the tolerance.
-  if (found.size() > 1u &&
-      std::count(is_exact.begin(), is_exact.end(), true) == 1) {
-    const auto exact = std::find(is_exact.begin(), is_exact.end(), true);
-    std::vector<FaceTessellation> model =
-        std::move(found[static_cast<std::size_t>(exact - is_exact.begin())]);
-    found.clear();
-    found.push_back(std::move(model));
+  if (found.size() > 1u) {
+    const auto best = std::max_element(fits.begin(), fits.end());
+    if (*best != Fit::kClose &&
+        std::count(fits.begin(), fits.end(), *best) == 1) {
+      std::vector<FaceTessellation> model =
+          std::move(found[static_cast<std::size_t>(best - fits.begin())]);
+      found.clear();
+      found.push_back(std::move(model));
+    }
   }
   return found;
 }
@@ -2163,7 +2323,8 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     target.geometry.name = placement.name;
     target.on_sheet = true;
     target.only_placed = own.front().placed;
-    target.joined_pieces = own.size() > 1u;
+    // Those of a section can be joined already.
+    target.joined_pieces |= own.size() > 1u;
     for (std::size_t k = 1u; k < own.size(); ++k) {
       const auto &lines = buckets[own[k].bucket].source_lines;
       target.source_lines.insert(target.source_lines.end(), lines.begin(),
@@ -2954,8 +3115,7 @@ DrawingGeometryReader::ReadViewPlacements(
     // The placement of a view follows those of the views that it contains.
     if (!closes_parent && seen.contains(owner_position->name)) {
       const auto is_placed = [&](const NamedOffset &item) {
-        return item.renamed || seen.contains(item.name) ||
-               IsSectionAssemblyName(item.name);
+        return seen.contains(item.name) || IsSectionAssemblyName(item.name);
       };
       while (owner_position != names.begin() && is_placed(*owner_position))
         --owner_position;
@@ -3094,6 +3254,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       return Result<DrawingSheetGeometry>::Err(parsed_placements.error());
     }
     placements = std::move(parsed_placements).value();
+    internal::ResolveSectionBuckets(definition, placements, buckets);
     views_by_order = ResolveViewBuckets(buckets, placements, *keyword_views);
     for (DrawingViewPlacement &placement : placements) {
       auto broken = internal::ReadBrokenView(definition, placement);
@@ -3116,9 +3277,12 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     const auto cropped = internal::ClipCroppedViews(outlines, placements);
     for (std::size_t index = 0u; index < placements.size(); ++index) {
       DrawingViewPlacement &placement = placements[index];
-      const auto outline = cropped[index]
-                               ? cropped[index]
-                               : internal::ClipToOutline(outlines, placement);
+      auto outline = cropped[index]
+                         ? cropped[index]
+                         : internal::ClipToOutline(outlines, placement);
+      if (!outline)
+        outline =
+            internal::ClipToOutlineAroundModel(outlines, placements, placement);
       if (outline && !outline->hidden)
         outlined_views.emplace(placement.name, *outline);
     }
@@ -3186,11 +3350,44 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     DrawingViewPlacement placement;
     const DrawingViewPlacement *whole;
   };
-  const bool views_have_one_configuration = std::all_of(
-      keyword_views->configurations.begin(),
-      keyword_views->configurations.end(), [&](const auto &item) {
-        return item.second == keyword_views->configurations.begin()->second;
-      });
+  const auto has_one_configuration = [&](std::string_view document) {
+    std::set<std::string_view> configurations;
+    for (const auto &[view, configuration] : keyword_views->configurations) {
+      const auto shown = keyword_views->documents.find(view);
+      if (shown == keyword_views->documents.end() || shown->second == document)
+        configurations.insert(configuration);
+    }
+    return configurations.size() <= 1u;
+  };
+  // The flat edges of a detail view are all of the model, hidden or not. Those
+  // of a section are of the cut model, which the faces are not.
+  const auto is_flat_detail = [&](const DrawingViewPlacement &view,
+                                  const CachedDrawingView &bucket) {
+    return bucket.on_sheet && outlined_views.contains(view.name) &&
+           bucket.hatch_lines.empty() &&
+           std::none_of(bucket.components.begin(), bucket.components.end(),
+                        [](const std::string &component) {
+                          return component.find("-SectionAssembly-") !=
+                                 std::string::npos;
+                        });
+  };
+  // The view that a detail view enlarges a part of.
+  const auto find_enlarged =
+      [&](const DrawingViewPlacement &view) -> const DrawingViewPlacement * {
+    const auto outlined = outlined_views.find(view.name);
+    if (outlined == outlined_views.end() || outlined->second.cropped)
+      return nullptr;
+    const DrawingViewPlacement *parent = nullptr;
+    for (const DrawingViewPlacement &item : placements) {
+      if (item.name_offset < outlined->second.offset &&
+          (parent == nullptr || item.name_offset > parent->name_offset))
+        parent = &item;
+    }
+    return parent != nullptr && parent->name != view.name &&
+                   parent->model_to_view == view.model_to_view
+               ? parent
+               : nullptr;
+  };
   std::vector<PlacedView> placed_views;
   for (const DrawingViewPlacement &whole : placements) {
     const auto broken = broken_views.find(whole.name);
@@ -3251,8 +3448,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         bucket != nullptr && HasUsableEdges(placement, *bucket);
     // Such edges do not tell which ones are hidden, but the faces do.
     const bool prefers_faces =
-        has_edges && bucket->only_placed &&
-        placement.display_mode == DrawingDisplayMode::kShaded;
+        has_edges && placement.display_mode == DrawingDisplayMode::kShaded &&
+        (bucket->only_placed || is_flat_detail(placement, *bucket));
     if (!has_edges || prefers_faces) {
       const Rect2 &clip = placement.clip_bounds;
       // Other views without edges are hidden ones, unless no view has any.
@@ -3270,7 +3467,18 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
             face_tessellations, components,
             ValueOfView(keyword_views->documents, placement),
             ValueOfView(keyword_views->configurations, placement),
-            views_have_one_configuration);
+            has_one_configuration(
+                ValueOfView(keyword_views->documents, placement)));
+      if (model_faces.empty() &&
+          placement.display_mode == DrawingDisplayMode::kShaded) {
+        if (const DrawingViewPlacement *parent = find_enlarged(placement))
+          model_faces = FacesFillingView(
+              *parent, face_tessellations, components,
+              ValueOfView(keyword_views->documents, *parent));
+        else if (outlined_views.contains(placement.name) && !has_edges)
+          model_faces = FacesOfNamedAssembly(definition, placement,
+                                             face_tessellations, components);
+      }
       if (model_faces.empty() && !has_edges) {
         report(sheet.views_without_edges, placement.name);
         continue;
@@ -3315,7 +3523,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         view_faces = FacesOfConfiguration(
             face_tessellations, components, value_of(keyword_views->documents),
             value_of(keyword_views->configurations),
-            views_have_one_configuration);
+            has_one_configuration(value_of(keyword_views->documents)));
       }
       faces_are_known = !view_faces.empty();
     }

@@ -3927,6 +3927,24 @@ TEST(DrawingViewGeometryTest, FindsObjectOfRenamedView) {
   EXPECT_TRUE(result.value()[2].renamed);
 }
 
+TEST(DrawingViewGeometryTest, FindsPlacementOfRenamedViewAroundAnother) {
+  auto definition = ViewObject("View1", 0.1, 0.1);
+  // The placement of a section follows that of the detail within its object.
+  auto section = ViewObject("View3", 0.3, 0.2);
+  const auto detail = ViewObject("View4", 0.4, 0.5);
+  section.insert(section.begin() + 20, detail.begin(), detail.end());
+  definition.insert(definition.end(), section.begin(), section.end());
+  const std::vector<std::string> names = {"View1", "Section A-A", "Detail X"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 3u);
+  EXPECT_EQ(result.value()[1].name, "View4");
+  EXPECT_DOUBLE_EQ(result.value()[1].translation.x, 0.4);
+  EXPECT_EQ(result.value()[2].name, "View3");
+  EXPECT_DOUBLE_EQ(result.value()[2].translation.x, 0.3);
+}
+
 TEST(DrawingViewGeometryTest, ReadsPlacementOfOldestVersions) {
   auto definition = PlacementFixture("V");
   std::fill(definition.begin() + 400, definition.end(), uint8_t{0});

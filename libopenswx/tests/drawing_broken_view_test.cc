@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bit>
 #include <initializer_list>
 
@@ -77,6 +78,25 @@ TEST(DrawingBrokenViewTest, MovesPiecesTogether) {
     EXPECT_EQ(piece.bounds.max.y, 0.55);
     EXPECT_EQ(piece.shift.y, 0.0);
   }
+}
+
+TEST(DrawingBrokenViewTest, ReadsViewThatNeverHadEdges) {
+  // The number before the gap is 0 instead of -1, and four bytes 0xFF follow.
+  const auto read = [](uint8_t last_byte) {
+    Bytes data;
+    AppendBreak(data, false, -0.1, 0.11);
+    const auto placement = AppendPlacement(data, {{0.4, 0.45}, {0.6, 0.55}},
+                                           {{0.3, 0.45}, {0.7, 0.55}});
+    const std::size_t gap = data.size() - 16u;
+    std::fill(data.begin() + static_cast<std::ptrdiff_t>(gap - 27u),
+              data.begin() + static_cast<std::ptrdiff_t>(gap - 4u), uint8_t{0});
+    std::fill(data.begin() + static_cast<std::ptrdiff_t>(gap - 4u),
+              data.begin() + static_cast<std::ptrdiff_t>(gap), uint8_t{0xFF});
+    data[gap - 1u] = last_byte;
+    return ReadBrokenView(data, placement).has_value();
+  };
+  EXPECT_TRUE(read(0xFFu));
+  EXPECT_FALSE(read(0u));
 }
 
 TEST(DrawingBrokenViewTest, SortsVerticalBreaks) {

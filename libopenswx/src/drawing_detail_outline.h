@@ -68,6 +68,14 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
 std::optional<DetailOutline> ClipToOutline(
     std::span<const DetailOutline> outlines, DrawingViewPlacement& placement);
 
+/// The same for a detail view whose model ends before the outline on all sides,
+/// so that the clip rectangle does not tell the outline. Does nothing if
+/// several outlines of the parent are possible.
+std::optional<DetailOutline> ClipToOutlineAroundModel(
+    std::span<const DetailOutline> outlines,
+    std::span<const DrawingViewPlacement> placements,
+    DrawingViewPlacement& detail);
+
 /// Returns the style of the outline of `detail` in the view `parent` that it
 /// enlarges, or nothing if `drawn` does not contain the outline there.
 [[nodiscard]] std::optional<LineStyle> FindOutlineStyle(

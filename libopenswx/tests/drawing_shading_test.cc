@@ -108,6 +108,8 @@ struct Component {
   /// The centre of the sphere around the model, otherwise that of the box.
   std::optional<Vec3> centre = {};
   double radius = 0.0;
+  /// A mesh of its own, one square at `cut_x`, as a section assembly has.
+  std::optional<float> cut_x = {};
 };
 
 void AppendComponent(Bytes& data, const Component& component) {
@@ -177,6 +179,16 @@ Bytes AssemblyCache(std::span<const Component> components,
       AppendString(data, component.top_configuration);
     }
     AppendComponent(data, component);
+    if (component.cut_x) {
+      AppendFaceClass(data);
+      AppendSquare(data, *component.cut_x);
+      AppendReferenceMark(data);
+      AppendRaw(data, {0, 0});
+      AppendBodyProperties(data);
+      AppendReferenceMark(data);
+      AppendMaterial(data, kBlue);
+      continue;
+    }
     if (!first) continue;
     first = false;
     AppendFaceClass(data);
@@ -658,6 +670,46 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfKnownConfiguration) {
   EXPECT_TRUE(read("Open").entities.empty());
 }
 
+TEST(DrawingShadingTest, ShadesCroppedViewOfNamedAssembly) {
+  // The list of the views does not tell the configuration, but the object of
+  // the view names the component that it shows.
+  const auto shade = [](std::string_view named, bool stored_twice) {
+    std::vector<Component> components = {
+        Component{"part-1@asm", {}, {}, 1.0, {}, "Closed"}};
+    if (stored_twice)
+      components.push_back(
+          Component{"part-1@asm", {}, {1, 0, 0}, 1.0, {}, "Open"});
+    Bytes definition = CroppedDefinition();
+    Bytes name;
+    AppendString(name, named);
+    std::copy(name.begin(), name.end(), definition.begin() + 30);
+    // No view has cached edges.
+    Bytes cache = AssemblyCache(components, {});
+    const double scale = 20.0;
+    constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
+    std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
+    Bytes owner;
+    AppendString(owner, "asm@View1");
+    const auto found =
+        std::search(cache.begin(), cache.end(), owner.begin(), owner.end());
+    EXPECT_NE(found, cache.end());
+    *(found + static_cast<std::ptrdiff_t>(owner.size()) - 2) = '2';
+    const std::string keywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\"></View></Sheet></Keywords>";
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+        definition, cache, {}, "List1", Bytes(64u));
+    // Without the model, nothing is on the sheet.
+    return sheet.ok() && ColourAt(sheet.value(), 0.5, 0.5).has_value();
+  };
+  EXPECT_TRUE(shade("asm-1", false));
+  EXPECT_FALSE(shade("other-1", false));
+  EXPECT_FALSE(shade("asm", false));
+  // The cache does not tell which one of the two states the view shows.
+  EXPECT_FALSE(shade("asm-1", true));
+}
+
 TEST(DrawingShadingTest, ShadesCroppedViewIfAllViewsHaveOneConfiguration) {
   // Old versions do not store the configuration of the assembly.
   const std::array components = {Component{"part-1@asm", {}, {}, 1.0, {}}};
@@ -790,6 +842,81 @@ TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFillWithOldMargin) {
   EXPECT_FALSE(shade(1.1, 1.0));
   // The faces of the other component are missing.
   EXPECT_FALSE(shade(1.0, 0.9));
+}
+
+TEST(DrawingShadingTest, ShadesViewThatBoxOfSubassemblyFills) {
+  // The box of the part is smaller than that of its assembly.
+  const auto shade = [](double right) {
+    const std::array components = {
+        Component{"sub-1@asm/part-1@sub",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{2, 1, 0.1}, Vec3{0, 0, 0}}},
+        Component{"sub-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{right, 1.6, 0.1},
+                                      Vec3{-0.7, -0.8, 0}},
+                  "sub"}};
+    return ColourAt(Sheet(AssemblyCache(components, {})), 0.5, 0.5);
+  };
+  EXPECT_TRUE(shade(2.4));
+  EXPECT_FALSE(shade(2.0));
+}
+
+TEST(DrawingShadingTest, LeavesOutComponentThatTheViewHides) {
+  const auto draw = [](double right) {
+    const std::array components = {
+        Component{"part-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{right, 1.6, 0.1},
+                                      Vec3{-0.7, -0.8, 0}}},
+        // Its box reaches beyond the view.
+        Component{"part-2@asm",
+                  {},
+                  {0, -0.75, 0},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{2, 1, 0.1}, Vec3{0, -0.5, 0}}}};
+    return Sheet(AssemblyCache(components, {}));
+  };
+  const DrawingSheetGeometry sheet = draw(2.4);
+  EXPECT_TRUE(ColourAt(sheet, 0.5, 0.5));
+  EXPECT_FALSE(ColourAt(sheet, 0.5, -0.5));
+  // The other one does not fill the view either.
+  EXPECT_FALSE(ColourAt(draw(2.0), 0.5, 0.5));
+}
+
+TEST(DrawingShadingTest, ShowsWholePartThatSectionCuts) {
+  const std::array<Vec3, 2> box = {Vec3{2.4, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}};
+  std::array components = {
+      Component{"part-1@asm", {}, {}, 1.0, {}, {}, box},
+      Component{"asm-1@asm-SectionAssembly-1/part-1@asm",
+                {},
+                {},
+                1.0,
+                {},
+                {},
+                std::array<Vec3, 2>{Vec3{9, 9, 0.1}, Vec3{0, 0, 0}}}};
+  components[1].cut_x = 8.F;
+  const Bytes cache = AssemblyCache(components, {});
+  const auto faces = DrawingGeometryReader::ReadFaceTessellations(cache);
+  ASSERT_TRUE(faces.ok()) << faces.error();
+  ASSERT_EQ(faces.value().size(), 3u);
+  const DrawingSheetGeometry sheet = Sheet(cache);
+  EXPECT_TRUE(ColourAt(sheet, 0.5, 0.5));
+  EXPECT_TRUE(ColourAt(sheet, 1.5, 0.5));
 }
 
 TEST(DrawingShadingTest, PrefersModelToFlatEdgesWithoutView) {

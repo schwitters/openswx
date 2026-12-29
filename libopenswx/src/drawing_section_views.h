@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+
+#pragma once
+
+// drawing_section_views.h — section assemblies and their views.
+//
+// Older versions cut a copy of the assembly for a section view, the section
+// assembly "Name-SectionAssembly-2". The components of the cached edges have
+// its name. The history of the drawing in Contents/Definition lists the section
+// assembly, its planes and folders, and then the view that shows it.
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "openswx/drawing_geometry.h"
+
+namespace openswx::internal {
+
+/// A view and the section assembly that it shows.
+struct SectionView {
+  /// Numbers can occur again, because every sheet and every rebuild counts on
+  /// its own.
+  uint32_t assembly_number = 0;
+  uint32_t view_id = 0;
+};
+
+/// Reads the pairs from the history of the drawing.
+[[nodiscard]] std::vector<SectionView> ReadSectionViews(
+    std::span<const uint8_t> definition);
+
+/// Gives each bucket that shows a section assembly the name of its view, if the
+/// history, the scale and the direction leave no other choice. Buckets with a
+/// name of a view keep it. A broken view has several buckets in the plane of
+/// the sheet, one for each piece and one for the hatch. They become one.
+void ResolveSectionBuckets(std::span<const uint8_t> definition,
+                           std::span<const DrawingViewPlacement> placements,
+                           std::vector<CachedDrawingView>& buckets);
+
+}  // namespace openswx::internal

@@ -480,11 +480,17 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
     if (!owner) continue;
     const Rect2& clip = placements[*owner].clip_bounds;
     const Rect2 bounds = OutlineBounds(outline, placements[*owner]);
-    if (bounds.min.x < clip.min.x - kToleranceM ||
-        bounds.min.y < clip.min.y - kToleranceM ||
-        bounds.max.x > clip.max.x + kToleranceM ||
-        bounds.max.y > clip.max.y + kToleranceM)
-      continue;
+    // The model can end on some sides before a rectangle does.
+    const std::array<bool, 4> is_within = {
+        bounds.min.x >= clip.min.x - kToleranceM,
+        bounds.min.y >= clip.min.y - kToleranceM,
+        bounds.max.x <= clip.max.x + kToleranceM,
+        bounds.max.y <= clip.max.y + kToleranceM};
+    const bool overlaps =
+        bounds.min.x < clip.max.x && bounds.max.x > clip.min.x &&
+        bounds.min.y < clip.max.y && bounds.max.y > clip.min.y;
+    const auto sides = std::count(is_within.begin(), is_within.end(), true);
+    if (sides < (outline.round ? 4 : 1) || !overlaps) continue;
     ++counts[*owner];
     found[*owner] = outline;
   }
@@ -493,8 +499,12 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
       found[index].reset();
       continue;
     }
-    placements[index].clip_bounds =
-        OutlineBounds(*found[index], placements[index]);
+    Rect2& clip = placements[index].clip_bounds;
+    const Rect2 bounds = OutlineBounds(*found[index], placements[index]);
+    clip = {{std::max(clip.min.x, bounds.min.x),
+             std::max(clip.min.y, bounds.min.y)},
+            {std::min(clip.max.x, bounds.max.x),
+             std::min(clip.max.y, bounds.max.y)}};
     placements[index].round_clip = found[index]->round;
   }
   return found;
@@ -557,6 +567,35 @@ std::optional<DetailOutline> ClipToOutline(
   placement.clip_bounds = *found;
   placement.round_clip = result->round;
   return result;
+}
+
+std::optional<DetailOutline> ClipToOutlineAroundModel(
+    std::span<const DetailOutline> outlines,
+    std::span<const DrawingViewPlacement> placements,
+    DrawingViewPlacement& detail) {
+  const Rect2& clip = detail.clip_bounds;
+  const auto is_within = [](Vec2 point, const Rect2& bounds) {
+    return point.x > bounds.min.x && point.x < bounds.max.x &&
+           point.y > bounds.min.y && point.y < bounds.max.y;
+  };
+  // The center is that of the enlarged parent, which other views do not leave.
+  if (is_within(detail.center, clip)) return std::nullopt;
+  std::optional<DetailOutline> found;
+  for (const DetailOutline& outline : outlines) {
+    const auto owner = FindOwner(outline, placements);
+    if (outline.cropped || !owner ||
+        placements[*owner].name == detail.name ||
+        placements[*owner].model_to_view != detail.model_to_view)
+      continue;
+    const Rect2 bounds = OutlineBounds(outline, detail);
+    if (!is_within(clip.min, bounds) || !is_within(clip.max, bounds)) continue;
+    if (found) return std::nullopt;
+    found = outline;
+  }
+  if (!found) return std::nullopt;
+  detail.clip_bounds = OutlineBounds(*found, detail);
+  detail.round_clip = found->round;
+  return found;
 }
 
 std::optional<LineStyle> FindOutlineStyle(std::span<const DrawingEntity> drawn,
