@@ -761,5 +761,124 @@ TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {
   EXPECT_FALSE(shade(2.0));
 }
 
+TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFillWithOldMargin) {
+  // The view shows 3.1 x 2.4 of the model around (0.85, 0.4).
+  const auto shade = [](double enlargement, double empty_size) {
+    const double x = 1.55 / enlargement, y = 1.2 / enlargement;
+    const std::array components = {
+        Component{"part-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{0.85 + x, 0.4 + y, 0.1},
+                                      Vec3{0.85 - x, 0.4 - y, 0}}},
+        // It has no mesh, and its box has the initial size.
+        Component{"other-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{empty_size, 1, 1}, Vec3{-1, -1, -1}},
+                  "other"}};
+    return ColourAt(Sheet(AssemblyCache(components, {})), 0.5, 0.5);
+  };
+  EXPECT_TRUE(shade(1.0, 1.0));
+  EXPECT_TRUE(shade(1.2, 1.0));
+  EXPECT_FALSE(shade(1.1, 1.0));
+  // The faces of the other component are missing.
+  EXPECT_FALSE(shade(1.0, 0.9));
+}
+
+TEST(DrawingShadingTest, PrefersModelToFlatEdgesWithoutView) {
+  // Turned around x, the view shows -0.7 to 2.4 and -1.6 to 0.8 of the model.
+  constexpr std::array<double, 9> kTurned = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+  const auto draw = [&](double right) {
+    const std::array components = {Component{
+        "part-1@asm",
+        kTurned,  // Its faces face the viewer.
+        {},
+        1.0,
+        {},
+        {},
+        std::array<Vec3, 2>{Vec3{right, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}}}};
+    Bytes cache = AssemblyCache(components, {});
+    // An edge in the plane of the sheet, and the name of no view.
+    constexpr std::size_t kEdge = 74u;
+    const std::array<double, 6> edge = {0.01, 0.02, 0, 0.03, 0.05, 0};
+    std::memcpy(cache.data() + kEdge, edge.data(), sizeof(edge));
+    const Bytes name = {'w', 0, '1', 0};
+    const auto found =
+        std::search(cache.begin(), cache.end(), name.begin(), name.end());
+    if (found != cache.end()) *(found + 2) = '9';
+    // Only views on the sheet are shaded, so it needs a size.
+    Bytes definition = Definition(DrawingDisplayMode::kShaded, kTurned);
+    for (const double value : {0.297, 0.210, 0.0, 0.0})
+      Append(definition, value);
+    AppendString(definition, "List1");
+    constexpr std::string_view kKeywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\">C:\\models\\asm.SLDASM</View></Sheet></Keywords>";
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(kKeywords.data()), kKeywords.size()},
+        definition, cache, {}, "List1");
+    EXPECT_TRUE(sheet.ok()) << sheet.error();
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  };
+  const auto has_edge = [](const DrawingSheetGeometry& sheet) {
+    return std::any_of(sheet.entities.begin(), sheet.entities.end(),
+                       [](const DrawingEntity& entity) {
+                         const auto* line = std::get_if<Line2D>(&entity);
+                         return line != nullptr &&
+                                std::abs(line->start.x - 0.11) < 1e-9 &&
+                                std::abs(line->start.y - 0.12) < 1e-9;
+                       });
+  };
+  const DrawingSheetGeometry shaded = draw(2.4);
+  EXPECT_FALSE(has_edge(shaded));
+  EXPECT_TRUE(ColourAt(shaded, 0.5, 0.5));
+  // Without a model that fills the view, the edges are better than nothing.
+  const DrawingSheetGeometry flat = draw(2.0);
+  EXPECT_TRUE(has_edge(flat));
+  EXPECT_TRUE(flat.views_without_edges.empty());
+}
+
+TEST(DrawingShadingTest, HidesComponentsWithoutEdgesInCroppedView) {
+  const std::array components = {
+      Component{"part-1@asm", {}, {0, 0, -0.3}, 1.0, {}},
+      Component{"part-2@asm", {}, {0, 0, 0.2}, 1.0, kBlue}};
+  constexpr std::array<std::string_view, 2> kShown = {"part-1@asm",
+                                                      "part-2@asm"};
+  // The bucket has the default direction, so it has all edges of the model.
+  const std::array<double, 9> tilted = {0.8, 0, -0.6, 0, 1, 0, 0.6, 0, 0.8};
+  const auto shows_blue = [&](Vec3 start, Vec3 end, const auto& matrix) {
+    Bytes cache = AssemblyCache(components, kShown);
+    AppendLight(cache, "moDirectionLight_c", {0.0, 1.0, 0.0}, true, "Light",
+                {0, 0, 1});
+    constexpr std::size_t kEdge = 74u;
+    const std::array<double, 6> edge = {start.x, start.y, start.z,
+                                        end.x,   end.y,   end.z};
+    std::memcpy(cache.data() + kEdge, edge.data(), sizeof(edge));
+    const DrawingSheetGeometry sheet =
+        Sheet(cache, DrawingDisplayMode::kShaded, matrix);
+    bool blue = false;
+    for (const DrawingEntity& entity : sheet.entities) {
+      if (const auto* image = std::get_if<RasterImage2D>(&entity)) {
+        for (std::size_t at = 0; at + 3u < image->rgba.size(); at += 4u)
+          blue |= image->rgba[at + 2u] > 100u && image->rgba[at] == 0u;
+      }
+    }
+    return blue;
+  };
+  // An edge of the first component only.
+  EXPECT_FALSE(shows_blue({0, 0, -0.3}, {1, 0, -0.3}, tilted));
+  // The edge of another shape tells nothing.
+  EXPECT_TRUE(shows_blue({0.2, 0.5, -0.3}, {0.4, 0.5, -0.3}, tilted));
+  // Other views can lack edges.
+  EXPECT_TRUE(shows_blue({0, 0, -0.3}, {1, 0, -0.3}, kIdentity));
+}
+
 }  // namespace
 }  // namespace openswx

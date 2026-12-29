@@ -70,12 +70,21 @@ constexpr std::size_t kNumberedStylePrefixBytes = 34u;
 constexpr uint32_t kShortNumberedStyleBytes = 44u;
 constexpr uint32_t kHiddenStyleNumber = 3u;
 constexpr uint32_t kHiddenStyleKind = 32u;
+// Table borders have this one, which ends the pattern of the lines before.
+constexpr uint32_t kSolidMarker = 1u;
+constexpr uint32_t kSolidStyleNumber = 0u;
+// These two precede the colour of a text that has its own one. Black ends it.
+constexpr uint32_t kOwnColourMarker = 0xFFFFFFFEu;
+constexpr uint32_t kOwnColourKind = 11u;
 constexpr uint32_t kItalicFlag = 1u;
 constexpr uint32_t kUnderlineFlag = 2u;
 constexpr uint32_t kBoldFlag = 8u;
 constexpr std::size_t kMaximumOwnerDistance = 100000u;
 constexpr std::size_t kMaximumTextStyleDistance = 2000u;
 constexpr double kDefaultDimensionTextHeightM = 0.0025;
+// Large notes can have, for example, 100 points.
+constexpr uint32_t kLargestTextPoints = 1000u;
+constexpr double kLargestTextHeightM = 0.3;
 constexpr double kTwoPi = 6.28318530717958647692;
 
 struct SymbolStroke {
@@ -430,8 +439,15 @@ FindSheetEndOwner(const std::vector<ViewReference> &references,
   return owner == references.end() ? nullptr : &*owner;
 }
 
+uint32_t ReadRgb(std::span<const uint8_t> data, std::size_t offset) {
+  return static_cast<uint32_t>(data[offset]) << 16u |
+         static_cast<uint32_t>(data[offset + 1u]) << 8u |
+         static_cast<uint32_t>(data[offset + 2u]);
+}
+
 // Reads the colour and line styles. Each applies to all commands up to the
-// next one. A numbered style only changes the pattern of the named one before.
+// next one. A numbered style only changes the pattern of the named one before,
+// or its colour.
 std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
   std::vector<LineStyleReference> styles;
   LineStyleReference named{};
@@ -447,6 +463,14 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
       if (ReadU32Le(data, offset + 20u) == kHiddenStyleNumber &&
           ReadU32Le(data, offset + kind_offset) == kHiddenStyleKind)
         style.style.pattern = LinePattern::kHidden;
+      if (ReadU32Le(data, offset + 8u) == kOwnColourMarker &&
+          ReadU32Le(data, offset + 12u) == kOwnColourKind &&
+          ReadRgb(data, offset + 16u) != 0u && data[offset + 19u] == 0u)
+        style.style.rgb = ReadRgb(data, offset + 16u);
+      if (ReadU32Le(data, offset + 8u) == kSolidMarker &&
+          ReadU32Le(data, offset + 12u) == kSolidMarker &&
+          ReadU32Le(data, offset + 20u) == kSolidStyleNumber)
+        style.style.pattern = LinePattern::kSolid;
       if (!styles.empty())
         styles.push_back(style);
       continue;
@@ -468,9 +492,7 @@ std::vector<LineStyleReference> FindLineStyles(std::span<const uint8_t> data) {
     if (layout == kLineStyleLayouts.end())
       continue;
     LineStyle style;
-    style.rgb = static_cast<uint32_t>(data[offset + 8u]) << 16u |
-                static_cast<uint32_t>(data[offset + 9u]) << 8u |
-                static_cast<uint32_t>(data[offset + 10u]);
+    style.rgb = ReadRgb(data, offset + 8u);
     style.pattern = internal::LinePatternNamed(*name);
     // This is swLineWeights_e.
     const uint32_t weight = ReadU32Le(data, offset + 12u);
@@ -537,13 +559,13 @@ std::vector<TextStyleReference> FindTextStyles(std::span<const uint8_t> data) {
     double height = ReadF64Le(data, offset + 8u);
     if (height == -1.0) {
       const uint32_t points = ReadU32Le(data, offset + 16u);
-      if (points == 0u || points > 72u)
+      if (points == 0u || points > kLargestTextPoints)
         continue;
       height = static_cast<double>(points) * 0.0254 / 72.0 * 0.75;
     }
     const auto style_name = ReadUtf16Field(data, offset + 40u);
     if (!style_name || style_name->empty() || !std::isfinite(height) ||
-        height < 0.0001 || height > 0.02) {
+        height < 0.0001 || height > kLargestTextHeightM) {
       continue;
     }
     styles.push_back({offset, height, *style_name,

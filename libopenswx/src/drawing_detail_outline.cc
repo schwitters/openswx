@@ -359,6 +359,55 @@ std::vector<Triangle> ProjectFaces(const DrawingViewPlacement& placement,
   return triangles;
 }
 
+// The outline in a broken view is where the view shows it, not where the model
+// is, so it is moved along the axis of the break. The size of the rectangle and
+// the other axis tell it nevertheless. Returns it at its place in the detail
+// view, or nothing if several fit.
+std::optional<DetailOutline> FindInBrokenView(
+    std::span<const DetailOutline> outlines,
+    const DrawingViewPlacement& placement, double margin) {
+  constexpr double kToleranceM = 1e-6;
+  const Rect2& clip = placement.clip_bounds;
+  const Vec2 center{(clip.min.x + clip.max.x) / 2.0,
+                    (clip.min.y + clip.max.y) / 2.0};
+  const auto equal = [](double a, double b) {
+    return std::abs(a - b) < kToleranceM;
+  };
+  std::optional<DetailOutline> found;
+  for (const DetailOutline& outline : outlines) {
+    if (outline.cropped || !outline.in_broken_view) continue;
+    const Rect2 bounds = OutlineBounds(outline, placement);
+    if (!equal(clip.max.x - clip.min.x,
+               margin * (bounds.max.x - bounds.min.x)) ||
+        !equal(clip.max.y - clip.min.y,
+               margin * (bounds.max.y - bounds.min.y)) ||
+        (!equal(center.x, (bounds.min.x + bounds.max.x) / 2.0) &&
+         !equal(center.y, (bounds.min.y + bounds.max.y) / 2.0)))
+      continue;
+    // Two of the same size can be beside each other.
+    if (found) return std::nullopt;
+    found = outline;
+    found->broken_center = outline.center;
+    found->center = {(center.x - placement.center.x) / placement.scale,
+                     (center.y - placement.center.y) / placement.scale};
+  }
+  return found;
+}
+
+// Returns the view that contains the outline. Its name precedes the outline.
+std::optional<std::size_t> FindOwner(
+    const DetailOutline& outline,
+    std::span<const DrawingViewPlacement> placements) {
+  std::optional<std::size_t> owner;
+  for (std::size_t index = 0; index < placements.size(); ++index) {
+    const uint64_t name = placements[index].name_offset;
+    if (name < outline.offset &&
+        (!owner || name > placements[*owner].name_offset))
+      owner = index;
+  }
+  return owner;
+}
+
 }  // namespace
 
 std::vector<DetailOutline> ReadDetailOutlines(
@@ -409,6 +458,16 @@ std::vector<DetailOutline> ReadDetailOutlines(
   return outlines;
 }
 
+void MarkOutlinesInBrokenViews(std::span<DetailOutline> outlines,
+                               std::span<const DrawingViewPlacement> placements,
+                               const std::set<std::string>& broken_views) {
+  for (DetailOutline& outline : outlines) {
+    const auto owner = FindOwner(outline, placements);
+    outline.in_broken_view =
+        owner && broken_views.contains(placements[*owner].name);
+  }
+}
+
 std::vector<std::optional<DetailOutline>> ClipCroppedViews(
     std::span<const DetailOutline> outlines,
     std::span<DrawingViewPlacement> placements) {
@@ -417,13 +476,7 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
   std::vector<std::size_t> counts(placements.size());
   for (const DetailOutline& outline : outlines) {
     if (!outline.cropped) continue;
-    std::optional<std::size_t> owner;
-    for (std::size_t index = 0; index < placements.size(); ++index) {
-      const uint64_t name = placements[index].name_offset;
-      if (name < outline.offset &&
-          (!owner || name > placements[*owner].name_offset))
-        owner = index;
-    }
+    const auto owner = FindOwner(outline, placements);
     if (!owner) continue;
     const Rect2& clip = placements[*owner].clip_bounds;
     const Rect2 bounds = OutlineBounds(outline, placements[*owner]);
@@ -496,7 +549,11 @@ std::optional<DetailOutline> ClipToOutline(
     found = bounds;
     result = outline;
   }
-  if (!found) return std::nullopt;
+  if (!found) {
+    result = FindInBrokenView(outlines, placement, kMargin);
+    if (!result) return std::nullopt;
+    found = OutlineBounds(*result, placement);
+  }
   placement.clip_bounds = *found;
   placement.round_clip = result->round;
   return result;
@@ -504,6 +561,7 @@ std::optional<DetailOutline> ClipToOutline(
 
 std::optional<LineStyle> FindOutlineStyle(std::span<const DrawingEntity> drawn,
                                           const DrawingViewPlacement& detail,
+                                          const DetailOutline& outline,
                                           const DrawingViewPlacement& parent) {
   constexpr double kToleranceM = 1e-6;
   const auto in_parent = [&](Vec2 point) {
@@ -512,8 +570,15 @@ std::optional<LineStyle> FindOutlineStyle(std::span<const DrawingEntity> drawn,
         parent.translation.x + scale * (point.x - detail.translation.x),
         parent.translation.y + scale * (point.y - detail.translation.y)};
   };
-  const Vec2 low = in_parent(detail.clip_bounds.min);
-  const Vec2 high = in_parent(detail.clip_bounds.max);
+  Vec2 low = in_parent(detail.clip_bounds.min);
+  Vec2 high = in_parent(detail.clip_bounds.max);
+  if (outline.broken_center) {
+    DetailOutline shown = outline;
+    shown.center = *outline.broken_center;
+    const Rect2 bounds = OutlineBounds(shown, parent);
+    low = bounds.min;
+    high = bounds.max;
+  }
   const Vec2 center{(low.x + high.x) / 2.0, (low.y + high.y) / 2.0};
   const auto equal = [](double a, double b) {
     return std::abs(a - b) < kToleranceM;

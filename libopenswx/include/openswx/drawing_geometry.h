@@ -341,6 +341,10 @@ struct CachedDrawingView {
   /// Detail, broken and cropped views have their edges in the plane and scale of
   /// the sheet, relative to the center of the placement, not in the model.
   bool on_sheet = false;
+  /// The edges are those of several buckets, the pieces of a broken view.
+  bool joined_pieces = false;
+  /// Only its place on the sheet told the view. It can be out of order.
+  bool only_placed = false;
   /// Names of the components with edges in this view. See DrawingComponent.
   std::vector<std::string> components;
   std::vector<Line3D> source_lines;

@@ -260,6 +260,41 @@ TEST(DrawingDetailOutlineTest, KeepsViewWithoutOutlineOfItsOwn) {
   EXPECT_EQ(view.clip_bounds.max.x, 0.26);
 }
 
+TEST(DrawingDetailOutlineTest, MovesOutlineOfBrokenView) {
+  std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5}};
+  outlines[0].offset = 500;
+  std::vector<DrawingViewPlacement> views(2, Placement({{0, 0}, {1, 1}}));
+  views[0].name = "Broken";
+  views[0].name_offset = 100;
+  views[1].name = "Other";
+  views[1].name_offset = 1000;
+  // The rectangle has the size and the height of the circle.
+  const Rect2 moved{{0.14, 0.19}, {0.26, 0.31}};
+  auto view = Placement(moved);
+  MarkOutlinesInBrokenViews(outlines, views, {"Other"});
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+
+  MarkOutlinesInBrokenViews(outlines, views, {"Broken"});
+  const auto found = ClipToOutline(outlines, view);
+  ASSERT_TRUE(found);
+  EXPECT_TRUE(view.round_clip);
+  EXPECT_NEAR(view.clip_bounds.min.x, 0.15, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.y, 0.30, 1e-12);
+  ASSERT_TRUE(found->broken_center);
+  EXPECT_EQ(found->broken_center->x, 1.0);
+
+  // Another size, or moved along both axes.
+  view = Placement({{0.14, 0.19}, {0.27, 0.31}});
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+  view = Placement({{0.14, 0.18}, {0.26, 0.30}});
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+  // Two outlines of the same size.
+  outlines.push_back(outlines[0]);
+  outlines[1].center.x = 2.0;
+  view = Placement(moved);
+  EXPECT_FALSE(ClipToOutline(outlines, view));
+}
+
 TEST(DrawingDetailOutlineTest, DoesNotGuessBetweenCircleAndSquare) {
   const std::vector<DetailOutline> outlines = {{true, {1, 0}, 0.5, 0.5},
                                                {false, {1, 0}, 0.5, 0.5}};
@@ -376,20 +411,26 @@ TEST(DrawingDetailOutlineTest, FindsStyleInParentView) {
   const auto round = DetailView(true, {{0.4, 0.15}, {0.6, 0.35}});
   std::vector<DrawingEntity> drawn = {
       Arc2D{{0.25, 0.1}, {0.15, 0.1}, {0.2, 0.1}, 1.0, style, {}}};
-  auto found = FindOutlineStyle(drawn, round, parent);
+  auto found = FindOutlineStyle(drawn, round, {}, parent);
   ASSERT_TRUE(found.has_value());
   EXPECT_EQ(found->pattern, LinePattern::kPhantom);
+  // A broken view shows it elsewhere.
+  DetailOutline moved{true, {}, 0.05, 0.05};
+  moved.broken_center = Vec2{0.02, 0.0};
+  EXPECT_FALSE(FindOutlineStyle(drawn, round, moved, parent).has_value());
+  parent.center = {0.18, 0.1};
+  EXPECT_TRUE(FindOutlineStyle(drawn, round, moved, parent).has_value());
   // Another radius.
   drawn = {Arc2D{{0.26, 0.1}, {0.14, 0.1}, {0.2, 0.1}, 1.0, style, {}}};
-  EXPECT_FALSE(FindOutlineStyle(drawn, round, parent).has_value());
+  EXPECT_FALSE(FindOutlineStyle(drawn, round, {}, parent).has_value());
 
   const auto rectangle = DetailView(false, {{0.4, 0.2}, {0.6, 0.3}});
   drawn = {Line2D{{0.15, 0.075}, {0.25, 0.075}, style, {}}};
-  EXPECT_TRUE(FindOutlineStyle(drawn, rectangle, parent).has_value());
-  EXPECT_FALSE(FindOutlineStyle(drawn, round, parent).has_value());
+  EXPECT_TRUE(FindOutlineStyle(drawn, rectangle, {}, parent).has_value());
+  EXPECT_FALSE(FindOutlineStyle(drawn, round, {}, parent).has_value());
   // A diagonal is not a side.
   drawn = {Line2D{{0.15, 0.075}, {0.25, 0.125}, style, {}}};
-  EXPECT_FALSE(FindOutlineStyle(drawn, rectangle, parent).has_value());
+  EXPECT_FALSE(FindOutlineStyle(drawn, rectangle, {}, parent).has_value());
 }
 
 }  // namespace

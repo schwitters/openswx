@@ -11,7 +11,9 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "openswx/drawing_geometry.h"
@@ -31,6 +33,12 @@ struct DetailOutline {
   bool whole = false;
   /// A view is cropped to this outline. Otherwise, a detail view enlarges it.
   bool cropped = false;
+  /// The view that contains the outline is broken. The center is where that view
+  /// shows it, not where the model is.
+  bool in_broken_view = false;
+  /// Set by ClipToOutline() for such an outline that it moved: the center in
+  /// the broken view.
+  std::optional<Vec2> broken_center = std::nullopt;
   /// Offset in Contents/Definition. The view that contains the outline precedes
   /// it: the one that is cropped, or the parent of the detail view.
   uint64_t offset = 0;
@@ -42,6 +50,11 @@ struct DetailOutline {
 [[nodiscard]] std::vector<DetailOutline> ReadDetailOutlines(
     std::span<const uint8_t> definition);
 
+/// Marks the outlines within the broken views.
+void MarkOutlinesInBrokenViews(std::span<DetailOutline> outlines,
+                               std::span<const DrawingViewPlacement> placements,
+                               const std::set<std::string>& broken_views);
+
 /// Limits the clip rectangles of cropped views to their outlines. Returns the
 /// outline of each view that has exactly one within its rectangle.
 std::vector<std::optional<DetailOutline>> ClipCroppedViews(
@@ -50,7 +63,8 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
 
 /// Limits the clip rectangle of a view to its outline. This is the one whose
 /// margin contains the rectangle and nearly ends with it on at least one side.
-/// Returns it, or does nothing if there is none or more than one.
+/// Returns it, or does nothing if there is none or more than one. An outline in
+/// a broken view can be moved along one axis if its size fits exactly.
 std::optional<DetailOutline> ClipToOutline(
     std::span<const DetailOutline> outlines, DrawingViewPlacement& placement);
 
@@ -58,6 +72,7 @@ std::optional<DetailOutline> ClipToOutline(
 /// enlarges, or nothing if `drawn` does not contain the outline there.
 [[nodiscard]] std::optional<LineStyle> FindOutlineStyle(
     std::span<const DrawingEntity> drawn, const DrawingViewPlacement& detail,
+    const DetailOutline& outline,
     const DrawingViewPlacement& parent);
 
 /// Returns the pieces of the outline of a detail view that are above the model.

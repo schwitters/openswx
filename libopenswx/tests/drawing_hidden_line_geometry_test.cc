@@ -117,5 +117,61 @@ TEST(DrawingHiddenLineGeometryTest, PlaneFaceHidesWithoutTolerance) {
   EXPECT_GT(HiddenPart(face, edge, true), 0.9);
 }
 
+// The result does not depend on how the faces are sorted into the tree.
+TEST(DrawingHiddenLineGeometryTest, FindsPartsHiddenByManySlantedFaces) {
+  // Strips from one side to the other, each with a gap of the same width.
+  constexpr int kStrips = 200;
+  constexpr double kPitch = 1.0 / kStrips;
+  FaceTessellation face;
+  for (int strip = 0; strip < kStrips; ++strip) {
+    const double y = strip * kPitch;
+    const auto first = static_cast<uint32_t>(face.vertices.size());
+    for (const Vec3 &corner :
+         {Vec3{0, y, 0}, Vec3{1, y + 1, 0}, Vec3{0, y + kPitch / 2, 0},
+          Vec3{1, y + 1 + kPitch / 2, 0}}) {
+      face.vertices.push_back(corner);
+      face.normals.push_back({0, 0, 1});
+    }
+    face.triangles.push_back({first, first + 1u, first + 2u});
+    face.triangles.push_back({first + 1u, first + 3u, first + 2u});
+  }
+  const std::array faces = {face};
+  FaceOccluder occluder(faces, kIdentity);
+  const auto hidden_parts = [&](const Line3D &line) {
+    std::size_t parts = 0u;
+    double length = 0.0;
+    for (const LineVisibilitySpan &span : occluder.Split(line)) {
+      if (!span.hidden)
+        continue;
+      ++parts;
+      length += span.end_fraction - span.start_fraction;
+    }
+    return std::pair{parts, length};
+  };
+  // Straight up behind all strips.
+  const auto [parts, length] =
+      hidden_parts({{0.5, 0.5, -0.1}, {0.5, 1.5, -0.1}, 1u, 0x21u});
+  EXPECT_EQ(parts, static_cast<std::size_t>(kStrips));
+  EXPECT_NEAR(length, 0.5, 1e-3);
+  // In front of them.
+  EXPECT_EQ(
+      hidden_parts({{0.5, 0.5, 0.1}, {0.5, 1.5, 0.1}, 1u, 0x21u}).first, 0u);
+}
+
+TEST(DrawingHiddenLineGeometryTest, JoinsPartsHiddenByNeighbouringFaces) {
+  FaceTessellation face;
+  face.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}};
+  face.normals.assign(4u, {0, 0, 1});
+  face.triangles = {{0u, 1u, 2u}, {1u, 3u, 2u}};
+  const std::array faces = {face};
+  FaceOccluder occluder(faces, kIdentity);
+  const auto spans =
+      occluder.Split({{0.1, 0.2, -0.1}, {0.9, 0.8, -0.1}, 1u, 0x21u});
+  ASSERT_EQ(spans.size(), 1u);
+  EXPECT_TRUE(spans[0].hidden);
+  EXPECT_EQ(spans[0].start_fraction, 0.0);
+  EXPECT_EQ(spans[0].end_fraction, 1.0);
+}
+
 } // namespace
 } // namespace openswx

@@ -7,7 +7,9 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
 
 namespace openswx {
@@ -118,10 +120,13 @@ FaceOccluder::Point FaceOccluder::Project(const std::array<double, 9> &matrix,
           ColumnDot(matrix, 2u, point)};
 }
 
+double FaceOccluder::Along(Vec2 direction, const Point &point) {
+  return direction.x * point.x + direction.y * point.y;
+}
+
 FaceOccluder::FaceOccluder(std::span<const FaceTessellation> faces,
                            const std::array<double, 9> &model_to_view)
     : model_to_view_(model_to_view), faces_(faces) {
-  constexpr std::size_t kMaximumSide = 256u;
   for (std::size_t face_index = 0u; face_index < faces.size(); ++face_index) {
     const FaceTessellation &face = faces[face_index];
     for (const std::array<uint32_t, 3> &indices : face.triangles) {
@@ -152,59 +157,68 @@ FaceOccluder::FaceOccluder(std::span<const FaceTessellation> faces,
   if (triangles_.empty())
     return;
 
-  Vec2 low = {triangles_[0][0].x, triangles_[0][0].y}, high = low;
-  for (const auto &triangle : triangles_) {
-    for (const Point &point : triangle) {
-      low = {std::min(low.x, point.x), std::min(low.y, point.y)};
-      high = {std::max(high.x, point.x), std::max(high.y, point.y)};
-    }
+  for (std::size_t axis = 0u; axis < directions_.size(); ++axis) {
+    const Vec2 along{model_to_view[3u * axis], model_to_view[3u * axis + 1u]};
+    const double length = std::hypot(along.x, along.y);
+    // An axis towards the viewer has no direction.
+    constexpr double kShortest = 1e-3;
+    directions_[axis] = length > kShortest
+                            ? Vec2{-along.y / length, along.x / length}
+                            : Vec2{1.0, 0.0};
   }
-  side_ = std::clamp(static_cast<std::size_t>(
-                         std::sqrt(static_cast<double>(triangles_.size()))),
-                     std::size_t{1}, kMaximumSide);
-  origin_ = low;
-  cell_ = {(high.x - low.x) / static_cast<double>(side_),
-           (high.y - low.y) / static_cast<double>(side_)};
-
-  // Counts the triangles of each cell, then puts them there.
-  const auto for_each_cell = [&](const std::array<Point, 3> &triangle,
-                                 const auto &function) {
-    const auto [left, right] =
-        std::minmax({triangle[0].x, triangle[1].x, triangle[2].x});
-    const auto [bottom, top] =
-        std::minmax({triangle[0].y, triangle[1].y, triangle[2].y});
-    const CellRange columns = Cells(left, right, origin_.x, cell_.x);
-    const CellRange rows = Cells(bottom, top, origin_.y, cell_.y);
-    for (std::size_t row = rows.first; row <= rows.last; ++row) {
-      for (std::size_t column = columns.first; column <= columns.last; ++column)
-        function(row * side_ + column);
-    }
-  };
-  cell_begin_.assign(side_ * side_ + 1u, 0u);
-  for (const auto &triangle : triangles_)
-    for_each_cell(triangle, [&](std::size_t cell) { ++cell_begin_[cell + 1u]; });
-  for (std::size_t cell = 1u; cell < cell_begin_.size(); ++cell)
-    cell_begin_[cell] += cell_begin_[cell - 1u];
-  cell_triangles_.resize(cell_begin_.back());
-  std::vector<std::size_t> next(cell_begin_.begin(), cell_begin_.end() - 1);
-  for (std::size_t index = 0u; index < triangles_.size(); ++index) {
-    for_each_cell(triangles_[index], [&](std::size_t cell) {
-      cell_triangles_[next[cell]++] = static_cast<uint32_t>(index);
-    });
-  }
-  tested_.assign(triangles_.size(), 0u);
+  order_.resize(triangles_.size());
+  std::iota(order_.begin(), order_.end(), std::size_t{0u});
+  nodes_.reserve(triangles_.size());
+  BuildNode(0u, order_.size());
 }
 
-FaceOccluder::CellRange FaceOccluder::Cells(double low, double high,
-                                            double origin, double size) const {
-  // Wider than the tolerance of the test against a triangle.
-  constexpr double kMarginM = 1e-8;
-  const auto cell = [&](double value) {
-    const double position = size > 0.0 ? (value - origin) / size : 0.0;
-    return static_cast<std::size_t>(
-        std::clamp(position, 0.0, static_cast<double>(side_ - 1u)));
+// Appends the node of these triangles and all nodes below it.
+void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
+  constexpr std::size_t kLeafSize = 4u;
+  const std::size_t index = nodes_.size();
+  Node node;
+  node.first = first;
+  node.last = last;
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  node.low.fill(kInfinity);
+  node.high.fill(-kInfinity);
+  node.depth = -kInfinity;
+  for (std::size_t i = first; i < last; ++i) {
+    for (const Point &point : triangles_[order_[i]]) {
+      for (std::size_t k = 0u; k < directions_.size(); ++k) {
+        const double value = Along(directions_[k], point);
+        node.low[k] = std::min(node.low[k], value);
+        node.high[k] = std::max(node.high[k], value);
+      }
+      node.depth = std::max(node.depth, point.depth);
+    }
+  }
+  nodes_.push_back(node);
+  if (last - first <= kLeafSize)
+    return;
+  std::size_t widest = 0u;
+  for (std::size_t k = 1u; k < directions_.size(); ++k) {
+    if (node.high[k] - node.low[k] > node.high[widest] - node.low[widest])
+      widest = k;
+  }
+  // Three times the coordinate of the center.
+  const auto position = [&](std::size_t triangle) {
+    const auto &[a, b, c] = triangles_[triangle];
+    return Along(directions_[widest], a) + Along(directions_[widest], b) +
+           Along(directions_[widest], c);
   };
-  return {cell(low - kMarginM), cell(high + kMarginM)};
+  // Halves the number of triangles, so that the depth of the tree is limited.
+  const std::size_t middle = first + (last - first) / 2u;
+  const auto begin = order_.begin();
+  std::nth_element(begin + static_cast<std::ptrdiff_t>(first),
+                   begin + static_cast<std::ptrdiff_t>(middle),
+                   begin + static_cast<std::ptrdiff_t>(last),
+                   [&](std::size_t a, std::size_t b) {
+                     return position(a) < position(b);
+                   });
+  BuildNode(first, middle);
+  nodes_[index].right = nodes_.size();
+  BuildNode(middle, last);
 }
 
 FaceOccluder::CurveIndex
@@ -318,21 +332,65 @@ FaceOccluder::Split(const Line3D &line, std::span<const Line3D> curve) {
     return {{0.0, 1.0, false}};
   std::vector<ParameterInterval> hidden_intervals;
 
-  ++line_;
-  const CellRange columns =
-      Cells(std::min(line_start.x, line_end.x),
-            std::max(line_start.x, line_end.x), origin_.x, cell_.x);
-  const CellRange rows =
-      Cells(std::min(line_start.y, line_end.y),
-            std::max(line_start.y, line_end.y), origin_.y, cell_.y);
-  for (std::size_t row = rows.first; row <= rows.last; ++row) {
-    const std::size_t begin = cell_begin_[row * side_ + columns.first];
-    const std::size_t end = cell_begin_[row * side_ + columns.last + 1u];
-    for (std::size_t entry = begin; entry < end; ++entry) {
-      const uint32_t triangle = cell_triangles_[entry];
-      if (tested_[triangle] == line_)
-        continue;
-      tested_[triangle] = line_;
+  const double farthest = std::min(line_start.depth, line_end.depth);
+  std::array<double, 3> starts, ends;
+  for (std::size_t k = 0u; k < directions_.size(); ++k) {
+    starts[k] = Along(directions_[k], line_start);
+    ends[k] = Along(directions_[k], line_end);
+  }
+  // The hidden parts so far, apart from each other and in ascending order.
+  std::vector<ParameterInterval> known;
+  const auto is_known = [&](const ParameterInterval &part) {
+    return std::any_of(known.begin(), known.end(),
+                       [&](const ParameterInterval &item) {
+                         return item.start <= part.start &&
+                                item.end >= part.end;
+                       });
+  };
+  const auto add_known = [&](ParameterInterval part) {
+    auto first = std::find_if(
+        known.begin(), known.end(),
+        [&](const ParameterInterval &item) { return item.end >= part.start; });
+    auto last = first;
+    for (; last != known.end() && last->start <= part.end; ++last) {
+      part.start = std::min(part.start, last->start);
+      part.end = std::max(part.end, last->end);
+    }
+    known.insert(known.erase(first, last), part);
+  };
+  // Whether a triangle in the node can hide more of the line.
+  const auto can_hide = [&](const Node &node) {
+    // Wider than the tolerances of the test against a triangle.
+    constexpr double kMarginM = 1e-8;
+    if (node.depth + kMarginM < farthest)
+      return false;
+    ParameterInterval inside;
+    for (std::size_t k = 0u; k < directions_.size(); ++k) {
+      if (!ClipLinearLowerBound(starts[k], ends[k], node.low[k] - kMarginM,
+                                inside) ||
+          !ClipLinearLowerBound(-starts[k], -ends[k], -node.high[k] - kMarginM,
+                                inside))
+        return false;
+    }
+    return !is_known(inside);
+  };
+  pending_.assign(1u, 0u);
+  while (!pending_.empty()) {
+    const std::size_t node_index = pending_.back();
+    pending_.pop_back();
+    const Node &node = nodes_[node_index];
+    if (!can_hide(node))
+      continue;
+    if (node.right != 0u) {
+      // The nearer one first, because it can hide the whole line.
+      const bool right_first =
+          nodes_[node.right].depth > nodes_[node_index + 1u].depth;
+      pending_.push_back(right_first ? node_index + 1u : node.right);
+      pending_.push_back(right_first ? node.right : node_index + 1u);
+      continue;
+    }
+    for (std::size_t entry = node.first; entry < node.last; ++entry) {
+      const std::size_t triangle = order_[entry];
       const auto &[a, b, c] = triangles_[triangle];
       const double denominator =
           (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
@@ -389,8 +447,12 @@ FaceOccluder::Split(const Line3D &line, std::span<const Line3D> curve) {
       }
       interval.start = std::clamp(interval.start, 0.0, 1.0);
       interval.end = std::clamp(interval.end, 0.0, 1.0);
-      if (interval.end - interval.start > kParameterMergeTolerance) {
+      if (interval.end - interval.start > kParameterMergeTolerance &&
+          !is_known(interval)) {
         hidden_intervals.push_back(interval);
+        add_known(interval);
+        if (is_known({0.0, 1.0}))
+          return {{0.0, 1.0, true}};
       }
     }
   }

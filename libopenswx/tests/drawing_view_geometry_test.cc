@@ -1216,6 +1216,46 @@ TEST(DrawingViewGeometryTest, ReadsNumberedStyleOfHiddenThreads) {
   EXPECT_EQ(result.value()[1].style.pattern, LinePattern::kSolid);
 }
 
+TEST(DrawingViewGeometryTest, NumberedStyleEndsPatternOrSetsColour) {
+  const auto append_numbered = [](std::vector<uint8_t> &data, uint32_t first,
+                                  uint32_t second, uint32_t rgb,
+                                  uint32_t number) {
+    const std::size_t begin = data.size();
+    for (const uint32_t value : {60u, 9u, first, second, rgb, number})
+      AppendU32(data, value);
+    data.resize(begin + 60u, 0u);
+  };
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  const auto append_line = [&](double y) {
+    AppendDisplayLine(display, {0.1, y, 0.0}, {0.2, y, 0.0});
+  };
+  AppendDisplayStrokeStyle(display, "CENTER", 1u);
+  append_numbered(display, 1u, 1u, 0u, 0u);
+  append_line(0.01);
+  AppendDisplayStrokeStyle(display, "CENTER", 1u);
+  append_numbered(display, 1u, 1u, 0u, 5u);
+  append_line(0.02);
+  append_numbered(display, 0xFFFFFFFEu, 11u, 0x000000FFu, 1u);
+  append_line(0.03);
+  append_numbered(display, 0xFFFFFFFEu, 11u, 0u, 1u);
+  append_line(0.04);
+  append_numbered(display, 0xFFFFFFFEu, 10u, 0x000000FFu, 1u);
+  append_line(0.05);
+  const std::array<uint32_t, 1> ids{42u};
+  const auto result = DrawingGeometryReader::ReadDisplayListLines(
+      display, {}, {}, 0.420, 0.297, ids);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 5u);
+  EXPECT_EQ(result.value()[0].style.pattern, LinePattern::kSolid);
+  EXPECT_EQ(result.value()[1].style.pattern, LinePattern::kCenter);
+  EXPECT_EQ(result.value()[1].style.rgb, 0xC0C0C0u);
+  EXPECT_EQ(result.value()[2].style.rgb, 0xFF0000u);
+  EXPECT_EQ(result.value()[2].style.pattern, LinePattern::kCenter);
+  EXPECT_EQ(result.value()[3].style.rgb, 0xC0C0C0u);
+  EXPECT_EQ(result.value()[4].style.rgb, 0xC0C0C0u);
+}
+
 TEST(DrawingViewGeometryTest, AppliesLineStyleUntilNextOne) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);
@@ -3367,6 +3407,24 @@ TEST(DrawingViewGeometryTest, ReadsArialPointSizeAndHonorsLaterStyleOverride) {
   EXPECT_EQ(result.value()[1].font_family, "SWTxt");
 }
 
+TEST(DrawingViewGeometryTest, ReadsHeightOfLargeNotes) {
+  const auto height = [](uint32_t points) {
+    std::vector<uint8_t> display;
+    AppendInlinePointTextStyle(display, points);
+    AppendDisplayText(display, "LARGE", {0.1, 0.05, 0}, 0);
+    AppendUtf16(display, "A");
+    const std::array<std::string, 1> sheets{"A"};
+    const auto result = DrawingGeometryReader::ReadDisplayListText(
+        display, {}, {}, 0.297, 0.210, {}, sheets, "A");
+    return result.ok() && result.value().size() == 1u
+               ? result.value().front().height
+               : 0.0;
+  };
+  EXPECT_NEAR(height(100u), 100.0 * 0.0254 / 72.0 * 0.75, 1e-12);
+  // This cannot be a number of points, so the default remains.
+  EXPECT_DOUBLE_EQ(height(100000u), 0.0025);
+}
+
 TEST(DrawingViewGeometryTest, RejectsNumericTableCellWithoutBalloonMetrics) {
   std::vector<uint8_t> data;
   AppendUtf16(data, "A");
@@ -4040,6 +4098,40 @@ TEST(DrawingViewGeometryTest, MatchesOnlyBucketWithDefaultDirection) {
             (std::vector<std::string>{"W"}));
 }
 
+TEST(DrawingViewGeometryTest, MatchesSeveralCroppedViewsInOrder) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"W\"/>"
+                         "<View Name=\"X\"/></Sheet></Keywords>";
+  constexpr std::array<double, 9> kTurned = {1, 0, 0, 0, 0, 1, 0, -1, 0};
+  auto definition = PlacementFixture("V");
+  for (const auto &[name, x] : {std::pair{"W", 0.3}, std::pair{"X", 0.5}}) {
+    auto view = PlacementFixture(name, kTurned, x);
+    SetF64(view, 179u, 0.2);
+    definition.insert(definition.end(), view.begin(), view.end());
+  }
+  const auto draw = [&](double second_start) {
+    auto cache = UnnamedBucketFixture();
+    AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
+    AppendUnnamedBucket(cache, second_start, second_start + 0.1, 5.0);
+    return DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
+                                                  cache, {}, "A");
+  };
+  const auto result = draw(0.2);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"W", "X"}));
+  ASSERT_EQ(result.value().entities.size(), 3u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities[2]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->start.x, 0.54, 1e-12);
+
+  // No edge would be in the rectangle of the last view.
+  const auto outside = draw(5.0);
+  ASSERT_TRUE(outside.ok()) << outside.error();
+  EXPECT_EQ(outside.value().views_without_edges,
+            (std::vector<std::string>{"W", "X"}));
+}
+
 TEST(DrawingViewGeometryTest, ReportsListedViewWithoutPlacement) {
   auto cache = UnnamedBucketFixture();
   AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
@@ -4173,6 +4265,57 @@ TEST(DrawingViewGeometryTest, DrawsDetailViewInScaleOfSheet) {
   EXPECT_NEAR(line->start.y, 0.05 + kMargin, 1e-12);
   EXPECT_NEAR(line->end.x, 0.19 - kMargin, 1e-12);
   EXPECT_NEAR(line->end.y, 0.13, 1e-12);
+}
+
+// Its edges in the plane of the sheet do not reach the margin.
+TEST(DrawingViewGeometryTest, PlacesFlatEdgesInTheOnlyViewTheyFit) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"D\"/>"
+                         "<View Name=\"W\"/><View Name=\"X\"/>"
+                         "</Sheet></Keywords>";
+  constexpr std::array<double, 9> kTurned = {1, 0, 0, 0, 0, 1, 0, -1, 0};
+  auto definition = PlacementFixture("V");
+  // The scales tell the detail view from the others.
+  for (const auto &[name, x, scale] :
+       {std::tuple{"D", 0.3, 0.5}, std::tuple{"W", 0.5, 0.2},
+        std::tuple{"X", 0.7, 0.2}}) {
+    auto view = PlacementFixture(name, kTurned, x);
+    SetF64(view, 179u, scale);
+    definition.insert(definition.end(), view.begin(), view.end());
+  }
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
+  AppendUnnamedBucket(cache, 0.2, 0.3, 5.0);
+  // The detail view is out of order. It does not prevent the other matches.
+  const std::size_t detail = cache.size();
+  AppendFlatBucket(cache, {0.0, 0.0}, {0.03, 0.02});
+  SetF64(cache, detail + 2u + 32u, 2.0);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"W", "X"}));
+  const auto draws_from = [](const DrawingSheetGeometry &sheet, double x,
+                             double y) {
+    return std::any_of(sheet.entities.begin(), sheet.entities.end(),
+                       [&](const DrawingEntity &entity) {
+                         const auto *line = std::get_if<Line2D>(&entity);
+                         return line != nullptr &&
+                                std::abs(line->start.x - x) < 1e-9 &&
+                                std::abs(line->start.y - y) < 1e-9;
+                       });
+  };
+  EXPECT_TRUE(draws_from(result.value(), 0.3, 0.1));
+
+  // Two that overlap are not the pieces of a broken view.
+  const std::size_t second = cache.size();
+  AppendFlatBucket(cache, {0.01, 0.01}, {0.04, 0.03});
+  SetF64(cache, second + 2u + 32u, 2.0);
+  const auto ambiguous = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(ambiguous.ok()) << ambiguous.error();
+  EXPECT_FALSE(draws_from(ambiguous.value(), 0.3, 0.1));
 }
 
 TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
