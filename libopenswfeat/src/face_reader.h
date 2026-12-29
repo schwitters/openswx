@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -33,6 +34,10 @@ inline constexpr std::array<uint8_t, 16> kFacesMark{
     0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54};
 /// From the end of the mark to the first face.
 inline constexpr std::size_t kFacesOffset = 2;
+
+/// The kind that the attribute of a face has for a class of steps. Nothing if
+/// the class is not known.
+[[nodiscard]] std::optional<uint32_t> FindStepKind(std::string_view class_name);
 
 /// Skips the tag of an object with a known class.
 [[nodiscard]] bool SkipTag(Cursor& in);

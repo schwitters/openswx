@@ -51,7 +51,8 @@ are left out. Only the tool needs `nlohmann_json`, the library does not.
 
 `ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
 takes a list of `face_ids` from the `libopenparasolid` model of the part.
-`IsSameFace` compares it with the face that an extrusion refers to.
+`IsSameFace` compares it with the face that an extrusion refers to, and `IsMatedFace`
+with one of the `openswx::MateReference::faces` of an assembly that uses the part.
 
 ## Scope
 

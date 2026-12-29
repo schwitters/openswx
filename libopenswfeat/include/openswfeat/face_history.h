@@ -12,6 +12,7 @@
 
 #include "openswfeat/face_step.h"
 #include "openswfeat/feature_tree.h"
+#include "openswx/mates.h"
 
 namespace openswfeat {
 
@@ -45,6 +46,13 @@ struct FaceHistory {
 /// face, all of its parts have the same steps. False without steps.
 [[nodiscard]] bool IsSameFace(std::span<const FaceStep> first,
                               std::span<const FaceStep> second) noexcept;
+
+/// Whether the steps are those of a face that a mate refers to. The history has
+/// to be from the part that the mate names. A mate does not store the time of
+/// the features. If the part was changed without its assembly, the answer can
+/// thus be wrong. False if the class of a step is not known.
+[[nodiscard]] bool IsMatedFace(std::span<const FaceStep> history,
+                               const openswx::MateFace& mated) noexcept;
 
 [[nodiscard]] const char* ToString(FaceHistoryStatus status) noexcept;
 

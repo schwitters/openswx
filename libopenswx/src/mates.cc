@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "internal/utf16.h"
+#include "mate_faces.h"
 
 namespace openswx {
 namespace {
@@ -328,9 +329,17 @@ class Reader {
       if (place) mate.value = Number(*place);
       if (mate.value && mate.has_limits) ReadLimits(*place + 8, mate);
     }
-    for (const auto& string : strings_)
-      if (string.start >= end && string.end <= record.end)
-        AddComponent(string.text, mate.components);
+    for (std::size_t i = 0; i < strings_.size(); ++i) {
+      const auto& string = strings_[i];
+      if (string.start < end || string.end > record.end) continue;
+      const auto path = ComponentPath(string.text);
+      if (!path) continue;
+      if (std::find(mate.components.begin(), mate.components.end(), *path) ==
+          mate.components.end())
+        mate.components.push_back(*path);
+      if (auto reference = ReadReference(i, *path))
+        mate.references.push_back(*std::move(reference));
+    }
     return mate;
   }
   [[nodiscard]] bool HasEmptyString(std::size_t at) const {
@@ -423,30 +432,63 @@ class Reader {
     mate.minimum = *mate.value + *lower;
     mate.maximum = *mate.value + *upper;
   }
+  // Reads the side of a mate that names a component. In front of the name is a
+  // u32 one, and before it either the text with the faces or the number of a
+  // feature and a u32 zero. If a feature is mated, the next text is the name of
+  // the feature with that of the component.
+  [[nodiscard]] std::optional<MateReference> ReadReference(
+      std::size_t index, const std::vector<std::string>& path) const {
+    constexpr uint32_t kNoFeature = 0xffffffff;
+    const auto start = strings_[index].start;
+    // Not the name of a feature with that of its component.
+    if (start < 16 || data_.U32(start - 4) != 1 || IsFeatureName(index))
+      return std::nullopt;
+    MateReference reference;
+    reference.component = path;
+    if (index > 0 && strings_[index - 1].end + 4 == start) {
+      if (auto faces = internal::ParseMateFaces(strings_[index - 1].text))
+        reference.faces = *std::move(faces);
+      return reference;
+    }
+    const auto feature = data_.U32(start - 12);
+    if (data_.U32(start - 8) != 0 || data_.U32(start - 16) != kNoFeature ||
+        feature == 0 || feature == kNoFeature)
+      return reference;
+    reference.feature_id = feature;
+    if (index + 1 < strings_.size() && IsFeatureName(index + 1)) {
+      const auto& name = strings_[index + 1].text;
+      reference.feature_name =
+          name.substr(0, name.size() - strings_[index].text.size() - 1);
+    }
+    return reference;
+  }
+  // Whether the text is a name in front of the component of the text before.
+  [[nodiscard]] bool IsFeatureName(std::size_t index) const {
+    return index > 0 && strings_[index].text.ends_with(
+                            "@" + strings_[index - 1].text);
+  }
   // "part-1@assembly", "plane@part-1@assembly" or, for a part in a subassembly,
   // "sub-1@assembly/part-1@sub".
-  static void AddComponent(std::string_view text,
-                           std::vector<std::vector<std::string>>& components) {
+  [[nodiscard]] static std::optional<std::vector<std::string>> ComponentPath(
+      std::string_view text) {
     std::vector<std::string> path;
     while (true) {
       const auto slash = text.find('/');
       auto part = text.substr(0, slash);
       const auto owner = part.rfind('@');
-      if (owner == part.npos) return;
+      if (owner == part.npos) return std::nullopt;
       part = part.substr(0, owner);
       if (const auto feature = part.rfind('@'); feature != part.npos)
         part.remove_prefix(feature + 1);
       const auto dash = part.rfind('-');
       if (dash == part.npos || dash == 0 || dash + 1 == part.size() ||
           part.find_first_not_of("0123456789", dash + 1) != part.npos)
-        return;
+        return std::nullopt;
       path.emplace_back(part);
       if (slash == text.npos) break;
       text.remove_prefix(slash + 1);
     }
-    if (std::find(components.begin(), components.end(), path) ==
-        components.end())
-      components.push_back(std::move(path));
+    return path;
   }
 
   Bytes data_;

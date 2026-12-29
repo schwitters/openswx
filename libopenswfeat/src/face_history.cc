@@ -7,6 +7,8 @@
 #include <string_view>
 #include <utility>
 
+#include "face_reader.h"
+
 namespace openswfeat {
 namespace {
 
@@ -96,6 +98,18 @@ bool IsSameFace(std::span<const FaceStep> first,
              first, second, [](const FaceStep& a, const FaceStep& b) {
                return a.kind == b.kind && a.feature_id == b.feature_id &&
                       a.time == b.time && a.numbers == b.numbers;
+             });
+}
+
+bool IsMatedFace(std::span<const FaceStep> history,
+                 const openswx::MateFace& mated) noexcept {
+  return !history.empty() &&
+         std::ranges::equal(
+             history, mated,
+             [](const FaceStep& step, const openswx::MateFaceStep& other) {
+               return internal::FindStepKind(other.class_name) == step.kind &&
+                      step.feature_id.value == other.feature_id &&
+                      step.numbers == other.numbers;
              });
 }
 

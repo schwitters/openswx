@@ -93,6 +93,12 @@ uint32_t FaceCount(std::span<const uint8_t> data, std::size_t at) {
 
 }  // namespace
 
+std::optional<uint32_t> FindStepKind(std::string_view class_name) {
+  const auto* step_class = FindStepClass(class_name);
+  if (step_class == nullptr) return std::nullopt;
+  return step_class->kind;
+}
+
 bool SkipTag(Cursor& in) {
   const uint32_t value = in.U16();
   if (value == kLongIndex) return (in.U32() & kLongClassFlag) != 0;

@@ -44,6 +44,38 @@ enum class MateAlignment {
   kAntiAligned,
 };
 
+/// One feature in the history of a face of a part.
+struct MateFaceStep {
+  /// Class name used by SolidWorks, such as "moEndFaceSurfIdRep_c". It tells
+  /// what the numbers mean.
+  std::string class_name;
+  /// Number of the feature within the part.
+  uint32_t feature_id = 0;
+  /// Tell the faces of the feature apart.
+  std::vector<uint32_t> numbers;
+  bool operator==(const MateFaceStep&) const = default;
+};
+
+/// The steps of a face. The first one is the last feature that made or repeated
+/// it, such as a pattern. The part only has the face as long as no later change
+/// has removed it.
+using MateFace = std::vector<MateFaceStep>;
+
+/// What a mate refers to on one of its sides.
+struct MateReference {
+  /// The names on the way from the assembly, as in Mate::components.
+  std::vector<std::string> component;
+  /// One for a face, and several for an edge or a vertex between them. Empty
+  /// for other references, and if they are not known.
+  std::vector<MateFace> faces;
+  /// The feature of the part or subassembly that is mated, such as a plane, an
+  /// axis or a sketch. Absent if there is none or if it is not known.
+  std::optional<uint32_t> feature_id;
+  /// Name of this feature. Can be empty if only the number is stored.
+  std::string feature_name;
+  bool operator==(const MateReference&) const = default;
+};
+
 /// One mate as stored for one configuration.
 struct Mate {
   /// Feature number, unique within the configuration.
@@ -68,6 +100,10 @@ struct Mate {
   /// a side without a component belongs to the assembly itself. The names
   /// can be outdated if a component was renamed.
   std::vector<std::vector<std::string>> components;
+  /// The sides of the mate, in the order of the file and with the same
+  /// limitations as the components. A width mate alternates between its two
+  /// pairs of faces. A side that belongs to the assembly itself is missing.
+  std::vector<MateReference> references;
 };
 
 /// Reads the mates of a configuration in the order of the file. An assembly

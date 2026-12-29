@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mate_faces.h"
 #include "modern_file_builder.h"
 
 namespace openswx {
@@ -49,6 +50,13 @@ void AppendText(Bytes& out, std::string_view text) {
   for (const char ch : text) AppendU16(out, static_cast<uint8_t>(ch));
 }
 
+struct Side {
+  std::string component;
+  std::string faces;  // or else
+  uint32_t feature = 0;
+  std::string feature_name;
+};
+
 struct MateData {
   Class type;
   std::string name;
@@ -57,6 +65,7 @@ struct MateData {
   uint32_t alignment = 1;
   std::vector<std::string> components;
   std::optional<double> value;
+  std::vector<Side> sides = {};
   Class name_class{"", 5};
   uint32_t operands = 2;
   Class tolerance_class;
@@ -101,6 +110,18 @@ void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
   AppendZeros(out, 20);
   for (const auto& component : mate.components) {
     AppendText(out, component);
+    AppendZeros(out, 9);
+  }
+  for (const auto& side : mate.sides) {
+    AppendU32(out, 0xffffffff);
+    AppendU32(out, side.feature);
+    AppendU32(out, 0);
+    if (!side.faces.empty()) AppendText(out, side.faces);
+    AppendU32(out, 1);
+    AppendText(out, side.component);
+    AppendZeros(out, 46);
+    if (!side.feature_name.empty())
+      AppendText(out, side.feature_name + "@" + side.component);
     AppendZeros(out, 9);
   }
   if (mate.value) {
@@ -182,6 +203,85 @@ TEST(MatesTest, ReadsComponentPaths) {
       Layout::k2020));
   ASSERT_EQ(mates.size(), 1u);
   EXPECT_EQ(mates[0].components, (Names{{"block-1"}, {"sub-2", "pin-1-3"}}));
+}
+
+std::vector<MateReference> ReadSides(const std::vector<Side>& sides,
+                                     Layout layout = Layout::k2020) {
+  MateData mate{{"moMateCoincident"}, "Coincident1", 7, false, 1, {}, {}};
+  mate.sides = sides;
+  const auto mates = Parse(MakeList({mate}, layout));
+  return mates.size() == 1 ? mates[0].references
+                           : std::vector<MateReference>{};
+}
+
+TEST(MateReferenceTest, ReadsFaces) {
+  const std::vector<std::string> block{"block-1"}, pin{"sub-2", "pin-1"};
+  for (const auto layout : {Layout::k2010, Layout::k2020}) {
+    const auto references = ReadSides(
+        {{"block-1@top", "moEndFaceSurfIdRep_c,32,1,0, \n"},
+         {"sub-2@top/pin-1@sub",
+          "moFromSktEnt3IntSurfIdRep_c,40,5,-1,0, \n"
+          "moLPatternSurfIdRep_c,50,2,0,<moDerivedSurfIdRep_c,41,"
+          "<moFromSktEntSurfIdRep_c,32,7>>, \n"}},
+        layout);
+    ASSERT_EQ(references.size(), 2u);
+    EXPECT_EQ(references[0],
+              (MateReference{
+                  block, {{{"moEndFaceSurfIdRep_c", 32, {1, 0}}}}, {}, ""}));
+    EXPECT_EQ(references[1],
+              (MateReference{
+                  pin,
+                  {{{"moFromSktEnt3IntSurfIdRep_c", 40, {5, 0xffffffff, 0}}},
+                   {{"moLPatternSurfIdRep_c", 50, {2, 0}},
+                    {"moDerivedSurfIdRep_c", 41, {}},
+                    {"moFromSktEntSurfIdRep_c", 32, {7}}}},
+                  {},
+                  ""}));
+  }
+}
+
+TEST(MateReferenceTest, ReadsFeatures) {
+  const std::vector<std::string> block{"block-1"};
+  const auto references =
+      ReadSides({{"block-1@top", "", 2, "Front Plane"},
+                 {"block-1@top", "", 175},
+                 {"block-1@top", "", 0},  // the component as a whole
+                 {"block-1@top", "", 0xffffffff}});
+  ASSERT_EQ(references.size(), 4u);
+  EXPECT_EQ(references[0], (MateReference{block, {}, 2, "Front Plane"}));
+  EXPECT_EQ(references[1], (MateReference{block, {}, 175, ""}));
+  EXPECT_EQ(references[2], (MateReference{block, {}, {}, ""}));
+  EXPECT_EQ(references[3], (MateReference{block, {}, {}, ""}));
+}
+
+TEST(MateReferenceTest, UnknownFacesAreLeftOut) {
+  for (const std::string text :
+       {"moEndFaceSurfIdRep_c,32,1,0", "moEndFaceSurfIdRep_c, \n", ", \n",
+        "32,1,0, \n", "moEndFaceSurfIdRep_c,x, \n",
+        "moEndFaceSurfIdRep_c,32,1x, \n", "moEndFaceSurfIdRep_c,32,,0, \n",
+        "moEndFaceSurfIdRep_c,32,99999999999, \n",
+        "moShellSurfIdRep_c,1,<moEndFaceSurfIdRep_c,32,1,0, \n",
+        "moShellSurfIdRep_c,1,<>, \n", "moShellSurfIdRep_c,1,<, \n",
+        "moEndFaceSurfIdRep_c,32,1,0, \nother, \n", "moOther,32,1, \n"}) {
+    const auto references = ReadSides({{"block-1@top", text}});
+    ASSERT_EQ(references.size(), 1u) << text;
+    EXPECT_TRUE(references[0].faces.empty()) << text;
+    EXPECT_FALSE(references[0].feature_id) << text;
+  }
+}
+
+TEST(MateReferenceTest, LimitsTheDepthOfAFace) {
+  const auto nested = [](std::size_t depth) {
+    std::string text;
+    for (std::size_t i = 0; i < depth; ++i) text += "moShellSurfIdRep_c,1,<";
+    return text + "moEndFaceSurfIdRep_c,1,1,0" + std::string(depth, '>') +
+           ", \n";
+  };
+  const auto faces = internal::ParseMateFaces(nested(5));
+  ASSERT_TRUE(faces);
+  EXPECT_EQ(faces->front().size(), 6u);
+  EXPECT_FALSE(internal::ParseMateFaces(nested(100000)));
+  EXPECT_FALSE(internal::ParseMateFaces(""));
 }
 
 TEST(MatesTest, ReadsLimits) {

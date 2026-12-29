@@ -123,5 +123,32 @@ TEST(FaceHistoryTest, ComparesFaces) {
   EXPECT_FALSE(IsSameFace({}, {}));
 }
 
+TEST(IsMatedFaceTest, FindsTheFaceOfAMate) {
+  FaceStep pattern, side;
+  pattern.feature_id = FeatureId{40};
+  pattern.kind = 57;
+  pattern.numbers = {2, 0};
+  side.feature_id = FeatureId{32};
+  side.kind = 74;
+  side.numbers = {7};
+  const std::vector<FaceStep> history{pattern, side};
+  const openswx::MateFace mated{{"moLPatternSurfIdRep_c", 40, {2, 0}},
+                                {"moFromSktEntSurfIdRep_c", 32, {7}}};
+  EXPECT_TRUE(IsMatedFace(history, mated));
+  EXPECT_FALSE(IsMatedFace(std::span(history).first(1), mated));
+  EXPECT_FALSE(IsMatedFace({}, openswx::MateFace{}));
+  auto other = mated;
+  other[1].numbers = {8};
+  EXPECT_FALSE(IsMatedFace(history, other));
+  other = mated;
+  other[1].feature_id = 33;
+  EXPECT_FALSE(IsMatedFace(history, other));
+  other = mated;
+  other[1].class_name = "moFilletSurfIdRep_c";
+  EXPECT_FALSE(IsMatedFace(history, other));
+  other[1].class_name = "moOtherSurfIdRep_c";
+  EXPECT_FALSE(IsMatedFace(history, other));
+}
+
 }  // namespace
 }  // namespace openswfeat

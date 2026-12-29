@@ -471,6 +471,11 @@ All mass/geometry values are in SI units (kg, m, m², m³).
   "type": "distance",
   "class": "moMateDistanceDim_c",
   "components": [["block-1"], ["bracket-1", "pin-2"]],
+  "references": [
+    {"component": ["block-1"],
+     "faces": [[{"class": "moEndFaceSurfIdRep_c", "feature": 32, "numbers": [1, 0]}]]},
+    {"component": ["bracket-1", "pin-2"], "feature": 2, "name": "Front Plane"}
+  ],
   "suppressed": false,
   "alignment": "aligned",
   "value": 0.025
@@ -480,8 +485,16 @@ All mass/geometry values are in SI units (kg, m, m², m³).
 Distances are in metres and angles in radians. Details that are not stored at a
 known place are left out, and the type is `unknown` if the file does not show it
 unambiguously (about 4 % of the mates in 676 sample lists). Limit mates also have
-a `minimum` and a `maximum`. The mated faces and the options of width, slot and
-path mates are not read. Component names are stored from model version 12000 on. Files of version
+a `minimum` and a `maximum`. The options of width, slot and path mates are not read.
+
+`references` has the sides of the mate. A side refers to a feature of its part, such as
+a plane or an axis, or to `faces`: one for a face, several for an edge or a vertex. Each
+face has the features that made it, the last one first, with their numbers in the part.
+`openswfeat::IsMatedFace` finds the face in the body of the part. A side that belongs to
+the assembly itself is missing. A side without `faces` and `feature` refers to the whole
+component, or the reference is not known.
+
+Component names and sides are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.
 
 `swx_dump --dimension-references drawing.SLDDRW` lists the model edges that the

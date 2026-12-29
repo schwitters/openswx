@@ -32,6 +32,7 @@ add_library(openswx STATIC
   src/reference_editor.cc
   src/third_party_editor.cc
   src/dimension_references.cc
+  src/mate_faces.cc
   src/mates.cc
   src/saved_geometry.cc
   src/saved_geometry_history.cc
