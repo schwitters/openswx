@@ -2,10 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #include "extrusion_stream.h"
 
-#include <algorithm>
-#include <map>
 #include <set>
-#include <utility>
 
 #include "object_stream.h"
 
@@ -71,31 +68,6 @@ std::optional<Extrusion> ReadExtrusion(std::span<const uint8_t> data,
   return result;
 }
 
-struct Tag {
-  uint32_t number = 0;
-  std::size_t end = 0;
-};
-
-// Finds what looks like the start of an object with a number in the range.
-std::vector<Tag> FindTags(std::span<const uint8_t> data, std::size_t begin,
-                          const ClassNumberRange& range) {
-  std::vector<Tag> result;
-  for (std::size_t at = begin; at + kTagSize <= data.size(); ++at) {
-    const uint32_t value = U16At(data, at);
-    Tag tag;
-    if (value == kLongIndex && at + kLongTagSize <= data.size() &&
-        (U32At(data, at + kTagSize) & kLongClassFlag) != 0)
-      tag = {U32At(data, at + kTagSize) & ~kLongClassFlag, at + kLongTagSize};
-    else if (value > kClassFlag && value != kNewClass)
-      tag = {value & ~kClassFlag, at + kTagSize};
-    else
-      continue;
-    if (tag.number >= range.low && tag.number <= range.high)
-      result.push_back(tag);
-  }
-  return result;
-}
-
 // The number of the class, if only one in the range is followed by an
 // extrusion. Those with a single direction are the better proof. Two directions
 // can look like other objects, and two blind ones can even consist of zeros.
@@ -118,41 +90,22 @@ std::optional<uint32_t> FindNumber(std::span<const uint8_t> data,
   return *numbers.begin();
 }
 
-std::optional<std::size_t> FindOwner(const std::vector<ExtrusionOwner>& owners,
-                                     std::size_t at) {
-  auto owner = std::upper_bound(owners.begin(), owners.end(), at,
-                                [](std::size_t position, const auto& other) {
-                                  return position < other.begin;
-                                });
-  while (owner != owners.begin()) {
-    --owner;
-    if (owner->is_thread) continue;
-    if (!owner->can_be_extruded) return {};
-    return owner->feature_index;
-  }
-  return {};
-}
-
 }  // namespace
 
 ExtrusionStream ReadExtrusions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, const std::vector<ExtrusionOwner>& owners,
+    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
     std::size_t feature_count) {
   ExtrusionStream result;
   result.features.resize(feature_count);
-  const auto declaration =
-      std::find_if(declarations.begin(), declarations.end(),
-                   [](const ClassDeclaration& candidate) {
-                     return candidate.name == "moEndSpec_c";
-                   });
-  if (declaration == declarations.end()) return result;
-  std::vector<std::size_t> positions{declaration->end};
+  const auto index = FindDeclaration(declarations, "moEndSpec_c");
+  if (!index) return result;
+  const auto& declaration = declarations[*index];
+  std::vector<std::size_t> positions{declaration.end};
   if (!classes.ranges.empty()) {
-    const auto index =
-        static_cast<std::size_t>(declaration - declarations.begin());
-    const auto tags = FindTags(data, declaration->end, classes.ranges[index]);
+    const auto tags =
+        FindTags(data, declaration.end, data.size(), classes.ranges[*index]);
     if (const auto number = FindNumber(data, tags))
       for (const auto& tag : tags)
         if (tag.number == *number) positions.push_back(tag.end);
@@ -162,13 +115,14 @@ ExtrusionStream ReadExtrusions(
   for (const std::size_t position : positions) {
     const auto extrusion = ReadExtrusion(data, position);
     if (!extrusion) continue;
-    const auto feature = FindOwner(owners, position);
-    if (!feature) {
+    const auto* owner = FindOwner(owners, position);
+    if (owner == nullptr) {
       ++result.without_feature;
       continue;
     }
-    auto& known = result.features[*feature];
-    if (known && *known != *extrusion) contradictory.insert(*feature);
+    auto& known = result.features[owner->feature_index];
+    if (known && *known != *extrusion)
+      contradictory.insert(owner->feature_index);
     known = extrusion;
   }
   for (const std::size_t feature : contradictory)

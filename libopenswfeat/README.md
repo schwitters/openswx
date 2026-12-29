@@ -45,7 +45,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Other dimensions of sketches, sketches | Not read |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. Not the start condition and the faces or vertices that they refer to |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
-| End conditions of revolutions and simple holes | Not read |
+| End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
+| End conditions of simple holes | Not read |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -138,6 +139,22 @@ An extruded boss or cut has an object `moEndSpec_c`:
 The object has no name. It is recognised by the number of its class, and belongs
 to the last feature before it. Cosmetic threads in between are skipped, because
 they are stored inside the feature that they belong to.
+
+## Revolutions
+
+A revolved boss or cut has an object `moRevEndSpec_c`:
+
+| Byte | Contents |
+| --- | --- |
+| 0 | u32, 1 if it has a single direction |
+| 4 | 8 zeros |
+| 12 | u32, end condition as in `swEndConditions_e` |
+| 16 | u32, end condition of the second direction. Only 0 has been seen, so all others count as unknown |
+| 20 | 8 zeros, two f64 greater than zero and 8 zeros, or the object that the revolution reaches |
+
+It is found in the same way as that of an extrusion. The direction is stored in
+front of the reference `moLineRef_w` to the axis: a u32 that is 1 if the
+direction is reversed, 3 zeros, an object or none, a u16 zero and two u32.
 
 ## Holes
 

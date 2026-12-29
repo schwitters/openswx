@@ -17,6 +17,7 @@
 #include "openswfeat/dimension.h"
 #include "openswfeat/extrusion.h"
 #include "openswfeat/hole.h"
+#include "openswfeat/revolution.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -70,6 +71,10 @@ struct Feature {
   /// for a hole if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadableHoles.
   std::optional<Hole> hole;
+  /// How far a revolved boss or cut reaches. Absent for other features, and for
+  /// a revolution if it cannot be read for certain. The latter is reported as
+  /// LimitationCode::kUnreadableRevolutions.
+  std::optional<Revolution> revolution;
   /// In the order of the stream. SolidWorks also stores dimensions that it does
   /// not show, such as those of the unused second direction of a pattern. Of a
   /// sketch, only the dimensions with a name other than D1, D2 and so on are
@@ -120,6 +125,10 @@ enum class LimitationCode {
   kUnreadableExtrusions,
   /// Some holes of a configuration cannot be read.
   kUnreadableHoles,
+  /// Some revolutions of a configuration cannot be read, or their feature is
+  /// not
+  /// known.
+  kUnreadableRevolutions,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
 };

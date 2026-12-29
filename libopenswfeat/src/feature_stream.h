@@ -20,6 +20,8 @@ struct FeatureStream {
   /// Number of the extrusions without a feature, and of the extruded features
   /// without an extrusion.
   std::size_t unreadable_extrusions = 0;
+  /// The same for revolutions.
+  std::size_t unreadable_revolutions = 0;
   /// Number of the holes of the hole wizard that cannot be read.
   std::size_t unreadable_holes = 0;
 };

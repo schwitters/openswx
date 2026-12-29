@@ -15,7 +15,9 @@
 #include "dimension_stream.h"
 #include "extrusion_stream.h"
 #include "hole_stream.h"
+#include "object_search.h"
 #include "object_stream.h"
+#include "revolution_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
 // from front to back. The features are found by the object that holds the name:
@@ -199,17 +201,23 @@ bool CanBePartOfHole(const Feature& feature) {
              possible.end();
 }
 
-ExtrusionOwner ToExtrusionOwner(const Node& node, std::size_t feature_index) {
+bool IsRevolutionClass(std::string_view name) {
+  return name == "moRevolution_c" || name == "moRevCut_c";
+}
+
+// @param is_owner Whether features of a class have the objects.
+ObjectOwner ToObjectOwner(const Node& node, std::size_t feature_index,
+                          bool (*is_owner)(std::string_view)) {
   const auto& feature = node.feature;
   const auto& possible = feature.possible_classes;
-  ExtrusionOwner owner;
+  ObjectOwner owner;
   owner.begin = node.object.begin;
   owner.feature_index = feature_index;
-  owner.can_be_extruded =
+  owner.can_own =
       feature.class_name.empty()
           ? possible.empty() ||
-                std::any_of(possible.begin(), possible.end(), IsExtrusionClass)
-          : IsExtrusionClass(feature.class_name);
+                std::any_of(possible.begin(), possible.end(), is_owner)
+          : is_owner(feature.class_name);
   owner.is_thread = feature.class_name.ends_with("CosmeticThread_c");
   return owner;
 }
@@ -260,7 +268,8 @@ std::optional<FeatureStream> ReadFeatureStream(
 
   FeatureStream result;
   std::vector<DimensionOwner> owners;
-  std::vector<ExtrusionOwner> extrusion_owners;
+  std::vector<ObjectOwner> extrusion_owners;
+  std::vector<ObjectOwner> revolution_owners;
   std::vector<StoredFeature> stored;
   // Flat patterns can be stored several times.
   std::map<std::pair<FeatureId, std::string>, std::size_t> indices;
@@ -268,7 +277,10 @@ std::optional<FeatureStream> ReadFeatureStream(
     const auto [known, is_new] = indices.try_emplace(
         {node.feature.id, node.feature.name}, result.features.size());
     owners.push_back(ToOwner(node, known->second));
-    extrusion_owners.push_back(ToExtrusionOwner(node, known->second));
+    extrusion_owners.push_back(
+        ToObjectOwner(node, known->second, IsExtrusionClass));
+    revolution_owners.push_back(
+        ToObjectOwner(node, known->second, IsRevolutionClass));
     stored.push_back({node.object.begin, known->second});
     if (is_new) result.features.push_back(std::move(node.feature));
   }
@@ -280,12 +292,19 @@ std::optional<FeatureStream> ReadFeatureStream(
   const auto extrusions = ReadExtrusions(
       data, declarations, classes, extrusion_owners, result.features.size());
   result.unreadable_extrusions = extrusions.without_feature;
+  const auto revolutions = ReadRevolutions(
+      data, declarations, classes, revolution_owners, result.features.size());
+  result.unreadable_revolutions = revolutions.without_feature;
   for (std::size_t i = 0; i < result.features.size(); ++i) {
     auto& [read, unreadable] = dimensions.features[i];
     result.features[i].extrusion = extrusions.features[i];
     if (!extrusions.features[i] &&
         IsExtrusionClass(result.features[i].class_name))
       ++result.unreadable_extrusions;
+    result.features[i].revolution = revolutions.features[i];
+    if (!revolutions.features[i] &&
+        IsRevolutionClass(result.features[i].class_name))
+      ++result.unreadable_revolutions;
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }

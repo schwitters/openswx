@@ -116,11 +116,25 @@ void PrintHole(const Feature& feature) {
             << ToString(feature.hole->end) << "\n";
 }
 
+void PrintRevolution(const Feature& feature) {
+  if (!feature.revolution) return;
+  const auto& revolution = *feature.revolution;
+  std::cout << "revolution\t" << feature.id.value << "\t"
+            << ToString(revolution.end) << "\t"
+            << (revolution.second_end ? ToString(*revolution.second_end) : "-")
+            << "\t";
+  if (revolution.is_reversed)
+    std::cout << (*revolution.is_reversed ? "reversed" : "-") << "\n";
+  else
+    std::cout << "unknown\n";
+}
+
 bool ConcernsDimensions(openswfeat::LimitationCode code) {
   using openswfeat::LimitationCode;
   return code == LimitationCode::kDimensionsWithoutFeature ||
          code == LimitationCode::kUnreadableExtrusions ||
          code == LimitationCode::kUnreadableHoles ||
+         code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -133,6 +147,7 @@ void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
     if (!with_dimensions) continue;
     PrintExtrusion(feature);
     PrintHole(feature);
+    PrintRevolution(feature);
     PrintDimensions(feature);
   }
 }

@@ -127,6 +127,49 @@ class ExtrusionWriter : public FeatureWriter {
   }
 };
 
+struct StoredRevolution {
+  uint32_t end = 0;
+  uint32_t second_end = 0;
+  bool is_single = true;
+  bool is_reversed = false;
+  bool has_axis = true;
+  bool reaches_object = false;
+};
+
+class RevolutionWriter : public FeatureWriter {
+ public:
+  using FeatureWriter::FeatureWriter;
+
+  void Revolution(const StoredRevolution& revolution) {
+    AppendU16(out, 1);
+    AppendZeros(out, 30);
+    AppendU32(out, revolution.is_reversed ? 1 : 0);
+    AppendZeros(out, 3);
+    Tag(kOtherTag);
+    AppendU16(out, 0);
+    AppendU32(out, 3);
+    AppendU32(out, 1);
+    Object(revolution.has_axis ? "moLineRef_w" : "moEdgeRef_w");
+    out.insert(out.end(), 20, 0xff);
+    Object("moRevEndSpec_c");
+    AppendU32(out, revolution.is_single ? 1 : 0);
+    AppendZeros(out, 8);
+    AppendU32(out, revolution.end);
+    AppendU32(out, revolution.second_end);
+    if (revolution.reaches_object) {
+      Tag(kOtherTag);
+      out.insert(out.end(), 20, 0xff);
+      return;
+    }
+    AppendZeros(out, 8);
+    for (int i = 0; i < 2; ++i) {
+      AppendU32(out, 0x47ae147b);
+      AppendU32(out, 0x3f847ae1);
+    }
+    AppendZeros(out, 12);
+  }
+};
+
 enum class StoredReference { kNone, kFace, kVertex };
 
 struct StoredHole {
