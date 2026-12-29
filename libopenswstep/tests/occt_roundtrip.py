@@ -38,6 +38,11 @@ TRIMMED_CIRCLE_LENGTH = quarter_circle_angle(.8)-quarter_circle_angle(.1)
 # A quarter turn of the parabola with the radii .02, .03 and .01 as controls.
 SPUN_PARABOLA_VOLUME = math.pi/4*.03*1e-4*(
     2**2/5 + 2*2*3/10 + (2*2*1+4*3**2)/30*1 + 2*3*1/10 + 1/5)
+# The end of a lemon between the heights 1/2 and its pole at sqrt(3)/2: the
+# integral of pi*(sqrt(1-z^2)-1/2)^2.
+def lemon_volume(z):
+    return math.pi*(1.25*z-z**3/3-.5*(z*math.sqrt(1-z*z)+math.asin(z)))
+LEMON_CAP_VOLUME = lemon_volume(math.sqrt(.75))-lemon_volume(.5)
 CASES = {
     "rational-variable-wedge": (8,12,6,1,"volume",2.25*(.75+math.pi/8)),
     "rational-planar-segment": (2,2,1,0,"area",4*math.pi/9-math.sqrt(3)/3),
@@ -95,6 +100,9 @@ CASES = {
     "swept-cube": (8,12,6,1,"volume",1),
     "barrel-solid": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
     "barrel-solid-oblique": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
+    # OCCT adds a seam beyond the pole with a vertex and two edges.
+    "lemon-cap": (3,4,2,1,"volume",LEMON_CAP_VOLUME),
+    "lemon-cap-oblique": (3,4,2,1,"volume",LEMON_CAP_VOLUME),
     "barrel-sheet": (2,3,1,0,"area",2*math.pi*(math.sin(.8)-.4)),
     "spindle-overhang": (2,3,3,1,"volume",math.pi*(.25*math.sin(1.8)+.5*(1.8+math.sin(1.8)*math.cos(1.8))+math.sin(1.8)-math.sin(1.8)**3/3)),
     "horn-solid": (2,3,3,1,"volume",math.pi*(1+math.pi/2+2/3)),

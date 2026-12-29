@@ -2667,7 +2667,7 @@ TEST(OpenSwStep, ExportsSweptEllipsesAsBSurfaces) {
   // The edges leave the surface.
   EXPECT_FALSE(tube(6.001).ok());
 }
-TEST(OpenSwStep, ExportsBarrelBandsAsSurfacesOfRevolution) {
+TEST(OpenSwStep, ExportsBarrelBandsAsInnerSheetsOfSpindleTori) {
   for (const bool named : {false, true}) {
     const auto fixture = test::NonringToroidalBand(-.5, true, named, false, .8);
     for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
@@ -2676,10 +2676,11 @@ TEST(OpenSwStep, ExportsBarrelBandsAsSurfacesOfRevolution) {
       EXPECT_EQ(result.value().statistics.faces, 3u);
       EXPECT_EQ(result.value().statistics.solids, 1u);
       // STEP does not allow a negative major radius.
-      EXPECT_EQ(result.value().text.find("TOROIDAL_SURFACE"),
+      EXPECT_EQ(result.value().text.find("=TOROIDAL_SURFACE("),
                 std::string::npos);
-      EXPECT_NE(result.value().text.find("=SURFACE_OF_REVOLUTION("),
+      EXPECT_NE(result.value().text.find("=DEGENERATE_TOROIDAL_SURFACE("),
                 std::string::npos);
+      EXPECT_NE(result.value().text.find(",0.5,1.,.F.)"), std::string::npos);
       CheckReferences(result.value());
     }
   }
@@ -5129,7 +5130,8 @@ TEST(OpenSwStep, ExportsToriUpToTheirPolesOnTheAxis) {
       EXPECT_EQ(result.value().statistics.edges, 1u);
       // STEP has no torus with a negative major radius.
       EXPECT_NE(result.value().text.find(major > 0 ? "=TOROIDAL_SURFACE("
-                                                   : "=SURFACE_OF_REVOLUTION("),
+                                                   : "=DEGENERATE_TOROIDAL_"
+                                                     "SURFACE("),
                 std::string::npos);
       CheckReferences(result.value());
     }

@@ -1471,6 +1471,8 @@ int main(int argc, char** argv) {
                                                                                                  true,
                                                                                                  false,
                                                                                                  .8))},
+                                                                                        {"lemon-cap", test::SpindleCap(-.5)},
+                                                                                        {"lemon-cap-oblique", test::RotateAndTranslate(test::SpindleCap(-.5))},
                                                                                         {"barrel-sheet",
                                                                                          test::NonringToroidalBand(
                                                                                              -.5,

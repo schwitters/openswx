@@ -130,6 +130,10 @@ struct FaceData {
   std::optional<AnalyticPatch> analytic_patch;
   std::optional<NurbsPatch> nurbs_patch;
 };
+// Whether the face is on the sheet of a spindle torus around the axis, a lemon.
+bool IsInnerSpindle(const FaceData& face) {
+  return face.torus && face.torus->major_radius < 0;
+}
 struct EdgeUse {
   std::size_t face;
   bool forward;
@@ -2817,8 +2821,17 @@ Id BodyWriter::Surface(const FaceData& face) {
                     Reference(writer_.Direction(ring.step_axis)) + ')');
     surface = writer_.Add("SURFACE_OF_REVOLUTION(''," + Reference(generator) +
                           ',' + Reference(axis) + ')');
+  } else if (IsInnerSpindle(face)) {
+    // STEP requires a positive major radius and selects the inner sheet.
+    const auto& torus = *face.torus;
+    const auto placement =
+        writer_.Placement(torus.center, torus.axis, torus.x_axis);
+    surface =
+        writer_.Add("DEGENERATE_TOROIDAL_SURFACE(''," + Reference(placement) +
+                    ',' + writer_.Number(-torus.major_radius) + ',' +
+                    writer_.Number(torus.minor_radius) + ",.F.)");
   } else if (face.torus && face.torus->major_radius <= 0) {
-    // STEP requires a positive major radius. The normal of this circle turns
+    // The circle of a torus without major radius. Its normal turns
     // du x dv out of the tube.
     const auto& torus = *face.torus;
     const auto &x = torus.x_axis, &z = torus.axis;
@@ -2969,9 +2982,12 @@ Result<Id> BodyWriter::Face(std::size_t index) {
         writer_.Add("FACE_BOUND(''," + Reference(loop) + ",.T.)"));
   }
   const auto surface = Surface(face);
-  const auto result = writer_.Add(
-      "ADVANCED_FACE(''," + References(bounds) + "," + Reference(surface) +
-      ',' + Logical(face.natural_sense != reversed_[index]) + ')');
+  // On the inner sheet of a STEP torus, du x dv points into the tube.
+  const bool same_sense =
+      (face.natural_sense != reversed_[index]) != IsInnerSpindle(face);
+  const auto result =
+      writer_.Add("ADVANCED_FACE(''," + References(bounds) + "," +
+                  Reference(surface) + ',' + Logical(same_sense) + ')');
   ++statistics_.faces;
   const auto* node = model_.FindNode(face.source->face);
   written_faces_.emplace_back(result, node ? node->colour : std::nullopt);
