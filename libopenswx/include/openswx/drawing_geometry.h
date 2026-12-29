@@ -377,6 +377,9 @@ struct DrawingViewPlacement {
   /// The view ends at the ellipse in clip_bounds. ReadViewPlacements() does not
   /// tell this.
   bool round_clip = false;
+  /// The view ends at this closed polygon within clip_bounds, unless it is
+  /// empty. ReadViewPlacements() does not tell this either.
+  std::vector<Vec2> clip_polygon;
   /// Serialized sheet-space view reference point. Its exact role is not yet
   /// resolved and it is not necessarily the visual midpoint of outer_bounds.
   Vec2 center;

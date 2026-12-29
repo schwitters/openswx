@@ -15,6 +15,8 @@
 #include <utility>
 #include <variant>
 
+#include "drawing_free_outline.h"
+
 namespace openswx::internal {
 namespace {
 
@@ -49,10 +51,12 @@ constexpr std::array<uint8_t, 8> kEntityEnd = {0xFF, 0xFF, 0xFF, 0xFF,
 constexpr std::size_t kOldEntityEndBytes = 4u;
 
 // Reads the references to `count` sketch entities: the class, the number of
-// the entity and `entity_end`. Returns the end.
-std::optional<std::size_t> SkipEntities(std::span<const uint8_t> data,
+// the entity and `entity_end`. Adds the numbers to `entities` and returns the
+// end.
+std::optional<std::size_t> ReadEntities(std::span<const uint8_t> data,
                                         std::size_t offset, std::size_t count,
-                                        std::span<const uint8_t> entity_end) {
+                                        std::span<const uint8_t> entity_end,
+                                        std::vector<uint16_t>& entities) {
   for (std::size_t index = 0; index < count; ++index) {
     if (offset + 6u > data.size()) return std::nullopt;
     const uint16_t token = ReadU16(data, offset);
@@ -67,13 +71,15 @@ std::optional<std::size_t> SkipEntities(std::span<const uint8_t> data,
       return std::nullopt;
     }
     if (!StartsWith(data, offset + 2u, entity_end)) return std::nullopt;
+    entities.push_back(ReadU16(data, offset));
     offset += 2u + entity_end.size();
   }
   return offset;
 }
 
 struct Shape {
-  std::size_t entities = 0;
+  /// Their numbers in the sketch.
+  std::vector<uint16_t> entities;
   Vec2 center;
   Vec2 border;
   bool hidden = false;
@@ -121,10 +127,12 @@ std::optional<Shape> ReadShape(std::span<const uint8_t> data,
   constexpr double kMaximumM = 1e3;
   if (offset + 2u > data.size()) return std::nullopt;
   Shape shape;
-  shape.entities = ReadU16(data, offset);
-  if (shape.entities != 1u && shape.entities != 4u) return std::nullopt;
+  constexpr std::size_t kMaximumEntities = 200u;
+  const std::size_t count = ReadU16(data, offset);
+  if (count == 0u || count == 2u || count > kMaximumEntities)
+    return std::nullopt;
   const auto points =
-      SkipEntities(data, offset + 2u, shape.entities, entity_end);
+      ReadEntities(data, offset + 2u, count, entity_end, shape.entities);
   if (!points || data.size() - *points < 6u * sizeof(double))
     return std::nullopt;
   std::array<double, 6> values{};
@@ -200,6 +208,30 @@ std::optional<DetailOutline> FindRectangle(std::span<const uint8_t> sketch,
                        shape.whole};
 }
 
+// The other outlines are a closed chain of lines or a closed spline.
+std::optional<DetailOutline> FindFreeOutline(std::span<const uint8_t> sketch,
+                                             const Shape& shape) {
+  std::vector<Vec2> corners =
+      shape.entities.size() == 1u
+          ? FindClosedSpline(sketch, shape.center, shape.border)
+          : FindLineLoop(sketch, shape.entities, shape.center, shape.border);
+  if (corners.empty()) return std::nullopt;
+  const Rect2 bounds = BoundsOf(corners);
+  const bool horizontal = shape.border.y == shape.center.y;
+  DetailOutline outline{false,
+                        shape.center,
+                        horizontal ? shape.border.x - shape.center.x
+                                   : (bounds.max.x - bounds.min.x) / 2.0,
+                        horizontal ? (bounds.max.y - bounds.min.y) / 2.0
+                                   : shape.border.y - shape.center.y,
+                        shape.hidden,
+                        shape.whole};
+  for (Vec2& corner : corners)
+    corner = {corner.x - shape.center.x, corner.y - shape.center.y};
+  outline.corners = std::move(corners);
+  return outline;
+}
+
 // Returns the rectangle around the outline on the sheet.
 Rect2 OutlineBounds(const DetailOutline& outline,
                     const DrawingViewPlacement& placement) {
@@ -211,15 +243,32 @@ Rect2 OutlineBounds(const DetailOutline& outline,
           {center.x + width, center.y + height}};
 }
 
+// Limits the view to the shape of the outline, whose rectangle already limits
+// it.
+void ClipToShape(const DetailOutline& outline,
+                 DrawingViewPlacement& placement) {
+  placement.round_clip = outline.round;
+  placement.clip_polygon.clear();
+  for (const Vec2 corner : outline.corners)
+    placement.clip_polygon.push_back(
+        {placement.center.x + placement.scale * (outline.center.x + corner.x),
+         placement.center.y + placement.scale * (outline.center.y + corner.y)});
+}
+
 std::optional<DetailOutline> FindOutline(std::span<const uint8_t> sketch,
                                          const Shape& shape) {
   // Coordinates at a wrong position can be nearly zero.
   constexpr double kMinimumRadiusM = 1e-6;
-  if (shape.entities != 1u) return FindRectangle(sketch, shape);
+  if (shape.entities.size() != 1u) {
+    if (shape.entities.size() == 4u) {
+      if (auto rectangle = FindRectangle(sketch, shape)) return rectangle;
+    }
+    return FindFreeOutline(sketch, shape);
+  }
   const double radius = std::hypot(shape.border.x - shape.center.x,
                                    shape.border.y - shape.center.y);
-  if (!(radius > kMinimumRadiusM) || !IsCircle(sketch, shape))
-    return std::nullopt;
+  if (!(radius > kMinimumRadiusM)) return std::nullopt;
+  if (!IsCircle(sketch, shape)) return FindFreeOutline(sketch, shape);
   return DetailOutline{true,   shape.center, radius,
                        radius, shape.hidden, shape.whole};
 }
@@ -491,6 +540,16 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
         bounds.min.y < clip.max.y && bounds.max.y > clip.min.y;
     const auto sides = std::count(is_within.begin(), is_within.end(), true);
     if (sides < (outline.round ? 4 : 1) || !overlaps) continue;
+    // A view with a free outline is hardly larger than that. Margins found in
+    // the files are up to 14 percent.
+    constexpr double kFreeMargin = 0.2;
+    const Vec2 margin{(bounds.max.x - bounds.min.x) * kFreeMargin,
+                      (bounds.max.y - bounds.min.y) * kFreeMargin};
+    if (!outline.corners.empty() && (clip.min.x < bounds.min.x - margin.x ||
+                                     clip.min.y < bounds.min.y - margin.y ||
+                                     clip.max.x > bounds.max.x + margin.x ||
+                                     clip.max.y > bounds.max.y + margin.y))
+      continue;
     ++counts[*owner];
     found[*owner] = outline;
   }
@@ -505,7 +564,10 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
              std::max(clip.min.y, bounds.min.y)},
             {std::min(clip.max.x, bounds.max.x),
              std::min(clip.max.y, bounds.max.y)}};
-    placements[index].round_clip = found[index]->round;
+    ClipToShape(*found[index], placements[index]);
+    // SolidWorks estimates the size of the view. Only the outline ends it.
+    if (!placements[index].clip_polygon.empty())
+      clip = BoundsOf(placements[index].clip_polygon);
   }
   return found;
 }
@@ -529,6 +591,8 @@ std::optional<DetailOutline> ClipToOutline(
     const double width = placement.scale * outline.half_width;
     const double height = placement.scale * outline.half_height;
     if (!(width > 0.0) || !(height > 0.0)) continue;
+    // A cropped view belongs to its outline, not to one of the same size.
+    if (outline.cropped && !outline.corners.empty()) continue;
     const Rect2 bounds = OutlineBounds(outline, placement);
     // The model can end on every side before the margin does, but it must be
     // larger than the outline somewhere. The distances are relative to the
@@ -565,7 +629,7 @@ std::optional<DetailOutline> ClipToOutline(
     found = OutlineBounds(*result, placement);
   }
   placement.clip_bounds = *found;
-  placement.round_clip = result->round;
+  ClipToShape(*result, placement);
   return result;
 }
 
@@ -594,7 +658,7 @@ std::optional<DetailOutline> ClipToOutlineAroundModel(
   }
   if (!found) return std::nullopt;
   detail.clip_bounds = OutlineBounds(*found, detail);
-  detail.round_clip = found->round;
+  ClipToShape(*found, detail);
   return found;
 }
 
@@ -676,10 +740,12 @@ std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
     }
     return pieces;
   }
-  const std::array<Vec2, 4> corners = {bounds.min,
-                                       {bounds.max.x, bounds.min.y},
-                                       bounds.max,
-                                       {bounds.min.x, bounds.max.y}};
+  std::vector<Vec2> corners = placement.clip_polygon;
+  if (corners.empty())
+    corners = {bounds.min,
+               {bounds.max.x, bounds.min.y},
+               bounds.max,
+               {bounds.min.x, bounds.max.y}};
   for (std::size_t side = 0; side < corners.size(); ++side) {
     const Segment segment{corners[side], corners[(side + 1u) % corners.size()]};
     for (const Span& span : visible_spans(segment))
@@ -687,6 +753,34 @@ std::vector<DrawingEntity> DrawOutline(const DrawingViewPlacement& placement,
                                  segment.At(span.second), style, source});
   }
   return pieces;
+}
+
+bool EndOnLines(std::span<const DrawingEntity> pieces,
+                std::span<const DrawingEntity> lines) {
+  constexpr double kSamePointM = 1e-9;
+  // The faces and the edges are approximated differently.
+  constexpr double kToleranceM = 2e-4;
+  std::vector<Vec2> ends;
+  for (const DrawingEntity& entity : pieces) {
+    if (const auto* line = std::get_if<Line2D>(&entity)) {
+      ends.push_back(line->start);
+      ends.push_back(line->end);
+    }
+  }
+  return std::all_of(ends.begin(), ends.end(), [&](const Vec2& end) {
+    const auto meets = [&](const Vec2& other) {
+      return &other != &end &&
+             std::hypot(other.x - end.x, other.y - end.y) < kSamePointM;
+    };
+    return std::any_of(ends.begin(), ends.end(), meets) ||
+           std::any_of(lines.begin(), lines.end(),
+                       [&](const DrawingEntity& entity) {
+                         const auto* line = std::get_if<Line2D>(&entity);
+                         return line != nullptr &&
+                                DistanceToSegment(end, line->start,
+                                                  line->end) < kToleranceM;
+                       });
+  });
 }
 
 }  // namespace openswx::internal

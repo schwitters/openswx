@@ -7,7 +7,7 @@
 //
 // The clip rectangle of such a view is larger than its outline, but ends where
 // the model does. The outline is a moDetailCircle_c in Contents/Definition: a
-// circle or a sketched rectangle.
+// circle, a sketched rectangle, a closed chain of lines or a closed spline.
 
 #include <cstdint>
 #include <optional>
@@ -42,11 +42,14 @@ struct DetailOutline {
   /// Offset in Contents/Definition. The view that contains the outline precedes
   /// it: the one that is cropped, or the parent of the detail view.
   uint64_t offset = 0;
+  /// The corners of an outline that is neither a circle nor a rectangle,
+  /// relative to `center`. The rectangle around a spline is only roughly that
+  /// of the other members.
+  std::vector<Vec2> corners = {};
 };
 
-/// Reads the circles whose center and the rectangles whose corners are in the
-/// sketch.
-/// Leaves out all others.
+/// Reads the outlines whose center, corners or curve are in the sketch. Leaves
+/// out all others.
 [[nodiscard]] std::vector<DetailOutline> ReadDetailOutlines(
     std::span<const uint8_t> definition);
 
@@ -90,5 +93,10 @@ std::optional<DetailOutline> ClipToOutlineAroundModel(
     const DrawingViewPlacement& placement,
     std::span<const FaceTessellation> faces, const LineStyle& style,
     bool whole = false);
+
+/// Tells whether the open ends of the pieces are on the lines, as those of an
+/// outline are on the edges of the model.
+[[nodiscard]] bool EndOnLines(std::span<const DrawingEntity> pieces,
+                              std::span<const DrawingEntity> lines);
 
 }  // namespace openswx::internal

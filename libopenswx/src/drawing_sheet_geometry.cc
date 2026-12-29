@@ -5,6 +5,7 @@
 #include "drawing_broken_view.h"
 #include "drawing_detail_outline.h"
 #include "drawing_face_edges.h"
+#include "drawing_free_outline.h"
 #include "drawing_hidden_line_geometry.h"
 #include "drawing_line_pattern.h"
 #include "drawing_section_edges.h"
@@ -724,7 +725,8 @@ bool ClipLineToEllipse(Rect2 bounds, Vec2 &start, Vec2 &end) {
   return true;
 }
 
-bool ClipToView(const DrawingViewPlacement &placement, Vec2 &start, Vec2 &end) {
+bool ClipToBounds(const DrawingViewPlacement &placement, Vec2 &start,
+                  Vec2 &end) {
   // The outermost edges are on the border, which rounding can exceed.
   constexpr double kToleranceM = 1e-7;
   const Rect2 &clip = placement.clip_bounds;
@@ -743,6 +745,16 @@ bool ClipToView(const DrawingViewPlacement &placement, Vec2 &start, Vec2 &end) {
   return placement.round_clip
              ? ClipLineToEllipse(placement.clip_bounds, start, end)
              : ClipLine(placement.clip_bounds, start, end);
+}
+
+// Returns the pieces of the line within the view.
+std::vector<std::pair<Vec2, Vec2>>
+ClipToView(const DrawingViewPlacement &placement, Vec2 start, Vec2 end) {
+  if (!ClipToBounds(placement, start, end))
+    return {};
+  if (placement.clip_polygon.empty())
+    return {{start, end}};
+  return internal::ClipLineToPolygon(placement.clip_polygon, start, end);
 }
 
 struct Bounds3 {
@@ -1567,6 +1579,26 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
   return FillsClipBounds(placement, bounds, 1e-4);
 }
 
+// The faces of the components at their places.
+std::vector<FaceTessellation>
+PlaceFaces(std::span<const DrawingComponent *const> shown,
+           std::span<const FaceTessellation> faces,
+           std::span<const DrawingComponent> components) {
+  FaceGroups groups;
+  for (const FaceTessellation &face : faces)
+    groups[face.source_group_offset].push_back(&face);
+  const auto meshes = FindMeshes(groups, components);
+  std::vector<FaceTessellation> placed;
+  for (const DrawingComponent *component : shown) {
+    const auto mesh = meshes.find(component);
+    if (mesh == meshes.end())
+      continue;
+    for (const FaceTessellation *face : groups[mesh->second])
+      placed.push_back(Placed(*face, *component));
+  }
+  return placed;
+}
+
 // The faces of an assembly in one configuration, for a view whose cached edges
 // do not name the components. Returns nothing if the cache has several
 // different states of the assembly in this configuration. Old versions do not
@@ -1599,19 +1631,7 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
                          state.components.end(), same_place))
       return {};
   }
-  FaceGroups groups;
-  for (const FaceTessellation &face : faces)
-    groups[face.source_group_offset].push_back(&face);
-  const auto meshes = FindMeshes(groups, components);
-  std::vector<FaceTessellation> placed;
-  for (const DrawingComponent *component : found) {
-    const auto mesh = meshes.find(component);
-    if (mesh == meshes.end())
-      continue;
-    for (const FaceTessellation *face : groups[mesh->second])
-      placed.push_back(Placed(*face, *component));
-  }
-  return placed;
+  return PlaceFaces(found, faces, components);
 }
 
 // The faces of the assembly that the object of the view names, such as
@@ -1646,23 +1666,11 @@ FacesOfNamedAssembly(std::span<const uint8_t> definition,
   }
   if (named.empty() || states[named] != 1u)
     return {};
-  FaceGroups groups;
-  for (const FaceTessellation &face : faces)
-    groups[face.source_group_offset].push_back(&face);
-  const auto meshes = FindMeshes(groups, components);
-  std::vector<FaceTessellation> placed;
   for (const AssemblyState &state : GroupComponents(components)) {
-    if (state.name != named)
-      continue;
-    for (const DrawingComponent *component : state.components) {
-      const auto mesh = meshes.find(component);
-      if (mesh == meshes.end())
-        continue;
-      for (const FaceTessellation *face : groups[mesh->second])
-        placed.push_back(Placed(*face, *component));
-    }
+    if (state.name == named)
+      return PlaceFaces(state.components, faces, components);
   }
-  return placed;
+  return {};
 }
 
 // A view that shows hidden edges only lacks edges below other lines. The cache
@@ -1745,6 +1753,185 @@ std::string_view ValueOfView(const std::map<std::string, std::string> &values,
       }))
     return {};
   return values.begin()->second;
+}
+
+// Whether the stored boxes of the parts or of the components of the assembly
+// fill the view exactly.
+bool FillsClipBounds(const DrawingViewPlacement &placement,
+                     const AssemblyState &state) {
+  constexpr double kToleranceM = 1e-6;
+  constexpr double kOldEnlargement = 1.2;
+  Bounds3 parts, top;
+  for (const DrawingComponent *component : state.components) {
+    const Bounds3 box = StoredBounds(*component);
+    if (!box.valid || IsEmpty(*component))
+      continue;
+    if (TopComponentName(component->name) == component->name) {
+      ExtendBounds(top, box.min);
+      ExtendBounds(top, box.max);
+    }
+    if (!IsSubassembly(state, *component)) {
+      ExtendBounds(parts, box.min);
+      ExtendBounds(parts, box.max);
+    }
+  }
+  for (const Bounds3 &bounds : {parts, top}) {
+    if (FillsClipBounds(placement, bounds, kToleranceM) ||
+        FillsClipBounds(placement, bounds, kToleranceM, kOldEnlargement))
+      return true;
+  }
+  return false;
+}
+
+// The faces of an assembly in the configuration of a cropped view, for old
+// versions that do not store the configuration of a state. They store one state
+// for each configuration that the shaded views show, in the order of the views.
+// Returns nothing unless the size of another view proves this order for the
+// drawing and no size contradicts it.
+std::vector<FaceTessellation> FacesOfConfigurationByOrder(
+    std::span<const DrawingViewPlacement> placements,
+    const DrawingViewPlacement &placement,
+    const std::map<std::string, std::string> &documents,
+    const std::map<std::string, std::string> &configurations,
+    std::span<const FaceTessellation> faces,
+    std::span<const DrawingComponent> components) {
+  const std::string_view document = ValueOfView(documents, placement);
+  const std::string_view shown = ValueOfView(configurations, placement);
+  if (document.empty() || shown.empty())
+    return {};
+  std::vector<AssemblyState> states = GroupComponents(components);
+  std::erase_if(states, [&](const AssemblyState &state) {
+    return state.name != document;
+  });
+  std::vector<const DrawingViewPlacement *> views;
+  for (const DrawingViewPlacement &view : placements) {
+    if (!view.display_mode)
+      return {};
+    if (*view.display_mode != DrawingDisplayMode::kShaded)
+      continue;
+    const std::string_view owner = ValueOfView(documents, view);
+    if (owner.empty() || ValueOfView(configurations, view).empty())
+      return {};
+    if (owner == document)
+      views.push_back(&view);
+  }
+  std::sort(views.begin(), views.end(), [](const auto *a, const auto *b) {
+    return a->name_offset < b->name_offset;
+  });
+  std::vector<std::string_view> order;
+  for (const DrawingViewPlacement *view : views) {
+    const std::string_view value = ValueOfView(configurations, *view);
+    if (std::find(order.begin(), order.end(), value) == order.end())
+      order.push_back(value);
+  }
+  const auto stored = [](const AssemblyState &state) {
+    return !state.components.front()->top_configuration.empty();
+  };
+  if (order.size() != states.size() ||
+      std::any_of(states.begin(), states.end(), stored))
+    return {};
+  bool is_proved = false;
+  for (const DrawingViewPlacement *view : views) {
+    std::vector<std::string_view> filling;
+    for (std::size_t index = 0u; index < states.size(); ++index) {
+      if (FillsClipBounds(*view, states[index]))
+        filling.push_back(order[index]);
+    }
+    if (filling.empty())
+      continue;
+    const std::string_view value = ValueOfView(configurations, *view);
+    if (std::find(filling.begin(), filling.end(), value) == filling.end())
+      return {};
+    is_proved |= filling.size() == 1u;
+  }
+  const auto found = std::find(order.begin(), order.end(), shown);
+  if (!is_proved || found == order.end())
+    return {};
+  // The view does not show the components without geometry in this state, even
+  // if another state has their mesh.
+  std::vector<const DrawingComponent *> visible =
+      states[static_cast<std::size_t>(found - order.begin())].components;
+  std::erase_if(visible, [](const DrawingComponent *component) {
+    return IsEmpty(*component);
+  });
+  return PlaceFaces(visible, faces, components);
+}
+
+// Returns the number of colours of the view. Its object has a table with them:
+// the number of entries, and for each its number from 1 and the colour. Views
+// that show the same have the same number, and one that hides parts has fewer.
+// Returns nothing without a table.
+std::optional<uint32_t> CountColours(std::span<const uint8_t> definition,
+                                        std::size_t begin, std::size_t end) {
+  constexpr std::size_t kEntryBytes = 8u;
+  constexpr uint32_t kMaximumCount = 100000u;
+  // Fewer entries can be other numbers.
+  constexpr uint32_t kMinimumCount = 4u;
+  end = std::min(end, definition.size());
+  for (std::size_t offset = begin; offset + 4u <= end; ++offset) {
+    const uint32_t count = ReadU32Le(definition, offset);
+    if (count < kMinimumCount || count > kMaximumCount ||
+        offset + 4u + count * kEntryBytes > end)
+      continue;
+    uint32_t entry = 0u;
+    while (entry < count && ReadU32Le(definition, offset + 4u +
+                                                      entry * kEntryBytes) ==
+                                entry + 1u)
+      ++entry;
+    if (entry == count)
+      return count;
+  }
+  return std::nullopt;
+}
+
+// The faces of a part itself, or nothing if the cache does not have exactly one
+// state of it. The same part as a component can be cut by a section.
+std::vector<FaceTessellation>
+FacesOfOnlyPart(std::span<const FaceTessellation> faces,
+                std::span<const DrawingComponent> components,
+                std::string_view document) {
+  std::set<uint64_t> groups_of_components;
+  for (const DrawingComponent &component : components)
+    groups_of_components.insert(component.source_group_offset);
+  std::vector<FaceTessellation> found;
+  for (const FaceTessellation &face : faces) {
+    if (document.empty() || face.referenced_document != document ||
+        groups_of_components.contains(face.source_group_offset))
+      continue;
+    if (!found.empty() &&
+        found.front().source_group_offset != face.source_group_offset)
+      return {};
+    found.push_back(face);
+  }
+  return found;
+}
+
+// Whether another shaded view of the same configuration shows more parts.
+bool HidesParts(std::span<const uint8_t> definition,
+                std::span<const DrawingViewPlacement> placements,
+                const DrawingViewPlacement &placement,
+                const std::map<std::string, std::string> &documents,
+                const std::map<std::string, std::string> &configurations) {
+  const auto count = [&](const DrawingViewPlacement &view) {
+    std::size_t end = definition.size();
+    for (const DrawingViewPlacement &other : placements) {
+      if (other.source_offset > view.source_offset)
+        end = std::min(end, static_cast<std::size_t>(other.source_offset));
+    }
+    return CountColours(definition,
+                        static_cast<std::size_t>(view.source_offset), end);
+  };
+  const auto shown = count(placement);
+  return shown &&
+         std::any_of(placements.begin(), placements.end(),
+                     [&](const DrawingViewPlacement &other) {
+                       return other.display_mode == placement.display_mode &&
+                              ValueOfView(documents, other) ==
+                                  ValueOfView(documents, placement) &&
+                              ValueOfView(configurations, other) ==
+                                  ValueOfView(configurations, placement) &&
+                              count(other).value_or(0u) > *shown;
+                     });
 }
 
 // The boxes of the components of an assembly, by the component of the assembly
@@ -3330,6 +3517,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     internal::DetailOutline outline;
     /// Empty when they are not known.
     std::vector<FaceTessellation> faces;
+    /// The faces are those of the whole part, which a section can cut.
+    bool is_whole_part = false;
   };
   std::vector<OutlinedView> drawn_outlined_views;
   // Every sheet object contains the pictures of its sheet and its format.
@@ -3478,6 +3667,13 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
             has_one_configuration(
                 ValueOfView(keyword_views->documents, placement)));
       if (model_faces.empty() &&
+          placement.display_mode == DrawingDisplayMode::kShaded &&
+          outlined_views.contains(placement.name) &&
+          outlined_views.at(placement.name).cropped)
+        model_faces = FacesOfConfigurationByOrder(
+            placements, placement, keyword_views->documents,
+            keyword_views->configurations, face_tessellations, components);
+      if (model_faces.empty() &&
           placement.display_mode == DrawingDisplayMode::kShaded) {
         if (const DrawingViewPlacement *parent = find_enlarged(placement))
           model_faces = FacesFillingView(
@@ -3487,6 +3683,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           model_faces = FacesOfNamedAssembly(definition, placement,
                                              face_tessellations, components);
       }
+      // Which parts a view hides is not known.
+      if (!has_edges && !placement.clip_polygon.empty() &&
+          HidesParts(definition, placements, placement,
+                     keyword_views->documents, keyword_views->configurations))
+        model_faces.clear();
       if (model_faces.empty() && !has_edges) {
         report(sheet.views_without_edges, placement.name);
         continue;
@@ -3536,10 +3737,18 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       faces_are_known = !view_faces.empty();
     }
     if (const auto outlined = outlined_views.find(placement.name);
-        outlined != outlined_views.end())
+        outlined != outlined_views.end()) {
+      std::vector<FaceTessellation> outlined_faces;
+      if (faces_are_known)
+        outlined_faces = view_faces;
+      else if (!placement.clip_polygon.empty())
+        outlined_faces =
+            FacesOfOnlyPart(face_tessellations, components,
+                            ValueOfView(keyword_views->documents, placement));
       drawn_outlined_views.push_back(
-          {placement, outlined->second,
-           faces_are_known ? view_faces : std::vector<FaceTessellation>{}});
+          {placement, outlined->second, std::move(outlined_faces),
+           !faces_are_known});
+    }
     // Without a readable display mode, a bucket containing both the suppressed
     // edge cache and owned face tessellation is taken for a shaded view.
     const DrawingDisplayMode display_mode = placement.display_mode.value_or(
@@ -3935,6 +4144,20 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         std::vector<double> depth_buffer(
             pixel_count, -std::numeric_limits<double>::infinity());
         std::vector<uint8_t> rgba(pixel_count * 4u, 0u);
+        // The pixels of a view with a free outline.
+        std::vector<bool> is_shown;
+        if (!placement.clip_polygon.empty()) {
+          is_shown.reserve(pixel_count);
+          for (uint32_t y = 0u; y < pixel_height; ++y) {
+            for (uint32_t x = 0u; x < pixel_width; ++x)
+              is_shown.push_back(internal::IsInPolygon(
+                  placement.clip_polygon,
+                  {shaded_bounds.min.x +
+                       (x + 0.5) / pixel_width * raster_width_m,
+                   shaded_bounds.max.y -
+                       (y + 0.5) / pixel_height * raster_height_m}));
+          }
+        }
         bool wrote_pixel = false;
         const auto to_pixel = [&](Vec2 point) {
           return Vec2{
@@ -3993,7 +4216,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               const std::size_t pixel =
                   static_cast<std::size_t>(y) * pixel_width +
                   static_cast<std::size_t>(x);
-              if (depth <= depth_buffer[pixel])
+              if (depth <= depth_buffer[pixel] ||
+                  (!is_shown.empty() && !is_shown[pixel]))
                 continue;
               depth_buffer[pixel] = depth;
               const std::size_t rgba_offset = pixel * 4u;
@@ -4025,9 +4249,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       LineStyle style;
       style.source_line_weight = hatch_line_weight;
       for (const Line3D &line : lines) {
-        Vec2 start = project(line.start);
-        Vec2 end = project(line.end);
-        if (ClipToView(placement, start, end))
+        for (const auto &[start, end] :
+             ClipToView(placement, project(line.start), project(line.end)))
           section_hatch_lines.push_back(Line2D{
               start, end, style,
               "Contents/VBLists/" + std::string(kind) + "/" + placement.name});
@@ -4083,10 +4306,10 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       if (!cut_triangles.empty()) {
         LineStyle style;
         style.source_line_weight = hatch_line_weight;
-        for (auto [start, end] : internal::HatchTriangles(
+        for (const auto &[from, to] : internal::HatchTriangles(
                  *hatch, {placement.translation.x, placement.translation.y},
                  cut_triangles)) {
-          if (ClipToView(placement, start, end)) {
+          for (const auto &[start, end] : ClipToView(placement, from, to)) {
             section_hatch_lines.push_back(
                 Line2D{start, end, style,
                        "Contents/Definition/moHatchOverrideEntry_c/" +
@@ -4431,14 +4654,6 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
               source.start.y + (source.end.y - source.start.y) * fraction,
               source.start.z + (source.end.z - source.start.z) * fraction};
         };
-        Vec2 start = project(interpolate(span.start_fraction));
-        Vec2 end = project(interpolate(span.end_fraction));
-        if (!ClipToView(placement, start, end))
-          continue;
-        if (std::hypot(end.x - start.x, end.y - start.y) <
-            kMinimumVisibilitySpanM) {
-          continue;
-        }
         LineStyle style;
         if (hidden) {
           style.pattern = LinePattern::kHidden;
@@ -4453,14 +4668,21 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         }
         const bool from_body =
             hatch_only_lines != 0u && source_index >= hatch_only_lines;
-        sheet.entities.emplace_back(
-            Line2D{start, end, style,
-                   (from_body ? "SectionBodies/"
-                              : "Contents/VBLists/uiViewBucket_c/") +
-                       placement.name +
-                       "/offset=" + std::to_string(source.source_offset) +
-                       "/record=" + std::to_string(source.source_record_type) +
-                       "/span=" + std::to_string(span_index)});
+        for (const auto &[start, end] :
+             ClipToView(placement, project(interpolate(span.start_fraction)),
+                        project(interpolate(span.end_fraction)))) {
+          if (std::hypot(end.x - start.x, end.y - start.y) <
+              kMinimumVisibilitySpanM)
+            continue;
+          sheet.entities.emplace_back(
+              Line2D{start, end, style,
+                     (from_body ? "SectionBodies/"
+                                : "Contents/VBLists/uiViewBucket_c/") +
+                         placement.name +
+                         "/offset=" + std::to_string(source.source_offset) +
+                         "/record=" + std::to_string(source.source_record_type) +
+                         "/span=" + std::to_string(span_index)});
+        }
       }
     }
 
@@ -4706,6 +4928,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                    border->weight};
         const auto pieces = internal::DrawOutline(
             detail.placement, detail.faces, style, detail.outline.whole);
+        if (detail.is_whole_part && !detail.outline.whole &&
+            !internal::EndOnLines(pieces, sheet.entities))
+          continue;
         detail_outlines.insert(detail_outlines.end(), pieces.begin(),
                                pieces.end());
         continue;

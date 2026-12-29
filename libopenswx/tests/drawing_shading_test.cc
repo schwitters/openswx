@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -737,6 +738,149 @@ TEST(DrawingShadingTest, ShadesCroppedViewIfAllViewsHaveOneConfiguration) {
   };
   EXPECT_TRUE(ColourAt(read("Closed"), 0.5, 0.5));
   EXPECT_FALSE(ColourAt(read("Open"), 0.5, 0.5));
+}
+
+/// Changes the owner of the cached edges, so that View1 has none.
+Bytes CacheOfOtherView(std::span<const Component> components) {
+  Bytes cache = AssemblyCache(components, {});
+  Bytes name;
+  AppendString(name, "asm@View1");
+  const auto found =
+      std::search(cache.begin(), cache.end(), name.begin(), name.end());
+  EXPECT_NE(found, cache.end());
+  *(found + static_cast<std::ptrdiff_t>(name.size()) - 2) = '9';
+  const double scale = 20.0;
+  constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
+  std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
+  return cache;
+}
+
+/// Reads a sheet with View1, which is whole, and the cropped View2.
+DrawingSheetGeometry TwoViews(Bytes first, const Bytes& second,
+                              const Bytes& cache,
+                              std::string_view first_configuration,
+                              std::string_view second_configuration) {
+  const std::size_t offset = first.size();
+  first.insert(first.end(), second.begin(), second.end());
+  first[offset + 14u] = '2';
+  std::string keywords = "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">";
+  for (const auto& [name, configuration] :
+       {std::pair{"View1", first_configuration},
+        std::pair{"View2", second_configuration}})
+    keywords += "<View Name=\"" + std::string(name) + "\" Description=\"" +
+                std::string(configuration) + "\">C:\\models\\asm.SLDASM</View>";
+  keywords += "</Sheet></Keywords>";
+  auto sheet = DrawingGeometryReader::ReadCachedSheet(
+      {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+      first, cache, {}, "List1", Bytes(64u));
+  // A sheet without anything on it is an error.
+  return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+}
+
+TEST(DrawingShadingTest, ShadesCroppedViewByOrderOfTheStates) {
+  // The first state is right of what View2 shows. Its box fills View1, which
+  // shows -0.7 to 2.4 and -0.8 to 1.6 of the model.
+  const Component closed{"part-1@asm",
+                         {},
+                         {5, 0, 0},
+                         1.0,
+                         {},
+                         {},
+                         std::array<Vec3, 2>{Vec3{-2.6, 1.6, 0.1},
+                                             Vec3{-5.7, -0.8, 0}}};
+  const Component open{
+      "part-1@asm", {}, {0.5, 0, 0}, 1.0, {}, {},
+      std::array<Vec3, 2>{Vec3{2, 1, 0.1}, Vec3{0, 0, 0}}};
+  const auto read = [](const std::vector<Component>& components,
+                       std::string_view first, std::string_view second) {
+    return TwoViews(Definition(DrawingDisplayMode::kShaded, kIdentity),
+                    CroppedDefinition(), CacheOfOtherView(components), first,
+                    second);
+  };
+  EXPECT_TRUE(ColourAt(read({closed, open}, "Closed", "Open"), 0.6, 0.5));
+
+  // The view does not show a component without geometry, although the first
+  // state has the mesh of its part.
+  Component empty = open;
+  empty.name = "part-2@asm";
+  empty.translation = {};
+  empty.box = {Vec3{1, 1, 1}, Vec3{-1, -1, -1}};
+  const auto with_empty = read({closed, open, empty}, "Closed", "Open");
+  EXPECT_TRUE(ColourAt(with_empty, 0.6, 0.5));
+  EXPECT_FALSE(ColourAt(with_empty, 0.4, 0.5));
+
+  // The size of View1 contradicts the order.
+  EXPECT_FALSE(ColourAt(read({open, closed}, "Closed", "Open"), 0.6, 0.5));
+  // No size proves the order.
+  Component other = closed;
+  other.box = {Vec3{-2.5, 1.6, 0.1}, Vec3{-5.7, -0.8, 0}};
+  EXPECT_FALSE(ColourAt(read({other, open}, "Closed", "Open"), 0.6, 0.5));
+  // There are more states than configurations.
+  EXPECT_FALSE(
+      ColourAt(read({closed, open, open}, "Closed", "Open"), 0.6, 0.5));
+}
+
+/// The definition of a view that is cropped to a pentagon around (0.5, 0.5).
+Bytes FreelyCroppedDefinition(uint32_t colours) {
+  Bytes data = Definition(DrawingDisplayMode::kShaded, kIdentity);
+  Append(data, colours);
+  for (uint32_t colour = 1; colour <= colours; ++colour) {
+    Append(data, colour);
+    Append(data, uint32_t{0x00C0C0C0});
+  }
+  const std::array<Vec2, 5> corners = {Vec2{-0.7, -0.8}, Vec2{2.4, -0.8},
+                                       Vec2{2.4, 0.7}, Vec2{0.7, 1.6},
+                                       Vec2{-0.7, 1.6}};
+  for (const Vec2 corner : corners) {
+    AppendRaw(data, {0, 0, 0, 0, 0x1E, 0});
+    Append(data, corner.x);
+    Append(data, corner.y);
+  }
+  for (uint8_t line = 0; line < 5u; ++line) {
+    AppendRaw(data, {line, 0, static_cast<uint8_t>((line + 1u) % 5u), 0, 0, 0,
+                     0, 0});
+    Append(data, -1.0);
+  }
+  constexpr std::string_view kClass = "moDetailCircle_c";
+  AppendRaw(data, {0xFF, 0xFF, 1, 0, kClass.size(), 0});
+  AppendText(data, kClass);
+  AppendRaw(data, {0x12, 0x82});
+  AppendString(data, "Crop");
+  AppendRaw(data, {5, 0});
+  for (uint8_t entity = 0; entity < 5u; ++entity)
+    AppendRaw(data,
+              {0x73, 0x82, entity, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0});
+  for (const double value : {0.85, 0.4, 0.0, 2.4, 0.4, 0.0})
+    Append(data, value);
+  Append(data, uint32_t{2});
+  data.resize(data.size() + 64u, 0u);
+  return data;
+}
+
+TEST(DrawingShadingTest, ShadesFreelyCroppedView) {
+  const std::array components = {
+      Component{"part-1@asm", {}, {}, 1.0, {}, "Closed"}};
+  const auto read = [&](uint32_t first_colours, uint32_t second_colours) {
+    Bytes first = Definition(DrawingDisplayMode::kShaded, kIdentity);
+    // The model is outside of View1.
+    const double far_away = 10.0;
+    std::memcpy(first.data() + 155u, &far_away, sizeof(far_away));
+    Append(first, first_colours);
+    for (uint32_t colour = 1; colour <= first_colours; ++colour) {
+      Append(first, colour);
+      Append(first, uint32_t{0x00C0C0C0});
+    }
+    return TwoViews(first, FreelyCroppedDefinition(second_colours),
+                    CacheOfOtherView(components), "Closed", "Closed");
+  };
+  const DrawingSheetGeometry sheet = read(6, 6);
+  EXPECT_TRUE(ColourAt(sheet, 0.5, 0.5));
+  // The model has this corner, the pentagon does not.
+  EXPECT_FALSE(ColourAt(sheet, 1.95, 0.97));
+  EXPECT_TRUE(ColourAt(sheet, 1.95, 0.9));
+
+  // View2 hides a part. Which one it is is not known.
+  EXPECT_FALSE(ColourAt(read(6, 5), 0.5, 0.5));
 }
 
 TEST(DrawingShadingTest, ReadsBoxWithSphereAroundTheModel) {
