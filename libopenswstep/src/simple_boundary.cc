@@ -295,6 +295,68 @@ bool Split(std::vector<Piece>& pieces, std::size_t i, uint64_t& remaining) {
   pieces.insert(pieces.begin() + static_cast<std::ptrdiff_t>(i + 1), right);
   return true;
 }
+bool WithinBall(const Piece& piece, Point center, long double radius) {
+  for (unsigned i = 0; i <= piece.degree; ++i)
+    if (Length(piece.p[i] - center) > radius) return false;
+  return true;
+}
+Piece Reversed(Piece piece) {
+  std::reverse(piece.p.begin(), piece.p.begin() + piece.degree + 1);
+  std::reverse(piece.w.begin(), piece.w.begin() + piece.degree + 1);
+  return piece;
+}
+// Two straight pieces of a loop that run out and back on the same line, with
+// only negligible pieces between them. They enclose nothing.
+struct Spike {
+  std::size_t out = 0;
+  std::size_t back = 0;
+};
+// Finds the spikes, and splits the longer piece of each where the shorter one
+// ends. Both pieces of a spike then cover the same part of the line.
+std::vector<Spike> SplitSpikes(std::vector<Piece>& pieces, double tolerance) {
+  constexpr std::size_t kMaxTipPieces = 16;
+  std::vector<Spike> result;
+  const auto is_long_line = [&](const Piece& piece) {
+    return piece.degree == 1 && Length(piece.p[1] - piece.p[0]) > tolerance;
+  };
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    if (!is_long_line(pieces[i])) continue;
+    const auto tip = pieces[i].p[1];
+    std::size_t j = i + 1;
+    while (j < pieces.size() && j - i <= kMaxTipPieces &&
+           WithinBall(pieces[j], tip, tolerance))
+      ++j;
+    if (j >= pieces.size() || !is_long_line(pieces[j]) ||
+        Length(pieces[j].p[0] - tip) > tolerance)
+      continue;
+    const auto out = pieces[i].p[0] - tip, back = pieces[j].p[1] - tip;
+    const bool out_is_longer = Length(out) > Length(back);
+    const auto along = out_is_longer ? out : back;
+    const auto end = out_is_longer ? back : out;
+    const auto length = Length(along);
+    const auto position = Dot(end, along) / (length * length);
+    if (position <= 0 || Length(end - along * position) > tolerance / 2)
+      continue;
+    const auto foot = tip + along * position;
+    // Nothing remains to be split if both have the same length.
+    if (length * (1 - position) > tolerance) {
+      const auto at = out_is_longer ? i : j;
+      Piece first = pieces[at], second = pieces[at];
+      first.p[1] = foot;
+      second.p[0] = foot;
+      pieces[at] = first;
+      pieces.insert(pieces.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                    second);
+      if (out_is_longer) {
+        ++i;
+        ++j;
+      }
+    }
+    result.push_back({i, j});
+    i = j;
+  }
+  return result;
+}
 Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
                                 const PlaneGeometry& plane, bool natural_sense,
                                 double tolerance, uint64_t& remaining_checks,
@@ -331,6 +393,17 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
     return Return::Err(
         Unsupported("Simple planar loop has unresolved area or winding"));
   auto& pieces = certificate.pieces;
+  auto spikes = SplitSpikes(pieces, tolerance);
+  if (spikes.empty()) {
+    // The loop can start at the tip of a spike.
+    auto rotated = pieces;
+    std::rotate(
+        rotated.begin(),
+        rotated.begin() + static_cast<std::ptrdiff_t>(rotated.size() / 2),
+        rotated.end());
+    spikes = SplitSpikes(rotated, tolerance);
+    if (!spikes.empty()) pieces = std::move(rotated);
+  }
   for (std::size_t i = 0; i < pieces.size(); ++i) pieces[i].parent = i;
   const auto originals = pieces;
   // A short span can turn back by rounding or have no direction at all. Its
@@ -386,9 +459,39 @@ Result<Certificate> CertifyLoop(std::span<const PlanarCurve> curves,
     }
     return near(a, tolerance) || near(b, tolerance) || Separate(a, b, 0);
   };
+  // Both pieces of a spike may cover each other. At its foot, they and the
+  // pieces in front of and behind it only meet at one point, just as adjacent
+  // pieces do.
+  const auto spike_proven = [&](const Piece& a, const Piece& b) {
+    const auto count = originals.size();
+    for (const auto& spike : spikes) {
+      const auto before = (spike.out + count - 1) % count;
+      const auto behind = (spike.back + 1) % count;
+      const auto is_pair = [&](std::size_t one, std::size_t other) {
+        return (a.parent == one && b.parent == other) ||
+               (a.parent == other && b.parent == one);
+      };
+      if (before == behind) continue;
+      if (is_pair(spike.out, spike.back)) return true;
+      const auto meets = [&](const Piece& ending, const Piece& starting) {
+        return Join(ending, starting, tolerance) ||
+               WithinBall(a, starting.p[0], tolerance) ||
+               WithinBall(b, starting.p[0], tolerance) || Separate(a, b, 0);
+      };
+      const auto& back = originals[spike.back];
+      if (is_pair(before, spike.back))
+        return meets(originals[before], Reversed(back));
+      if (is_pair(spike.out, behind))
+        return meets(Reversed(originals[spike.out]), originals[behind]);
+      if (is_pair(before, behind))
+        return meets(originals[before], originals[behind]);
+    }
+    return false;
+  };
   const auto proven = [&](const Piece& a, const Piece& b) {
     if (a.parent == b.parent)
       return tiny[a.parent] || Monotone(originals[a.parent]);
+    if (spike_proven(a, b)) return true;
     if ((a.parent + 1) % originals.size() == b.parent)
       return adjacent_proven(a, b);
     if ((b.parent + 1) % originals.size() == a.parent)

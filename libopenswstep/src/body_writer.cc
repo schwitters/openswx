@@ -676,6 +676,9 @@ Result<bool> BodyWriter::PrepareConicFace(FaceData& face) {
   const auto boundary =
       ValidatePlanarConics(loops.value(), *face.plane, face.natural_sense,
                            options_.tolerance, polygon_checks_remaining_);
+  // Ellipses beside other loops need the general certificate.
+  if (!boundary.ok() && boundary.error().code == ErrorCode::kUnsupportedFormat)
+    return PrepareSimplePlanarFace(face);
   if (!boundary.ok())
     return Result<bool>::Err(Error(face.source->face, boundary.error().code,
                                    boundary.error().message.c_str()));

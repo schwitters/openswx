@@ -11,7 +11,9 @@ namespace openswstep::internal {
 // bounded subdivision for validation only. Nonadjacent hulls must be separated
 // by the caller's length tolerance. Adjacent hulls may meet only within the
 // shared endpoint tolerance neighbourhood. The course of spans below half of
-// the tolerance does not matter. Polynomial/conic areas are analytic;
+// the tolerance does not matter. Two straight spans may run out and back on the
+// same line if they touch nothing else; files contain such faces, and the spans
+// enclose nothing. Polynomial/conic areas are analytic;
 // no validation chords replace the source STEP curves.
 [[nodiscard]] openparasolid::Result<ConvexBoundary> ValidateSimplePlanarLoop(
     std::span<const PlanarCurve> curves,

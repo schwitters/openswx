@@ -109,6 +109,81 @@ TEST(OpenSwStepSplineBoundary, AcceptsAcuteCornersWithAShortEdge) {
         << (result.ok() ? "" : result.error().message);
   }
 }
+// A loop of lines, without the ones between equal corners.
+bool IsSimple(const std::vector<Vector3>& corners, double area,
+              std::size_t first = 0) {
+  std::vector<GeometryPayload> lines;
+  std::vector<double> ends;
+  for (std::size_t i = 0; i < corners.size(); ++i) {
+    const auto a = corners[(first + i) % corners.size()],
+               b = corners[(first + i + 1) % corners.size()];
+    const double length = std::hypot(b.x - a.x, b.y - a.y);
+    lines.push_back(
+        LineGeometry{a, {(b.x - a.x) / length, (b.y - a.y) / length, 0}});
+    ends.push_back(length);
+  }
+  std::vector<internal::PlanarCurve> curves;
+  for (std::size_t i = 0; i < lines.size(); ++i)
+    curves.push_back({&lines[i], 0, ends[i]});
+  uint64_t checks = 1000000;
+  const auto result =
+      internal::ValidateSimplePlanarLoop(curves, Plane(), true, 1e-7, checks);
+  if (result.ok()) EXPECT_NEAR(result.value().area, area, 1e-6);
+  return result.ok();
+}
+TEST(OpenSwStepSplineBoundary, AcceptsLinesThatRunOutAndBack) {
+  // The upper edge first runs out to x = 5 or into the face, and then back.
+  const std::vector<std::vector<Vector3>> loops{
+      {{0, 0, 0}, {3, 0, 0}, {3, 2, 0}, {5, 2, 0}, {0, 2, 0}},
+      {{0, 0, 0}, {3, 0, 0}, {3, 2, 0}, {5, 2, 0}, {5, 2 + 1e-8, 0}, {0, 2, 0}},
+      {{0, 0, 0},
+       {3, 0, 0},
+       {3, 2, 0},
+       {1, 2, 0},
+       {1, 1, 0},
+       {1, 2, 0},
+       {0, 2, 0}},
+      {{0, 0, 0}, {3, 0, 0}, {3, 2, 0}, {-2, 2, 0}, {0, 2, 0}},
+  };
+  for (const auto& corners : loops)
+    for (std::size_t first = 0; first < corners.size(); ++first)
+      EXPECT_TRUE(IsSimple(corners, 6, first))
+          << &corners - loops.data() << " from " << first;
+}
+TEST(OpenSwStepSplineBoundary, RejectsLinesThatRunBackAndTouchTheLoop) {
+  // Into the face, up to the opposite edge or through it.
+  for (const double y : {0., 5e-8, -1.})
+    EXPECT_FALSE(IsSimple({{0, 0, 0},
+                           {3, 0, 0},
+                           {3, 2, 0},
+                           {1, 2, 0},
+                           {1, y, 0},
+                           {1, 2, 0},
+                           {0, 2, 0}},
+                          6))
+        << y;
+  // Out along an edge that is not a neighbour.
+  EXPECT_FALSE(IsSimple({{0, 0, 0},
+                         {3, 0, 0},
+                         {3, 1, 0},
+                         {2, 1, 0},
+                         {2, 2, 0},
+                         {3, 2, 0},
+                         {3, .5, 0},
+                         {3, 2, 0},
+                         {3, 3, 0},
+                         {0, 3, 0}},
+                        8));
+  // The way back crosses the way out.
+  EXPECT_FALSE(IsSimple({{0, 0, 0},
+                         {3, 0, 0},
+                         {3, 2, 0},
+                         {5, 2, 0},
+                         {5, 2.01, 0},
+                         {3.5, 1.99, 0},
+                         {0, 2, 0}},
+                        6));
+}
 TEST(OpenSwStepSplineBoundary, AcceptsSplineSpansBelowTheTolerance) {
   // The upper side is a straight spline with a span of half the tolerance.
   Contour contour;

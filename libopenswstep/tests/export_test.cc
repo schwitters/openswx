@@ -1479,7 +1479,7 @@ TEST(OpenSwStep, ChecksConicLoopDirectionAgainstTheFaceNormal) {
   const auto result = Export(negative);
   ASSERT_TRUE(result.ok()) << result.error().message;
 }
-TEST(OpenSwStep, RejectsInvalidCircularHolesAndUnimplementedEllipseHoles) {
+TEST(OpenSwStep, RejectsInvalidCircularAndEllipticHoles) {
   test::ConicLoopSpec outer;
   outer.major = 3;
   test::ConicLoopSpec inner;
@@ -1500,9 +1500,28 @@ TEST(OpenSwStep, RejectsInvalidCircularHolesAndUnimplementedEllipseHoles) {
     EXPECT_EQ(result.error().code, ErrorCode::kInvalidRecord);
   }
   inner.ellipse = true;
-  const auto ellipse = Export(test::ConicSheet({outer, inner}));
-  ASSERT_FALSE(ellipse.ok());
-  EXPECT_EQ(ellipse.error().code, ErrorCode::kUnsupportedFormat);
+  inner.major = 2;
+  // Inside, touching, crossing and beside the outer circle.
+  for (const double x : {0., 1., 2., 6.}) {
+    inner.center.x = x;
+    EXPECT_EQ(Export(test::ConicSheet({outer, inner})).ok(), x == 0) << x;
+  }
+}
+TEST(OpenSwStep, ExportsEllipsesBesideOtherConicLoops) {
+  test::ConicLoopSpec outer;
+  outer.major = 8;
+  test::ConicLoopSpec ellipse;
+  ellipse.ellipse = true;
+  ellipse.major = 2;
+  ellipse.reverse_curve = true;
+  ellipse.center = {-3, 0, 0};
+  auto circle = ellipse;
+  circle.ellipse = false;
+  circle.center = {3, 0, 0};
+  const auto result = Export(test::ConicSheet({ellipse, outer, circle}));
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_NE(result.value().text.find("ELLIPSE("), std::string::npos);
+  EXPECT_NE(result.value().text.find("FACE_OUTER_BOUND("), std::string::npos);
 }
 TEST(OpenSwStep, BoundsCircularHoleComparisonsAcrossAllLoops) {
   auto options = Options();

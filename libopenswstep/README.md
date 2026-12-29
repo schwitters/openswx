@@ -315,8 +315,9 @@ validated before testing the additional envelopes. Ellipse extrema retain the
 separate major/minor radius coefficients in each projected direction; tangent
 turning and area use the existing analytic ellipse checks. Rotated frames,
 major elliptic segments and split ellipses preserve their original parameters
-and source edges. This support requires a multi-edge contour; single-edge
-complete elliptical holes remain outside this subset.
+and source edges. This support requires a multi-edge contour. Complete ellipses
+of a single edge, as holes or around them, use the certificate of general planar
+loops instead.
 
 Spline holes use the same whole-curve plane, curvature, smooth-join and analytic
 area certificates as hole-free spline contours. Exact restriction to each
@@ -1261,6 +1262,11 @@ region; the STEP surface keeps the source frame.
 Different loops of a face may come as close as an eighth of the tolerance in
 places, on planes as well. Each loop must also have a point farther than the
 tolerance from the other ones: a sliver that is narrower all along is rejected.
+
+On planes, two straight edges may run out and back on the same line, into the
+face or away from it. They enclose nothing, and files contain such faces. The
+edges are written as they are. Everywhere else, the two edges must keep clear of
+the loop, and the rest of the loop must be simple.
 
 This accepts some boundaries that the special checks reject although they lie on
 the surface, for example two parallel oblique cuts of a cylinder. Loops through a
