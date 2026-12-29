@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "sketch_relation_stream.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <set>
+#include <string_view>
+#include <utility>
+
+#include "object_stream.h"
+
+// Behind its curves, a sketch has lists of dimensions and then lists of
+// relations. A dimension is
+//
+//   u16 number of entries (first one of a list, else zero), object, u32 zero,
+//   parameter, 16 zeros or 17 bytes in newer files, link
+//
+// and a relation
+//
+//   u32 number of entries (first one of a list, else zero), 6 zeros,
+//   u32 ffffffff, 16 zeros or 17 in newer files, link
+//
+// Both have the same link to what they refer to:
+//
+//   u32 type, u16 state, u16 one if outdated, u16, u16, u16,
+//   for each reference: object, u16 position in its list, u32 ffffffff,
+//   u32 zero
+//
+// The link of a dimension has two u16 only.
+//
+// The state is 2, or 3 for a driven dimension. The entries that count the
+// instances of a pattern are not in a list of dimensions.
+
+namespace openswfeat::internal {
+namespace {
+
+constexpr uint32_t kMinusOne = 0xffffffff;
+constexpr uint32_t kNoCount = 0xffff;
+// Zeros in front of the link, less in older files.
+constexpr std::size_t kNewGap = 17, kOldGap = 16;
+
+struct StoredReference {
+  /// Zero if the class is declared here.
+  uint32_t class_number = 0;
+  std::string_view class_name;
+  uint32_t position = 0;
+};
+
+struct Link {
+  SketchRelationType type = SketchRelationType::kUnknown;
+  uint32_t state = 0;
+  bool is_outdated = false;
+  std::vector<StoredReference> references;
+};
+
+std::optional<StoredReference> ReadReference(Cursor& in) {
+  StoredReference result;
+  const uint32_t tag = in.U16();
+  if (tag == kNewClass) {
+    in.Skip(kTagSize);
+    result.class_name = in.Characters(in.U16());
+  } else if (tag == kLongIndex) {
+    const uint32_t number = in.U32();
+    if ((number & kLongClassFlag) == 0) return {};
+    result.class_number = number & ~kLongClassFlag;
+  } else if ((tag & kClassFlag) != 0) {
+    result.class_number = tag & ~kClassFlag;
+  } else {
+    return {};
+  }
+  result.position = in.U16();
+  const bool is_reference = in.U32() == kMinusOne;
+  in.Zeros(4);
+  if (!in.ok() || !is_reference) return {};
+  return result;
+}
+
+// Nothing if there is no link at `at`.
+std::optional<Link> ReadLink(std::span<const uint8_t> data, std::size_t at,
+                             std::size_t unknown_size) {
+  constexpr uint32_t kMaxType =
+      static_cast<uint32_t>(SketchRelationType::kSameCurveLength);
+  constexpr uint32_t kMaxState = 4;
+  constexpr std::size_t kMaxReferences = 8;
+  Cursor in(data, at);
+  Link result;
+  const uint32_t type = in.U32();
+  result.state = in.U16();
+  const uint32_t is_outdated = in.U16();
+  in.Skip(unknown_size);
+  if (!in.ok() || type == 0 || type > kMaxType || result.state == 0 ||
+      result.state > kMaxState || is_outdated > 1)
+    return {};
+  result.type = static_cast<SketchRelationType>(type);
+  result.is_outdated = is_outdated == 1;
+  // What follows the last one is not a reference.
+  while (result.references.size() < kMaxReferences) {
+    Cursor next = in;
+    auto reference = ReadReference(next);
+    if (!reference) break;
+    result.references.push_back(*reference);
+    in = next;
+  }
+  return result;
+}
+
+class ReferenceFinder {
+ public:
+  ReferenceFinder(const std::vector<ClassDeclaration>& declarations,
+                  const ResolvedClasses& classes, const SketchLayout& layout)
+      : declarations_(declarations), classes_(classes), layout_(layout) {}
+
+  [[nodiscard]] std::vector<SketchReference> Of(const Link& link) const {
+    std::vector<SketchReference> result;
+    for (const auto& reference : link.references)
+      result.push_back(Find(reference));
+    return result;
+  }
+
+ private:
+  struct HandleClass {
+    std::string_view name;
+    EntryKind kind;
+  };
+  static constexpr std::array kHandleClasses{
+      HandleClass{"sgPointHandle", EntryKind::kPoint},
+      HandleClass{"sgLineHandle", EntryKind::kLine},
+      HandleClass{"sgArcHandle", EntryKind::kArc},
+      HandleClass{"sgEllipseHandle", EntryKind::kEllipse},
+      HandleClass{"sgParabolaHandle", EntryKind::kParabola},
+      HandleClass{"sgSplineHandle", EntryKind::kSpline},
+  };
+
+  // Finds the classes that the reference can have by its number.
+  [[nodiscard]] std::set<std::string_view> ClassesOf(
+      const StoredReference& reference) const {
+    if (reference.class_number == 0) return {reference.class_name};
+    std::set<std::string_view> result;
+    const int64_t number = reference.class_number;
+    for (std::size_t i = 0; i < classes_.ranges.size(); ++i) {
+      const auto& [low, high] = classes_.ranges[i];
+      const auto name = declarations_[i].name;
+      // sgEntHandle stands for a missing reference, which has other fields.
+      if (low <= number && number <= high && name.starts_with("sg") &&
+          name.ends_with("Handle") && name != "sgEntHandle")
+        result.insert(name);
+    }
+    return result;
+  }
+
+  // Nothing if the sketch does not have the entry.
+  [[nodiscard]] std::optional<SketchReference> Find(
+      EntryKind kind, std::size_t position) const {
+    if (kind == EntryKind::kPoint) {
+      if (position >= layout_.points.size()) return {};
+      return layout_.points[position];
+    }
+    // The curves of a kind have a single list. The kind of a list is not known
+    // if nothing in it belongs to the sketch.
+    std::optional<SketchReference> result;
+    for (const auto& list : layout_.curves) {
+      if (list.kind && list.kind != kind) continue;
+      if (position >= list.entries.size()) continue;
+      if (result) return UnknownReference{};
+      result = list.entries[position];
+    }
+    return result;
+  }
+
+  [[nodiscard]] SketchReference Find(const StoredReference& reference) const {
+    std::optional<SketchReference> result;
+    for (const auto name : ClassesOf(reference)) {
+      const auto known =
+          std::ranges::find(kHandleClasses, name, &HandleClass::name);
+      if (known == kHandleClasses.end()) {
+        // Slots and texts have entries that are not read as curves.
+        if (layout_.has_other_entries) return UnknownReference{};
+        continue;
+      }
+      const auto found = Find(known->kind, reference.position);
+      if (!found) continue;
+      if (result) return UnknownReference{};
+      result = found;
+    }
+    return result.value_or(UnknownReference{});
+  }
+
+  const std::vector<ClassDeclaration>& declarations_;
+  const ResolvedClasses& classes_;
+  const SketchLayout& layout_;
+};
+
+// Whether the lists contain as many entries as their first ones say. The others
+// have zero instead of a count, or sometimes 1 or ffff, which is not
+// understood.
+template <typename Entry>
+bool AreComplete(const std::vector<Entry>& entries) {
+  std::size_t next = 0;
+  while (next < entries.size()) {
+    const std::size_t count = entries[next].count;
+    if (count == 0 || count > entries.size() - next) return false;
+    for (std::size_t i = next + 1; i < next + count; ++i)
+      if (entries[i].count > 1 && entries[i].count != kNoCount) return false;
+    next += count;
+  }
+  return true;
+}
+
+struct StoredRelation {
+  Link link;
+  uint32_t count = 0;
+};
+
+std::vector<StoredRelation> FindRelations(std::span<const uint8_t> data,
+                                          std::size_t begin, std::size_t end) {
+  constexpr std::size_t kCountOffset = 10;
+  constexpr std::size_t kUnknownSize = 6;
+  std::vector<StoredRelation> result;
+  for (std::size_t at = begin + kCountOffset; at + kOldGap < end; ++at) {
+    if (data[at] != 0xff || Cursor(data, at).U32() != kMinusOne) continue;
+    for (const std::size_t gap : {kOldGap, kNewGap}) {
+      Cursor in(data, at + 4);
+      in.Zeros(gap);
+      if (!in.ok()) break;
+      auto link = ReadLink(data, in.at(), kUnknownSize);
+      if (!link || link->references.empty()) continue;
+      const uint32_t count = U32At(data, at - kCountOffset);
+      result.push_back({std::move(*link), count});
+      at += gap;
+      break;
+    }
+  }
+  return result;
+}
+
+enum class ValueKind { kLength, kAngle, kCount, kNone };
+
+ValueKind KindOfValue(SketchRelationType type) {
+  switch (type) {
+    case SketchRelationType::kDistance:
+    case SketchRelationType::kRadius:
+    case SketchRelationType::kDiameter:
+    case SketchRelationType::kDoubleDistance:
+    case SketchRelationType::kArcLength:
+      return ValueKind::kLength;
+    case SketchRelationType::kAngle:
+    case SketchRelationType::kAngleOfThreePoints:
+      return ValueKind::kAngle;
+    case SketchRelationType::kLinearPatternCount:
+    case SketchRelationType::kCircularPatternCount:
+      return ValueKind::kCount;
+    default:
+      return ValueKind::kNone;
+  }
+}
+
+DimensionForm FormOf(SketchRelationType type) {
+  switch (type) {
+    case SketchRelationType::kDistance:
+      return DimensionForm::kDistance;
+    case SketchRelationType::kRadius:
+      return DimensionForm::kRadius;
+    case SketchRelationType::kDiameter:
+      return DimensionForm::kDiameter;
+    default:
+      return DimensionForm::kUnknown;
+  }
+}
+
+struct StoredDimension {
+  Dimension dimension;
+  Link link;
+  bool is_pattern_count = false;
+  uint32_t count = 0;
+};
+
+// Nothing if the parameter is not a dimension of a sketch.
+std::optional<StoredDimension> ReadStoredDimension(
+    std::span<const uint8_t> data, const TagFinder& tags,
+    const Parameter& parameter) {
+  constexpr std::size_t kUsesSize = 4, kCountSize = 2, kUnknownSize = 4;
+  Cursor uses(data, parameter.object.begin - kUsesSize);
+  uses.Zeros(kUsesSize);
+  const auto object = tags.EndingAt(parameter.object.begin - kUsesSize);
+  if (!uses.ok() || !object || object->begin < kCountSize) return {};
+  StoredDimension result;
+  result.count = U16At(data, object->begin - kCountSize);
+  result.dimension.name = parameter.name;
+  // The size of the value depends on the type, which follows it.
+  for (const bool is_count : {false, true}) {
+    Cursor in(data, parameter.value_at);
+    const double number = is_count ? 0.0 : in.F64();
+    const uint32_t count = is_count ? in.U32() : 0;
+    if (!in.ok()) continue;
+    auto end = ReadParameterEnd(data, in.at());
+    if (!end) continue;
+    for (const std::size_t gap : {kOldGap, kNewGap}) {
+      auto link = ReadLink(data, end->end + gap, kUnknownSize);
+      if (!link) continue;
+      const auto kind = KindOfValue(link->type);
+      if (kind == ValueKind::kNone || (kind == ValueKind::kCount) != is_count ||
+          !std::isfinite(number) || (link->references.empty() && !is_count))
+        continue;
+      if (kind == ValueKind::kLength)
+        result.dimension.value = Length{number};
+      else if (kind == ValueKind::kAngle)
+        result.dimension.value = Angle{number};
+      else
+        result.dimension.value = Count{count};
+      result.is_pattern_count = is_count;
+      result.dimension.form = FormOf(link->type);
+      result.dimension.tolerance = std::move(end->tolerance);
+      result.link = std::move(*link);
+      return result;
+    }
+  }
+  return {};
+}
+
+// Whether a dimension measures from something to itself. SolidWorks keeps such
+// dimensions, but does not use them.
+bool IsEmpty(const Link& link) {
+  const auto& all = link.references;
+  return all.size() == 2 && all[0].class_number != 0 &&
+         all[0].class_number == all[1].class_number &&
+         all[0].position == all[1].position;
+}
+
+}  // namespace
+
+std::optional<SketchConstraints> ReadSketchConstraints(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
+    const SketchLayout& layout) {
+  constexpr uint32_t kActive = 2, kDriven = 3;
+  const ReferenceFinder finder(declarations, classes, layout);
+  const TagFinder tags(data, declarations);
+
+  std::vector<StoredDimension> dimensions;
+  bool is_behind = false;
+  for (const auto& parameter : parameters) {
+    if (parameter.object.begin < layout.curves_end ||
+        parameter.object.begin >= layout.end)
+      continue;
+    auto dimension = ReadStoredDimension(data, tags, parameter);
+    // Those of other objects follow the ones of the sketch.
+    if (dimension && is_behind) return {};
+    if (dimension)
+      dimensions.push_back(std::move(*dimension));
+    else
+      is_behind = true;
+  }
+  auto relations = FindRelations(data, layout.curves_end, layout.end);
+  std::vector<StoredDimension> listed;
+  std::ranges::copy_if(dimensions, std::back_inserter(listed),
+                       [](const StoredDimension& dimension) {
+                         return !dimension.is_pattern_count;
+                       });
+  if (!AreComplete(listed) || !AreComplete(relations)) return {};
+
+  SketchConstraints result;
+  std::set<std::string> names, unreadable;
+  for (auto& [dimension, link, is_pattern_count, count] : dimensions) {
+    if (link.is_outdated) continue;
+    if ((link.state != kActive && link.state != kDriven) || IsEmpty(link) ||
+        !names.insert(dimension.name).second) {
+      unreadable.insert(dimension.name);
+      continue;
+    }
+    result.dimensions.push_back({std::move(dimension), link.type,
+                                 link.state == kDriven, finder.Of(link)});
+  }
+  std::erase_if(result.dimensions, [&](const SketchDimension& dimension) {
+    return unreadable.contains(dimension.dimension.name);
+  });
+  result.unreadable_dimensions.assign(unreadable.begin(), unreadable.end());
+  for (const auto& [link, count] : relations) {
+    if (link.is_outdated) continue;
+    if (link.state != kActive) return {};
+    result.relations.push_back({link.type, finder.Of(link)});
+  }
+  return result;
+}
+
+}  // namespace openswfeat::internal
+
+namespace openswfeat {
+
+const char* ToString(SketchRelationType type) noexcept {
+  constexpr std::array kNames{
+      "unknown",
+      "distance",
+      "angle",
+      "radius",
+      "horizontal",
+      "vertical",
+      "tangent",
+      "parallel",
+      "perpendicular",
+      "coincident",
+      "concentric",
+      "symmetric",
+      "at middle",
+      "at intersection",
+      "same length",
+      "diameter",
+      "offset edge",
+      "fixed",
+      "arc angle90",
+      "arc angle180",
+      "arc angle270",
+      "arc angle top",
+      "arc angle bottom",
+      "arc angle left",
+      "arc angle right",
+      "horizontal points",
+      "vertical points",
+      "collinear",
+      "coradial",
+      "snap grid",
+      "snap length",
+      "snap angle",
+      "use edge",
+      "ellipse angle90",
+      "ellipse angle180",
+      "ellipse angle270",
+      "ellipse angle top",
+      "ellipse angle bottom",
+      "ellipse angle left",
+      "ellipse angle right",
+      "at pierce",
+      "double distance",
+      "merge points",
+      "angle of three points",
+      "arc length",
+      "normal",
+      "normal points",
+      "sketch offset",
+      "along x",
+      "along y",
+      "along z",
+      "along x points",
+      "along y points",
+      "along z points",
+      "parallel yz",
+      "parallel zx",
+      "intersection",
+      "patterned",
+      "iso by point",
+      "same iso parameter",
+      "fit spline",
+      "equal curvature",
+      "equal tangent",
+      "tangent face",
+      "along x 3d",
+      "along y 3d",
+      "along x points 3d",
+      "along y points 3d",
+      "traction",
+      "belt traction",
+      "block fixed lock",
+      "block normal lock",
+      "block rotate lock",
+      "fake slot constraint",
+      "fixed slot",
+      "same slots",
+      "linear pattern count",
+      "circular pattern count",
+      "radial offset",
+      "planar offset",
+      "equal curvature 3d align",
+      "flange face distance",
+      "conic rho",
+      "c3 touch",
+      "double angle",
+      "same curve length",
+  };
+  static_assert(kNames.size() ==
+                static_cast<std::size_t>(SketchRelationType::kSameCurveLength) +
+                    1);
+  const auto index = static_cast<std::size_t>(type);
+  return index < kNames.size() ? kNames[index] : "invalid";
+}
+
+}  // namespace openswfeat

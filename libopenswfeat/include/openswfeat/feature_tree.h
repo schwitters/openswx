@@ -132,6 +132,9 @@ enum class LimitationCode {
   kUnreadableSharedDimensions,
   /// Some plane sketches of a configuration cannot be read.
   kUnreadableSketches,
+  /// The dimensions and relations of some plane sketches of a configuration
+  /// cannot be read.
+  kUnreadableSketchConstraints,
   /// SolidWorks has not stored the geometry of some plane sketches of a
   /// configuration, such as the bend lines of a flat pattern.
   kSketchesWithoutGeometry,

@@ -268,7 +268,6 @@ std::optional<DimensionValue> ToValue(double value, Quantity quantity) {
 std::optional<Dimension> ReadDimension(std::span<const uint8_t> data,
                                        const Parameter& parameter,
                                        const ValueClass& value_class) {
-  constexpr uint32_t kMaxNumber = 100'000'000;
   Dimension result;
   result.name = parameter.name;
   result.form = value_class.form;
@@ -280,11 +279,10 @@ std::optional<Dimension> ReadDimension(std::span<const uint8_t> data,
     if (!value) return {};
     result.value = *value;
   }
-  in.Skip(1);
-  result.tolerance = ReadTolerance(in);
-  // The number shows that the value was read at the right place.
-  const uint32_t number = in.U32();
-  if (!in.ok() || number == 0 || number > kMaxNumber) return {};
+  if (!in.ok()) return {};
+  auto end = ReadParameterEnd(data, in.at());
+  if (!end) return {};
+  result.tolerance = std::move(end->tolerance);
   return result;
 }
 
@@ -409,6 +407,20 @@ std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
   if (uses == 0 || uses > kMaxUses) return result;
   result.dimension = tags.EndingAt(uses_at);
   if (result.dimension) result.dimension->kind = ObjectKind::kDimension;
+  return result;
+}
+
+std::optional<ParameterEnd> ReadParameterEnd(std::span<const uint8_t> data,
+                                             std::size_t value_end) {
+  constexpr uint32_t kMaxNumber = 100'000'000;
+  Cursor in(data, value_end);
+  in.Skip(1);
+  ParameterEnd result;
+  result.tolerance = ReadTolerance(in);
+  // The number shows that the value was read at the right place.
+  const uint32_t number = in.U32();
+  if (!in.ok() || number == 0 || number > kMaxNumber) return {};
+  result.end = in.at();
   return result;
 }
 

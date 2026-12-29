@@ -26,6 +26,8 @@ struct FeatureStream {
   std::size_t unreadable_holes = 0;
   /// Number of the plane sketches that cannot be read.
   std::size_t unreadable_sketches = 0;
+  /// Number of the plane sketches of which the constraints cannot be read.
+  std::size_t unreadable_constraints = 0;
   /// Number of the plane sketches that are stored without their geometry.
   std::size_t sketches_without_geometry = 0;
 };

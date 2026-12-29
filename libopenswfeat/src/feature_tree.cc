@@ -102,6 +102,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_sketches > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableSketches, configuration.index});
+  if (stream->unreadable_constraints > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableSketchConstraints, configuration.index});
   if (stream->sketches_without_geometry > 0)
     limitations.push_back(
         {LimitationCode::kSketchesWithoutGeometry, configuration.index});
@@ -200,6 +203,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable shared dimensions";
     case LimitationCode::kUnreadableSketches:
       return "unreadable sketches";
+    case LimitationCode::kUnreadableSketchConstraints:
+      return "unreadable sketch constraints";
     case LimitationCode::kSketchesWithoutGeometry:
       return "sketches without geometry";
   }

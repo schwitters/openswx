@@ -36,6 +36,17 @@ struct Parameter {
 [[nodiscard]] std::optional<Parameter> ReadParameter(
     std::span<const uint8_t> data, const TagFinder& tags, std::size_t name_at);
 
+struct ParameterEnd {
+  std::optional<Tolerance> tolerance;
+  std::size_t end = 0;
+};
+
+/// Reads the fields behind the value of a parameter.
+///
+/// @return Nothing if the value does not end at `value_end`.
+[[nodiscard]] std::optional<ParameterEnd> ReadParameterEnd(
+    std::span<const uint8_t> data, std::size_t value_end);
+
 /// A feature that can have dimensions.
 struct DimensionOwner {
   std::size_t begin = 0;

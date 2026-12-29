@@ -192,6 +192,48 @@ struct CurveText {
   }
 };
 
+struct ReferenceText {
+  std::string operator()(openswfeat::UnknownReference) const {
+    return "unknown";
+  }
+  std::string operator()(openswfeat::ExternalReference) const {
+    return "external";
+  }
+  std::string operator()(const openswfeat::SketchPoint& point) const {
+    return "point " + PointText(point);
+  }
+  std::string operator()(const openswfeat::CurveReference& curve) const {
+    return "curve " + std::to_string(curve.index);
+  }
+};
+
+std::string ReferencesText(
+    const std::vector<openswfeat::SketchReference>& references) {
+  std::string text;
+  for (const auto& reference : references)
+    text += (text.empty() ? "" : ", ") + std::visit(ReferenceText{}, reference);
+  return text;
+}
+
+void PrintConstraints(const Feature& feature) {
+  if (!feature.sketch->constraints) return;
+  const auto& constraints = *feature.sketch->constraints;
+  for (const auto& dimension : constraints.dimensions) {
+    std::cout << "sketch dimension\t" << feature.id.value << "\t"
+              << ToString(dimension.type) << "\t"
+              << (dimension.is_driven ? "driven" : "driving") << "\t"
+              << ReferencesText(dimension.references) << "\t";
+    PrintDimension(dimension.dimension);
+  }
+  for (const auto& name : constraints.unreadable_dimensions)
+    std::cout << "unreadable sketch dimension\t" << feature.id.value << "\t"
+              << name << "\n";
+  for (const auto& relation : constraints.relations)
+    std::cout << "relation\t" << feature.id.value << "\t"
+              << ToString(relation.type) << "\t"
+              << ReferencesText(relation.references) << "\n";
+}
+
 void PrintSketch(const Feature& feature) {
   if (!feature.sketch) return;
   std::cout << "sketch\t" << feature.id.value;
@@ -212,6 +254,7 @@ void PrintSketch(const Feature& feature) {
   for (const auto& point : feature.sketch->points)
     std::cout << "point\t" << feature.id.value << "\t" << PointText(point)
               << "\n";
+  PrintConstraints(feature);
 }
 
 bool ConcernsDimensions(openswfeat::LimitationCode code) {
@@ -226,6 +269,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
 bool IsRequested(openswfeat::LimitationCode code,
                  const swx_features::Options& options) {
   if (code == openswfeat::LimitationCode::kUnreadableSketches ||
+      code == openswfeat::LimitationCode::kUnreadableSketchConstraints ||
       code == openswfeat::LimitationCode::kSketchesWithoutGeometry)
     return options.sketches;
   return options.dimensions || !ConcernsDimensions(code);

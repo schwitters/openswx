@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "modern_file_builder.h"
@@ -441,6 +442,14 @@ struct StoredArc {
   std::optional<std::array<uint16_t, 2>> axis_ends;
 };
 
+struct StoredLink {
+  uint32_t type = 0;
+  /// The class of each reference and the position in the list of its kind.
+  std::vector<std::pair<std::string, uint16_t>> references;
+  uint16_t state = 2;
+  bool is_outdated = false;
+};
+
 enum class HeadForm { kNew, kOld, kOldest };
 
 class SketchWriter : public FeatureWriter {
@@ -483,6 +492,27 @@ class SketchWriter : public FeatureWriter {
     for (int i = 0; i < 4; ++i) AppendU32(out, kNoObject);
     AppendZeros(out, 40);
   }
+  void Relation(uint32_t count, const StoredLink& link) {
+    if (count != 0) Count32At10(count);
+    AppendU32(out, 0xffffffff);
+    AppendZeros(out, GapSize());
+    Link(link);
+    AppendU16(out, 0);
+    References(link);
+    AppendZeros(out, 40);
+  }
+  void Dimension(uint16_t count, std::string_view name, double value,
+                 const StoredLink& link) {
+    BeginDimension(count, "moLengthParameter_c", name);
+    AppendF64(value);
+    EndDimension(link);
+  }
+  void PatternCount(std::string_view name, uint32_t value,
+                    const StoredLink& link) {
+    BeginDimension(0, "moIntegerParameter_c", name);
+    AppendU32(out, value);
+    EndDimension(link);
+  }
   // An entry that is neither a point nor a curve.
   void Slot() {
     Head({});
@@ -514,6 +544,54 @@ class SketchWriter : public FeatureWriter {
 
  private:
   static constexpr uint32_t kNoObject = 0xfffffffe;
+
+  [[nodiscard]] std::size_t GapSize() const {
+    return form == HeadForm::kNew ? 17 : 16;
+  }
+  void Count32At10(uint32_t count) {
+    out.resize(out.size() - 10);
+    AppendU32(out, count);
+    AppendZeros(out, 6);
+  }
+  // Relations have two more bytes in front of the references.
+  void Link(const StoredLink& link) {
+    AppendU32(out, link.type);
+    AppendU16(out, link.state);
+    AppendU16(out, link.is_outdated ? 1 : 0);
+    AppendZeros(out, 4);
+  }
+  void References(const StoredLink& link) {
+    for (const auto& [class_name, position] : link.references) {
+      Object(class_name);
+      AppendU16(out, position);
+      AppendU32(out, 0xffffffff);
+      AppendU32(out, 0);
+    }
+  }
+  void BeginDimension(uint16_t count, const std::string& parameter_class,
+                      std::string_view name) {
+    AppendU16(out, count);
+    Object("sgLLDist");
+    AppendU32(out, 0);
+    Object(parameter_class);
+    Tag(kNameTag);
+    AppendText(out, name);
+    AppendU32(out, 0);
+    AppendU32(out, 0x40000000);
+    AppendU32(out, 0xffffffff);
+    AppendU32(out, 0);
+    AppendText(out, "");
+    AppendU16(out, 0);
+  }
+  void EndDimension(const StoredLink& link) {
+    constexpr uint32_t kNumber = 77;
+    AppendZeros(out, 3);
+    AppendU32(out, kNumber);
+    AppendZeros(out, GapSize());
+    Link(link);
+    References(link);
+    AppendZeros(out, 40);
+  }
 
   void AppendF64(double value) {
     const auto bits = std::bit_cast<uint64_t>(value);

@@ -7,16 +7,38 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "openswfeat/sketch.h"
 
 namespace openswfeat::internal {
 
+enum class EntryKind { kPoint, kLine, kArc, kEllipse, kParabola, kSpline };
+
+/// What other parts of the sketch can refer to by a position in a list.
+struct SketchLayout {
+  struct List {
+    /// Absent if it is not certain.
+    std::optional<EntryKind> kind;
+    std::vector<SketchReference> entries;
+  };
+  std::vector<SketchReference> points;
+  std::vector<List> curves;
+  /// Such as slots and texts.
+  bool has_other_entries = false;
+  /// Behind the start of the last curve or point.
+  std::size_t curves_end = 0;
+  /// Of all that belongs to the sketch.
+  std::size_t end = 0;
+};
+
 struct StoredSketch {
   /// SolidWorks does not store the geometry of each sketch.
   bool has_geometry = false;
   /// Absent if there is none, or if its lists are not consistent.
+  /// Without the constraints.
   std::optional<Sketch> sketch;
+  SketchLayout layout;
 };
 
 /// Reads the plane sketch that is stored from `begin` to `end`.

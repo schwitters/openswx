@@ -19,6 +19,7 @@
 #include "object_search.h"
 #include "object_stream.h"
 #include "revolution_stream.h"
+#include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
@@ -269,6 +270,9 @@ std::size_t FindSketchEnd(std::span<const uint8_t> data,
 //
 // @param stored The features in the order of the stream.
 void ReadSketches(std::span<const uint8_t> data,
+                  const std::vector<ClassDeclaration>& declarations,
+                  const ResolvedClasses& classes,
+                  const std::vector<Parameter>& parameters,
                   const std::vector<StoredFeature>& stored,
                   FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable;
@@ -280,6 +284,9 @@ void ReadSketches(std::span<const uint8_t> data,
     auto found =
         ReadSketch(data, begin, FindSketchEnd(data, stored, i, result));
     if (!found.has_geometry) continue;
+    if (found.sketch)
+      found.sketch->constraints = ReadSketchConstraints(
+          data, declarations, classes, parameters, found.layout);
     if (!found.sketch || (feature.sketch && feature.sketch != found.sketch))
       unreadable.insert(index);
     with_geometry.insert(index);
@@ -288,6 +295,10 @@ void ReadSketches(std::span<const uint8_t> data,
   for (const std::size_t index : unreadable)
     result.features[index].sketch.reset();
   result.unreadable_sketches = unreadable.size();
+  result.unreadable_constraints = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, [](const Feature& feature) {
+        return feature.sketch && !feature.sketch->constraints;
+      }));
   result.sketches_without_geometry = all.size() - with_geometry.size();
 }
 
@@ -369,7 +380,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
   ReadHoles(data, declarations, classes, stored, result);
-  ReadSketches(data, stored, result);
+  ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;
 }
 

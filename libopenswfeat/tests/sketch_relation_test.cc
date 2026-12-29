@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "feature_stream.h"
+#include "openswfeat/sketch.h"
+#include "stream_writer.h"
+
+namespace openswfeat {
+namespace {
+
+using namespace test;  // NOLINT: the writers are only for tests
+
+using Type = SketchRelationType;
+constexpr const char* kPoint = "sgPointHandle";
+constexpr const char* kLine = "sgLineHandle";
+constexpr const char* kArc = "sgArcHandle";
+constexpr uint32_t kDistance = 1, kHorizontal = 4, kParallel = 7,
+                   kCoincident = 9, kDiameter = 15, kPatternCount = 76;
+
+// Two lines, a circle and a copy of an edge. The curves have the numbers 0, 1
+// and 2.
+SketchWriter Start(HeadForm form = HeadForm::kNew) {
+  SketchWriter in;
+  in.form = form;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moProfileFeature_c", 30, "Sketch1");
+  in.Count(6);
+  in.Point(0, 0);
+  in.Point(4, 0);
+  in.Point(0, 3);
+  in.Point(4, 3);
+  in.Point(9, 9);
+  in.Point(10, 9);
+  in.Count(3);
+  in.Line(0, 1);
+  in.Line(0, 1, {.is_external = true});
+  in.Line(2, 3);
+  in.Count(1);
+  in.Arc({.start = 5, .end = 5, .center = 4});
+  return in;
+}
+
+// Nothing if the constraints are not read.
+std::optional<SketchConstraints> Read(SketchWriter in) {
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  if (!stream || stream->features.size() < 2 || !stream->features[1].sketch) {
+    ADD_FAILURE() << "The stream must have a folder and a sketch";
+    return {};
+  }
+  const auto& constraints = stream->features[1].sketch->constraints;
+  EXPECT_EQ(stream->unreadable_constraints, constraints ? 0 : 1);
+  return constraints;
+}
+
+class SketchConstraintsFormTest : public testing::TestWithParam<HeadForm> {};
+
+TEST_P(SketchConstraintsFormTest, ReadsDimensionsAndRelations) {
+  auto in = Start(GetParam());
+  in.Dimension(1, "D1", 2, {kDiameter, {{kArc, 0}}, 3});
+  in.Dimension(2, "D2", 3, {kDistance, {{kLine, 0}, {kLine, 2}}});
+  in.Dimension(0, "D3", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.Relation(1, {kHorizontal, {{kLine, 0}}});
+  in.Relation(2, {kParallel, {{kLine, 2}, {kLine, 1}}});
+  in.Relation(0, {kCoincident, {{kPoint, 4}, {kArc, 0}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  using Form = DimensionForm;
+  EXPECT_EQ(constraints->dimensions,
+            (std::vector<SketchDimension>{
+                {{"D1", Length{2}, Form::kDiameter, {}},
+                 Type::kDiameter,
+                 true,
+                 {CurveReference{2}}},
+                {{"D2", Length{3}, Form::kDistance, {}},
+                 Type::kDistance,
+                 false,
+                 {CurveReference{0}, CurveReference{1}}},
+                {{"D3", Length{5}, Form::kDistance, {}},
+                 Type::kDistance,
+                 false,
+                 {SketchPoint{0, 0}, SketchPoint{4, 3}}},
+            }));
+  EXPECT_EQ(constraints->relations,
+            (std::vector<SketchRelation>{
+                {Type::kHorizontal, {CurveReference{0}}},
+                {Type::kParallel, {CurveReference{1}, ExternalReference{}}},
+                {Type::kCoincident, {SketchPoint{9, 9}, CurveReference{2}}},
+            }));
+  EXPECT_TRUE(constraints->unreadable_dimensions.empty());
+}
+INSTANTIATE_TEST_SUITE_P(Forms, SketchConstraintsFormTest,
+                         testing::Values(HeadForm::kNew, HeadForm::kOld));
+
+TEST(SketchConstraintsTest, CanBeEmpty) {
+  EXPECT_EQ(Read(Start()), SketchConstraints{});
+}
+
+TEST(SketchConstraintsTest, ReadsPatternCountsAndAngles) {
+  auto in = Start();
+  in.Dimension(1, "D1", 0.5, {2, {{kLine, 0}, {kLine, 2}}});
+  in.PatternCount("D2", 7, {kPatternCount, {}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 2);
+  EXPECT_EQ(constraints->dimensions[0].dimension.value,
+            DimensionValue(Angle{0.5}));
+  EXPECT_EQ(constraints->dimensions[1].dimension.value,
+            DimensionValue(Count{7}));
+  EXPECT_TRUE(constraints->dimensions[1].references.empty());
+}
+
+TEST(SketchConstraintsTest, LeavesOutOutdatedEntries) {
+  auto in = Start();
+  in.Dimension(2, "D1", 9, {kDistance, {{kPoint, 0}, {kPoint, 3}}, 2, true});
+  in.Dimension(0, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.Relation(2, {kHorizontal, {{kLine, 0}}, 4, true});
+  in.Relation(0, {kHorizontal, {{kLine, 2}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 1);
+  EXPECT_EQ(constraints->dimensions[0].dimension.value,
+            DimensionValue(Length{5}));
+  EXPECT_EQ(constraints->relations.size(), 1);
+}
+
+TEST(SketchConstraintsTest, UncertainDimensionsAreListed) {
+  auto in = Start();
+  in.Dimension(4, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  in.Dimension(0, "D1", 2, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  // From something to itself
+  in.Dimension(0, "D2", 0, {kDistance, {{kPoint, 1}, {kPoint, 1}}});
+  in.Dimension(0, "D3", 4, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 1);
+  EXPECT_EQ(constraints->dimensions[0].dimension.name, "D3");
+  EXPECT_EQ(constraints->unreadable_dimensions,
+            (std::vector<std::string>{"D1", "D2"}));
+}
+
+TEST(SketchConstraintsTest, UnknownReferences) {
+  auto in = Start();
+  in.Relation(3, {kHorizontal, {{kLine, 8}}});
+  in.Relation(0, {kHorizontal, {{kPoint, 8}}});
+  in.Relation(0, {kHorizontal, {{"sgOtherHandle", 0}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->relations.size(), 3);
+  for (const auto& relation : constraints->relations)
+    EXPECT_EQ(relation.references,
+              std::vector<SketchReference>{UnknownReference{}});
+}
+
+TEST(SketchConstraintsTest, IncompleteListsAreUnreadable) {
+  const StoredLink link{kHorizontal, {{kLine, 0}}};
+  auto too_few = Start();
+  too_few.Relation(3, link);
+  too_few.Relation(0, link);
+  EXPECT_FALSE(Read(std::move(too_few)));
+  auto too_many = Start();
+  too_many.Relation(1, link);
+  too_many.Relation(0, link);
+  EXPECT_FALSE(Read(std::move(too_many)));
+  auto dimension = Start();
+  dimension.Dimension(2, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  EXPECT_FALSE(Read(std::move(dimension)));
+  auto state = Start();
+  state.Relation(1, {kHorizontal, {{kLine, 0}}, 4});
+  EXPECT_FALSE(Read(std::move(state)));
+}
+
+// No part may be read behind the end of the data.
+TEST(SketchConstraintsTest, CutStreams) {
+  auto in = Start();
+  in.Dimension(1, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.Relation(1, {kHorizontal, {{kLine, 0}}});
+  for (std::size_t size = 0; size < in.out.size(); ++size) {
+    const Bytes cut(in.out.begin(),
+                    in.out.begin() + static_cast<std::ptrdiff_t>(size));
+    const auto stream = internal::ReadFeatureStream(cut);
+    if (stream) EXPECT_LE(stream->features.size(), 2);
+  }
+}
+
+TEST(SketchConstraintsTest, TypesHaveNames) {
+  EXPECT_EQ(std::string(ToString(Type::kUnknown)), "unknown");
+  EXPECT_EQ(std::string(ToString(Type::kCoincident)), "coincident");
+  EXPECT_EQ(std::string(ToString(Type::kSameCurveLength)), "same curve length");
+  EXPECT_EQ(std::string(ToString(static_cast<Type>(200))), "invalid");
+}
+
+}  // namespace
+}  // namespace openswfeat

@@ -22,7 +22,7 @@ more:
 | --- | --- | --- |
 | `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
-| `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry of each plane sketch |
+| `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each plane sketch |
 
 An option overrides its variable, also with `=0`.
 
@@ -45,7 +45,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, construction lines, points and the position in the part. Splines, parabolas and texts are listed, but without their shape. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Not read |
-| Dimensions and relations of sketches | Not read |
+| Dimensions of plane sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
+| Relations of plane sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. Not which face of the feature it is |
@@ -229,6 +230,36 @@ A point s of the sketch is at R (s - t) in the part. Other objects have the same
 fields. That of the sketch is followed by 3 zeros, a u32 from 1 to 8 and a small
 negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, the
 position is unknown.
+
+### Dimensions and relations
+
+Behind the curves are lists of dimensions and then lists of relations. A dimension
+has the class of its kind, such as `sgLLDist`, a u32 zero and a parameter as
+described above. In front of the class is a u16 with the number of entries of the
+list. It is only valid at the first entry. After the parameter come 16 zeros, or
+17 bytes in files of SolidWorks 2025, and then a link. A relation has no name:
+
+| Contents |
+| --- |
+| u32 number of entries, only valid at the first entry of a list, 6 zeros |
+| `ffffffff`, 16 zeros, or 17 in files of SolidWorks 2025 |
+| the link |
+
+The link says what is connected:
+
+| Contents |
+| --- |
+| u32 type as in `swConstraintType_e` |
+| u16 state: 2, or 3 for a dimension that only measures |
+| u16, 1 if the entry is outdated. SolidWorks does not show it |
+| 4 more bytes, or 6 for a relation |
+| for each reference: tag, u16 position, `ffffffff`, u32 zero |
+
+The class of a reference, such as `sgPointHandle`, `sgLineHandle` or `sgArcHandle`,
+selects the list of the sketch and the position the entry in it. Copies of outside
+geometry and deleted entries count, too. If the numbers of the lists do not match
+what is found, neither dimensions nor relations are read. The value of type 41 is
+twice the distance.
 
 ## Revolutions
 

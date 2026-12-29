@@ -286,6 +286,30 @@ std::optional<SketchCurve> ReadCurve(std::span<const uint8_t> data,
   return result;
 }
 
+// Nothing if the kind is not read.
+std::optional<EntryKind> KindOf(const SketchCurve& curve) {
+  struct Kind {
+    std::optional<EntryKind> operator()(UnreadCurve curve) const {
+      if (curve == UnreadCurve::kSpline) return EntryKind::kSpline;
+      if (curve == UnreadCurve::kParabola) return EntryKind::kParabola;
+      return {};
+    }
+    std::optional<EntryKind> operator()(const SketchLine&) const {
+      return EntryKind::kLine;
+    }
+    std::optional<EntryKind> operator()(const SketchCircle&) const {
+      return EntryKind::kArc;
+    }
+    std::optional<EntryKind> operator()(const SketchArc&) const {
+      return EntryKind::kArc;
+    }
+    std::optional<EntryKind> operator()(const SketchEllipse&) const {
+      return EntryKind::kEllipse;
+    }
+  };
+  return std::visit(Kind{}, curve.geometry);
+}
+
 struct Rotation {
   std::array<double, 9> rows{1, 0, 0, 0, 1, 0, 0, 0, 1};
 };
@@ -397,13 +421,16 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   if (begin >= end) return {};
   const auto entries = FindEntries(data.first(end), begin, end);
   if (entries.empty()) return {};
-  const StoredSketch unreadable{.has_geometry = true, .sketch = {}};
+  const StoredSketch unreadable{
+      .has_geometry = true, .sketch = {}, .layout = {}};
   const uint32_t point_count = entries[0].count;
   if (point_count == 0 || point_count > entries.size()) return unreadable;
 
   Points points;
   points.reserve(point_count);
   Sketch result;
+  SketchLayout layout;
+  layout.end = end;
   for (std::size_t i = 0; i < point_count; ++i) {
     if (entries[i].IsUsed() && IsCurve(data, entries[i])) return unreadable;
     const std::size_t entry_end =
@@ -411,6 +438,10 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
     const auto point = ReadPoint(data, entries[i], entry_end);
     if (!point) return unreadable;
     points.push_back(*point);
+    if (point->is_known)
+      layout.points.emplace_back(point->position);
+    else
+      layout.points.emplace_back(ExternalReference{});
     if (entries[i].IsUsed() && point->kind == kPlacedPoint)
       result.points.push_back(point->position);
   }
@@ -418,22 +449,45 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   std::size_t next = point_count;
   while (next < entries.size()) {
     if (entries[next].IsUsed() && !IsCurve(data, entries[next])) {
-      if (IsPointList(data, std::span(entries).subspan(next))) break;
+      if (IsPointList(data, std::span(entries).subspan(next))) {
+        layout.end = entries[next].begin;
+        break;
+      }
+      layout.has_other_entries = true;
       ++next;
       continue;
     }
     const uint32_t count = entries[next].count;
     if (count == 0 || count > entries.size() - next) return unreadable;
+    SketchLayout::List list;
+    bool is_other = false;
     for (const std::size_t list_end = next + count; next < list_end; ++next) {
-      if (!entries[next].IsUsed()) continue;
+      if (!entries[next].IsUsed()) {
+        if (entries[next].is_external)
+          list.entries.emplace_back(ExternalReference{});
+        else
+          list.entries.emplace_back(UnknownReference{});
+        continue;
+      }
       const auto curve = ReadCurve(data, entries[next], points);
       if (!curve) return unreadable;
+      const auto kind = KindOf(*curve);
+      is_other = is_other || !kind || (list.kind && list.kind != kind);
+      list.kind = kind;
+      list.entries.emplace_back(CurveReference{result.curves.size()});
       result.curves.push_back(*curve);
     }
+    if (is_other)
+      layout.has_other_entries = true;
+    else
+      layout.curves.push_back(std::move(list));
     last = next - 1;
   }
   result.placement = FindPlacement(data, entries[last].begin, end);
-  return {.has_geometry = true, .sketch = std::move(result)};
+  layout.curves_end = entries[last].begin + kOldHeadSize;
+  return {.has_geometry = true,
+          .sketch = std::move(result),
+          .layout = std::move(layout)};
 }
 
 }  // namespace openswfeat::internal
