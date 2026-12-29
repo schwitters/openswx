@@ -18,6 +18,7 @@
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/revolution.h"
+#include "openswfeat/sketch.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -68,6 +69,11 @@ struct Feature {
   /// a revolution if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadableRevolutions.
   std::optional<Revolution> revolution;
+  /// Geometry of a plane sketch. Absent for other features, and for a sketch if
+  /// it is not stored or cannot be read for certain. The latter two are
+  /// reported as LimitationCode::kSketchesWithoutGeometry and
+  /// kUnreadableSketches.
+  std::optional<Sketch> sketch;
   /// In the order of the stream. SolidWorks also stores dimensions that it does
   /// not show, such as those of the unused second direction of a pattern. Of a
   /// sketch, only the dimensions with a name other than D1, D2 and so on are
@@ -124,6 +130,11 @@ enum class LimitationCode {
   kUnreadableRevolutions,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
+  /// Some plane sketches of a configuration cannot be read.
+  kUnreadableSketches,
+  /// SolidWorks has not stored the geometry of some plane sketches of a
+  /// configuration, such as the bend lines of a flat pattern.
+  kSketchesWithoutGeometry,
 };
 
 /// Something that could not be read.

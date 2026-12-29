@@ -32,14 +32,17 @@ constexpr int kUsage = 2;
 
 void PrintUsage(std::ostream& out) {
   out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
-         "PART.SLDPRT...\n"
+         "[--sketches[=0|1]]\n"
+         "                    PART.SLDPRT...\n"
          "  --dimensions  Print the dimensions, the start and end conditions "
          "and\n"
          "                their references of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
+         "  --sketches    Print the geometry of each plane sketch, too.\n"
          "The environment variables "
-      << swx_features::kDimensionsVariable << " and "
-      << swx_features::kFacesVariable << " set the defaults.\n";
+      << swx_features::kDimensionsVariable << ", "
+      << swx_features::kFacesVariable << " and\n"
+      << swx_features::kSketchesVariable << " set the defaults.\n";
 }
 
 void PrintError(const std::filesystem::path& path, std::string_view message) {
@@ -158,6 +161,59 @@ void PrintRevolution(const Feature& feature) {
     std::cout << "unknown\n";
 }
 
+std::string PointText(openswfeat::SketchPoint point) {
+  return NumberText(point.x) + " " + NumberText(point.y);
+}
+
+std::string ArcText(const openswfeat::SketchArc& arc) {
+  return PointText(arc.start) + "\t" + PointText(arc.end) + "\t" +
+         (arc.is_clockwise ? "clockwise" : "counterclockwise");
+}
+
+struct CurveText {
+  std::string operator()(openswfeat::UnreadCurve curve) const {
+    return std::string("unread\t") + ToString(curve);
+  }
+  std::string operator()(const openswfeat::SketchLine& line) const {
+    return "line\t" + PointText(line.start) + "\t" + PointText(line.end);
+  }
+  std::string operator()(const openswfeat::SketchCircle& circle) const {
+    return "circle\t" + PointText(circle.center) + "\t" +
+           NumberText(circle.radius);
+  }
+  std::string operator()(const openswfeat::SketchArc& arc) const {
+    return "arc\t" + PointText(arc.center) + "\t" + ArcText(arc);
+  }
+  std::string operator()(const openswfeat::SketchEllipse& ellipse) const {
+    return "ellipse\t" + PointText(ellipse.center) + "\t" +
+           PointText(ellipse.first_axis_end) + "\t" +
+           PointText(ellipse.second_axis_end) +
+           (ellipse.arc ? "\t" + ArcText(*ellipse.arc) : "");
+  }
+};
+
+void PrintSketch(const Feature& feature) {
+  if (!feature.sketch) return;
+  std::cout << "sketch\t" << feature.id.value;
+  if (const auto& placement = feature.sketch->placement) {
+    const auto& [origin, x, y] = *placement;
+    std::cout << "\t" << NumberText(origin.x) << " " << NumberText(origin.y)
+              << " " << NumberText(origin.z) << "\t" << NumberText(x.x) << " "
+              << NumberText(x.y) << " " << NumberText(x.z) << "\t"
+              << NumberText(y.x) << " " << NumberText(y.y) << " "
+              << NumberText(y.z) << "\n";
+  } else {
+    std::cout << "\tunknown\n";
+  }
+  for (const auto& curve : feature.sketch->curves)
+    std::cout << "curve\t" << feature.id.value << "\t"
+              << (curve.is_construction ? "construction" : "-") << "\t"
+              << std::visit(CurveText{}, curve.geometry) << "\n";
+  for (const auto& point : feature.sketch->points)
+    std::cout << "point\t" << feature.id.value << "\t" << PointText(point)
+              << "\n";
+}
+
 bool ConcernsDimensions(openswfeat::LimitationCode code) {
   using openswfeat::LimitationCode;
   return code == LimitationCode::kDimensionsWithoutFeature ||
@@ -167,13 +223,23 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
-void PrintFeatures(const std::vector<Feature>& features, bool with_dimensions) {
+bool IsRequested(openswfeat::LimitationCode code,
+                 const swx_features::Options& options) {
+  if (code == openswfeat::LimitationCode::kUnreadableSketches ||
+      code == openswfeat::LimitationCode::kSketchesWithoutGeometry)
+    return options.sketches;
+  return options.dimensions || !ConcernsDimensions(code);
+}
+
+void PrintFeatures(const std::vector<Feature>& features,
+                   const swx_features::Options& options) {
   for (const auto& feature : features) {
     std::cout << "feature\t" << feature.id.value << "\t" << feature.name << "\t"
               << ClassText(feature) << "\t" << ToString(feature.suppression)
               << "\t" << ToString(feature.suppression_source) << "\t"
               << (feature.rolled_back ? "rolled back" : "-") << "\n";
-    if (!with_dimensions) continue;
+    if (options.sketches) PrintSketch(feature);
+    if (!options.dimensions) continue;
     PrintExtrusion(feature);
     PrintHole(feature);
     PrintRevolution(feature);
@@ -261,8 +327,7 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
   if (!tree.ok()) return tree.error();
   std::cout << "file\t" << path.string() << "\n";
   for (const auto& limitation : tree.value().limitations)
-    if (options.dimensions || !ConcernsDimensions(limitation.code))
-      PrintLimitation(limitation);
+    if (IsRequested(limitation.code, options)) PrintLimitation(limitation);
   for (const auto& configuration : tree.value().configurations) {
     std::cout << "configuration\t" << configuration.index << "\t"
               << configuration.configuration << "\t"
@@ -273,7 +338,7 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
         PrintDimension(dimension);
       }
     if (configuration.features) {
-      PrintFeatures(*configuration.features, options.dimensions);
+      PrintFeatures(*configuration.features, options);
       if (!options.faces) continue;
       if (auto error =
               PrintFaces(inspection.value(), configuration.configuration,

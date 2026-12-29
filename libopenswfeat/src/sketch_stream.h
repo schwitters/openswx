@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#ifndef OPENSWFEAT_SRC_SKETCH_STREAM_H_
+#define OPENSWFEAT_SRC_SKETCH_STREAM_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+#include "openswfeat/sketch.h"
+
+namespace openswfeat::internal {
+
+struct StoredSketch {
+  /// SolidWorks does not store the geometry of each sketch.
+  bool has_geometry = false;
+  /// Absent if there is none, or if its lists are not consistent.
+  std::optional<Sketch> sketch;
+};
+
+/// Reads the plane sketch that is stored from `begin` to `end`.
+[[nodiscard]] StoredSketch ReadSketch(std::span<const uint8_t> data,
+                                      std::size_t begin, std::size_t end);
+
+}  // namespace openswfeat::internal
+#endif  // OPENSWFEAT_SRC_SKETCH_STREAM_H_

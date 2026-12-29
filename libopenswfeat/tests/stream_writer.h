@@ -425,5 +425,142 @@ inline Bytes SharedDimensions(const std::vector<SharedDimension>& dimensions,
   return in.out;
 }
 
+struct StoredHead {
+  bool is_construction = false;
+  bool is_deleted = false;
+  /// A copy of geometry outside of the sketch.
+  bool is_external = false;
+};
+
+struct StoredArc {
+  uint16_t start = 0;
+  uint16_t end = 0;
+  uint16_t center = 0;
+  bool is_clockwise = false;
+  /// Only for ellipses.
+  std::optional<std::array<uint16_t, 2>> axis_ends;
+};
+
+enum class HeadForm { kNew, kOld, kOldest };
+
+class SketchWriter : public FeatureWriter {
+ public:
+  using FeatureWriter::FeatureWriter;
+
+  HeadForm form = HeadForm::kNew;
+
+  // The number of entries of the list that follows.
+  void Count(uint32_t count) {
+    out.resize(out.size() - 4);
+    AppendU32(out, count);
+  }
+  void Point(double x, double y, uint16_t kind = 0, const StoredHead& head = {},
+             std::optional<double> z = {}) {
+    Head(head);
+    AppendU16(out, z ? 0x0e : 0x1e);
+    AppendF64(x);
+    AppendF64(y);
+    if (z) AppendF64(*z);
+    AppendU16(out, kind);
+    AppendZeros(out, 60);
+  }
+  void Line(uint16_t start, uint16_t end, const StoredHead& head = {}) {
+    Curve(start, end, 0, head);
+    AppendZeros(out, 40);
+  }
+  // A curve with fields that depend on its kind.
+  void Other(uint32_t kind, const Bytes& fields) {
+    Curve(0, 1, kind, {});
+    openswx::test::AppendAll(out, fields);
+    AppendZeros(out, 40);
+  }
+  void Arc(const StoredArc& arc, const StoredHead& head = {}) {
+    Curve(arc.start, arc.end, arc.is_clockwise ? 0xffffffff : 1, head);
+    AppendU16(out, arc.center);
+    if (arc.axis_ends)
+      for (int i = 0; i < 2; ++i)
+        for (const uint16_t index : *arc.axis_ends) AppendU16(out, index);
+    for (int i = 0; i < 4; ++i) AppendU32(out, kNoObject);
+    AppendZeros(out, 40);
+  }
+  // An entry that is neither a point nor a curve.
+  void Slot() {
+    Head({});
+    AppendZeros(out, 80);
+  }
+  void Placement(uint32_t plane,
+                 const std::optional<std::array<double, 9>>& rotation,
+                 const std::array<double, 3>& translation,
+                 bool is_marked = true) {
+    AppendZeros(out, 30);
+    AppendU32(out, 20);
+    AppendU32(out, 0x6b33861f);
+    AppendU16(out, 0);
+    AppendU32(out, plane);
+    out.push_back(rotation ? 1 : 0);
+    if (rotation)
+      for (const double value : *rotation) AppendF64(value);
+    for (const double value : translation) AppendF64(value);
+    AppendF64(1);
+    if (is_marked) {
+      AppendZeros(out, 3);
+      AppendU32(out, 4);
+      AppendU32(out, 0xfffffffd);
+    } else {
+      out.insert(out.end(), 11, 0xee);
+    }
+    AppendZeros(out, 60);
+  }
+
+ private:
+  static constexpr uint32_t kNoObject = 0xfffffffe;
+
+  void AppendF64(double value) {
+    const auto bits = std::bit_cast<uint64_t>(value);
+    AppendU32(out, static_cast<uint32_t>(bits));
+    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+  }
+  void Head(const StoredHead& head) {
+    constexpr uint32_t kMinusOne = 0xbf800000;
+    AppendU16(out, 0);
+    AppendU32(out, 0);
+    AppendU32(out, 1);
+    if (form == HeadForm::kOldest) {
+      AppendU32(out, 1);
+    } else {
+      AppendU16(out, 0xffff);
+      AppendU16(out, form == HeadForm::kOld ? 0x07 : 0x1f);
+    }
+    out.push_back(3);
+    AppendU32(out, 0xffffffff);
+    AppendU32(out, 0xffffffff);
+    AppendU32(out, kMinusOne);
+    AppendZeros(out, 6);
+    AppendU32(out, 0x00010005);
+    AppendU16(out, 1);
+    AppendU16(out, head.is_construction ? 0 : 1);
+    AppendU32(out, kMinusOne);
+    if (head.is_external) {
+      Tag(kOtherTag);
+      out.insert(out.end(), 50, 0xab);
+    } else {
+      AppendU16(out, 0);
+    }
+    AppendU16(out, head.is_deleted ? 5 : 4);
+    AppendZeros(out, 9);
+    AppendF64(1);
+    if (form == HeadForm::kNew) AppendZeros(out, 8);
+  }
+  void Curve(uint16_t start, uint16_t end, uint32_t kind,
+             const StoredHead& head) {
+    Head(head);
+    AppendU16(out, start);
+    AppendU16(out, end);
+    AppendU32(out, 1);
+    AppendF64(-1);
+    AppendU32(out, kind);
+  }
+};
+
 }  // namespace openswfeat::test
 #endif  // OPENSWFEAT_TESTS_STREAM_WRITER_H_

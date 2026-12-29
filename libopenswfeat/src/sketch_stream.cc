@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "sketch_stream.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
+#include <vector>
+
+#include "class_numbers.h"
+#include "object_stream.h"
+
+// A sketch stores a list of points and then one or more lists of curves, which
+// refer to the points by their position. In front of each entry are:
+//
+//   u16 one if the entry belongs to another object, u32, u32 number
+//
+// and in front of the first entry of a list also the u32 number of entries. The
+// u16 is missing for texts. An entry starts with a head of 64 bytes, or 56 in
+// older files:
+//
+//   ffff, u16, u8, i32 -1, u32, f32 -1, u32, u16 zero, 4 bytes, u16,
+//   u16 state, f32 -1, object or none, u16 flags, 9 bytes, f64 one,
+//   8 zeros (not in older files)
+//
+// The oldest ones start with u32 one instead of ffff and the u16.
+//
+// A point continues with
+//
+//   u16 mask, f64 x, f64 y, f64 z unless bit 4 of the mask is set, u16 kind
+//
+// and a curve with
+//
+//   u16 start, u16 end, u32, f64 -1, then depending on the curve
+//   line:     u16 zero
+//   arc:      i32 1 or -1, u16 centre, i32 -2
+//   ellipse:  i32 1 or -1, u16 centre, 4 u16 ends of the axes
+//   spline:   u16 2 or 40
+//   parabola: u16 zero, u16, u16 2, u16, i32 -2, i32 -2
+//
+// Entries of slots follow behind the curves. They repeat what the curves
+// describe. A further list of points starts another sketch, such as the one of
+// a note.
+//
+// The placement is at the end of the sketch:
+//
+//   u32 feature, u32 time, u16 zero, u32 principal plane or zero,
+//   u8 one if a rotation of 9 f64 follows, 3 f64 translation, f64 one
+
+namespace openswfeat::internal {
+namespace {
+
+constexpr std::size_t kCountOffset = 10;  // in front of the number
+constexpr std::size_t kMinusOneAt = 5;
+constexpr std::size_t kHeadSize = 64, kOldHeadSize = 56;
+constexpr std::size_t kObjectAt = 35, kFlagsAt = 37, kStateAt = 29, kOneAt = 48;
+constexpr uint32_t kDeleted = 1;       // bit of the flags
+constexpr uint32_t kIsPlane = 1 << 4;  // bit of the mask of a point
+constexpr uint32_t kMaxMask = 0x7f;
+constexpr uint32_t kNone = 0xfffffffe;
+
+// Zero if the value is not within the data.
+uint32_t U32Or0(std::span<const uint8_t> data, std::size_t at) {
+  return at + 4 <= data.size() ? U32At(data, at) : 0;
+}
+
+double F64Or0(std::span<const uint8_t> data, std::size_t at) {
+  Cursor in(data, std::min(at, data.size()));
+  return in.F64();
+}
+
+bool HasZeros(std::span<const uint8_t> data, std::size_t at, std::size_t size) {
+  Cursor in(data, std::min(at, data.size()));
+  in.Zeros(size);
+  return in.ok();
+}
+
+struct Entry {
+  std::size_t begin = 0;
+  std::size_t body = 0;  // behind the head
+  /// Number of entries, only valid for the first one of a list.
+  uint32_t count = 0;
+  uint32_t state = 0;
+  bool is_deleted = false;
+  /// The entry is a copy of something outside of the sketch.
+  bool is_external = false;
+
+  [[nodiscard]] bool IsUsed() const { return !is_deleted && !is_external; }
+};
+
+struct StoredPoint {
+  SketchPoint position;
+  uint32_t kind = 0;
+  /// Curves can also refer to copies and to deleted points.
+  bool is_known = false;
+};
+
+// Finds the head of which the number -1 is at `at`, five bytes behind its
+// start.
+std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
+  constexpr uint32_t kVersion = 0x1f, kOldVersion = 0x07;
+  constexpr uint32_t kMinusOne = 0xbf800000;  // as f32
+  constexpr uint32_t kOldestVersion = 1;
+  constexpr std::size_t kNumberOffset = 4;
+  if (at < kMinusOneAt + kNumberOffset + kCountOffset ||
+      at - kMinusOneAt + kOldHeadSize > data.size() ||
+      U32At(data, at) != 0xffffffff)
+    return {};
+  Entry result;
+  result.begin = at - kMinusOneAt;
+  const std::size_t begin = result.begin;
+  if (U32At(data, begin + 13) != kMinusOne || U16At(data, begin + 21) != 0 ||
+      U32At(data, begin + 31) != kMinusOne)
+    return {};
+  const uint32_t version = U16At(data, begin + 2);
+  if (U32At(data, begin) != kOldestVersion &&
+      (U16At(data, begin) != kNewClass ||
+       (version != kVersion && version != kOldVersion)))
+    return {};
+  // Texts have no field between the count and the number.
+  const std::size_t count_at = begin - kNumberOffset - kCountOffset;
+  result.count = U16At(data, count_at) != 0 ? U32At(data, count_at)
+                                            : U32At(data, count_at + 2);
+  result.state = U16At(data, begin + kStateAt);
+  result.is_external = U16At(data, begin + kObjectAt) != 0;
+  // The flags of the others are behind an object of unknown size.
+  if (result.is_external) return result;
+  if (F64Or0(data, begin + kOneAt) != 1.0) return {};
+  result.is_deleted = (U16At(data, begin + kFlagsAt) & kDeleted) != 0;
+  result.body =
+      begin + (HasZeros(data, begin + kOldHeadSize, kHeadSize - kOldHeadSize)
+                   ? kHeadSize
+                   : kOldHeadSize);
+  return result;
+}
+
+std::vector<Entry> FindEntries(std::span<const uint8_t> data, std::size_t begin,
+                               std::size_t end) {
+  std::vector<Entry> result;
+  for (std::size_t at = begin; at < end; ++at)
+    if (const auto entry = ReadHead(data, at)) {
+      result.push_back(*entry);
+      at += kOldHeadSize - 1;
+    }
+  return result;
+}
+
+// Finds the end of the head of a point with an object of unknown size. Zero if
+// it is not certain.
+std::size_t FindExternalBody(std::span<const uint8_t> data, std::size_t begin,
+                             std::size_t end) {
+  std::size_t result = 0;
+  for (std::size_t at = begin + kOneAt; at + kHeadSize <= end; ++at) {
+    if (F64Or0(data, at) != 1.0) continue;
+    std::size_t body = at + sizeof(double);
+    if (HasZeros(data, body, kHeadSize - kOldHeadSize))
+      body += kHeadSize - kOldHeadSize;
+    const uint32_t mask = U16At(data, body);
+    if (mask > kMaxMask || (mask & kIsPlane) == 0) continue;
+    if (result != 0) return 0;
+    result = body;
+  }
+  return result;
+}
+
+bool IsCurve(std::span<const uint8_t> data, const Entry& entry) {
+  return F64Or0(data, entry.body + 8) == -1.0;
+}
+
+// Nothing if an entry in use is not a point of a plane sketch.
+//
+// @param end Where the next entry starts.
+std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data, Entry entry,
+                                     std::size_t end) {
+  // Metres. Heights that are not zero are only rounding errors.
+  constexpr double kMaxSize = 10'000, kMaxHeight = 1e-9;
+  StoredPoint result;
+  if (entry.is_external) {
+    entry.body = FindExternalBody(data, entry.begin, end);
+    if (entry.body == 0) return result;
+  }
+  Cursor in(data, entry.body);
+  const uint32_t mask = in.U16();
+  result.position.x = in.F64();
+  result.position.y = in.F64();
+  const double z = (mask & kIsPlane) != 0 ? 0.0 : in.F64();
+  result.kind = in.U16();
+  result.is_known = true;
+  if (entry.is_deleted) return result;
+  if (!in.ok() || mask > kMaxMask || !(std::abs(z) < kMaxHeight) ||
+      !(std::abs(result.position.x) < kMaxSize) ||
+      !(std::abs(result.position.y) < kMaxSize))
+    return {};
+  return result;
+}
+
+// Whether the entries start with the points of another sketch.
+bool IsPointList(std::span<const uint8_t> data,
+                 std::span<const Entry> entries) {
+  const uint32_t count = entries.front().count;
+  return count > 0 && count <= entries.size() &&
+         std::ranges::none_of(entries.first(count), [&](const Entry& entry) {
+           return entry.IsUsed() && IsCurve(data, entry);
+         });
+}
+
+using Points = std::vector<StoredPoint>;
+
+// Nothing if it is not one of the points.
+std::optional<SketchPoint> PointAt(const Points& points, uint32_t index) {
+  if (index >= points.size() || !points[index].is_known) return {};
+  return points[index].position;
+}
+
+double Distance(SketchPoint a, SketchPoint b) {
+  return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+// Nothing if the fields contradict each other.
+std::optional<SketchCurve> ReadRound(std::span<const uint8_t> data,
+                                     std::size_t body, const Points& points,
+                                     uint32_t start_index, uint32_t end_index) {
+  constexpr std::size_t kSenseAt = 16;
+  constexpr double kTolerance = 1e-6;  // metres
+  Cursor in(data, body + kSenseAt);
+  const bool is_clockwise = in.U32() != 1;
+  const auto center = PointAt(points, in.U16());
+  const auto start = PointAt(points, start_index);
+  const auto end = PointAt(points, end_index);
+  if (!center || !start || !end) return {};
+  const bool is_closed = start_index == end_index;
+  const SketchArc arc{*center, *start, *end, is_clockwise};
+  SketchCurve result;
+  if (U32Or0(data, in.at()) == kNone) {
+    const double radius = Distance(*center, *start);
+    if (!(radius > 0) || std::abs(radius - Distance(*center, *end)) >
+                             std::max(kTolerance, kTolerance * radius))
+      return {};
+    if (is_closed)
+      result.geometry = SketchCircle{*center, radius};
+    else
+      result.geometry = arc;
+    return result;
+  }
+  const auto first = PointAt(points, in.U16());
+  const auto second = PointAt(points, in.U16());
+  if (!in.ok() || !first || !second) return {};
+  SketchEllipse ellipse{*center, *first, *second, {}};
+  if (!is_closed) ellipse.arc = arc;
+  result.geometry = ellipse;
+  return result;
+}
+
+// Nothing if the fields contradict each other.
+std::optional<SketchCurve> ReadCurve(std::span<const uint8_t> data,
+                                     const Entry& entry, const Points& points) {
+  constexpr std::size_t kKindAt = 16, kCenterAt = 20, kFirstNoneAt = 24;
+  constexpr uint32_t kNoCenter = 0xffff;
+  constexpr uint32_t kSpline = 2, kStyleSpline = 0x40;
+  constexpr uint32_t kNormal = 1;  // state
+  if (entry.body + kFirstNoneAt > data.size()) return {};
+  const uint32_t start = U16At(data, entry.body);
+  const uint32_t end = U16At(data, entry.body + 2);
+  const uint32_t kind = U16At(data, entry.body + kKindAt);
+  const uint32_t sense = U32At(data, entry.body + kKindAt);
+  std::optional<SketchCurve> result = SketchCurve{};
+  const bool is_round = sense == 1 || sense == 0xffffffff;
+  if (!IsCurve(data, entry) ||
+      (is_round && U16At(data, entry.body + kCenterAt) == kNoCenter)) {
+    result->geometry = UnreadCurve::kOther;
+  } else if (is_round) {
+    result = ReadRound(data, entry.body, points, start, end);
+  } else if (kind == kSpline || kind == kStyleSpline) {
+    result->geometry = UnreadCurve::kSpline;
+  } else if (kind == 0 && U32Or0(data, entry.body + kFirstNoneAt) == kNone) {
+    result->geometry = UnreadCurve::kParabola;
+  } else if (kind == 0) {
+    const auto a = PointAt(points, start), b = PointAt(points, end);
+    if (!a || !b) return {};
+    result->geometry = SketchLine{*a, *b};
+  } else {
+    result->geometry = UnreadCurve::kOther;
+  }
+  if (result) result->is_construction = entry.state != kNormal;
+  return result;
+}
+
+struct Rotation {
+  std::array<double, 9> rows{1, 0, 0, 0, 1, 0, 0, 0, 1};
+};
+
+bool IsRotation(const Rotation& rotation) {
+  constexpr double kTolerance = 1e-9;
+  const auto& r = rotation.rows;
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = i; j < 3; ++j) {
+      const double product = r[3 * i] * r[3 * j] + r[3 * i + 1] * r[3 * j + 1] +
+                             r[3 * i + 2] * r[3 * j + 2];
+      if (!(std::abs(product - (i == j ? 1 : 0)) < kTolerance)) return false;
+    }
+  const double determinant = r[0] * (r[4] * r[8] - r[5] * r[7]) -
+                             r[1] * (r[3] * r[8] - r[5] * r[6]) +
+                             r[2] * (r[3] * r[7] - r[4] * r[6]);
+  return determinant > 0;
+}
+
+// Bytes that are not a number often look like a very small one.
+bool IsPlausible(double value) {
+  constexpr double kMin = 1e-300, kMax = 10'000;
+  return value == 0 || (std::abs(value) > kMin && std::abs(value) < kMax);
+}
+
+// Reads the placement that ends with the number one at `one_at`.
+std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
+                                             std::size_t begin,
+                                             std::size_t one_at,
+                                             bool has_rotation) {
+  constexpr std::size_t kFieldsSize = 15, kNumberSize = 8;
+  constexpr uint32_t kMaxPlane = 3, kMaxId = 100'000'000;
+  const std::size_t size = kFieldsSize + kNumberSize * (has_rotation ? 12 : 3);
+  if (one_at < begin + size) return {};
+  Cursor in(data, one_at - size);
+  const uint32_t feature = in.U32();
+  in.Skip(4);
+  in.Zeros(2);
+  const uint32_t plane = in.U32();
+  const uint32_t flag = in.U8();
+  if (!in.ok() || feature > kMaxId || plane > kMaxPlane ||
+      flag != (has_rotation ? 1U : 0U))
+    return {};
+  Rotation rotation;
+  if (has_rotation)
+    for (double& value : rotation.rows) value = in.F64();
+  std::array<double, 3> t{};
+  for (double& value : t) value = in.F64();
+  if (!in.ok() || !std::ranges::all_of(t, IsPlausible) || !IsRotation(rotation))
+    return {};
+  // The number is zero for a face. Without a rotation and a translation, all
+  // fields are then zero and could be those of something else.
+  if (feature == 0 && !has_rotation && t == std::array<double, 3>{}) return {};
+  const auto& r = rotation.rows;
+  // Avoids negative zeros.
+  const auto origin = [&](std::size_t i) {
+    return 0.0 - (r[3 * i] * t[0] + r[3 * i + 1] * t[1] + r[3 * i + 2] * t[2]);
+  };
+  return SketchPlacement{{origin(0), origin(1), origin(2)},
+                         {r[0] + 0.0, r[3] + 0.0, r[6] + 0.0},
+                         {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}};
+}
+
+// Placements of other objects can be there too. That of the sketch is followed
+// by certain fields, of which there are two forms.
+std::optional<SketchPlacement> FindPlacement(std::span<const uint8_t> data,
+                                             std::size_t begin,
+                                             std::size_t end) {
+  constexpr std::array<uint8_t, 8> kOne{0, 0, 0, 0, 0, 0, 0xf0, 0x3f};
+  const auto is_end = [&](std::size_t at) {
+    constexpr uint32_t kMaxFirst = 8;
+    constexpr int32_t kMinSecond = -16;
+    Cursor in(data, at);
+    in.Zeros(3);
+    const uint32_t first = in.U32();
+    const auto second = static_cast<int32_t>(in.U32());
+    return in.ok() && first >= 1 && first <= kMaxFirst &&
+           second >= kMinSecond && second < 0;
+  };
+  const auto is_continued = [&](std::size_t at) {
+    Cursor in(data, at);
+    in.Zeros(1);
+    const uint32_t flag = in.U16(), other = in.U8();
+    const std::array<double, 3> numbers{in.F64(), in.F64(), in.F64()};
+    return in.ok() && flag == 1 && other <= 1 &&
+           std::ranges::all_of(numbers, IsPlausible);
+  };
+  std::optional<SketchPlacement> ended, continued;
+  for (std::size_t at = begin; at + kOne.size() <= end; ++at) {
+    if (!std::equal(kOne.begin(), kOne.end(),
+                    data.begin() + static_cast<std::ptrdiff_t>(at)))
+      continue;
+    const std::size_t next = at + kOne.size();
+    const bool first_form = is_end(next);
+    if (!first_form && !is_continued(next)) continue;
+    auto placement = ReadPlacement(data, begin, at, true);
+    if (!placement) placement = ReadPlacement(data, begin, at, false);
+    if (placement) (first_form ? ended : continued) = placement;
+  }
+  return ended ? ended : continued;
+}
+
+}  // namespace
+
+StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
+                        std::size_t end) {
+  constexpr uint32_t kPlacedPoint = 1;  // kind of a point
+  end = std::min(end, data.size());
+  if (begin >= end) return {};
+  const auto entries = FindEntries(data.first(end), begin, end);
+  if (entries.empty()) return {};
+  const StoredSketch unreadable{.has_geometry = true, .sketch = {}};
+  const uint32_t point_count = entries[0].count;
+  if (point_count == 0 || point_count > entries.size()) return unreadable;
+
+  Points points;
+  points.reserve(point_count);
+  Sketch result;
+  for (std::size_t i = 0; i < point_count; ++i) {
+    if (entries[i].IsUsed() && IsCurve(data, entries[i])) return unreadable;
+    const std::size_t entry_end =
+        i + 1 < entries.size() ? entries[i + 1].begin : end;
+    const auto point = ReadPoint(data, entries[i], entry_end);
+    if (!point) return unreadable;
+    points.push_back(*point);
+    if (entries[i].IsUsed() && point->kind == kPlacedPoint)
+      result.points.push_back(point->position);
+  }
+  std::size_t last = point_count - 1;  // entry of the sketch
+  std::size_t next = point_count;
+  while (next < entries.size()) {
+    if (entries[next].IsUsed() && !IsCurve(data, entries[next])) {
+      if (IsPointList(data, std::span(entries).subspan(next))) break;
+      ++next;
+      continue;
+    }
+    const uint32_t count = entries[next].count;
+    if (count == 0 || count > entries.size() - next) return unreadable;
+    for (const std::size_t list_end = next + count; next < list_end; ++next) {
+      if (!entries[next].IsUsed()) continue;
+      const auto curve = ReadCurve(data, entries[next], points);
+      if (!curve) return unreadable;
+      result.curves.push_back(*curve);
+    }
+    last = next - 1;
+  }
+  result.placement = FindPlacement(data, entries[last].begin, end);
+  return {.has_geometry = true, .sketch = std::move(result)};
+}
+
+}  // namespace openswfeat::internal
+
+namespace openswfeat {
+
+Point ToPart(const SketchPlacement& placement, SketchPoint point) noexcept {
+  const auto& [origin, x, y] = placement;
+  return {origin.x + point.x * x.x + point.y * y.x,
+          origin.y + point.x * x.y + point.y * y.y,
+          origin.z + point.x * x.z + point.y * y.z};
+}
+
+const char* ToString(UnreadCurve curve) noexcept {
+  switch (curve) {
+    case UnreadCurve::kOther:
+      return "other";
+    case UnreadCurve::kParabola:
+      return "parabola";
+    case UnreadCurve::kSpline:
+      return "spline";
+  }
+  return "invalid";
+}
+
+}  // namespace openswfeat

@@ -15,11 +15,13 @@ namespace swx_features {
 
 inline constexpr const char* kFacesVariable = "SWX_FEATURES_FACES";
 inline constexpr const char* kDimensionsVariable = "SWX_FEATURES_DIMENSIONS";
+inline constexpr const char* kSketchesVariable = "SWX_FEATURES_SKETCHES";
 
 /// Values of the environment variables that are set.
 struct Environment {
   std::optional<std::string_view> faces;
   std::optional<std::string_view> dimensions;
+  std::optional<std::string_view> sketches;
 };
 
 struct Options {
@@ -28,6 +30,8 @@ struct Options {
   bool faces = false;
   /// Print the dimensions of each feature, too.
   bool dimensions = false;
+  /// Print the geometry of each plane sketch, too.
+  bool sketches = false;
   /// Not empty unless `help` is set.
   std::vector<std::filesystem::path> files;
 };

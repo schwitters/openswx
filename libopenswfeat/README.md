@@ -22,6 +22,7 @@ more:
 | --- | --- | --- |
 | `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
+| `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry of each plane sketch |
 
 An option overrides its variable, also with `=0`.
 
@@ -42,7 +43,9 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
-| Other dimensions of sketches, sketches | Not read |
+| Plane sketches | Read: lines, circles, arcs, ellipses, construction lines, points and the position in the part. Splines, parabolas and texts are listed, but without their shape. Some sketches have no stored geometry, such as most bend lines of flat patterns |
+| 3D sketches | Not read |
+| Dimensions and relations of sketches | Not read |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. Not which face of the feature it is |
@@ -178,6 +181,54 @@ files with a version below 10000, the fields are different and the point is not 
 The objects have no name. They are recognised by the number of their class, and belong
 to the last feature before it. Cosmetic threads in between are skipped, because
 they are stored inside the feature that they belong to.
+
+## Sketches
+
+A sketch has a list of points and one or more lists of curves. The curves refer to
+the points by their position in the list, counted from zero. The number of entries
+(u32) is in front of each list. An entry starts with 64 bytes, or 56 in older files:
+
+| Byte | Contents |
+| --- | --- |
+| -10 | u16, u32, u32 number, `ffffffff` for a deleted entry. Texts have no u16 |
+| 0 | `ffff` and u16 `001f` or `0007`, or u32 1 in the oldest files |
+| 4 | u8, i32 -1, u32, f32 -1, u32, u16 zero, 6 bytes |
+| 29 | u16, 1 for normal curves, 0 for construction lines |
+| 31 | f32 -1 |
+| 35 | u16 zero, or an object if the entry is a copy of geometry outside of the sketch. All that follows is then moved |
+| 37 | u16, bit 0 is set for deleted entries |
+| 48 | f64 1, 8 zeros. The zeros are not in older files |
+
+A point continues with a u16 mask, x, y and z (f64, metres) and a u16 that is 1 for
+points that the user has placed as such. z is missing if bit 4 of the mask is set. A
+curve has these fields instead:
+
+| Byte | Contents |
+| --- | --- |
+| 0 | u16 start, u16 end. Both are the same for closed curves |
+| 4 | u32, f64 -1 |
+| 16 | u16 0 for a line, 2 or 64 for a spline, or i32 1 (counterclockwise) or -1 for arcs and ellipses |
+| 20 | Arcs and ellipses: u16 centre |
+| 22 | Arcs: i32 -2. Ellipses: the ends of the axes (4 u16) |
+
+A parabola looks like a line, but has twice i32 -2 at byte 24. The entries of slots
+behind the curves are left out, because the curves are complete without them. A
+further list of points belongs to another sketch, such as the one of a note.
+
+The position of the sketch is stored behind the curves:
+
+| Contents |
+| --- |
+| u32 number of the feature with the plane, u32 time, u16 zero |
+| u32, 3 for the front plane, 2 top, 1 right, else 0 |
+| u8, 1 if a rotation follows |
+| the rotation R (9 f64, row by row), if there is one |
+| the translation t (3 f64), f64 1 |
+
+A point s of the sketch is at R (s - t) in the part. Other objects have the same
+fields. That of the sketch is followed by 3 zeros, a u32 from 1 to 8 and a small
+negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, the
+position is unknown.
 
 ## Revolutions
 

@@ -27,6 +27,8 @@ constexpr std::array kSwitches{
     Switch{"--faces", kFacesVariable, &Environment::faces, &Options::faces},
     Switch{"--dimensions", kDimensionsVariable, &Environment::dimensions,
            &Options::dimensions},
+    Switch{"--sketches", kSketchesVariable, &Environment::sketches,
+           &Options::sketches},
 };
 
 }  // namespace

@@ -99,6 +99,12 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_revolutions > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableRevolutions, configuration.index});
+  if (stream->unreadable_sketches > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableSketches, configuration.index});
+  if (stream->sketches_without_geometry > 0)
+    limitations.push_back(
+        {LimitationCode::kSketchesWithoutGeometry, configuration.index});
 }
 
 // The list of the document replaces what the configuration has stored.
@@ -192,6 +198,10 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable revolutions";
     case LimitationCode::kUnreadableSharedDimensions:
       return "unreadable shared dimensions";
+    case LimitationCode::kUnreadableSketches:
+      return "unreadable sketches";
+    case LimitationCode::kSketchesWithoutGeometry:
+      return "sketches without geometry";
   }
   return "invalid";
 }

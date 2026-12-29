@@ -9,11 +9,11 @@
 namespace swx_features {
 namespace {
 
-openswx::Result<Options> Parse(
-    std::vector<std::string_view> arguments,
-    std::optional<std::string_view> faces = {},
-    std::optional<std::string_view> dimensions = {}) {
-  return ParseOptions(arguments, {faces, dimensions});
+openswx::Result<Options> Parse(std::vector<std::string_view> arguments,
+                               std::optional<std::string_view> faces = {},
+                               std::optional<std::string_view> dimensions = {},
+                               std::optional<std::string_view> sketches = {}) {
+  return ParseOptions(arguments, {faces, dimensions, sketches});
 }
 
 TEST(OptionsTest, FilesAndDefaults) {
@@ -38,6 +38,10 @@ TEST(OptionsTest, SwitchesAreIndependent) {
   EXPECT_FALSE(options.faces);
   EXPECT_TRUE(Parse({"a"}, {}, "1").value().dimensions);
   EXPECT_FALSE(Parse({"--dimensions=0", "a"}, {}, "1").value().dimensions);
+  EXPECT_FALSE(options.sketches);
+  EXPECT_TRUE(Parse({"--sketches", "a"}).value().sketches);
+  EXPECT_TRUE(Parse({"a"}, {}, {}, "1").value().sketches);
+  EXPECT_FALSE(Parse({"--sketches=0", "a"}, {}, {}, "1").value().sketches);
 }
 
 TEST(OptionsTest, Errors) {

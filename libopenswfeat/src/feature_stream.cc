@@ -19,6 +19,7 @@
 #include "object_search.h"
 #include "object_stream.h"
 #include "revolution_stream.h"
+#include "sketch_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
 // from front to back. The features are found by the object that holds the name:
@@ -29,6 +30,7 @@ namespace openswfeat::internal {
 namespace {
 
 constexpr std::string_view kHoleClass = "moHoleWzd_c";
+constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
 constexpr std::size_t kReservedSize = 4;  // in front of the text of a feature
 
@@ -177,7 +179,7 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
   owner.feature_index = feature_index;
   owner.is_folder =
       feature.is_folder_end || feature.class_name.ends_with("Folder_c");
-  owner.is_sketch = feature.class_name == "moProfileFeature_c";
+  owner.is_sketch = feature.class_name == kSketchClass;
   owner.is_shell = feature.class_name == "moShell_c";
   return owner;
 }
@@ -250,6 +252,43 @@ void ReadHoles(std::span<const uint8_t> data,
     else
       ++result.unreadable_holes;
   }
+}
+
+// Finds the end of a sketch. Groups of dimensions are stored within it.
+std::size_t FindSketchEnd(std::span<const uint8_t> data,
+                          const std::vector<StoredFeature>& stored,
+                          std::size_t position, const FeatureStream& stream) {
+  constexpr std::string_view kDimensionGroup = "moAlignGroup_c";
+  for (std::size_t i = position + 1; i < stored.size(); ++i)
+    if (stream.features[stored[i].feature_index].class_name != kDimensionGroup)
+      return stored[i].begin;
+  return data.size();
+}
+
+// Reads the plane sketches. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadSketches(std::span<const uint8_t> data,
+                  const std::vector<StoredFeature>& stored,
+                  FeatureStream& result) {
+  std::set<std::size_t> all, with_geometry, unreadable;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index] = stored[i];
+    auto& feature = result.features[index];
+    if (feature.class_name != kSketchClass) continue;
+    all.insert(index);
+    auto found =
+        ReadSketch(data, begin, FindSketchEnd(data, stored, i, result));
+    if (!found.has_geometry) continue;
+    if (!found.sketch || (feature.sketch && feature.sketch != found.sketch))
+      unreadable.insert(index);
+    with_geometry.insert(index);
+    feature.sketch = std::move(found.sketch);
+  }
+  for (const std::size_t index : unreadable)
+    result.features[index].sketch.reset();
+  result.unreadable_sketches = unreadable.size();
+  result.sketches_without_geometry = all.size() - with_geometry.size();
 }
 
 // An extrusion can only refer to features in front of it. Other numbers were
@@ -330,6 +369,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
   ReadHoles(data, declarations, classes, stored, result);
+  ReadSketches(data, stored, result);
   return result;
 }
 
