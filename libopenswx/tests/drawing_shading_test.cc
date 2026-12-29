@@ -104,6 +104,10 @@ struct Component {
   /// The record of the top assembly in this configuration precedes it.
   std::string_view top_configuration = {};
   std::optional<std::array<Vec3, 2>> box = {};
+  std::string_view document = "part";
+  /// The centre of the sphere around the model, otherwise that of the box.
+  std::optional<Vec3> centre = {};
+  double radius = 0.0;
 };
 
 void AppendComponent(Bytes& data, const Component& component) {
@@ -119,15 +123,11 @@ void AppendComponent(Bytes& data, const Component& component) {
   data.resize(data.size() + 81u, 0u);
   if (component.box) {
     const auto& [a, b] = *component.box;
-    const std::array<double, 9> values = {(a.x + b.x) / 2,
-                                          (a.y + b.y) / 2,
-                                          (a.z + b.z) / 2,
-                                          a.x,
-                                          a.y,
-                                          a.z,
-                                          b.x,
-                                          b.y,
-                                          b.z};
+    const Vec3 centre = component.centre.value_or(
+        Vec3{(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2});
+    const std::array<double, 10> values = {
+        centre.x, centre.y, centre.z, a.x, a.y, a.z,
+        b.x,      b.y,      b.z,      component.radius};
     std::memcpy(data.data() + box, values.data(), sizeof(values));
   }
   if (component.colour)
@@ -135,8 +135,9 @@ void AppendComponent(Bytes& data, const Component& component) {
   else
     AppendRaw(data, {0, 0});
   AppendString(data, "Default");
-  AppendString(data, "part");
-  AppendString(data, "C:\\models\\part.SLDPRT");
+  AppendString(data, component.document);
+  AppendString(data,
+               "C:\\models\\" + std::string(component.document) + ".SLDPRT");
 }
 
 constexpr std::array<double, 9> kQuarterTurn = {0, 1, 0, -1, 0, 0, 0, 0, 1};
@@ -655,6 +656,80 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfKnownConfiguration) {
 
   // Nothing else is on the sheet.
   EXPECT_TRUE(read("Open").entities.empty());
+}
+
+TEST(DrawingShadingTest, ShadesCroppedViewIfAllViewsHaveOneConfiguration) {
+  // Old versions do not store the configuration of the assembly.
+  const std::array components = {Component{"part-1@asm", {}, {}, 1.0, {}}};
+  const auto read = [&](std::string_view other_configuration) {
+    const std::string keywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\" Description=\"Closed\">C:\\models\\asm.SLDASM"
+        "</View><View Name=\"View2\" Description=\"" +
+        std::string(other_configuration) +
+        "\">C:\\models\\asm.SLDASM</View></Sheet></Keywords>";
+    Bytes cache = AssemblyCache(components, {});
+    Bytes name;
+    AppendString(name, "asm@View1");
+    const auto found =
+        std::search(cache.begin(), cache.end(), name.begin(), name.end());
+    EXPECT_NE(found, cache.end());
+    *(found + static_cast<std::ptrdiff_t>(name.size()) - 2) = '2';
+    const double scale = 20.0;
+    constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
+    std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+        CroppedDefinition(), cache, {}, "List1", Bytes(64u));
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  };
+  EXPECT_TRUE(ColourAt(read("Closed"), 0.5, 0.5));
+  EXPECT_FALSE(ColourAt(read("Open"), 0.5, 0.5));
+}
+
+TEST(DrawingShadingTest, ReadsBoxWithSphereAroundTheModel) {
+  // The sphere around a model can have another centre than its box.
+  const auto has_box = [](Vec3 centre, double radius) {
+    const std::array components = {
+        Component{"part-1@asm",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{2, 1, 1}, Vec3{0, 0, 0}},
+                  "part",
+                  centre,
+                  radius}};
+    const auto read =
+        DrawingGeometryReader::ReadComponents(AssemblyCache(components, {}));
+    EXPECT_EQ(read.size(), 1u);
+    return !read.empty() && read.front().box.has_value();
+  };
+  EXPECT_TRUE(has_box({1, 0.5, 0.5}, 0.0));
+  EXPECT_TRUE(has_box({1.1, 0.5, 0.5}, 1.2));
+  EXPECT_FALSE(has_box({1.1, 0.5, 0.5}, 0.9));
+  EXPECT_FALSE(has_box({1.1, 0.5, 0.5}, 2.0));
+  EXPECT_FALSE(has_box({2.1, 0.5, 0.5}, 1.5));
+}
+
+TEST(DrawingShadingTest, ShadesAssemblyWithSubassembly) {
+  // The subassembly itself has neither a mesh nor a box.
+  const auto shade = [](std::string_view subassembly) {
+    const std::array components = {
+        Component{"sub-1@asm/part-1@sub",
+                  {},
+                  {},
+                  1.0,
+                  {},
+                  {},
+                  std::array<Vec3, 2>{Vec3{2.4, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}}},
+        Component{subassembly, {}, {}, 1.0, {}, {}, {}, "sub"}};
+    return ColourAt(Sheet(AssemblyCache(components, {})), 0.5, 0.5);
+  };
+  EXPECT_TRUE(shade("sub-1@asm"));
+  // The faces of another component are missing.
+  EXPECT_FALSE(shade("sub-2@asm"));
 }
 
 TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {

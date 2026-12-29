@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -2478,10 +2479,34 @@ TEST(DrawingViewGeometryTest, DrawsShadedViewWithoutEdgesFromFillingFaces) {
   EXPECT_EQ(shaded.lines, 3u);
   EXPECT_TRUE(shaded.missing.empty());
 
-  // Other display modes need the edges.
+  // The view is not a hidden one, because no view has edges.
   const ViewContents removed = ReadView(2u, cache);
-  EXPECT_EQ(removed.images + removed.lines, 0u);
+  EXPECT_EQ(removed.images, 0u);
+  EXPECT_EQ(removed.lines, 3u);
+  EXPECT_TRUE(removed.missing.empty());
+}
+
+TEST(DrawingViewGeometryTest, ReportsViewWithoutEdgesBesideOneWithEdges) {
+  auto cache = UnnamedBucketFixture({0, 1, 0});
+  AppendTriangle(cache, -0.5F, 0.9F);
+  const ViewContents removed = ReadView(2u, cache);
+  EXPECT_EQ(removed.lines, 0u);
   EXPECT_EQ(removed.missing, std::vector<std::string>{"V"});
+  EXPECT_EQ(ReadView(3u, cache).images, 1u);
+}
+
+TEST(DrawingViewGeometryTest, PrefersTheOnlyModelThatFillsTheViewExactly) {
+  // On the sheet, the second model is 0.4 mm larger.
+  auto cache = EmptyBucketFixture();
+  AppendTriangle(cache, -0.5F, 0.9F);
+  AppendTriangle(cache, -0.5F, 0.904F);
+  EXPECT_EQ(ReadView(3u, cache).images, 1u);
+
+  // Neither of two almost equal models is the right one for sure.
+  cache = EmptyBucketFixture();
+  AppendTriangle(cache, -0.5F, 0.903F);
+  AppendTriangle(cache, -0.5F, 0.904F);
+  EXPECT_EQ(ReadView(3u, cache).images, 0u);
 }
 
 // Version 3100 makes the rectangle of the view 1.2 times as large as the model.
@@ -2634,7 +2659,8 @@ std::vector<uint8_t> SortedLegacyBucket(const LegacyLayout &layout,
 }
 
 TEST(DrawingViewGeometryTest, ReadsSortedEdgesOfOlderVersions) {
-  constexpr std::array<LegacyLayout, 6> kLayouts = {{{true, 4u, 0u, 0u},
+  constexpr std::array<LegacyLayout, 7> kLayouts = {{{true, 0u, 0u, 0u},
+                                                     {true, 4u, 0u, 0u},
                                                      {true, 8u, 0u, 0u},
                                                      {true, 28u, 0u, 0u},
                                                      {false, 32u, 100u, 4u},
@@ -3083,6 +3109,57 @@ TEST(DrawingViewGeometryTest, ReadsCommandsOfOldestReleases) {
   }
 }
 
+// A text up to version 2200 at (x, y).
+void AppendOldestText(std::vector<uint8_t> &data, std::string_view text,
+                      double x, double y, double height, uint32_t alignment) {
+  AppendU32(data, 130u + 6u * static_cast<uint32_t>(text.size()));
+  AppendU32(data, 7u);
+  for (const double value : {x, y, 0.0, height, 0.0})
+    AppendF64(data, value);
+  AppendU32(data, alignment);
+  AppendU32(data, 0u);
+  AppendUtf16(data, text);
+}
+
+TEST(DrawingViewGeometryTest, ReadsTextsOfOldestVersions) {
+  const std::array<uint32_t, 1> ids{42u};
+  std::vector<uint8_t> display;
+  AppendDisplayObjectReference(display, 42u);
+  AppendDisplayTextStyle(display, .003);
+  AppendOldestText(display, "TOP\r\nLOW\r\n", .10, .20, .010, 0u);
+  AppendOldestText(display, "ONE\r\nTWO", .20, .20, .010, 1u);
+  // Tables have no valid height.
+  AppendOldestText(display, "MID", .30, .20, 1e5, 5u);
+  AppendOldestText(display, "<MOD-DIAM>", .10, .10, .004, 1u);
+  // Neither an unknown alignment nor a wrong size is a text.
+  AppendOldestText(display, "BAD", .30, .10, .004, 9u);
+  const std::size_t damaged = display.size();
+  AppendOldestText(display, "BAD", .30, .10, .004, 0u);
+  ++display[damaged];
+
+  const auto texts = DrawingGeometryReader::ReadDisplayListText(
+      display, {}, {}, .42, .297, ids);
+  ASSERT_TRUE(texts.ok()) << texts.error();
+  std::map<std::string, TextAnnotation> found;
+  for (const TextAnnotation &text : texts.value())
+    found.emplace(text.text, text);
+  ASSERT_EQ(found.size(), 5u);
+  ASSERT_EQ(texts.value().size(), 5u);
+  EXPECT_NEAR(found.at("TOP").origin.y, .195, 1e-12);
+  EXPECT_NEAR(found.at("LOW").origin.y, .190, 1e-12);
+  EXPECT_NEAR(found.at("ONE").origin.y, .205, 1e-12);
+  EXPECT_NEAR(found.at("TWO").origin.y, .200, 1e-12);
+  EXPECT_NEAR(found.at("MID").origin.y, .196, 1e-12);
+  EXPECT_EQ(found.at("MID").anchor, TextAnchor::kMiddle);
+  EXPECT_DOUBLE_EQ(found.at("TOP").height, .003);
+
+  const auto symbols = DrawingGeometryReader::ReadDisplayListSymbols(
+      display, {}, {}, .42, .297, ids);
+  ASSERT_TRUE(symbols.ok()) << symbols.error();
+  EXPECT_EQ(symbols.value().arcs.size(), 1u);
+  EXPECT_TRUE(symbols.value().unknown.empty());
+}
+
 TEST(DrawingViewGeometryTest, ReadsLayerOfVersion3800) {
   std::vector<uint8_t> display;
   AppendDisplayObjectReference(display, 42u);
@@ -3433,6 +3510,77 @@ TEST(DrawingViewGeometryTest, SkipsChanceHeaderBeforeLegacyEdge) {
   EXPECT_EQ(lines[0].source_record_type, 0x23u);
 }
 
+// The curve of a circular edge can look like the header of the next view, apart
+// from the scale.
+TEST(DrawingViewGeometryTest, DoesNotTakeUnitVectorOfCurveForView) {
+  const auto count = [](double scale) {
+    auto vb = LegacyViewBucket(1.0);
+    AppendLegacyEdge(vb, true, 1u, 0u, {{0, 0, 0}, {0.5, 0, 0}}, 0u, 0u, 1u);
+    vb.insert(vb.end(), {0x01, 0x80});
+    for (const double value : {0.0, 0.0, 1.0, 0.0, scale})
+      AppendF64(vb, value);
+    vb.insert(vb.end(), {0x19, 0x00});
+    AppendLegacyEdge(vb, true, 1u, 0u, {{0, 1, 0}, {0.5, 1, 0}}, 0u, 0u, 1u);
+    const auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+    EXPECT_TRUE(views.ok()) << views.error();
+    return views.ok() ? views.value().size() : 0u;
+  };
+  EXPECT_EQ(count(2.0), 2u);
+  EXPECT_EQ(count(2e-312), 1u);
+}
+
+TEST(DrawingViewGeometryTest, SkipsEmptyEntriesBeforeFirstView) {
+  auto cache = UnnamedBucketFixture();
+  cache.insert(cache.begin() + 4, 4u, uint8_t{0});
+  cache[0] = 3u;
+  const auto views = DrawingGeometryReader::ReadViewBuckets(cache);
+  ASSERT_TRUE(views.ok()) << views.error();
+  EXPECT_EQ(views.value().size(), 1u);
+
+  // There cannot be more empty entries than entries.
+  cache[0] = 1u;
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(cache).ok());
+  cache[0] = 3u;
+  cache[6] = 1u;
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(cache).ok());
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(
+                   std::span<const uint8_t>(cache).first(8u))
+                   .ok());
+}
+
+// Up to version 2200, the edges end with their style.
+TEST(DrawingViewGeometryTest, ReadsEdgeListsOfOldestVersions) {
+  auto vb = LegacyViewBucket(1.0);
+  AppendU32(vb, 100u);
+  vb.resize(vb.size() + 2u, 0u);
+  double y = 0.0;
+  for (const uint32_t count : {1u, 1u, 2u, 1u, 1u}) {
+    AppendU32(vb, count);
+    for (uint32_t index = 0u; index < count; ++index, y += 1.0) {
+      AppendU32(vb, 7u);
+      AppendLegacyEdge(vb, true, 1u, 0u, {{0, y, 0}, {0.5, y, 0}}, 0u, 0u,
+                       0x66u);
+      vb.resize(vb.size() - 8u);
+    }
+  }
+  const auto views = DrawingGeometryReader::ReadViewBuckets(vb);
+  ASSERT_TRUE(views.ok()) << views.error();
+  ASSERT_EQ(views.value().size(), 1u);
+  const CachedDrawingView &view = views.value()[0];
+  EXPECT_TRUE(view.edges_are_sorted);
+  EXPECT_EQ(view.source_lines.size(), 5u);
+  EXPECT_EQ(std::count_if(view.source_lines.begin(), view.source_lines.end(),
+                          [](const Line3D &line) {
+                            return line.source_record_type == 0x33u;
+                          }),
+            2);
+  EXPECT_EQ(view.hatch_lines.size(), 1u);
+
+  // Without all lists, nothing tells the edges from other bytes.
+  vb.resize(vb.size() - 20u);
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewBuckets(vb).ok());
+}
+
 TEST(DrawingViewGeometryTest, ReadsLongLegacyPolyline) {
   auto vb = LegacyViewBucket(1.0);
   std::vector<Vec3> points;
@@ -3576,6 +3724,32 @@ TEST(DrawingViewGeometryTest, DrawsAlternatePositionBelowItsView) {
   EXPECT_NEAR(view->end.x, 0.14, 1e-12);
 }
 
+TEST(DrawingViewGeometryTest, DrawsAlternatePositionBesideKnownView) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"O\"/>"
+                         "<View Name=\"W\"/></Sheet></Keywords>";
+  auto definition = AlternatePositionFixture();
+  const auto other = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.3);
+  definition.insert(definition.end(), other.begin(), other.end());
+  // The first bucket tells its view.
+  auto cache = UnnamedBucketFixture();
+  AppendUtf16(cache, "part@W");
+  AppendUnnamedBucket(cache, 0.2, 0.4);
+  AppendUnnamedBucket(cache, 0.5, 0.6);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  std::map<LinePattern, std::vector<double>> starts;
+  for (const DrawingEntity &entity : result.value().entities) {
+    if (const auto *line = std::get_if<Line2D>(&entity))
+      starts[line->style.pattern].push_back(line->start.x);
+  }
+  ASSERT_EQ(starts[LinePattern::kPhantom].size(), 1u);
+  EXPECT_NEAR(starts[LinePattern::kPhantom][0], 0.15, 1e-12);
+  EXPECT_EQ(starts[LinePattern::kSolid].size(), 2u);
+}
+
 TEST(DrawingViewGeometryTest, DoesNotGuessBetweenViewAndAlternatePosition) {
   const std::string kw =
       "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
@@ -3693,6 +3867,71 @@ TEST(DrawingViewGeometryTest, FindsObjectOfRenamedView) {
   EXPECT_FALSE(result.value()[1].renamed);
   EXPECT_EQ(result.value()[2].name, "View3");
   EXPECT_TRUE(result.value()[2].renamed);
+}
+
+TEST(DrawingViewGeometryTest, ReadsPlacementOfOldestVersions) {
+  auto definition = PlacementFixture("V");
+  std::fill(definition.begin() + 400, definition.end(), uint8_t{0});
+  // The clip rectangle, its centre and the scale.
+  const std::array<double, 9> record{0.05, 0.06, 0.15, 0.18, 0.10,
+                                     0.12, 0.0,  1.0,  10.0};
+  for (std::size_t i = 0; i < record.size(); ++i)
+    SetF64(definition, 400u + i * 8u, record[i]);
+  const std::array<uint8_t, 16> mode{2, 0, 0, 0, 0,   0,   2,   0,
+                                     0, 0, 0, 0, 255, 255, 255, 255};
+  std::copy(mode.begin(), mode.end(), definition.begin() + 490);
+  const std::vector<std::string> names = {"V"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 1u);
+  const DrawingViewPlacement &view = result.value()[0];
+  EXPECT_DOUBLE_EQ(view.clip_bounds.min.y, 0.06);
+  EXPECT_DOUBLE_EQ(view.clip_bounds.max.x, 0.15);
+  EXPECT_DOUBLE_EQ(view.center.y, 0.12);
+  EXPECT_EQ(view.display_mode, DrawingDisplayMode::kHiddenLinesRemoved);
+
+  // The centre must be in the middle.
+  SetF64(definition, 432u, 0.11);
+  EXPECT_FALSE(DrawingGeometryReader::ReadViewPlacements(definition, names)
+                   .ok());
+}
+
+TEST(DrawingViewGeometryTest, FindsObjectOfViewWithoutNumber) {
+  auto definition = ViewObject("View1", 0.1, 0.1);
+  // A reference to the view within the object of another one.
+  auto reference = ViewObject("own", 0.1, 0.1);
+  reference[0] = 0x10; // another class
+  reference.resize(20u);
+  definition.insert(definition.begin() + 20, reference.begin(),
+                    reference.end());
+  definition.erase(definition.begin() + 40, definition.begin() + 60);
+  for (const auto &view :
+       {ViewObject("View2", 0.2, 0.1), ViewObject("own", 0.3, 0.2)})
+    definition.insert(definition.end(), view.begin(), view.end());
+  const std::vector<std::string> names = {"View1", "View2", "own"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().size(), 3u);
+  EXPECT_EQ(result.value()[0].name, "View1");
+  EXPECT_EQ(result.value()[2].name, "own");
+  EXPECT_DOUBLE_EQ(result.value()[2].translation.x, 0.3);
+}
+
+TEST(DrawingViewGeometryTest, IgnoresSectionAssemblyAsComponent) {
+  const auto view = PlacementFixture("P-SectionAssembly-1");
+  auto definition = view;
+  const auto component = PlacementFixture(
+      "P-SectionAssembly-1-1", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.3);
+  definition.insert(definition.end(), component.begin(), component.end());
+  const std::vector<std::string> names = {"P-SectionAssembly-1",
+                                          "P-SectionAssembly-1-1"};
+  const auto result =
+      DrawingGeometryReader::ReadViewPlacements(definition, names);
+  ASSERT_TRUE(result.ok()) << result.error();
+  for (const DrawingViewPlacement &placement : result.value())
+    EXPECT_EQ(placement.name, "P-SectionAssembly-1");
 }
 
 TEST(DrawingViewGeometryTest, ReadsPlacementFarBehindItsName) {
@@ -3980,9 +4219,61 @@ TEST(DrawingViewGeometryTest, KeepsOutlineOnClipRectangle) {
   const auto *line = std::get_if<Line2D>(&on_edge.value().entities[0]);
   ASSERT_NE(line, nullptr);
   EXPECT_EQ(line->start.y, 0.19);
+  const auto rounded = draw(0.19 + 5e-8);
+  ASSERT_TRUE(rounded.ok()) << rounded.error();
+  EXPECT_EQ(rounded.value().entities.size(), 2u);
   const auto outside = draw(0.19 + 1e-6);
   ASSERT_TRUE(outside.ok()) << outside.error();
   EXPECT_EQ(outside.value().entities.size(), 1u);
+}
+
+TEST(DrawingViewGeometryTest, DrawsDetailFromSuppressedEdgesAndHatch) {
+  constexpr double kMargin = 0.14 / 12.0;
+  auto cache = UnnamedBucketFixture();
+  cache.resize(24u);
+  AppendFlatBucket(cache, {-0.05 + kMargin, -0.05 + kMargin},
+                   {0.09 - kMargin, 0.03});
+  cache.erase(cache.begin() + 24, cache.begin() + 26);
+  cache[kRecordType] = 0x01u;
+  // The hatch has no edge number.
+  AppendU32(cache, 0xFFFFFFFFu);
+  AppendU32(cache, 1u);
+  cache.insert(cache.end(), {0x01, 3, 0, 0, 2, 0, 0, 0});
+  for (const double value : {0.0, 0.0, 0.0, 0.01, 0.01, 0.0})
+    AppendF64(cache, value);
+  // Hidden edges are removed, but these are those of the finished view.
+  const ViewContents contents = ReadView(2u, cache);
+  EXPECT_EQ(contents.lines, 2u);
+  EXPECT_TRUE(contents.missing.empty());
+}
+
+// The bucket of a detail has the name of the view that it enlarges. The edges
+// can end before the margin, because the detail is round.
+TEST(DrawingViewGeometryTest, DrawsRoundDetailOfNamedView) {
+  std::vector<uint8_t> definition;
+  AppendDrawingSheetClass(definition);
+  AppendDrawingSheetObject(definition, "A");
+  for (const auto &view :
+       {ViewObject("View1", 0.1, 0.1), ViewObject("View2", 0.3, 0.2)})
+    definition.insert(definition.end(), view.begin(), view.end());
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"View1\"/><View Name=\"Detail X\"/>"
+                         "</Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  AppendUtf16(cache, "part@View1");
+  const std::size_t detail = cache.size();
+  AppendFlatBucket(cache, {0.0, 0.0}, {0.02, 0.03});
+  SetF64(cache, detail + 2u + 32u, 5.0);
+  AppendUtf16(cache, "part@View1");
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *line = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->start.x, 0.3, 1e-12);
+  EXPECT_NEAR(line->end.x, 0.32, 1e-12);
 }
 
 TEST(DrawingViewGeometryTest, KeepsFlatModelInScaleOfModel) {

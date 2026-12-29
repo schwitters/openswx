@@ -68,6 +68,7 @@ float ReadF32Le(std::span<const uint8_t> data, std::size_t offset) {
 //   u8 0, u32 curve_type (0 line, 1 circle, 2 ellipse), u32 value_count,
 //   value_count float64 describing the exact curve, then u32 if there are any,
 //   u32 style, u32 0, u32 0xFFFFFFFF.
+// The last two fields are missing up to version 2200.
 struct LegacyPolyline {
   std::size_t points = 0;  // offset of the first coordinate
   std::size_t end = 0;
@@ -77,10 +78,12 @@ struct LegacyPolyline {
 
 std::optional<LegacyPolyline>
 ReadLegacyPolyline(std::span<const uint8_t> data, std::size_t offset,
-                   std::size_t limit, bool float32) {
+                   std::size_t limit, bool float32,
+                   bool ends_with_style = false) {
   constexpr std::size_t kHeaderBytes = 12u;
   constexpr std::size_t kCurveHeaderBytes = 9u;
-  constexpr std::size_t kTrailerBytes = 12u;
+  constexpr std::size_t kStyleBytes = 4u;
+  const std::size_t trailer_bytes = kStyleBytes + (ends_with_style ? 0u : 8u);
   constexpr uint32_t kMaximumComponent = 0xFFFFu;
   constexpr uint32_t kMaximumCurveType = 0xFFu;
   constexpr uint32_t kMaximumCurveValues = 4096u;
@@ -108,11 +111,11 @@ ReadLegacyPolyline(std::span<const uint8_t> data, std::size_t offset,
   const std::size_t trailer =
       curve + kCurveHeaderBytes +
       (value_count == 0u ? 0u : value_count * sizeof(double) + 4u);
-  if (trailer > limit || limit - trailer < kTrailerBytes ||
-      ReadU32Le(data, trailer + 4u) != 0u ||
-      ReadU32Le(data, trailer + 8u) != 0xFFFFFFFFu)
+  if (trailer > limit || limit - trailer < trailer_bytes ||
+      (!ends_with_style && (ReadU32Le(data, trailer + 4u) != 0u ||
+                            ReadU32Le(data, trailer + 8u) != 0xFFFFFFFFu)))
     return std::nullopt;
-  record.end = trailer + kTrailerBytes;
+  record.end = trailer + trailer_bytes;
   for (std::size_t index = 0; index < coordinates; ++index) {
     const std::size_t at = record.points + index * coordinate_bytes;
     const double value =
@@ -155,9 +158,16 @@ struct LegacyTrailer {
   /// Bytes after the box, or whether another flag tells if 8 bytes follow.
   std::size_t end_bytes = 0u;
   bool has_end_flag = false;
+  /// Whether the records end with their style.
+  bool ends_with_style = false;
 };
 
-constexpr std::array<LegacyTrailer, 6> kLegacyTrailers = {{
+/// Up to version 2200. These records have no fixed fields to search for. They
+/// are only read as complete lists.
+constexpr LegacyTrailer kOldestTrailer = {true, 0u, 0u, 0u, false, true};
+
+constexpr std::array<LegacyTrailer, 7> kLegacyTrailers = {{
+    {true, 0u, 0u, 0u, false},     // SolidWorks 2005
     {true, 4u, 0u, 0u, false},     // SolidWorks 2008
     {true, 8u, 0u, 0u, false},     // SolidWorks 2010
     {true, 28u, 0u, 0u, false},    // SolidWorks 2012
@@ -205,12 +215,17 @@ enum LegacyList : std::size_t {
   kLegacyListCount,
 };
 
-/// The list of each record by the offset of its first coordinate. Empty if the
-/// lists cannot be read without a gap.
-std::map<std::size_t, LegacyList>
+struct LegacyLists {
+  /// The list of each record by the offset of its first coordinate.
+  std::map<std::size_t, LegacyList> list_of;
+  std::vector<LegacyPolyline> records;
+};
+
+/// Empty if the lists cannot be read without a gap.
+LegacyLists
 ReadLegacyLists(std::span<const uint8_t> data, std::size_t start,
                 std::size_t end, const LegacyTrailer &trailer) {
-  std::map<std::size_t, LegacyList> lists;
+  LegacyLists lists;
   std::size_t offset = start;
   for (std::size_t list = 0u; list < kLegacyListCount; ++list) {
     if (offset > end || end - offset < 4u)
@@ -219,13 +234,15 @@ ReadLegacyLists(std::span<const uint8_t> data, std::size_t start,
     offset += 4u;
     for (uint32_t index = 0u; index < count; ++index) {
       const auto record =
-          ReadLegacyPolyline(data, offset + 4u, end, trailer.float32);
+          ReadLegacyPolyline(data, offset + 4u, end, trailer.float32,
+                             trailer.ends_with_style);
       if (!record)
         return {};
       const auto next = SkipLegacyTrailer(data, record->end, end, trailer);
       if (!next)
         return {};
-      lists.emplace(record->points, static_cast<LegacyList>(list));
+      lists.list_of.emplace(record->points, static_cast<LegacyList>(list));
+      lists.records.push_back(*record);
       offset = *next;
     }
   }
@@ -285,8 +302,11 @@ bool ValidBucketHeader(std::span<const uint8_t> data, std::size_t offset) {
   const double z = ReadF64Le(data, offset + 16u);
   const double scale = ReadF64Le(data, offset + 32u);
   const double norm = x * x + y * y + z * z;
+  // The curve of a circular edge has unit vectors as well. The bytes after them
+  // are tiny numbers if they are taken for a scale.
+  constexpr double kSmallestScale = 1e-6;
   return std::isfinite(norm) && std::abs(norm - 1.0) < 1e-8 &&
-         std::isfinite(scale) && scale > 0.0 && scale < 1.0e6;
+         std::isfinite(scale) && scale > kSmallestScale && scale < 1.0e6;
 }
 
 /// The token of the later views. It counts the classes and objects before the
@@ -372,6 +392,29 @@ FindViewReference(std::span<const std::string> references) {
   return found == references.end() ? std::nullopt : std::optional(*found);
 }
 
+// The class of the first view in the list. The list starts with the number of
+// its entries. Views without a cache are empty entries of two zero bytes, also
+// before the first class.
+std::optional<std::size_t> FindFirstClass(std::span<const uint8_t> data) {
+  constexpr std::size_t kCountBytes = 4u, kEmptyBytes = 2u,
+                        kSmallestList = 24u;
+  if (data.size() < kSmallestList)
+    return std::nullopt;
+  const std::size_t entries = ReadU16Le(data, 0u);
+  std::size_t offset = kCountBytes;
+  for (std::size_t index = 0u; index <= entries; ++index) {
+    if (offset + kClassMarker.size() + kEmptyBytes > data.size())
+      return std::nullopt;
+    if (std::equal(kClassMarker.begin(), kClassMarker.end(),
+                   data.begin() + static_cast<std::ptrdiff_t>(offset)))
+      return offset;
+    if (ReadU16Le(data, offset) != 0u)
+      return std::nullopt;
+    offset += kEmptyBytes;
+  }
+  return std::nullopt;
+}
+
 Vec3 Cross(Vec3 left, Vec3 right) {
   return {left.y * right.z - left.z * right.y,
           left.z * right.x - left.x * right.z,
@@ -396,21 +439,22 @@ Vec2 Project(Vec3 point, Vec3 horizontal, Vec3 vertical, double scale) {
 
 Result<std::vector<CachedDrawingView>>
 DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
-  if (data.size() < 24u ||
-      !std::equal(kClassMarker.begin(), kClassMarker.end(), data.begin() + 4)) {
+  const auto first_class = FindFirstClass(data);
+  if (!first_class) {
     return Result<std::vector<CachedDrawingView>>::Err(
         "VBLists does not start with a class array");
   }
-  const uint16_t class_length = ReadU16Le(data, 8u);
+  const std::size_t name_offset = *first_class + kClassMarker.size() + 2u;
+  const uint16_t class_length = ReadU16Le(data, name_offset - 2u);
   if (class_length != kViewBucketClass.size() ||
-      10u + class_length > data.size() ||
+      class_length > data.size() - name_offset ||
       !std::equal(kViewBucketClass.begin(), kViewBucketClass.end(),
-                  data.begin() + 10)) {
+                  data.begin() + static_cast<std::ptrdiff_t>(name_offset))) {
     return Result<std::vector<CachedDrawingView>>::Err(
         "VBLists does not declare uiViewBucket_c first");
   }
 
-  std::vector<std::size_t> starts = {10u + class_length};
+  std::vector<std::size_t> starts = {name_offset + class_length};
   const auto repeated_class = FindRepeatedClassToken(data, starts.front());
   for (std::size_t offset = starts.front(); offset + 44u <= data.size();
        ++offset) {
@@ -590,7 +634,13 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
     // coordinates of an old bucket. The format with more records is the real
     // one.
     const auto legacy64 = ReadLegacyPolylines(data, start + 42u, end, false);
-    const auto legacy32 = ReadLegacyPolylines(data, start + 42u, end, true);
+    auto legacy32 = ReadLegacyPolylines(data, start + 42u, end, true);
+    constexpr std::size_t kListsOffset = 48u;
+    LegacyLists oldest;
+    if (legacy64.empty() && legacy32.empty() && modern_records == 0u) {
+      oldest = ReadLegacyLists(data, start + kListsOffset, end, kOldestTrailer);
+      legacy32 = oldest.records;
+    }
     const bool float32 = legacy32.size() > legacy64.size();
     const auto &legacy = float32 ? legacy32 : legacy64;
     if (legacy.size() > modern_records) {
@@ -602,14 +652,13 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       view.has_suppressed_edge_cache = false;
       view.has_legacy_records = true;
       emitted_segments.clear();
-      constexpr std::size_t kListsOffset = 48u;
-      std::map<std::size_t, LegacyList> lists;
+      std::map<std::size_t, LegacyList> lists = std::move(oldest.list_of);
       for (const LegacyTrailer &trailer : kLegacyTrailers) {
         if (trailer.float32 != float32)
           continue;
         auto found = ReadLegacyLists(data, start + kListsOffset, end, trailer);
-        if (found.size() > lists.size())
-          lists = std::move(found);
+        if (found.list_of.size() > lists.size())
+          lists = std::move(found.list_of);
       }
       // A bucket with nothing but hatch keeps it as edges.
       view.edges_are_sorted =
@@ -679,7 +728,7 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
       continue;
     }
     // The bucket of a shaded view can be empty: its counters are all zero.
-    constexpr std::size_t kCounterBytes = 64u;
+    constexpr std::size_t kCounterBytes = 48u;
     const auto counters =
         data.subspan(start + 42u, std::min(kCounterBytes, end - start - 42u));
     all_empty &= counters.size() == kCounterBytes &&

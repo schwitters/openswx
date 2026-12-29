@@ -337,6 +337,17 @@ bool IsSectionAssemblyName(std::string_view name) {
              });
 }
 
+// The section assembly as a component of a view, such as
+// "Part-SectionAssembly-1-1". KeyWords lists it, but it is not a view.
+bool IsSectionAssemblyComponent(std::string_view name) {
+  const std::size_t instance = name.rfind('-');
+  return instance != std::string_view::npos && instance + 1u < name.size() &&
+         std::all_of(name.begin() + static_cast<std::ptrdiff_t>(instance + 1u),
+                     name.end(),
+                     [](char c) { return c >= '0' && c <= '9'; }) &&
+         IsSectionAssemblyName(name.substr(0u, instance));
+}
+
 // The name of a view object without its number, such as "Drawing View".
 std::string_view ViewNameStem(std::string_view name) {
   const std::size_t end = name.find_last_not_of("0123456789");
@@ -378,6 +389,12 @@ FindViewObjects(std::span<const uint8_t> data,
   if (common == tokens.end() || (common->first & 0x8000u) == 0u)
     return names;
   const uint16_t view_token = common->first;
+  // A view with a name of its own, without a number.
+  for (const NamedOffset &item : names) {
+    if (ViewNameStem(item.name).empty() && !IsSectionAssemblyName(item.name) &&
+        token(marker(item)) == view_token)
+      last[item.name] = marker(item);
+  }
 
   for (std::size_t offset = 2u;
        offset + kUtf16Marker.size() + 1u <= data.size(); ++offset) {
@@ -532,6 +549,41 @@ bool IsPlacementRecord(std::span<const uint8_t> data, std::size_t offset,
   });
 }
 
+// Up to version 2200, a placement only has the clip rectangle and its centre,
+// followed by the two numbers of the scale.
+constexpr std::size_t kOldestPlacementBytes = 72u;
+
+bool IsOldestPlacementRecord(std::span<const uint8_t> data, std::size_t offset,
+                             std::array<double, 11> &values) {
+  constexpr double kToleranceM = 1e-9;
+  constexpr double kSmallestViewM = 1e-5;
+  constexpr double kMaximumScale = 1e4;
+  if (offset > data.size() || data.size() - offset < kOldestPlacementBytes)
+    return false;
+  std::array<double, 9> stored{};
+  for (std::size_t index = 0u; index < stored.size(); ++index) {
+    stored[index] = ReadF64Le(data, offset + index * sizeof(double));
+    if (!std::isfinite(stored[index]))
+      return false;
+  }
+  const auto is_scale = [](double value) {
+    return value > 0.0 && value <= kMaximumScale;
+  };
+  if (!(stored[2] - stored[0] > kSmallestViewM) ||
+      !(stored[3] - stored[1] > kSmallestViewM) ||
+      std::abs((stored[0] + stored[2]) / 2.0 - stored[4]) > kToleranceM ||
+      std::abs((stored[1] + stored[3]) / 2.0 - stored[5]) > kToleranceM ||
+      std::abs(stored[6]) > kToleranceM || !is_scale(stored[7]) ||
+      !is_scale(stored[8]))
+    return false;
+  std::copy_n(stored.begin(), 4u, values.begin());
+  std::copy_n(stored.begin(), 4u, values.begin() + 4);
+  values[8] = stored[4];
+  values[9] = stored[5];
+  values[10] = stored[6];
+  return true;
+}
+
 double ColumnDot(const std::array<double, 9> &matrix, std::size_t column,
                  Vec3 point) {
   return matrix[column] * point.x + matrix[column + 3u] * point.y +
@@ -541,24 +593,25 @@ double ColumnDot(const std::array<double, 9> &matrix, std::size_t column,
 /// The display mode follows the placement after a few optional fields. It is
 /// found by the constant bytes behind it: a mode and three more 16-bit fields,
 /// then 02 00 00 00 00 00 FF FF FF FF. The last field is 0 for shaded views
-/// without edges.
+/// without edges. Up to version 2200, it is missing.
 void ReadDisplayMode(std::span<const uint8_t> data, std::size_t offset,
-                     DrawingViewPlacement &placement) {
+                     bool oldest, DrawingViewPlacement &placement) {
   constexpr std::array<uint8_t, 10> kAfterMode = {2, 0, 0, 0, 0, 0, 0xFF, 0xFF,
                                                   0xFF, 0xFF};
-  constexpr std::size_t kModeBytes = 8u;
+  const std::size_t mode_bytes = oldest ? 6u : 8u;
   constexpr std::size_t kSearchBytes = 1024u;
   const std::size_t end = std::min(data.size(), offset + kSearchBytes);
-  for (; offset + kModeBytes + kAfterMode.size() <= end; ++offset) {
+  for (; offset + mode_bytes + kAfterMode.size() <= end; ++offset) {
     const uint16_t mode = ReadU16Le(data, offset);
     if (mode > 3u || ReadU16Le(data, offset + 2u) > 1u ||
-        ReadU16Le(data, offset + 6u) > 1u ||
+        ReadU16Le(data, offset + mode_bytes - 2u) > 1u ||
         !std::equal(kAfterMode.begin(), kAfterMode.end(),
                     data.begin() +
-                        static_cast<std::ptrdiff_t>(offset + kModeBytes)))
+                        static_cast<std::ptrdiff_t>(offset + mode_bytes)))
       continue;
     placement.display_mode = static_cast<DrawingDisplayMode>(mode);
     placement.shaded_without_edges =
+        !oldest &&
         placement.display_mode == DrawingDisplayMode::kShaded &&
         ReadU16Le(data, offset + 6u) == 0u;
     return;
@@ -671,6 +724,21 @@ bool ClipLineToEllipse(Rect2 bounds, Vec2 &start, Vec2 &end) {
 }
 
 bool ClipToView(const DrawingViewPlacement &placement, Vec2 &start, Vec2 &end) {
+  // The outermost edges are on the border, which rounding can exceed.
+  constexpr double kToleranceM = 1e-7;
+  const Rect2 &clip = placement.clip_bounds;
+  const auto inside = [&](Vec2 point) {
+    return point.x >= clip.min.x - kToleranceM &&
+           point.x <= clip.max.x + kToleranceM &&
+           point.y >= clip.min.y - kToleranceM &&
+           point.y <= clip.max.y + kToleranceM;
+  };
+  if (!placement.round_clip && inside(start) && inside(end)) {
+    for (Vec2 *point : {&start, &end})
+      *point = {std::clamp(point->x, clip.min.x, clip.max.x),
+                std::clamp(point->y, clip.min.y, clip.max.y)};
+    return true;
+  }
   return placement.round_clip
              ? ClipLineToEllipse(placement.clip_bounds, start, end)
              : ClipLine(placement.clip_bounds, start, end);
@@ -736,20 +804,29 @@ Vec3 Placed(Vec3 point, const DrawingComponent &component) {
           p.z * component.scale + component.translation.z};
 }
 
-/// The box around the stored boxes of all components, if all have one.
-Bounds3 StoredBounds(const AssemblyState &state) {
+/// The box around the stored box of a component at its place.
+Bounds3 StoredBounds(const DrawingComponent &component) {
   Bounds3 bounds;
-  for (const DrawingComponent *component : state.components) {
-    if (!component->box)
-      return {};
-    const auto &box = *component->box;
-    for (unsigned corner = 0u; corner < 8u; ++corner) {
-      const Vec3 point = {box[corner & 1u].x, box[(corner >> 1u) & 1u].y,
-                          box[(corner >> 2u) & 1u].z};
-      ExtendBounds(bounds, Placed(point, *component));
-    }
+  if (!component.box)
+    return bounds;
+  const auto &box = *component.box;
+  for (unsigned corner = 0u; corner < 8u; ++corner) {
+    const Vec3 point = {box[corner & 1u].x, box[(corner >> 1u) & 1u].y,
+                        box[(corner >> 2u) & 1u].z};
+    ExtendBounds(bounds, Placed(point, component));
   }
   return bounds;
+}
+
+/// Whether the component is an assembly itself. Its components follow with
+/// their own faces.
+bool IsSubassembly(const AssemblyState &state,
+                   const DrawingComponent &component) {
+  const std::string prefix = component.name + "/";
+  return std::any_of(state.names.begin(), state.names.end(),
+                     [&](std::string_view name) {
+                       return name.starts_with(prefix);
+                     });
 }
 
 FaceTessellation Placed(const FaceTessellation &face,
@@ -1363,12 +1440,14 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
 
 // The faces of an assembly in one configuration, for a view whose cached edges
 // do not name the components. Returns nothing if the cache has several
-// different states of the assembly in this configuration.
+// different states of the assembly in this configuration. Old versions do not
+// store the configuration of the assembly. Then the state is only known if all
+// views show the same one, as `only_configuration` tells.
 std::vector<FaceTessellation>
 FacesOfConfiguration(std::span<const FaceTessellation> faces,
                      std::span<const DrawingComponent> components,
-                     std::string_view document,
-                     std::string_view configuration) {
+                     std::string_view document, std::string_view configuration,
+                     bool only_configuration) {
   if (document.empty() || configuration.empty())
     return {};
   const auto same_place = [](const DrawingComponent *a,
@@ -1381,8 +1460,9 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
   };
   std::vector<const DrawingComponent *> found;
   for (const AssemblyState &state : GroupComponents(components)) {
+    const std::string &stored = state.components.front()->top_configuration;
     if (state.name != document ||
-        state.components.front()->top_configuration != configuration)
+        (stored != configuration && !(stored.empty() && only_configuration)))
       continue;
     if (found.empty())
       found = state.components;
@@ -1502,11 +1582,13 @@ ModelsFillingView(const DrawingViewPlacement &placement,
                   std::string_view document) {
   // The mesh is coarser than the exact edges that define the rectangle.
   constexpr double kToleranceM = 5e-4;
+  constexpr double kExactToleranceM = 1e-6;
   // In version 3100, the rectangle is larger than the model.
   constexpr double kOldEnlargement = 1.2;
   std::vector<std::vector<FaceTessellation>> models;
   // SolidWorks derives the rectangle of an assembly from the boxes of its
-  // components. They can be larger than the mesh, but are not always known.
+  // components. They can be larger than the mesh. That one is the best guess
+  // for components without a box.
   std::vector<Bounds3> stored_bounds;
   std::map<uint64_t, std::vector<const FaceTessellation *>> groups;
   for (const FaceTessellation &face : faces)
@@ -1535,23 +1617,36 @@ ModelsFillingView(const DrawingViewPlacement &placement,
     for (const AssemblyState &state : GroupComponents(components)) {
       auto &model = models.emplace_back();
       bool complete = true;
+      Bounds3 boxes;
       for (const DrawingComponent *component : state.components) {
         const auto mesh = meshes.find(
             {component->referenced_document, component->configuration});
         if (mesh == meshes.end()) {
-          complete = false;
+          complete &= IsSubassembly(state, *component);
           continue;
         }
-        for (const FaceTessellation *face : groups[mesh->second])
+        Bounds3 box = StoredBounds(*component);
+        const bool has_box = box.valid;
+        for (const FaceTessellation *face : groups[mesh->second]) {
           model.push_back(Placed(*face, *component));
+          if (has_box)
+            continue;
+          for (const Vec3 &vertex : model.back().vertices)
+            ExtendBounds(box, vertex);
+        }
+        if (box.valid) {
+          ExtendBounds(boxes, box.min);
+          ExtendBounds(boxes, box.max);
+        }
       }
       stored_bounds.resize(models.size());
       if (complete)
-        stored_bounds.back() = StoredBounds(state);
+        stored_bounds.back() = boxes;
     }
   }
   stored_bounds.resize(models.size());
   std::vector<std::vector<FaceTessellation>> found;
+  std::vector<bool> is_exact;
   for (std::size_t index = 0u; index < models.size(); ++index) {
     std::vector<FaceTessellation> &model = models[index];
     Bounds3 bounds;
@@ -1575,8 +1670,21 @@ ModelsFillingView(const DrawingViewPlacement &placement,
                               });
           });
     };
-    if (std::none_of(found.begin(), found.end(), is_same))
-      found.push_back(std::move(model));
+    if (std::any_of(found.begin(), found.end(), is_same))
+      continue;
+    is_exact.push_back(
+        FillsClipBounds(placement, bounds, kExactToleranceM) ||
+        FillsClipBounds(placement, stored_bounds[index], kExactToleranceM));
+    found.push_back(std::move(model));
+  }
+  // Configurations of a part can differ by less than the tolerance.
+  if (found.size() > 1u &&
+      std::count(is_exact.begin(), is_exact.end(), true) == 1) {
+    const auto exact = std::find(is_exact.begin(), is_exact.end(), true);
+    std::vector<FaceTessellation> model =
+        std::move(found[static_cast<std::size_t>(exact - is_exact.begin())]);
+    found.clear();
+    found.push_back(std::move(model));
   }
   return found;
 }
@@ -1603,6 +1711,11 @@ std::vector<std::pair<std::size_t, std::size_t>>
 MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
                         const std::vector<DrawingViewPlacement> &placements,
                         const Unresolved &unresolved) {
+  std::set<std::string_view> known;
+  for (const CachedDrawingView &bucket : buckets) {
+    if (!unresolved(bucket))
+      known.insert(bucket.name);
+  }
   std::vector<std::size_t> views;
   bool has_alternate_position = false;
   for (std::size_t i = 0u; i < placements.size(); ++i) {
@@ -1614,16 +1727,18 @@ MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
     for (std::size_t j = first_alternate; j < i; ++j)
       views.push_back(j);
   }
+  std::erase_if(views, [&](std::size_t view) {
+    return known.contains(placements[view].name);
+  });
   std::vector<std::size_t> open;
   for (std::size_t i = 0u; i < buckets.size(); ++i) {
     if (unresolved(buckets[i]))
       open.push_back(i);
   }
-  if (!has_alternate_position || open.size() != buckets.size() ||
-      open.size() > views.size())
+  if (!has_alternate_position || open.size() > views.size())
     return {};
   const auto fits = [&](std::size_t bucket, std::size_t view) {
-    return MatchesViewSignature(placements[views[view]], buckets[bucket]);
+    return MatchesViewSignature(placements[views[view]], buckets[open[bucket]]);
   };
   // The first and the last view that each bucket can have in this order.
   std::vector<std::size_t> first(open.size()), last(open.size());
@@ -1652,7 +1767,8 @@ MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
     } else {
       std::size_t count = 0u;
       for (std::size_t j = first[i]; j <= last[i]; ++j) {
-        if (fits(i, j) && FillsClipBounds(placements[views[j]], buckets[i])) {
+        if (fits(i, j) &&
+            FillsClipBounds(placements[views[j]], buckets[open[i]])) {
           found = j;
           ++count;
         }
@@ -1661,7 +1777,7 @@ MatchAlternatePositions(const std::vector<CachedDrawingView> &buckets,
         found.reset();
     }
     if (found)
-      matches.emplace_back(i, views[*found]);
+      matches.emplace_back(open[i], views[*found]);
   }
   return matches;
 }
@@ -1745,6 +1861,21 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     bool named = false;
     bool part = false;
   };
+  // Whether the bucket has the name of a view that has another bucket at its
+  // own scale.
+  const auto enlarges_another_view = [&](std::size_t i) {
+    return std::any_of(
+        placements.begin(), placements.end(),
+        [&](const DrawingViewPlacement &item) {
+          return item.name == buckets[i].name &&
+                 item.scale * buckets[i].scale_denominator < 1.0 - 1e-7 &&
+                 std::any_of(buckets.begin(), buckets.end(),
+                             [&](const CachedDrawingView &other) {
+                               return other.name == item.name &&
+                                      MatchesScaleAndDirection(item, other);
+                             });
+        });
+  };
   std::vector<Match> matches;
   for (std::size_t i = 0u; i < buckets.size(); ++i) {
     std::vector<Match> candidates;
@@ -1767,8 +1898,11 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
           buckets.begin(), buckets.end(), [&](const CachedDrawingView &item) {
             return item.name == placement.name;
           });
-      if (fit->cut_sides >= 3 || fit->detail_sides >= 2 ||
-          (fit->detail_sides == 1 && placement.renamed && !has_bucket))
+      // The detail of a section is round, so its edges end before the margin.
+      const bool can_be_detail =
+          placement.renamed && !has_bucket &&
+          (fit->detail_sides == 1 || enlarges_another_view(i));
+      if (fit->cut_sides >= 3 || fit->detail_sides >= 2 || can_be_detail)
         candidates.push_back({i, j, false, fit->detail_sides == 0});
     }
     if (candidates.size() == 1u)
@@ -2209,12 +2343,20 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
   return by_order;
 }
 
-bool HasUsableEdges(const DrawingViewPlacement &placement,
+bool HasActiveEdges(const DrawingViewPlacement &placement,
                     const CachedDrawingView &bucket) {
   return !bucket.source_lines.empty() &&
          (!bucket.only_suppressed_edges ||
           placement.display_mode.value_or(DrawingDisplayMode::kShaded) ==
               DrawingDisplayMode::kShaded);
+}
+
+// Edges in the plane of the sheet are those of the finished view, even if they
+// are only in the suppressed cache. It does not tell which ones are hidden.
+bool HasUsableEdges(const DrawingViewPlacement &placement,
+                    const CachedDrawingView &bucket) {
+  return HasActiveEdges(placement, bucket) ||
+         (bucket.on_sheet && !bucket.source_lines.empty());
 }
 
 // The cache has the pieces of a broken view on the sheet, the edges of the
@@ -2231,7 +2373,7 @@ bool PrepareBrokenView(std::vector<CachedDrawingView> &buckets,
     if (bucket.name != placement.name || !HasUsableEdges(placement, bucket))
       continue;
     has_edges = true;
-    if (!bucket.on_sheet)
+    if (!bucket.on_sheet || !HasActiveEdges(placement, bucket))
       continue;
     for (const Line3D &line : bucket.source_lines) {
       for (const Vec3 &point : {line.start, line.end}) {
@@ -2509,7 +2651,8 @@ Result<std::vector<DrawingViewPlacement>>
 DrawingGeometryReader::ReadViewPlacements(
     std::span<const uint8_t> definition,
     std::span<const std::string> view_names) {
-  const std::set<std::string> known_names(view_names.begin(), view_names.end());
+  std::set<std::string> known_names(view_names.begin(), view_names.end());
+  std::erase_if(known_names, IsSectionAssemblyComponent);
   const std::vector<NamedOffset> names =
       FindViewObjects(definition, known_names);
   if (names.empty()) {
@@ -2526,9 +2669,28 @@ DrawingGeometryReader::ReadViewPlacements(
 
   std::vector<DrawingViewPlacement> placements;
   std::set<std::string> seen;
-  for (std::size_t offset = 112u; offset + 88u <= definition.size(); ++offset) {
+  // The section assemblies whose name directly precedes a placement.
+  std::set<std::string> direct_sections;
+  constexpr std::size_t kFirstOffset = 112u;
+  constexpr std::size_t kPlacementBytes = 88u;
+  std::array<double, 9> matrix{};
+  Vec3 translation;
+  double scale = 0.0;
+  bool oldest = true;
+  for (std::size_t offset = kFirstOffset;
+       oldest && offset + kPlacementBytes <= definition.size(); ++offset) {
     std::array<double, 11> values{};
-    if (!IsPlacementRecord(definition, offset, values))
+    oldest = !IsPlacementRecord(definition, offset, values) ||
+             !ReadPlacementTransform(definition, offset, matrix, translation,
+                                     scale);
+  }
+  const auto is_record = oldest ? IsOldestPlacementRecord : IsPlacementRecord;
+  const std::size_t record_bytes =
+      oldest ? kOldestPlacementBytes : kPlacementBytes;
+  for (std::size_t offset = kFirstOffset;
+       offset + record_bytes <= definition.size(); ++offset) {
+    std::array<double, 11> values{};
+    if (!is_record(definition, offset, values))
       continue;
     const auto name =
         std::upper_bound(names.begin(), names.end(), offset,
@@ -2565,8 +2727,24 @@ DrawingGeometryReader::ReadViewPlacements(
       auto listed = owner_position;
       while (listed != names.begin() && listed->renamed)
         --listed;
-      if (IsSectionAssemblyName(listed->name) && !seen.contains(listed->name))
-        owner_position = listed;
+      if (IsSectionAssemblyName(listed->name)) {
+        // A placement before the object of the section assembly was that of a
+        // view that is not listed.
+        const auto wrong = [&](const DrawingViewPlacement &item) {
+          return item.name == listed->name &&
+                 item.source_offset < listed->offset;
+        };
+        if (direct_sections.contains(listed->name) &&
+            std::erase_if(placements, wrong) > 0u) {
+          direct_sections.erase(listed->name);
+          seen.erase(listed->name);
+        }
+        if (!seen.contains(listed->name))
+          owner_position = listed;
+      }
+    } else if (IsSectionAssemblyName(owner_position->name) &&
+               !seen.contains(owner_position->name)) {
+      direct_sections.insert(owner_position->name);
     }
     // The placement of a view follows those of the views that it contains.
     if (!closes_parent && seen.contains(owner_position->name)) {
@@ -2593,12 +2771,12 @@ DrawingGeometryReader::ReadViewPlacements(
     placement.outer_bounds = {{values[0], values[1]}, {values[2], values[3]}};
     placement.clip_bounds = {{values[4], values[5]}, {values[6], values[7]}};
     placement.center = {values[8], values[9]};
-    ReadDisplayMode(definition, offset + 88u, placement);
+    ReadDisplayMode(definition, offset + record_bytes, oldest, placement);
     for (std::size_t k = 1u; k <= alternate_count; ++k)
       placements[placements.size() - k].alternate_position = true;
     seen.insert(placement.name);
     placements.push_back(std::move(placement));
-    offset += 87u;
+    offset += record_bytes - 1u;
   }
   if (placements.empty()) {
     return Result<std::vector<DrawingViewPlacement>>::Err(
@@ -2795,6 +2973,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     DrawingViewPlacement placement;
     const DrawingViewPlacement *whole;
   };
+  const bool views_have_one_configuration = std::all_of(
+      keyword_views->configurations.begin(),
+      keyword_views->configurations.end(), [&](const auto &item) {
+        return item.second == keyword_views->configurations.begin()->second;
+      });
   std::vector<PlacedView> placed_views;
   for (const DrawingViewPlacement &whole : placements) {
     const auto broken = broken_views.find(whole.name);
@@ -2839,6 +3022,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       bucket = &view_from_faces;
     }
     const DrawingViewPlacement *const whole_view = whole;
+    // Edges of the model, visible or not.
+    bool has_all_edges = false;
     std::vector<FaceTessellation> model_faces;
     const auto document = keyword_views->documents.find(placement.name);
     const std::string_view view_document =
@@ -2851,9 +3036,12 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     };
     if (bucket == nullptr || !HasUsableEdges(placement, *bucket)) {
       const Rect2 &clip = placement.clip_bounds;
-      if (placement.display_mode == DrawingDisplayMode::kShaded &&
-          clip.max.x > 0.0 && clip.max.y > 0.0 && clip.min.x < width &&
-          clip.min.y < height)
+      // Other views without edges are hidden ones, unless no view has any.
+      const bool can_be_shown =
+          placement.display_mode == DrawingDisplayMode::kShaded ||
+          (placement.display_mode.has_value() && buckets.empty());
+      if (can_be_shown && clip.max.x > 0.0 && clip.max.y > 0.0 &&
+          clip.min.x < width && clip.min.y < height)
         model_faces = faces_filling_view();
       // A model never fills the rectangle of a detail or cropped view.
       if (model_faces.empty() &&
@@ -2862,7 +3050,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         model_faces = FacesOfConfiguration(
             face_tessellations, components,
             ValueOfView(keyword_views->documents, placement),
-            ValueOfView(keyword_views->configurations, placement));
+            ValueOfView(keyword_views->configurations, placement),
+            views_have_one_configuration);
       if (model_faces.empty()) {
         report(sheet.views_without_edges, placement.name);
         continue;
@@ -2875,6 +3064,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         view_from_faces.source_lines =
             internal::FindFaceEdges(model_faces, {m[2], m[5], m[8]});
       bucket = &view_from_faces;
+      has_all_edges = true;
     }
     if (std::find(views_by_order.begin(), views_by_order.end(),
                   placement.name) != views_by_order.end())
@@ -2901,7 +3091,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         };
         view_faces = FacesOfConfiguration(
             face_tessellations, components, value_of(keyword_views->documents),
-            value_of(keyword_views->configurations));
+            value_of(keyword_views->configurations),
+            views_have_one_configuration);
       }
       faces_are_known = !view_faces.empty();
     }
@@ -2939,7 +3130,8 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         display_mode == DrawingDisplayMode::kWireframe ||
         (remove_hidden_edges && bucket->has_suppressed_edge_cache &&
          !bucket->only_suppressed_edges) ||
-        placement.display_mode == DrawingDisplayMode::kHiddenLinesRemoved;
+        (placement.display_mode == DrawingDisplayMode::kHiddenLinesRemoved &&
+         !has_all_edges);
     // Record 0x31 is a silhouette. Where hidden edges are removed, all of them
     // are visible. Where they are shown, the record does not tell whether it is
     // hidden, but the faces do. The model can be stored with and without a
@@ -3099,6 +3291,16 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                    "Contents/VBLists/uiViewBucket_c/" + placement.name +
                        "/offset=" + std::to_string(edge.source_offset)});
       }
+      LineStyle hatch_style;
+      hatch_style.source_line_weight = hatch_line_weight;
+      for (const Line3D &line : bucket->hatch_lines)
+        section_hatch_lines.push_back(
+            Line2D{{line.start.x + placement.center.x,
+                    line.start.y + placement.center.y},
+                   {line.end.x + placement.center.x,
+                    line.end.y + placement.center.y},
+                   hatch_style,
+                   "Contents/VBLists/hatch/" + placement.name});
       continue;
     }
 

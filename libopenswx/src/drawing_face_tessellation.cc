@@ -209,21 +209,39 @@ std::optional<std::size_t> ReadPlacement(std::span<const uint8_t> data,
   return offset;
 }
 
-/// Reads the box of a component: its centre, two opposite corners and radius.
+/// Reads the box of a component: the centre of a sphere, two opposite corners
+/// and the radius of the sphere. Its centre can differ from that of the box.
 std::optional<std::array<Vec3, 2>> ReadBox(std::span<const uint8_t> data,
                                            std::size_t offset) {
   constexpr double kToleranceM = 1e-6;
-  std::array<double, 9> values{};
+  std::array<double, 10> values{};
   if (!Has(data, offset, values.size() * sizeof(double))) return std::nullopt;
   for (double& value : values) {
     value = ReadF64Le(data, offset);
     if (!std::isfinite(value)) return std::nullopt;
     offset += sizeof(double);
   }
+  bool same_centre = true;
+  bool contains_centre = true;
+  double half_size = 0.0;
+  double farthest_square = 0.0;
   for (std::size_t axis = 0; axis < 3u; ++axis) {
-    const double middle = (values[3u + axis] + values[6u + axis]) / 2.0;
-    if (std::abs(values[axis] - middle) > kToleranceM) return std::nullopt;
+    const double high = values[3u + axis];
+    const double low = values[6u + axis];
+    const double centre = values[axis];
+    same_centre &= std::abs(centre - (high + low) / 2.0) <= kToleranceM;
+    contains_centre &=
+        centre <= high + kToleranceM && centre >= low - kToleranceM;
+    half_size = std::max(half_size, (high - low) / 2.0);
+    const double farthest = std::max(high - centre, centre - low);
+    farthest_square += farthest * farthest;
   }
+  // The sphere is around the model, which touches all sides of the box.
+  const double radius = values[9];
+  const bool sphere_fits =
+      contains_centre && radius >= half_size - kToleranceM &&
+      radius <= std::sqrt(farthest_square) + kToleranceM;
+  if (!same_centre && !sphere_fits) return std::nullopt;
   const std::array<Vec3, 2> box = {Vec3{values[3], values[4], values[5]},
                                    Vec3{values[6], values[7], values[8]}};
   const double size =

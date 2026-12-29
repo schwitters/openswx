@@ -221,7 +221,8 @@ void AppendUtf8(std::string &output, uint16_t codepoint) {
 }
 
 std::optional<std::string> ReadUtf16Field(std::span<const uint8_t> data,
-                                          std::size_t offset) {
+                                          std::size_t offset,
+                                          std::size_t maximum_units = 127u) {
   if (offset + 4u > data.size() ||
       !std::equal(kUtf16Marker.begin(), kUtf16Marker.end(),
                   data.begin() + static_cast<std::ptrdiff_t>(offset))) {
@@ -229,7 +230,7 @@ std::optional<std::string> ReadUtf16Field(std::span<const uint8_t> data,
   }
   const std::size_t units = data[offset + 3u];
   const std::size_t start = offset + 4u;
-  if (units == 0u || units == 0xFFu || units > 127u ||
+  if (units == 0u || units == 0xFFu || units > maximum_units ||
       units > (data.size() - start) / 2u) {
     return std::nullopt;
   }
@@ -243,6 +244,91 @@ std::optional<std::string> ReadUtf16Field(std::span<const uint8_t> data,
     AppendUtf8(value, codepoint);
   }
   return value;
+}
+
+/// How the texts up to version 2200 refer to their origin.
+enum class OldestAlignment : uint32_t {
+  kTopLeft = 0u,
+  kBottomLeft = 1u,
+  kTopCentre = 5u,
+};
+
+/// A text up to version 2200. It has its own payload, a size, and all lines of
+/// the text in one field.
+struct OldestText {
+  Vec2 origin;
+  double z = 0.0;
+  /// Of the whole text. Tables and dimensions have no valid value.
+  double height_m = 0.0;
+  OldestAlignment alignment = OldestAlignment::kTopLeft;
+  std::string value;
+};
+
+std::optional<OldestText> ReadOldestText(std::span<const uint8_t> data,
+                                         std::size_t offset) {
+  constexpr uint32_t kPayload = 7u;
+  constexpr uint32_t kFixedBytes = 130u;
+  constexpr uint32_t kBytesPerCharacter = 6u;
+  constexpr std::size_t kAlignmentOffset = 48u;
+  constexpr std::size_t kFieldOffset = 56u;
+  constexpr std::size_t kMaximumUnits = 254u;
+  if (offset > data.size() || data.size() - offset < kFieldOffset + 4u ||
+      ReadU32Le(data, offset + 4u) != kPayload ||
+      ReadU32Le(data, offset) !=
+          kFixedBytes + kBytesPerCharacter * data[offset + kFieldOffset + 3u])
+    return std::nullopt;
+  auto value = ReadUtf16Field(data, offset + kFieldOffset, kMaximumUnits);
+  const uint32_t alignment = ReadU32Le(data, offset + kAlignmentOffset);
+  if (!value ||
+      (alignment != static_cast<uint32_t>(OldestAlignment::kTopLeft) &&
+       alignment != static_cast<uint32_t>(OldestAlignment::kBottomLeft) &&
+       alignment != static_cast<uint32_t>(OldestAlignment::kTopCentre)))
+    return std::nullopt;
+  return OldestText{
+      {ReadF64Le(data, offset + 8u), ReadF64Le(data, offset + 16u)},
+      ReadF64Le(data, offset + 24u),
+      ReadF64Le(data, offset + 32u),
+      static_cast<OldestAlignment>(alignment),
+      std::move(*value)};
+}
+
+struct SymbolName {
+  std::string library;
+  std::string name;
+};
+
+/// The symbol that a text like "<MOD-DIAM>" up to version 2200 stands for.
+std::optional<SymbolName> ParseSymbolText(std::string_view text) {
+  if (text.size() < 5u || text.front() != '<' || text.back() != '>')
+    return std::nullopt;
+  text = text.substr(1u, text.size() - 2u);
+  const std::size_t dash = text.find('-');
+  if (dash == std::string_view::npos || dash == 0u ||
+      dash + 1u == text.size() ||
+      !std::all_of(text.begin(), text.end(), [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+               c == '_';
+      }))
+    return std::nullopt;
+  return SymbolName{std::string(text.substr(0u, dash)),
+                    std::string(text.substr(dash + 1u))};
+}
+
+/// The lines of a text without empty ones at its end.
+std::vector<std::string> SplitLines(std::string_view text) {
+  std::vector<std::string> lines;
+  while (true) {
+    const std::size_t end = text.find('\n');
+    std::string line(text.substr(0u, end));
+    std::erase(line, '\r');
+    lines.push_back(std::move(line));
+    if (end == std::string_view::npos)
+      break;
+    text.remove_prefix(end + 1u);
+  }
+  while (lines.size() > 1u && lines.back().empty())
+    lines.pop_back();
+  return lines;
 }
 
 struct ViewReference {
@@ -260,6 +346,7 @@ struct TextStyleReference {
   double height_m = 0.0;
   std::string font_family;
   uint32_t flags = 0;
+  double rotation = 0.0;
 };
 
 struct LineStyleReference {
@@ -460,7 +547,8 @@ std::vector<TextStyleReference> FindTextStyles(std::span<const uint8_t> data) {
       continue;
     }
     styles.push_back({offset, height, *style_name,
-                      ReadU32Le(data, offset + 36u)});
+                      ReadU32Le(data, offset + 36u),
+                      ReadF64Le(data, offset + 20u)});
     offset += kTextStylePrefixBytes - 1u;
   }
   return styles;
@@ -478,6 +566,103 @@ FindTextStyle(const std::vector<TextStyleReference> &styles,
     return nullptr;
   const auto &style = *std::prev(next);
   return offset - style.offset <= kMaximumTextStyleDistance ? &style : nullptr;
+}
+
+struct SymbolRecord {
+  Vec2 origin;
+  double rotation = 0.0;
+  double size = 0.0;
+  SymbolName name;
+};
+
+/// The symbol at the offset, unless its lines and circles follow.
+std::optional<SymbolRecord>
+ReadSymbol(std::span<const uint8_t> data,
+           const std::vector<TextStyleReference> &text_styles,
+           std::size_t offset) {
+  if (const auto text = ReadOldestText(data, offset)) {
+    auto name = ParseSymbolText(text->value);
+    const auto *style = FindTextStyle(text_styles, offset);
+    if (!name || style == nullptr ||
+        text->alignment != OldestAlignment::kBottomLeft)
+      return std::nullopt;
+    return SymbolRecord{text->origin, style->rotation, style->height_m,
+                        std::move(*name)};
+  }
+  if (ReadU32Le(data, offset + 4u) != kSymbolPayload)
+    return std::nullopt;
+  std::size_t library_offset = offset + kTextPrefixBytes;
+  auto library = ReadUtf16Field(data, library_offset);
+  if (!library) {
+    library_offset -= kMissingTextBytes;
+    library = ReadUtf16Field(data, library_offset);
+  }
+  if (!library)
+    return std::nullopt;
+  // A marker and a count precede the UTF-16 characters.
+  const std::size_t name_offset =
+      library_offset + 4u + 2u * data[library_offset + 3u];
+  auto name = ReadUtf16Field(data, name_offset);
+  if (!name)
+    return std::nullopt;
+  const std::size_t end = name_offset + 4u + 2u * data[name_offset + 3u];
+  if (end + 12u <= data.size()) {
+    // The number of lines and circles, followed by the first one.
+    const uint32_t opcode = ReadU32Le(data, end + 4u);
+    const uint32_t payload = ReadU32Le(data, end + 8u);
+    if ((IsOneOf(kLineOpcodes, opcode) && payload == kTwoPointPayload) ||
+        (IsOneOf(kArcOpcodes, opcode) &&
+         (payload == kArcPayload || payload == kSymbolArcPayload)))
+      return std::nullopt;
+  }
+  return SymbolRecord{
+      {ReadF64Le(data, offset + 8u), ReadF64Le(data, offset + 16u)},
+      ReadF64Le(data, library_offset - 16u),
+      ReadF64Le(data, library_offset - 8u),
+      {std::move(*library), std::move(*name)}};
+}
+
+/// Adds one annotation for each line. Their origins are on the base line.
+void AppendOldestText(const OldestText &text, const TextStyleReference &style,
+                      uint32_t rgb, const std::string &source,
+                      double sheet_height_m,
+                      std::vector<TextAnnotation> &annotations) {
+  constexpr double kLineHeightPerCapHeight = 4.0 / 3.0;
+  const std::vector<std::string> lines = SplitLines(text.value);
+  const auto line_count = static_cast<double>(lines.size());
+  // For example, 104000 m in tables.
+  const bool has_height =
+      text.height_m > 0.0 && text.height_m <= sheet_height_m;
+  const double line_height = has_height
+                                 ? text.height_m / line_count
+                                 : style.height_m * kLineHeightPerCapHeight;
+  double rotation = std::remainder(style.rotation, kTwoPi);
+  if (std::abs(rotation) < 1e-10)
+    rotation = 0.0;
+  for (std::size_t index = 0u; index < lines.size(); ++index) {
+    if (lines[index].empty())
+      continue;
+    const double down =
+        text.alignment == OldestAlignment::kBottomLeft
+            ? line_height * (static_cast<double>(index) + 1.0 - line_count)
+            : line_height * (static_cast<double>(index) + 1.0);
+    TextAnnotation annotation{
+        lines[index],
+        {text.origin.x + std::sin(rotation) * down,
+         text.origin.y - std::cos(rotation) * down},
+        rotation,
+        style.height_m,
+        0.0,
+        style.font_family,
+        source,
+        text.alignment == OldestAlignment::kTopCentre ? TextAnchor::kMiddle
+                                                      : TextAnchor::kStart};
+    annotation.bold = (style.flags & kBoldFlag) != 0u;
+    annotation.italic = (style.flags & kItalicFlag) != 0u;
+    annotation.underline = (style.flags & kUnderlineFlag) != 0u;
+    annotation.rgb = rgb;
+    annotations.push_back(std::move(annotation));
+  }
 }
 
 std::optional<double> ReadTextRenderedWidth(std::span<const uint8_t> data,
@@ -995,58 +1180,36 @@ Result<DisplaySymbols> DrawingGeometryReader::ReadDisplayListSymbols(
     return Result<DisplaySymbols>::Ok({});
 
   const auto line_styles = FindLineStyles(display_lists);
+  const auto text_styles = FindTextStyles(display_lists);
   DisplaySymbols symbols;
   std::set<std::tuple<double, double, std::string>> seen;
   std::set<std::string> unknown;
   for (std::size_t offset = 0;
        offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
-    if (ReadU32Le(display_lists, offset + 4u) != kSymbolPayload)
+    const auto symbol = ReadSymbol(display_lists, text_styles, offset);
+    if (!symbol)
       continue;
-    std::size_t library_offset = offset + kTextPrefixBytes;
-    auto library = ReadUtf16Field(display_lists, library_offset);
-    if (!library) {
-      library_offset -= kMissingTextBytes;
-      library = ReadUtf16Field(display_lists, library_offset);
-    }
-    if (!library)
-      continue;
-    // A marker and a count precede the UTF-16 characters.
-    const std::size_t name_offset =
-        library_offset + 4u + 2u * display_lists[library_offset + 3u];
-    const auto name = ReadUtf16Field(display_lists, name_offset);
-    if (!name)
-      continue;
-    const std::size_t end =
-        name_offset + 4u + 2u * display_lists[name_offset + 3u];
-    if (end + 12u <= display_lists.size()) {
-      // The number of lines and circles, followed by the first one.
-      const uint32_t opcode = ReadU32Le(display_lists, end + 4u);
-      const uint32_t payload = ReadU32Le(display_lists, end + 8u);
-      if ((IsOneOf(kLineOpcodes, opcode) && payload == kTwoPointPayload) ||
-          (IsOneOf(kArcOpcodes, opcode) &&
-           (payload == kArcPayload || payload == kSymbolArcPayload)))
-        continue;
-    }
     const auto owner_label = owners->Label(offset);
     if (!owner_label)
       continue;
 
-    const Vec2 origin = {ReadF64Le(display_lists, offset + 8u),
-                         ReadF64Le(display_lists, offset + 16u)};
-    const double rotation = ReadF64Le(display_lists, library_offset - 16u);
-    const double size = ReadF64Le(display_lists, library_offset - 8u);
+    const Vec2 origin = symbol->origin;
+    const double rotation = symbol->rotation;
+    const double size = symbol->size;
     if (!IsSheetCoordinate(origin.x, sheet_width_m) ||
         !IsSheetCoordinate(origin.y, sheet_height_m) ||
         !std::isfinite(rotation) || !std::isfinite(size) || size <= 1e-5 ||
         size > sheet_height_m)
       continue;
-    const std::string full_name = *library + "-" + *name;
+    const std::string full_name =
+        symbol->name.library + "-" + symbol->name.name;
     if (!seen.emplace(origin.x, origin.y, full_name).second)
       continue;
     const auto shape = std::find_if(
         std::begin(kSymbolShapes), std::end(kSymbolShapes),
         [&](const SymbolShape &candidate) {
-          return candidate.library == *library && candidate.name == *name;
+          return candidate.library == symbol->name.library &&
+                 candidate.name == symbol->name.name;
         });
     if (shape == std::end(kSymbolShapes)) {
       if (unknown.insert(full_name).second)
@@ -1162,6 +1325,23 @@ Result<std::vector<TextAnnotation>> DrawingGeometryReader::ReadDisplayListText(
   std::set<std::tuple<std::string, double, double, double, std::string>> seen;
   for (std::size_t offset = 0;
        offset + kTextPrefixBytes <= display_lists.size(); ++offset) {
+    if (const auto text = ReadOldestText(display_lists, offset);
+        text && !ParseSymbolText(text->value)) {
+      const auto owner_label = owners->Label(offset);
+      const auto *style = FindTextStyle(text_styles, offset);
+      if (!owner_label || style == nullptr ||
+          !IsSheetCoordinate(text->origin.x, sheet_width_m) ||
+          !IsSheetCoordinate(text->origin.y, sheet_height_m) ||
+          !std::isfinite(style->rotation) ||
+          std::abs(style->rotation) > kTwoPi + 1e-6)
+        continue;
+      AppendOldestText(*text, *style, FindLineStyle(line_styles, offset).rgb,
+                       "Contents/DisplayLists/text/" +
+                           std::to_string(ReadU32Le(display_lists, offset)) +
+                           "/" + *owner_label,
+                       sheet_height_m, annotations);
+      continue;
+    }
     const auto text_field = FindTextField(display_lists, offset);
     if (!text_field)
       continue;
