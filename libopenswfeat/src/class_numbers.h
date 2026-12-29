@@ -98,5 +98,14 @@ struct ResolvedClasses {
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects);
 
+/// The classes that a stream uses. Refers to objects of the caller.
+struct StreamClasses {
+  const std::vector<ClassDeclaration>& declarations;
+  const ResolvedClasses& numbers;
+  /// Of the stream of the configuration. Its classes have smaller numbers than
+  /// the first class of this stream.
+  const std::vector<ClassDeclaration>& earlier_declarations;
+};
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_CLASS_NUMBERS_H_

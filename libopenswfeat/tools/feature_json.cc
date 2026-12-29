@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #include "feature_json.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -24,6 +25,7 @@ Json ToJson(const openswfeat::Point& p);
 Json ToJson(const openswfeat::Tolerance& tolerance);
 Json ToJson(const openswfeat::Dimension& dimension);
 Json ToJson(const openswfeat::ExtrusionReference& reference);
+Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
@@ -75,6 +77,30 @@ struct ValueToJson {
   }
 };
 
+// As in ISO 8601, in UTC.
+std::string TimeText(std::chrono::sys_seconds time) {
+  const auto day = std::chrono::floor<std::chrono::days>(time);
+  const std::chrono::year_month_day date(day);
+  const std::chrono::hh_mm_ss clock(time - day);
+  constexpr std::size_t kMaxSize = 64;
+  std::array<char, kMaxSize> text{};
+  std::snprintf(text.data(), text.size(), "%04d-%02u-%02uT%02d:%02d:%02dZ",
+                static_cast<int>(date.year()),
+                static_cast<unsigned>(date.month()),
+                static_cast<unsigned>(date.day()),
+                static_cast<int>(clock.hours().count()),
+                static_cast<int>(clock.minutes().count()),
+                static_cast<int>(clock.seconds().count()));
+  return text.data();
+}
+
+Json ToJson(const openswfeat::FaceStep& step) {
+  return {{"feature", step.feature_id.value},
+          {"time", TimeText(step.time)},
+          {"kind", step.kind},
+          {"numbers", step.numbers}};
+}
+
 Json ToJson(const openswfeat::Tolerance& tolerance) {
   return {{"type", ToString(tolerance.type)},
           {"upper", tolerance.upper},
@@ -96,6 +122,8 @@ Json ToJson(const openswfeat::ExtrusionReference& reference) {
   json["feature"] =
       reference.feature_id ? Json(reference.feature_id->value) : Json(nullptr);
   json["point"] = OptionalToJson(reference.point);
+  json["face"] =
+      reference.face.empty() ? Json(nullptr) : ListToJson(reference.face);
   return json;
 }
 
@@ -317,23 +345,6 @@ Json ToJson(const openswfeat::ObjectState& state) {
   return {{"id", state.id.value}, {"suppression", ToString(state.suppression)}};
 }
 
-// As in ISO 8601, in UTC.
-std::string TimeText(std::chrono::sys_seconds time) {
-  const auto day = std::chrono::floor<std::chrono::days>(time);
-  const std::chrono::year_month_day date(day);
-  const std::chrono::hh_mm_ss clock(time - day);
-  constexpr std::size_t kMaxSize = 64;
-  std::array<char, kMaxSize> text{};
-  std::snprintf(text.data(), text.size(), "%04d-%02u-%02uT%02d:%02d:%02dZ",
-                static_cast<int>(date.year()),
-                static_cast<unsigned>(date.month()),
-                static_cast<unsigned>(date.day()),
-                static_cast<int>(clock.hours().count()),
-                static_cast<int>(clock.minutes().count()),
-                static_cast<int>(clock.seconds().count()));
-  return text.data();
-}
-
 Json StepToJson(const openswfeat::FaceStep& step,
                 const std::vector<Feature>& features) {
   return {{"feature", step.feature_id.value},
@@ -357,6 +368,32 @@ Json FaceToJson(const PartFace& face, const std::vector<Feature>& features) {
   return {{"node", face.node}, {"histories", std::move(histories)}};
 }
 
+// Adds the faces of the saved bodies that a reference means.
+void AddNodes(const std::optional<openswfeat::ExtrusionReference>& reference,
+              const std::vector<PartFace>& faces, Json& json) {
+  if (!reference || reference->face.empty()) return;
+  Json nodes = Json::array();
+  for (const auto& face : faces)
+    if (std::ranges::any_of(face.histories, [&](const auto& history) {
+          return openswfeat::IsSameFace(history.steps, reference->face);
+        }))
+      nodes.push_back(face.node);
+  json["nodes"] = std::move(nodes);
+}
+
+void AddNodes(const std::vector<Feature>& features,
+              const std::vector<PartFace>& faces, Json& json) {
+  for (std::size_t i = 0; i < features.size(); ++i) {
+    const auto& extrusion = features[i].extrusion;
+    if (!extrusion) continue;
+    Json& written = json[i]["extrusion"];
+    AddNodes(extrusion->start_reference, faces, written["start_reference"]);
+    AddNodes(extrusion->end_reference, faces, written["end_reference"]);
+    AddNodes(extrusion->second_end_reference, faces,
+             written["second_end_reference"]);
+  }
+}
+
 Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
                          const ConfigurationFaces& faces) {
   Json json{{"name", configuration.configuration},
@@ -371,6 +408,7 @@ Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
       json["faces"] = Json::array();
       for (const auto& face : faces->value())
         json["faces"].push_back(FaceToJson(face, *configuration.features));
+      AddNodes(*configuration.features, faces->value(), json["features"]);
     } else {
       json["faces_error"] = faces->error();
     }

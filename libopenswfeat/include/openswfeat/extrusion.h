@@ -6,7 +6,9 @@
 /// @file
 /// @brief Where extruded bosses and cuts start and end.
 #include <optional>
+#include <vector>
 
+#include "openswfeat/face_step.h"
 #include "openswfeat/feature_id.h"
 
 namespace openswfeat {
@@ -51,6 +53,10 @@ struct ExtrusionReference {
   std::optional<FeatureId> feature_id;
   /// Only for a vertex or a point. Absent if it cannot be read for certain.
   std::optional<Point> point;
+  /// Only for a face: the same steps as in the FaceHistory of this face. Empty
+  /// if they cannot be read for certain. The finished body does not need to
+  /// have the face, because later features can remove or change it.
+  std::vector<FaceStep> face = {};
   bool operator==(const ExtrusionReference&) const = default;
 };
 

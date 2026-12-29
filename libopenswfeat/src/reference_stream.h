@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "class_numbers.h"
 #include "openswfeat/extrusion.h"
 
 namespace openswfeat::internal {
@@ -23,11 +24,15 @@ struct StoredReference {
   /// Where the selected point is. Absent if it cannot be read for certain.
   /// Other references than those to points can have a meaningless one.
   std::optional<Point> point;
+  /// Steps of the first face, without FaceStep::feature_index. Empty if they
+  /// cannot be read for certain.
+  std::vector<FaceStep> face;
 };
 
 /// Finds the references in a part of the stream, in their order.
 [[nodiscard]] std::vector<StoredReference> FindReferences(
-    std::span<const uint8_t> data, std::size_t begin, std::size_t end);
+    std::span<const uint8_t> data, const StreamClasses& classes,
+    std::size_t begin, std::size_t end);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_REFERENCE_STREAM_H_

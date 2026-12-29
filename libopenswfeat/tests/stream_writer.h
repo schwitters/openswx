@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "modern_file_builder.h"
@@ -104,12 +105,22 @@ class FeatureWriter : public ObjectWriter {
   }
 };
 
+/// A step of a face in a reference.
+struct StoredStep {
+  /// Its number, if the class is declared in another stream.
+  std::variant<std::string, uint32_t> class_name;
+  uint32_t feature = 0;
+  std::vector<uint32_t> numbers;
+};
+
 struct StoredReferenceFields {
   uint32_t feature = 0;
   /// A face or a vertex, and not a plane or a sketch.
   bool is_on_body = true;
   std::optional<std::array<double, 3>> point;
   uint16_t version = 18000;
+  /// Replaces the face with `feature`. Each step has the next one inside.
+  std::vector<StoredStep> face = {};
 };
 
 struct StoredExtrusion {
@@ -133,9 +144,24 @@ class ExtrusionWriter : public FeatureWriter {
  public:
   using FeatureWriter::FeatureWriter;
 
+  void Face(const std::vector<StoredStep>& steps) {
+    for (const auto& step : steps) {
+      if (const auto* name = std::get_if<std::string>(&step.class_name))
+        Object(*name);
+      else
+        Tag(std::get<uint32_t>(step.class_name));
+      AppendU16(out, 0);
+      AppendU16(out, 0x8102);
+      AppendU16(out, 7);
+      AppendU32(out, step.feature);
+      AppendU32(out, 0x6b33861f);
+    }
+    for (auto step = steps.rbegin(); step != steps.rend(); ++step)
+      for (const uint32_t number : step->numbers) AppendU32(out, number);
+  }
+
   void Reference(const StoredReferenceFields& reference) {
     const auto face = [this](uint32_t feature) {
-      AppendU16(out, 0);
       AppendU16(out, 0x8101);
       AppendU16(out, 0);
       AppendU16(out, 0x8102);
@@ -157,7 +183,11 @@ class ExtrusionWriter : public FeatureWriter {
       AppendZeros(out, 20);
       for (int i = 0; i < 2; ++i)
         out.insert(out.end(), {0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54});
-      face(reference.feature);
+      AppendU16(out, 0);
+      if (reference.face.empty())
+        face(reference.feature);
+      else
+        Face(reference.face);
       // A neighbour, which must not be taken.
       face(reference.feature + 1);
     } else {

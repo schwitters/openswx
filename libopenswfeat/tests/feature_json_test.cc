@@ -123,6 +123,31 @@ TEST(FeatureJsonTest, WritesFacesAndTheirErrors) {
   EXPECT_EQ(json["features"].size(), 1);
 }
 
+TEST(FeatureJsonTest, FindsTheFacesOfAReference) {
+  openswfeat::FaceStep step;
+  step.feature_id = FeatureId{32};
+  step.kind = 81;
+  step.numbers = {1, 0, 0};
+  Feature feature;
+  auto& extrusion = feature.extrusion.emplace();
+  extrusion.end_reference = {FeatureId{32}, std::nullopt, {step}};
+  extrusion.start_reference = {FeatureId{7}, std::nullopt};
+  auto other = step;
+  other.numbers = {0, 0, 0};
+  constexpr auto kComplete = openswfeat::FaceHistoryStatus::kComplete;
+  std::vector<ConfigurationFaces> faces{
+      openswx::Result<std::vector<PartFace>>::Ok(
+          {{5, {{{other}, kComplete}}},
+           {6, {{{other}, kComplete}, {{step}, kComplete}}}})};
+  const Json written =
+      PartToJson("a", TreeWith(feature),
+                 faces)["configurations"][0]["features"][0]["extrusion"];
+  EXPECT_EQ(written["end_reference"]["face"][0]["kind"], 81);
+  EXPECT_EQ(written["end_reference"]["nodes"], Json::array({6}));
+  EXPECT_TRUE(written["start_reference"]["face"].is_null());
+  EXPECT_FALSE(written["start_reference"].contains("nodes"));
+}
+
 TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {
   openswfeat::FeatureTree tree;
   tree.configurations.emplace_back().states = {

@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -115,6 +116,18 @@ const char* StartDirection(const openswfeat::Extrusion& extrusion) {
   return *extrusion.is_start_offset_reversed ? "reversed" : "default";
 }
 
+// Prints each step as its feature, its kind and its numbers.
+void PrintReferencedFace(const Feature& feature, const char* place,
+                         const std::vector<openswfeat::FaceStep>& face) {
+  if (face.empty()) return;
+  std::cout << "reference face\t" << feature.id.value << "\t" << place;
+  for (const auto& step : face) {
+    std::cout << "\t" << step.feature_id.value << " " << step.kind;
+    for (const uint32_t number : step.numbers) std::cout << " " << number;
+  }
+  std::cout << "\n";
+}
+
 void PrintReference(
     const Feature& feature, const char* place,
     const std::optional<openswfeat::ExtrusionReference>& reference) {
@@ -130,6 +143,7 @@ void PrintReference(
               << NumberText(point->z) << "\n";
   else
     std::cout << "-\n";
+  PrintReferencedFace(feature, place, reference->face);
 }
 
 void PrintExtrusion(const Feature& feature) {

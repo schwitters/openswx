@@ -317,10 +317,16 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
        {&extrusion->end_reference, &extrusion->second_end_reference,
         &extrusion->start_reference}) {
     if (!*reference || !(*reference)->feature_id) continue;
+    for (auto& step : (*reference)->face)
+      if (const auto found =
+              std::ranges::find(known, step.feature_id, &Feature::id);
+          found != known.end())
+        step.feature_index = static_cast<std::size_t>(found - known.begin());
     if (std::ranges::find(known, *(*reference)->feature_id, &Feature::id) !=
         known.end())
       continue;
     (*reference)->feature_id.reset();
+    (*reference)->face.clear();
     if (!(*reference)->point) reference->reset();
   }
 }
@@ -358,13 +364,14 @@ std::optional<FeatureStream> ReadFeatureStream(
     stored.push_back({node.object.begin, known->second});
     if (is_new) result.features.push_back(std::move(node.feature));
   }
+  const auto earlier = FindDeclarations(configuration_data);
   auto dimensions =
-      ReadDimensions(data, declarations, classes.by_number,
-                     FindDeclarations(configuration_data), named.parameters,
-                     owners, result.features.size());
+      ReadDimensions(data, declarations, classes.by_number, earlier,
+                     named.parameters, owners, result.features.size());
   result.dimensions_without_feature = dimensions.without_feature;
-  const auto extrusions = ReadExtrusions(
-      data, declarations, classes, extrusion_owners, result.features.size());
+  const auto extrusions =
+      ReadExtrusions(data, {declarations, classes, earlier}, extrusion_owners,
+                     result.features.size());
   result.unreadable_extrusions = extrusions.without_feature;
   const auto revolutions = ReadRevolutions(
       data, declarations, classes, revolution_owners, result.features.size());

@@ -28,10 +28,8 @@ struct ExtrusionStream {
 /// @param owners In the order of the stream.
 /// @param feature_count Greater than the index of each feature.
 [[nodiscard]] ExtrusionStream ReadExtrusions(
-    std::span<const uint8_t> data,
-    const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
-    std::size_t feature_count);
+    std::span<const uint8_t> data, const StreamClasses& stream_classes,
+    const std::vector<ObjectOwner>& owners, std::size_t feature_count);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_EXTRUSION_STREAM_H_

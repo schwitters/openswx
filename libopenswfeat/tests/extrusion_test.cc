@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -153,7 +154,8 @@ INSTANTIATE_TEST_SUITE_P(Values, OffsetDirectionTest,
                                          DirectionCase{0, 1, 0, std::nullopt}));
 
 // Reads the last of three features.
-std::optional<Extrusion> ReadWithReferences(const StoredExtrusion& extrusion) {
+std::optional<Extrusion> ReadWithReferences(const StoredExtrusion& extrusion,
+                                            const Bytes& configuration = {}) {
   auto in = Start();
   in.Feature("moExtrusion_c", 32, "First");
   in.Extrusion({.start = 0});
@@ -161,7 +163,7 @@ std::optional<Extrusion> ReadWithReferences(const StoredExtrusion& extrusion) {
   in.Extrusion({.start = 0});
   in.Feature("moCut_c", 50, "Third");
   in.Extrusion(extrusion);
-  const auto stream = internal::ReadFeatureStream(in.out);
+  const auto stream = internal::ReadFeatureStream(in.out, configuration);
   if (!stream || stream->features.size() < 4) return std::nullopt;
   return stream->features[3].extrusion;
 }
@@ -184,6 +186,99 @@ TEST(ExtrusionReferenceTest, ReadsFacesOfBothEndsAndOfTheStart) {
             (ExtrusionReference{FeatureId{40}, std::nullopt}));
   EXPECT_EQ(extrusion->start_reference,
             (ExtrusionReference{FeatureId{32}, std::nullopt}));
+}
+
+constexpr uint32_t kNoNumber = 0xffffffff;
+
+// Feature, kind and numbers of each step.
+using Steps =
+    std::vector<std::tuple<uint32_t, uint32_t, std::vector<uint32_t>>>;
+
+Steps ReadFace(const std::vector<StoredStep>& face,
+               const Bytes& configuration = {}) {
+  const auto extrusion = ReadWithReferences(
+      {.end = 4,
+       .start = 0,
+       .end_references = {{.feature = face.front().feature, .face = face}}},
+      configuration);
+  Steps result;
+  if (!extrusion || !extrusion->end_reference) {
+    ADD_FAILURE() << "no reference";
+    return result;
+  }
+  // The feature is always known.
+  EXPECT_EQ(extrusion->end_reference->feature_id,
+            FeatureId{face.front().feature});
+  for (const auto& step : extrusion->end_reference->face) {
+    EXPECT_EQ(step.time.time_since_epoch().count(), 0x6b33861f);
+    result.emplace_back(step.feature_id.value, step.kind, step.numbers);
+  }
+  return result;
+}
+
+TEST(ReferencedFaceTest, HasTheStepsOfTheFace) {
+  EXPECT_EQ(ReadFace({{"moEndFace3IntSurfIdRep_c", 32, {1, 0, 0}}}),
+            (Steps{{32, 81, {1, 0, 0}}}));
+  EXPECT_EQ(ReadFace({{"moFromSktEnt3IntSurfIdRep_c", 32, {5, kNoNumber, 0}}}),
+            (Steps{{32, 83, {5, kNoNumber, 0}}}));
+  EXPECT_EQ(ReadFace({{"moLPatternSurfIdRep_c", 40, {2, 0}},
+                      {"moFromSktEntSurfIdRep_c", 32, {7}}}),
+            (Steps{{40, 57, {2, 0}}, {32, 74, {7}}}));
+}
+
+TEST(ReferencedFaceTest, KnowsTheFeatureOfEachStep) {
+  const auto extrusion = ReadWithReferences(
+      {.end = 4,
+       .start = 0,
+       .end_references = {{.feature = 40,
+                           .face = {{"moMirPatternSurfIdRep_c", 40, {}},
+                                    {"moEndFaceSurfIdRep_c", 32, {1, 0}}}}}});
+  ASSERT_TRUE(extrusion && extrusion->end_reference);
+  const auto& face = extrusion->end_reference->face;
+  ASSERT_EQ(face.size(), 2);
+  EXPECT_EQ(face[0].feature_index, 2);
+  EXPECT_EQ(face[1].feature_index, 1);
+}
+
+TEST(ReferencedFaceTest, AbsentIfTheClassIsNotKnown) {
+  EXPECT_EQ(ReadFace({{"moBackDraftSurfIdRep_c", 32, {1}}}), Steps{});
+  EXPECT_EQ(ReadFace({{uint32_t{20}, 32, {1}}}), Steps{});
+  // A pattern without the face that it repeats, and a face with one inside.
+  EXPECT_EQ(ReadFace({{"moLPatternSurfIdRep_c", 32, {1, 0}}}), Steps{});
+  EXPECT_EQ(ReadFace({{"moEndFaceSurfIdRep_c", 32, {1, 0}},
+                      {"moFromSktEntSurfIdRep_c", 32, {7}}}),
+            Steps{});
+}
+
+// The stream of the configuration shows the names, but not the numbers.
+Bytes Declarations(const std::vector<std::string>& names) {
+  ObjectWriter in(1);
+  for (const auto& name : names) {
+    in.Object(name);
+    AppendZeros(in.out, 8);
+  }
+  return in.out;
+}
+
+TEST(ReferencedFaceTest, FindsClassesOfTheConfiguration) {
+  constexpr uint32_t kEarlier = 20;
+  const auto read = [&](const std::vector<std::string>& names,
+                        const std::vector<uint32_t>& numbers) {
+    return ReadFace({{kEarlier, 32, numbers}}, Declarations(names));
+  };
+  const std::string side = "moFromSktEntSurfIdRep_c",
+                    end = "moEndFaceSurfIdRep_c",
+                    side3 = "moFromSktEnt3IntSurfIdRep_c",
+                    end3 = "moEndFace3IntSurfIdRep_c",
+                    bend = "moUnBendSurfIdRep_c";
+  EXPECT_EQ(read({side}, {7}), (Steps{{32, 74, {7}}}));
+  // The next face shows how many numbers there are.
+  EXPECT_EQ(read({side, end, side3}, {7}), (Steps{{32, 74, {7}}}));
+  EXPECT_EQ(read({side, end, side3}, {1, 0}), (Steps{{32, 40, {1, 0}}}));
+  EXPECT_EQ(read({side3, end3}, {1, 0, 0}), (Steps{{32, 81, {1, 0, 0}}}));
+  EXPECT_EQ(read({side3, end3}, {1, kNoNumber, 0}), Steps{});
+  EXPECT_EQ(read({end, bend}, {1, 0}), Steps{});
+  EXPECT_EQ(read({side, "moBackDraftSurfIdRep_c"}, {7}), Steps{});
 }
 
 TEST(ExtrusionReferenceTest, ReferenceOfOnlyTheSecondEnd) {

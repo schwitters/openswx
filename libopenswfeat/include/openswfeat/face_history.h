@@ -5,32 +5,15 @@
 
 /// @file
 /// @brief Finds the features that made a face.
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <vector>
 
+#include "openswfeat/face_step.h"
 #include "openswfeat/feature_tree.h"
 
 namespace openswfeat {
-
-/// One feature in the history of a face.
-struct FaceStep {
-  FeatureId feature_id;
-  /// Time of the feature.
-  std::chrono::sys_seconds time;
-  /// Kind of the step. SolidWorks uses a fixed number for each.
-  uint32_t kind = 0;
-  /// Tell the faces of the feature apart. Their meaning depends on `kind`.
-  std::vector<uint32_t> numbers;
-  /// The feature belongs to the part from which this one is derived. Its number
-  /// means nothing here, even if the part has a feature with the same one.
-  bool in_source_part = false;
-  /// Position in the features, or absent if it is not there.
-  std::optional<std::size_t> feature_index;
-};
 
 enum class FaceHistoryStatus {
   kComplete,
@@ -56,6 +39,12 @@ struct FaceHistory {
 /// @param features ConfigurationFeatures::features of the same configuration.
 [[nodiscard]] FaceHistory ReadFaceHistory(std::span<const uint32_t> face_id,
                                           std::span<const Feature> features);
+
+/// Whether the steps are those of the same face, such as the ones of an
+/// ExtrusionReference and of a face of the body. If a later feature has split a
+/// face, all of its parts have the same steps. False without steps.
+[[nodiscard]] bool IsSameFace(std::span<const FaceStep> first,
+                              std::span<const FaceStep> second) noexcept;
 
 [[nodiscard]] const char* ToString(FaceHistoryStatus status) noexcept;
 

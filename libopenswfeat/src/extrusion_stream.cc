@@ -252,6 +252,7 @@ std::optional<ExtrusionReference> ToReference(const StoredReference& stored,
   if (stored.feature_number && !(is_point && stored.is_on_body))
     result.feature_id = FeatureId{*stored.feature_number};
   if (!result.feature_id && !result.point) return std::nullopt;
+  if (!is_point) result.face = stored.face;
   return result;
 }
 
@@ -260,8 +261,9 @@ std::optional<ExtrusionReference> ToReference(const StoredReference& stored,
 //
 // @param at Where the fields of the moEndSpec_c begin.
 // @param next Where the next feature begins.
-void ReadReferences(std::span<const uint8_t> data, std::size_t at,
-                    std::size_t next, const std::vector<StoredStart>& starts,
+void ReadReferences(std::span<const uint8_t> data, const StreamClasses& classes,
+                    std::size_t at, std::size_t next,
+                    const std::vector<StoredStart>& starts,
                     Extrusion& extrusion) {
   const auto is_inside = [&](const StoredStart& start) {
     return start.begin > at && start.begin < next;
@@ -270,7 +272,7 @@ void ReadReferences(std::span<const uint8_t> data, std::size_t at,
   if (std::ranges::count_if(starts, is_inside) != 1) return;
   const auto& start = *std::ranges::find_if(starts, is_inside);
 
-  const auto ends = FindReferences(data, at, start.begin);
+  const auto ends = FindReferences(data, classes, at, start.begin);
   const bool has_first = HasReference(extrusion.end);
   const bool has_second =
       extrusion.second_end && HasReference(*extrusion.second_end);
@@ -286,18 +288,19 @@ void ReadReferences(std::span<const uint8_t> data, std::size_t at,
 
   const bool starts_at_point = start.condition == StartCondition::kVertex;
   if (!starts_at_point && start.condition != StartCondition::kSurface) return;
-  const auto behind = FindReferences(data, start.end, next);
+  const auto behind = FindReferences(data, classes, start.end, next);
   if (behind.size() == 1)
     extrusion.start_reference = ToReference(behind.front(), starts_at_point);
 }
 
 }  // namespace
 
-ExtrusionStream ReadExtrusions(
-    std::span<const uint8_t> data,
-    const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
-    std::size_t feature_count) {
+ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
+                               const StreamClasses& stream_classes,
+                               const std::vector<ObjectOwner>& owners,
+                               std::size_t feature_count) {
+  const auto& declarations = stream_classes.declarations;
+  const auto& classes = stream_classes.numbers;
   ExtrusionStream result;
   result.features.resize(feature_count);
   const auto index = FindDeclaration(declarations, "moEndSpec_c");
@@ -337,8 +340,8 @@ ExtrusionStream ReadExtrusions(
   for (const auto& [feature, position] : stored) {
     if (!result.features[feature]) continue;
     auto extrusion = *result.features[feature];
-    ReadReferences(data, position, FindNextFeature(data, owners, position),
-                   starts, extrusion);
+    ReadReferences(data, stream_classes, position,
+                   FindNextFeature(data, owners, position), starts, extrusion);
     const auto [known, is_new] = read.try_emplace(feature, extrusion);
     if (is_new) continue;
     const auto keep_same = [](auto& first, const auto& second) {

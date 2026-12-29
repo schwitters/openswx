@@ -89,6 +89,16 @@ FaceHistory ReadFaceHistory(std::span<const uint32_t> face_id,
   return result;
 }
 
+bool IsSameFace(std::span<const FaceStep> first,
+                std::span<const FaceStep> second) noexcept {
+  return !first.empty() &&
+         std::ranges::equal(
+             first, second, [](const FaceStep& a, const FaceStep& b) {
+               return a.kind == b.kind && a.feature_id == b.feature_id &&
+                      a.time == b.time && a.numbers == b.numbers;
+             });
+}
+
 const char* ToString(FaceHistoryStatus status) noexcept {
   switch (status) {
     case FaceHistoryStatus::kComplete:

@@ -4,7 +4,9 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -102,6 +104,23 @@ TEST(FaceHistoryTest, IncompleteLists) {
   const auto absent = Read({74, 33, kTime, 0, 1});
   EXPECT_EQ(absent.status, FaceHistoryStatus::kComplete);
   EXPECT_FALSE(absent.steps[0].feature_index);
+}
+
+TEST(FaceHistoryTest, ComparesFaces) {
+  const auto pattern = Read({59, 50, kTime, 0, 74, 40, kTime, 0, 7}).steps;
+  ASSERT_EQ(pattern.size(), 2);
+  EXPECT_TRUE(IsSameFace(pattern, pattern));
+  auto other = pattern;
+  // The place in the tree is not a part of the face.
+  other[1].feature_index.reset();
+  EXPECT_TRUE(IsSameFace(pattern, other));
+  other[1].numbers = {8};
+  EXPECT_FALSE(IsSameFace(pattern, other));
+  other = pattern;
+  other[0].time += std::chrono::seconds{1};
+  EXPECT_FALSE(IsSameFace(pattern, other));
+  EXPECT_FALSE(IsSameFace(pattern, std::span(pattern).first(1)));
+  EXPECT_FALSE(IsSameFace({}, {}));
 }
 
 }  // namespace

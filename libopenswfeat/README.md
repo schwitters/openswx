@@ -35,6 +35,7 @@ does. Only the tool needs `nlohmann_json`, the library does not.
 
 `ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
 takes a list of `face_ids` from the `libopenparasolid` model of the part.
+`IsSameFace` compares it with the face that an extrusion refers to.
 
 ## Scope
 
@@ -56,7 +57,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
-| Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. Not which face of the feature it is |
+| Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -177,10 +178,32 @@ references have the same fields:
 
 A reference to a plane or a point of a sketch continues with the u32 number of this
 feature and its u32 time. One to a face or a vertex of a body has a list instead. It
-begins with the bytes `7d c3 94 25 ad 49 b2 54`, which are repeated, and has these
-fields for each face: u16 zero, tag, u16 zero, tag, u16, u32 number of the feature,
-u32 time and further numbers. The first face is the selected one, and its neighbours
+begins with the bytes `7d c3 94 25 ad 49 b2 54`, which are repeated, and a u16 zero.
+Then each face has these fields: tag, u16, tag, u16, u32 number of the feature, u32
+time and further numbers. The first face is the selected one, and its neighbours
 follow. Of a vertex, all of them are faces that meet there.
+
+The time and the numbers are the same as in the list of this face in the body, see
+[Faces](#faces). Instead of the kind of the step there is the class of the first tag:
+
+| Class | Kind | Numbers | | Class | Kind | Numbers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `moBendEndSurfIdRep_c` | 39 | 2 | | `moBendModifiedSurfIdRep_c` | 61 | 1, step |
+| `moEndFaceSurfIdRep_c` | 40 | 2 | | `moPLineSurfIdRep_c` | 62 | 1, step |
+| `moRadiateSurfIdRep_c` | 44 | 2 | | `moShellSurfIdRep_c` | 65 | 0, step |
+| `moSweepSideSurfIdRep_c` | 46 | 2 | | `moSketchPatternSurfIdRep_c` | 66 | 1, step |
+| `moThinClosingSurfIdRep_c` | 47 | 2 | | `moFilletSurfIdRep_c` | 72 | 1 |
+| `moUnBendSurfIdRep_c` | 48 | 2 | | `moFromSktEntSurfIdRep_c` | 74 | 1 |
+| `moWzdHoleSurfIdRep_c` | 49 | 2 | | `moSimpleSurfIdRep_c` | 77 | 1 |
+| `moCirPatternSurfIdRep_c` | 52 | 1, step | | `moThinOffsetSurfIdRep_c` | 78 | 1 |
+| `moDerivedSurfIdRep_c` | 55 | 0, step | | `moEndFace3IntSurfIdRep_c` | 81 | 3 |
+| `moLPatternSurfIdRep_c` | 57 | 2, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
+| `moMirPatternSurfIdRep_c` | 59 | 0, step | | | | |
+
+Classes with "step" have the next step, with the same fields, between the time and
+their own numbers. If the number of a class does not tell which one it is, the place
+of the next face shows how many numbers there are. The face is absent if several
+classes are still possible.
 
 A point follows the number -12345, which is stored three times as an i32: u32 zero,
 u16 version, 14 zeros, u32 0xffffffff in newer files, and three f64 in metres. In
