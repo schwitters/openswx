@@ -1850,6 +1850,44 @@ std::optional<SheetFit> FitOnSheet(const DrawingViewPlacement &placement,
   return fit;
 }
 
+// Whether the buckets are the pieces of one broken view with the same margin
+// around them as around a detail view, as older versions store it.
+bool ArePieces(const DrawingViewPlacement &placement,
+               const std::vector<const CachedDrawingView *> &pieces) {
+  CachedDrawingView joined;
+  joined.direction = pieces.front()->direction;
+  joined.scale_denominator = pieces.front()->scale_denominator;
+  std::vector<std::pair<double, double>> along_x, along_y;
+  for (const CachedDrawingView *piece : pieces) {
+    if (!IsFlat(*piece) ||
+        piece->scale_denominator != joined.scale_denominator)
+      return false;
+    const Vec3 first = piece->source_lines.front().start;
+    std::pair<double, double> x{first.x, first.x}, y{first.y, first.y};
+    for (const Line3D &line : piece->source_lines) {
+      for (const Vec3 &point : {line.start, line.end}) {
+        x = {std::min(x.first, point.x), std::max(x.second, point.x)};
+        y = {std::min(y.first, point.y), std::max(y.second, point.y)};
+      }
+    }
+    along_x.push_back(x);
+    along_y.push_back(y);
+    joined.source_lines.insert(joined.source_lines.end(),
+                               piece->source_lines.begin(),
+                               piece->source_lines.end());
+  }
+  const auto are_apart = [](std::vector<std::pair<double, double>> ranges) {
+    std::sort(ranges.begin(), ranges.end());
+    return std::adjacent_find(ranges.begin(), ranges.end(),
+                              [](const auto &a, const auto &b) {
+                                return b.first <= a.second;
+                              }) == ranges.end();
+  };
+  const auto fit = FitOnSheet(placement, joined);
+  return fit && fit->detail_sides == 4 &&
+         (are_apart(along_x) || are_apart(along_y));
+}
+
 // Finds the views whose edges are in the plane of the sheet. The bucket of a
 // detail view often has the name of another view or none, and a broken view has
 // one bucket for each of its parts.
@@ -1963,11 +2001,20 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     if (std::any_of(own.begin(), own.end(),
                     [](const Match &match) { return match.named; }))
       std::erase_if(own, [](const Match &match) { return !match.named; });
-    if (own.empty() ||
-        (own.size() > 1u &&
-         std::any_of(own.begin(), own.end(),
-                     [](const Match &match) { return !match.part; })))
+    if (own.empty())
       continue;
+    if (own.size() > 1u && std::any_of(own.begin(), own.end(),
+                                       [](const Match &match) {
+                                         return !match.part;
+                                       })) {
+      std::vector<const CachedDrawingView *> pieces;
+      for (const Match &match : own) {
+        if (match.named)
+          pieces.push_back(&buckets[match.bucket]);
+      }
+      if (pieces.size() != own.size() || !ArePieces(placement, pieces))
+        continue;
+    }
     const auto is_own = [&](std::size_t i) {
       return std::any_of(own.begin(), own.end(), [&](const Match &match) {
         return match.bucket == i;

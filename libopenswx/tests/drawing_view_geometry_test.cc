@@ -4064,8 +4064,9 @@ void AppendFlatBucket(std::vector<uint8_t> &cache, Vec2 start, Vec2 end) {
 
 // Draws the only view of a sheet, whose clip rectangle ranges from 0.05 to
 // 0.19 in both directions around the center (0.1, 0.1).
-Result<DrawingSheetGeometry> DrawFlatBuckets(
-    std::initializer_list<std::array<Vec2, 2>> edges) {
+Result<DrawingSheetGeometry>
+DrawFlatBuckets(std::initializer_list<std::array<Vec2, 2>> edges,
+                bool named = false) {
   const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
                          "<View Name=\"V\"/></Sheet></Keywords>";
   auto cache = UnnamedBucketFixture();
@@ -4076,6 +4077,8 @@ Result<DrawingSheetGeometry> DrawFlatBuckets(
     if (first)  // The class name takes the place of the class token.
       cache.erase(cache.begin() + 24, cache.begin() + 26);
     first = false;
+    if (named)
+      AppendUtf16(cache, "part@V");
   }
   return DrawingGeometryReader::ReadCachedSheet(
       XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
@@ -4185,6 +4188,43 @@ TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
   EXPECT_NEAR(left->end.x, 0.09, 1e-12);
   EXPECT_NEAR(right->start.x, 0.12, 1e-12);
   EXPECT_NEAR(right->end.y, 0.19, 1e-12);
+}
+
+// Older versions leave the margin of a detail view around a broken view, too.
+TEST(DrawingViewGeometryTest, DrawsPartsOfBrokenViewWithMargin) {
+  constexpr double kLow = -0.05 + 0.14 / 12.0, kHigh = 0.09 - 0.14 / 12.0;
+  const auto result = DrawFlatBuckets(
+      {{{{0.03, kLow}, {kHigh, kHigh}}}, {{{kLow, kLow}, {0.01, kHigh}}}},
+      true);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  const auto *right = std::get_if<Line2D>(&result.value().entities[0]);
+  const auto *left = std::get_if<Line2D>(&result.value().entities[1]);
+  ASSERT_NE(right, nullptr);
+  ASSERT_NE(left, nullptr);
+  EXPECT_NEAR(right->start.x, 0.13, 1e-12);
+  EXPECT_NEAR(right->end.y, 0.1 + kHigh, 1e-12);
+  EXPECT_NEAR(left->start.x, 0.1 + kLow, 1e-12);
+  EXPECT_NEAR(left->end.x, 0.11, 1e-12);
+
+  // Whether both edges are drawn at their places on the sheet.
+  const auto joined = [&](std::array<Vec2, 2> first,
+                          std::array<Vec2, 2> second) {
+    const auto other = DrawFlatBuckets({first, second}, true);
+    if (!other.ok() || other.value().entities.size() != 2u)
+      return false;
+    const auto *line = std::get_if<Line2D>(&other.value().entities[0]);
+    return line != nullptr &&
+           std::abs(line->start.x - 0.1 - first[0].x) < 1e-12;
+  };
+  EXPECT_TRUE(joined({{{kLow, 0.03}, {kHigh, kHigh}}},
+                     {{{kLow, kLow}, {kHigh, 0.01}}}));
+  // Pieces do not overlap, and none is missing.
+  EXPECT_FALSE(joined({{{kLow, kLow}, {0.03, kHigh}}},
+                      {{{0.01, kLow}, {kHigh, kHigh}}}));
+  EXPECT_FALSE(joined({{{kLow, kLow}, {0.01, kHigh}}},
+                      {{{0.03, kLow}, {0.05, kHigh}}}));
 }
 
 TEST(DrawingViewGeometryTest, JoinsPartsThatTogetherReachOppositeSides) {
