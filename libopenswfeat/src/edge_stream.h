@@ -9,6 +9,7 @@
 #include <span>
 #include <string_view>
 
+#include "class_numbers.h"
 #include "face_reader.h"
 #include "openswfeat/edge.h"
 
@@ -22,10 +23,10 @@ namespace openswfeat::internal {
 /// @param begin Where the feature begins.
 /// @param end Where the next one begins.
 /// @return The edges without FaceStep::feature_index. Nothing if they are not
-/// where they are expected.
+/// where they are expected, as in a face fillet, which has no list of them.
 [[nodiscard]] std::optional<ReplacedEdges> ReadReplacedEdges(
-    std::span<const uint8_t> data, const FaceReader& faces, std::size_t begin,
-    std::size_t end);
+    std::span<const uint8_t> data, const TagFinder& tags,
+    const FaceReader& faces, std::size_t begin, std::size_t end);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_EDGE_STREAM_H_

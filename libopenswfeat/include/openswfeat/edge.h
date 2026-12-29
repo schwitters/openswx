@@ -24,8 +24,8 @@ struct Edge {
 
 /// The edges that a fillet or a chamfer replaces with new faces.
 struct ReplacedEdges {
-  /// One for each new face, in the order of the stream. Not all of them need to
-  /// be edges that the user has selected.
+  /// In the order of the stream. Also has the edges that SolidWorks has added
+  /// because they continue selected ones smoothly, and those of selected faces.
   std::vector<Edge> edges;
   /// Number of further edges that cannot be read for certain.
   std::size_t unreadable = 0;

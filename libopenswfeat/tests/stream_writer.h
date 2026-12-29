@@ -259,6 +259,8 @@ class EdgeWriter : public ExtrusionWriter {
  public:
   using ExtrusionWriter::ExtrusionWriter;
 
+  void EdgeCount(std::size_t count) { AppendU16(out, count); }
+
   void Edge(const StoredEdge& edge) {
     if (edge.is_selected) {
       AppendU16(out, 0x8105);

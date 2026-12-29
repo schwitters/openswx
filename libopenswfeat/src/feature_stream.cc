@@ -357,7 +357,8 @@ void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
 // must agree.
 //
 // @param stored The features in the order of the stream.
-void ReadEdges(std::span<const uint8_t> data, const FaceReader& faces,
+void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
+               const FaceReader& faces,
                const std::vector<StoredFeature>& stored,
                FeatureStream& result) {
   std::set<std::size_t> read, unreadable;
@@ -367,7 +368,7 @@ void ReadEdges(std::span<const uint8_t> data, const FaceReader& faces,
     if (!ReplacesEdges(feature.class_name)) continue;
     const std::size_t end =
         i + 1 < stored.size() ? stored[i + 1].begin : data.size();
-    auto edges = ReadReplacedEdges(data, faces, begin, end);
+    auto edges = ReadReplacedEdges(data, tags, faces, begin, end);
     if (edges) ResolveFaces(result.features, index, *edges);
     const bool is_new = read.insert(index).second;
     if (!edges || edges->unreadable > 0 ||
@@ -441,7 +442,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
-  ReadEdges(data, faces, stored, result);
+  ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;

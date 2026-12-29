@@ -73,6 +73,8 @@ struct Feature {
   /// What a fillet or chamfer replaces. Absent for other features, and for a
   /// fillet or chamfer if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableEdges, also if only some edges are missing.
+  /// Face fillets, full round fillets and chamfers of a vertex are always
+  /// absent, as they do not start from edges.
   std::optional<ReplacedEdges> replaced_edges;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are

@@ -75,7 +75,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
-| Edges of fillets and chamfers | Read as the two faces that meet at each edge, with one edge for each new face. What is not certain is counted as unreadable. Which edges were selected, and the radius of each edge, are not read |
+| Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -238,7 +238,8 @@ they are stored inside the feature that they belong to.
 ## Edges of fillets and chamfers
 
 The classes `Fillet_c`, `VarFillet_c` and `Chamfer_c` first have the list of their new
-faces and then, in the same order, the edge that each of them replaces:
+faces, a u16 with the number of edges and then, in the same order, the edge that each
+of these faces replaces:
 
 | Size | Contents |
 | --- | --- |
@@ -252,6 +253,9 @@ faces and then, in the same order, the edge that each of them replaces:
 An entry is a face as above, a u16 zero, or the number of a face that is stored
 already. The edge is between the first two faces, and the others are at its ends. An
 edge counts as unreadable if one of the first two has only a number.
+
+The faces of a face fillet are stored in the same way, but without the number of edges
+in front of them.
 
 The references to the selected edges follow. They have the same fields behind those
 that all references begin with, or only the number of an edge of the list. References

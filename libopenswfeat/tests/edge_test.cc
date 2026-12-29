@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -44,13 +45,21 @@ EdgeWriter Start() {
 struct Stored {
   std::string class_name = "Fillet_c";
   std::vector<StoredEdge> edges;
+  std::optional<std::size_t> count = std::nullopt;  // other than the right one
 };
+
+// The number of edges in front of the first selected one.
+std::size_t CountEdges(const std::vector<StoredEdge>& edges) {
+  return static_cast<std::size_t>(
+      std::ranges::find(edges, true, &StoredEdge::is_selected) - edges.begin());
+}
 
 std::optional<internal::FeatureStream> Read(const std::vector<Stored>& all) {
   auto in = Start();
   uint32_t id = 40;
   for (const auto& stored : all) {
     in.Feature(stored.class_name, id, "Edges" + std::to_string(id));
+    in.EdgeCount(stored.count.value_or(CountEdges(stored.edges)));
     for (const auto& edge : stored.edges) in.Edge(edge);
     ++id;
   }
@@ -127,14 +136,40 @@ TEST(ReplacedEdgesTest, CountsWhatCannotBeRead) {
 }
 
 TEST(ReplacedEdgesTest, AbsentIfTheyAreNotWhereTheyShouldBe) {
-  const StoredEdge edge{.faces = {kTop, kLeft}};
   const StoredEdge selected{.faces = {kTop, kLeft}, .is_selected = true};
-  for (const auto& edges :
-       {std::vector<StoredEdge>{}, {selected}, {edge, selected, edge}}) {
+  for (const auto& edges : {std::vector<StoredEdge>{}, {selected}}) {
     const auto stream = Read({{"Fillet_c", edges}});
     ASSERT_TRUE(stream && stream->features.size() == 3);
     EXPECT_EQ(stream->unreadable_edges, 1);
     EXPECT_FALSE(stream->features[2].replaced_edges);
+  }
+}
+
+// Selected edges do not always look like references.
+TEST(ReplacedEdgesTest, TheirNumberTellsWhereTheyEnd) {
+  const StoredEdge edge{.faces = {kTop, kLeft}};
+  const StoredEdge other{.faces = {kRight, kTop}};
+  const StoredEdge selected{.faces = {kLeft, kRight}, .is_selected = true};
+  const auto stream =
+      Read({{"Fillet_c", {edge, other, other, selected, edge}, 2}});
+  ASSERT_TRUE(stream && stream->features.size() == 3);
+  EXPECT_EQ(stream->unreadable_edges, 0);
+  const auto& replaced = stream->features[2].replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->unreadable, 0);
+  EXPECT_EQ(Sides(*replaced),
+            (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide},
+                                                {kRightSide, kTopSide}}));
+}
+
+TEST(ReplacedEdgesTest, AbsentWithoutTheirNumber) {
+  const std::vector<StoredEdge> edges{{.faces = {kTop, kLeft}},
+                                      {.faces = {kRight, kTop}}};
+  for (const std::size_t count : {0, 3, 0x8106}) {
+    const auto stream = Read({{"Fillet_c", edges, count}});
+    ASSERT_TRUE(stream && stream->features.size() == 3);
+    EXPECT_EQ(stream->unreadable_edges, 1) << count;
+    EXPECT_FALSE(stream->features[2].replaced_edges) << count;
   }
 }
 
@@ -153,6 +188,7 @@ TEST(ReplacedEdgesTest, AllFacesTellTheirClassesTogether) {
   const auto read = [&](const std::vector<StoredEdge>& edges) {
     auto in = Start();
     in.Feature("Fillet_c", 40, "Fillet");
+    in.EdgeCount(edges.size());
     for (const auto& edge : edges) in.Edge(edge);
     const auto stream = internal::ReadFeatureStream(in.out, configuration.out);
     return stream ? stream->features.back().replaced_edges : std::nullopt;
@@ -183,6 +219,7 @@ TEST(ReplacedEdgesTest, SurvivesTruncation) {
   auto in = Start();
   in.Feature("Fillet_c", 40, "Fillet");
   const std::size_t begin = in.out.size();
+  in.EdgeCount(1);
   in.Edge({.faces = {kTop, kLeft}});
   for (std::size_t size = begin; size < in.out.size() - 12; ++size) {
     const auto stream =
