@@ -16,6 +16,10 @@ namespace {
 using openswfeat::Feature;
 using openswfeat::FeatureId;
 
+openswx::Result<openswx::Document> NoDocument() {
+  return openswx::Result<openswx::Document>::Err("no document");
+}
+
 openswfeat::FeatureTree TreeWith(Feature feature) {
   openswfeat::FeatureTree tree;
   auto& configuration = tree.configurations.emplace_back();
@@ -25,7 +29,7 @@ openswfeat::FeatureTree TreeWith(Feature feature) {
 }
 
 Json FeatureJson(Feature feature) {
-  return PartToJson("a.SLDPRT", TreeWith(std::move(feature)),
+  return PartToJson("a.SLDPRT", TreeWith(std::move(feature)), NoDocument(),
                     {})["configurations"][0]["features"][0];
 }
 
@@ -108,7 +112,7 @@ TEST(FeatureJsonTest, WritesFacesAndTheirErrors) {
   step.feature_index = 0;
   const PartFace face{5, {{{step}, openswfeat::FaceHistoryStatus::kComplete}}};
   std::vector<ConfigurationFaces> faces{Faces::Ok({face})};
-  Json json = PartToJson("a", tree, faces)["configurations"][0];
+  Json json = PartToJson("a", tree, NoDocument(), faces)["configurations"][0];
   const Json& written = json["faces"][0];
   EXPECT_EQ(written["node"], 5);
   EXPECT_EQ(written["histories"][0]["steps"][0]["name"], "Boss");
@@ -117,7 +121,7 @@ TEST(FeatureJsonTest, WritesFacesAndTheirErrors) {
   EXPECT_FALSE(json.contains("faces_error"));
 
   faces = {Faces::Err("broken")};
-  json = PartToJson("a", tree, faces)["configurations"][0];
+  json = PartToJson("a", tree, NoDocument(), faces)["configurations"][0];
   EXPECT_TRUE(json["faces"].is_null());
   EXPECT_EQ(json["faces_error"], "broken");
   EXPECT_EQ(json["features"].size(), 1);
@@ -140,7 +144,7 @@ TEST(FeatureJsonTest, FindsTheFacesOfAReference) {
           {{5, {{{other}, kComplete}}},
            {6, {{{other}, kComplete}, {{step}, kComplete}}}})};
   const Json written =
-      PartToJson("a", TreeWith(feature),
+      PartToJson("a", TreeWith(feature), NoDocument(),
                  faces)["configurations"][0]["features"][0]["extrusion"];
   EXPECT_EQ(written["end_reference"]["face"][0]["kind"], 81);
   EXPECT_EQ(written["end_reference"]["nodes"], Json::array({6}));
@@ -153,10 +157,62 @@ TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {
   tree.configurations.emplace_back().states = {
       {FeatureId{3}, openswfeat::Suppression::kSuppressed}};
   tree.limitations = {{openswfeat::LimitationCode::kUnreadableHoles, 2}};
-  const Json json = PartToJson("a", tree, {});
+  const Json json = PartToJson("a", tree, NoDocument(), {});
   EXPECT_TRUE(json["configurations"][0]["features"].is_null());
   EXPECT_EQ(json["configurations"][0]["document_states"][0]["id"], 3);
   EXPECT_EQ(json["limitations"][0]["configuration"], 2);
+}
+
+TEST(FeatureJsonTest, WritesMetadataAndProperties) {
+  openswfeat::FeatureTree tree = TreeWith({});
+  tree.configurations[0].index = 3;
+  tree.configurations.emplace_back().index = 7;
+  openswx::Document document;
+  document.version = 18000;
+  document.length_unit = openswx::LengthUnit::kInch;
+  document.global_properties = {{"Author", "somebody"}};
+  document.typed_properties = {{"Count", openswx::PropertyType::kInteger, "i4",
+                                int64_t{5}, "5", std::nullopt}};
+  document.configurations.resize(2);
+  document.configurations[0].index = 1;
+  auto& configuration = document.configurations[1];
+  configuration.index = 3;
+  configuration.derived_from_index = 1;
+  configuration.properties = {{"Material", "Steel"}};
+  configuration.typed_properties = {{"Mass", openswx::PropertyType::kText,
+                                     "lpstr", std::string("2.5"), "2.5",
+                                     "\"SW-Mass@part.SLDPRT\""}};
+  configuration.mass_properties.emplace().mass = 2.5;
+  configuration.cut_list = {{"Tube", 4, {{"LENGTH", "100"}}, {}}};
+  const Json json = PartToJson(
+      "a", tree, openswx::Result<openswx::Document>::Ok(document), {});
+  EXPECT_FALSE(json.contains("document_error"));
+  EXPECT_EQ(json["model_version"], 18000);
+  EXPECT_EQ(json["length_unit"], "in");
+  EXPECT_TRUE(json["active_configuration"].is_null());
+  EXPECT_EQ(json["global_properties"]["Author"], "somebody");
+  EXPECT_EQ(json["typed_properties"][0]["value"], 5);
+  EXPECT_FALSE(json["typed_properties"][0].contains("expression"));
+  const Json& found = json["configurations"][0];
+  EXPECT_EQ(found["derived_from_index"], 1);
+  EXPECT_EQ(found["properties"]["Material"], "Steel");
+  EXPECT_EQ(found["typed_properties"][0]["expression"],
+            "\"SW-Mass@part.SLDPRT\"");
+  EXPECT_EQ(found["mass_properties"]["mass"], 2.5);
+  EXPECT_EQ(found["cut_list"][0]["quantity"], 4);
+  EXPECT_EQ(found["cut_list"][0]["properties"]["LENGTH"], "100");
+  // The document does not know this one.
+  EXPECT_TRUE(json["configurations"][1]["properties"].is_null());
+  // And the tree does not know this one.
+  ASSERT_EQ(json["unlisted_configurations"].size(), 1);
+  EXPECT_EQ(json["unlisted_configurations"][0]["index"], 1);
+}
+
+TEST(FeatureJsonTest, KeepsTheFeaturesIfTheDocumentIsNotRead) {
+  const Json json = PartToJson("a", TreeWith({}), NoDocument(), {});
+  EXPECT_EQ(json["document_error"], "no document");
+  EXPECT_FALSE(json.contains("global_properties"));
+  EXPECT_EQ(json["configurations"][0]["features"].size(), 1);
 }
 
 TEST(FeatureJsonTest, KeepsFilesWithErrors) {

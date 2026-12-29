@@ -20,6 +20,7 @@
 #include "openswfeat/face_history.h"
 #include "openswfeat/feature_tree.h"
 #include "openswx/container.h"
+#include "openswx/document.h"
 #include "options.h"
 #include "part_faces.h"
 
@@ -41,9 +42,9 @@ void PrintUsage(std::ostream& out) {
          "                their references of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
-         "  --json        Print everything as indented JSON. The options above "
-         "have no\n"
-         "                effect then.\n"
+         "  --json        Print everything as indented JSON, also the "
+         "metadata and the\n"
+         "                properties. The options above have no effect then.\n"
          "The environment variables "
       << swx_features::kDimensionsVariable << ", "
       << swx_features::kFacesVariable << ",\n"
@@ -467,6 +468,14 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
   return std::nullopt;
 }
 
+openswx::Result<openswx::Document> ReadDocument(
+    const std::filesystem::path& path) {
+  using Return = openswx::Result<openswx::Document>;
+  const auto document = openswx::SwxDocument::Open(path);
+  return document.ok() ? Return::Ok(document.value().doc())
+                       : Return::Err(document.error());
+}
+
 // Reads a part and reports its errors, which are in the JSON as well.
 swx_features::Json ReadPart(const std::filesystem::path& path,
                             bool& has_error) {
@@ -490,7 +499,12 @@ swx_features::Json ReadPart(const std::filesystem::path& path,
     PrintError(path, entry->error());
     has_error = true;
   }
-  return swx_features::PartToJson(path.string(), tree.value(), faces);
+  const auto document = ReadDocument(path);
+  if (!document.ok()) {
+    PrintError(path, document.error());
+    has_error = true;
+  }
+  return swx_features::PartToJson(path.string(), tree.value(), document, faces);
 }
 
 // Returns the exit code.

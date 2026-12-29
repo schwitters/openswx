@@ -58,6 +58,7 @@ option(OPENSWFEAT_BUILD_TOOLS "Build the swx_features command-line tool" ON)
 if(OPENSWFEAT_BUILD_TOOLS)
   find_package(nlohmann_json CONFIG REQUIRED)
   add_executable(swx_features
+    tools/document_json.cc
     tools/feature_json.cc
     tools/options.cc
     tools/part_faces.cc
@@ -106,6 +107,7 @@ if(BUILD_TESTING)
   if(OPENSWFEAT_BUILD_TOOLS)
     target_sources(libopenswfeat_tests PRIVATE
       tests/feature_json_test.cc
+      tools/document_json.cc
       tools/feature_json.cc
     )
     target_link_libraries(libopenswfeat_tests PRIVATE

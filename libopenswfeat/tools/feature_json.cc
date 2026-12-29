@@ -395,10 +395,12 @@ void AddNodes(const std::vector<Feature>& features,
 }
 
 Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
+                         const openswx::Configuration* properties,
                          const ConfigurationFaces& faces) {
   Json json{{"name", configuration.configuration},
-            {"index", configuration.index},
-            {"shared_dimensions", ListToJson(configuration.shared_dimensions)}};
+            {"index", configuration.index}};
+  json.update(ConfigurationMembers(properties));
+  json["shared_dimensions"] = ListToJson(configuration.shared_dimensions);
   json["features"] = configuration.features
                          ? ListToJson(*configuration.features)
                          : Json(nullptr);
@@ -463,25 +465,66 @@ void AppendPretty(const Json& value, std::size_t indent, std::string& text) {
   text += value.is_object() ? '}' : ']';
 }
 
+// Null if the document does not have the configuration.
+const openswx::Configuration* FindProperties(
+    const openswx::Result<openswx::Document>& document,
+    const openswfeat::ConfigurationFeatures& configuration) {
+  if (!document.ok()) return nullptr;
+  const auto& all = document.value().configurations;
+  const auto found = std::ranges::find_if(all, [&](const auto& candidate) {
+    return std::cmp_equal(candidate.index, configuration.index);
+  });
+  return found == all.end() ? nullptr : &*found;
+}
+
+// Properties of configurations that the tree does not have, such as deleted
+// ones.
+Json UnlistedToJson(const openswx::Document& document,
+                    const openswfeat::FeatureTree& tree) {
+  Json list = Json::array();
+  for (const auto& configuration : document.configurations) {
+    if (std::ranges::any_of(tree.configurations, [&](const auto& listed) {
+          return std::cmp_equal(listed.index, configuration.index);
+        }))
+      continue;
+    Json json{{"name", configuration.name}, {"index", configuration.index}};
+    json.update(ConfigurationMembers(&configuration));
+    list.push_back(std::move(json));
+  }
+  return list;
+}
+
 }  // namespace
 
 Json PartToJson(const std::string& file, const openswfeat::FeatureTree& tree,
+                const openswx::Result<openswx::Document>& document,
                 std::span<const ConfigurationFaces> faces) {
-  Json limitations = Json::array();
+  Json part{{"file", file}};
+  if (document.ok())
+    part.update(DocumentMembers(document.value()));
+  else
+    part["document_error"] = document.error();
+
+  part["limitations"] = Json::array();
   for (const auto& limitation : tree.limitations) {
     Json json{{"code", ToString(limitation.code)}};
     json["configuration"] = limitation.configuration_index
                                 ? Json(*limitation.configuration_index)
                                 : Json(nullptr);
-    limitations.push_back(std::move(json));
+    part["limitations"].push_back(std::move(json));
   }
-  Json configurations = Json::array();
+
+  part["configurations"] = Json::array();
   for (std::size_t i = 0; i < tree.configurations.size(); ++i)
-    configurations.push_back(ConfigurationToJson(
-        tree.configurations[i], i < faces.size() ? faces[i] : std::nullopt));
-  return {{"file", file},
-          {"limitations", std::move(limitations)},
-          {"configurations", std::move(configurations)}};
+    part["configurations"].push_back(
+        ConfigurationToJson(tree.configurations[i],
+                            FindProperties(document, tree.configurations[i]),
+                            i < faces.size() ? faces[i] : std::nullopt));
+  if (document.ok())
+    if (Json unlisted = UnlistedToJson(document.value(), tree);
+        !unlisted.empty())
+      part["unlisted_configurations"] = std::move(unlisted);
+  return part;
 }
 
 Json ErrorToJson(const std::string& file, const std::string& message) {

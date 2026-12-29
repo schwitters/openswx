@@ -23,15 +23,31 @@ more:
 | `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
-| `--json` | `SWX_FEATURES_JSON=1` | All of this as indented JSON instead of text |
+| `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
 
 An option overrides its variable, also with `=0`.
 
 The JSON always has everything, whatever the other options are. Its lengths are
 in metres and its angles in radians. `null` means that something is absent or not
 known, and `limitations` lists what could not be read. A file that cannot be read
-has an `error` instead, and the exit code is 1. `version` changes when the format
-does. Only the tool needs `nlohmann_json`, the library does not.
+has an `error` instead, and the exit code is 1. `version` changes when members are
+renamed or removed, but not for new ones.
+
+The metadata and the properties have the same names as in the output of `swx_dump`:
+
+| Member | Contents |
+| --- | --- |
+| `global_properties` | Properties of the file and metadata such as `Author` and `LastSaveDateTime`, as text |
+| `properties` of a configuration | Its properties and those of the file that it does not replace, as text |
+| `typed_properties` | The properties of the file, or only those of the configuration, with their type and formula |
+| `mass_properties` | Mass, volume, surface and inertia as of the last save, in kg and m |
+| `cut_list` | Items of the cut list with their properties |
+
+Some files still have properties of configurations that are not in their list, probably
+because they were deleted. These are in `unlisted_configurations`.
+
+The file also has `model_version`, `length_unit` and `active_configuration`. Previews
+are left out. Only the tool needs `nlohmann_json`, the library does not.
 
 `ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
 takes a list of `face_ids` from the `libopenparasolid` model of the part.

@@ -3,30 +3,29 @@
 #ifndef OPENSWFEAT_TOOLS_FEATURE_JSON_H_
 #define OPENSWFEAT_TOOLS_FEATURE_JSON_H_
 
-#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "document_json.h"
 #include "openswfeat/feature_tree.h"
 #include "openswx/document.h"
 #include "part_faces.h"
 
 namespace swx_features {
 
-/// Keeps the order of the members, so that a reader finds the name first.
-using Json = nlohmann::ordered_json;
-
 /// The faces of a configuration. Absent if its features are not stored.
 using ConfigurationFaces =
     std::optional<openswx::Result<std::vector<PartFace>>>;
 
 /// Everything that is read from a part. What is absent or not known is null.
+/// @param document Metadata and properties of the same file.
 /// @param faces One entry for each configuration of the tree.
-[[nodiscard]] Json PartToJson(const std::string& file,
-                              const openswfeat::FeatureTree& tree,
-                              std::span<const ConfigurationFaces> faces);
+[[nodiscard]] Json PartToJson(
+    const std::string& file, const openswfeat::FeatureTree& tree,
+    const openswx::Result<openswx::Document>& document,
+    std::span<const ConfigurationFaces> faces);
 
 /// A part that cannot be read.
 [[nodiscard]] Json ErrorToJson(const std::string& file,
