@@ -42,6 +42,7 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Complete CONE bands between two full coaxial circles with positive radii | Exact `CONICAL_SURFACE`, including expanding/narrowing frustums and conical tubes |
 | CONE faces with one corner at the apex | Exact `CONICAL_SURFACE` with the unchanged edges up to the apex; the check replaces the last micrometres by an arc around the axis |
 | Plane faces with a loop through a vertex twice | One `FACE_BOUND` for each part of the loop; the curves of the parts must not touch |
+| Cylinder, cone and torus faces with loops that touch in a vertex, also along the tangent of a circle around the axis | One `FACE_BOUND` for each loop |
 | Complete CONE caps with one circular loop and one isolated apex | Exact `CONICAL_SURFACE` with one circular `FACE_OUTER_BOUND`; the certified apex remains an implicit surface singularity |
 | TORUS caps up to a pole, where the tube crosses the axis, with one loop and one isolated vertex | The torus with only the loop, as in SolidWorks; the pole remains an implicit surface singularity |
 | Partial CONE patches with two circular arcs and two straight cone generators | Exact `CONICAL_SURFACE` with one four-edge outer bound, including expanding/narrowing sectors |
@@ -1277,8 +1278,9 @@ the loop, and the rest of the loop must be simple.
 
 This accepts some boundaries that the special checks reject although they lie on
 the surface, for example two parallel oblique cuts of a cylinder. Loops through a
-sphere pole, or more than once through a cone apex, self-intersecting tori, tangential loop contacts and
-gaps below an eighth of the tolerance remain unsupported.
+sphere pole, or more than once through a cone apex, self-intersecting tori,
+tangential loop contacts other than with circles around the axis, and gaps below
+an eighth of the tolerance remain unsupported.
 
 The original MIT parts in `openswx-testdata/verification/trimmed-regions-001` and
 `cross-bore-001` cover these cases.

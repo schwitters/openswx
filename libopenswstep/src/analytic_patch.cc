@@ -1120,6 +1120,8 @@ struct RegionLoop {
   int winding = 0;
   // Turns around the tube of a ring.
   int winding_v = 0;
+  // A segment away from the vertex in which the loop touches another one.
+  std::size_t clear = 0;
   long double area2 = 0, area_error = 0;
   std::array<I, 2> box;
 };
@@ -1738,6 +1740,29 @@ Result<AnalyticRegion> ValidateRegion(
       }
       if (std::find(touching.begin(), touching.end(), std::pair{i, j}) !=
           touching.end()) {
+        // Next to a circle around the axis, a loop can also leave the vertex
+        // along its tangent.
+        const auto is_circle = [](const RegionLoop& loop) {
+          return loop.winding &&
+                 std::all_of(
+                     loop.segments.begin(), loop.segments.end(),
+                     [](const Segment& p) { return p.p.fixed_v.has_value(); });
+        };
+        bool touches = false;
+        for (const auto& [circle, loop] : {std::pair{i, j}, std::pair{j, i}}) {
+          if (touches || !is_circle(region[circle])) continue;
+          const auto contact = TouchesCircle(s, region[circle], region[loop],
+                                             uv_tolerance, tolerance, checks);
+          if (!contact.ok() &&
+              contact.error().code == ErrorCode::kResourceLimit)
+            return Return::Err(contact.error());
+          touches = contact.ok();
+        }
+        if (touches) {
+          for (const auto k : {i, j})
+            region[k].clear = region[k].segments.size() / 2;
+          continue;
+        }
         const auto meet = MeetInVertex(s, region[i], region[j], uv_tolerance,
                                        tolerance, checks);
         if (!meet.ok()) return Return::Err(meet.error());
@@ -1779,8 +1804,9 @@ Result<AnalyticRegion> ValidateRegion(
     const auto& segments = region[point].segments;
     for (std::size_t i = 0; i < std::min<std::size_t>(segments.size(), 4);
          ++i) {
-      const auto odd =
-          crosses_from(loop, SplitSegment(s, segments[i]).first.c);
+      const auto& segment =
+          segments[(region[point].clear + i) % segments.size()];
+      const auto odd = crosses_from(loop, SplitSegment(s, segment).first.c);
       if (odd) return *odd == expected;
     }
     return false;

@@ -1713,5 +1713,96 @@ TEST(AnalyticRegion, IntegratesConesUpToTheirApex) {
                        .ok());
     }
 }
+// Two circles around a cylinder with radius 2, and a window between them whose
+// round end is at this height above the first circle, with the same tangent.
+struct TouchingWindow {
+  std::vector<GeometryPayload> geometry;
+  std::vector<std::vector<internal::PlanarCurve>> loops;
+};
+// A cubic curve through these angles and heights on the cylinder.
+NurbsCurveGeometry OnMantle(const std::vector<std::array<double, 2>>& points) {
+  NurbsCurveGeometry out;
+  const auto spans = static_cast<uint32_t>(points.size() - 1);
+  out.axis.degree = 3;
+  out.axis.control_count = 3 * spans + 1;
+  out.controls.dimension = 3;
+  const auto at = [&](std::size_t i) {
+    const auto [u, v] = points[i];
+    return Vector3{2 * std::cos(u), 2 * std::sin(u), v};
+  };
+  const auto slope = [&](std::size_t i) {
+    const std::size_t a = i ? i - 1 : 0,
+                      c = std::min<std::size_t>(i + 1, spans);
+    const double n = static_cast<double>(c - a),
+                 du = (points[c][0] - points[a][0]) / n,
+                 dv = (points[c][1] - points[a][1]) / n, u = points[i][0];
+    return Vector3{-2 * std::sin(u) * du, 2 * std::cos(u) * du, dv};
+  };
+  const auto add = [&](Vector3 p) {
+    out.controls.values.insert(out.controls.values.end(), {p.x, p.y, p.z});
+  };
+  add(at(0));
+  for (std::size_t i = 0; i < spans; ++i) {
+    const auto p = at(i), q = at(i + 1), a = slope(i), c = slope(i + 1);
+    add({p.x + a.x / 3, p.y + a.y / 3, p.z + a.z / 3});
+    add({q.x - c.x / 3, q.y - c.y / 3, q.z - c.z / 3});
+    add(q);
+  }
+  for (uint32_t i = 0; i <= spans; ++i) {
+    out.axis.knots.push_back(i);
+    out.axis.multiplicities.push_back(i == 0 || i == spans ? 4 : 3);
+  }
+  return out;
+}
+TouchingWindow WindowAtACircle(double shift) {
+  constexpr unsigned kPoints = 400;
+  constexpr double kPi = std::numbers::pi, kRadius = .4;
+  std::vector<std::array<double, 2>> window;
+  // Clockwise, as a hole; it starts at the circle.
+  for (unsigned i = 0; i <= kPoints; ++i) {
+    const double t = -kPi / 2 - 2 * kPi * i / kPoints;
+    window.push_back(
+        {kRadius * std::cos(t), kRadius * (1 + std::sin(t)) + shift});
+  }
+  const auto whole = 2 * kPi;
+  TouchingWindow out;
+  out.geometry = {CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2},
+                  CircleGeometry{{0, 0, 3}, {0, 0, 1}, {1, 0, 0}, 2},
+                  OnMantle({window.begin(), window.begin() + kPoints / 2 + 1}),
+                  OnMantle({window.begin() + kPoints / 2, window.end()})};
+  const double half = kPoints / 2;
+  out.loops = {{{&out.geometry[0], 0, whole}},
+               {{&out.geometry[2], 0, half}, {&out.geometry[3], 0, half}},
+               {{&out.geometry[1], whole, 0}}};
+  return out;
+}
+TEST(AnalyticRegion, AcceptsLoopsThatTouchACircleWithTheirTangent) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  const std::vector<std::pair<std::size_t, std::size_t>> touching{{0, 1}};
+  const auto validate = [&](double shift, bool natural, bool touches = true) {
+    const auto source = WindowAtACircle(shift);
+    uint64_t checks = 100000000;
+    return internal::ValidateAnalyticRegion(
+        source.loops, cylinder, natural, {}, 1e-6, checks, nullptr, 0, 1,
+        touches ? std::span(touching)
+                : std::span<const std::pair<std::size_t, std::size_t>>{});
+  };
+  const auto region = validate(0, true);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  EXPECT_FALSE(region.value().outer_loop);
+  // The window is an ellipse in the plane of the angle and the height.
+  const double area =
+      2 * (2 * std::numbers::pi * 3 - std::numbers::pi * .4 * .4);
+  const auto& volume = region.value().patch.volume6;
+  EXPECT_LE(volume.low, 2 * 2 * area + 1e-3);
+  EXPECT_GE(volume.high, 2 * 2 * area - 1e-3);
+  EXPECT_LT(volume.high - volume.low, .5);
+  // The loops have the wrong direction for this normal.
+  EXPECT_FALSE(validate(0, false).ok());
+  // Without the common vertex, they are too close to each other.
+  EXPECT_FALSE(validate(0, true, false).ok());
+  // The window crosses the circle.
+  EXPECT_FALSE(validate(-1e-3, true).ok());
+}
 }  // namespace
 }  // namespace openswstep

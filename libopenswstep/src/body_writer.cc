@@ -134,7 +134,8 @@ struct FaceData {
 bool IsInnerSpindle(const FaceData& face) {
   return face.torus && face.torus->major_radius < 0;
 }
-// The loops of a face, split where they visit a vertex twice.
+// The loops of a face, split where they visit a vertex twice. With
+// `closed_edges`, a closed edge within a loop becomes a loop of its own.
 struct SplitLoops {
   FaceTrimming face;
   std::vector<std::pair<std::size_t, std::size_t>> touching;
@@ -249,7 +250,8 @@ class BodyWriter {
   Result<bool> PrepareAnalyticRegionFace(
       FaceData& face,
       std::span<const std::pair<std::size_t, std::size_t>> touching = {});
-  Result<SplitLoops> SplitPinchedLoops(const FaceTrimming& source) const;
+  Result<SplitLoops> SplitPinchedLoops(const FaceTrimming& source,
+                                       bool closed_edges = false) const;
   Result<bool> PreparePinchedRegionFace(FaceData& face);
   Result<bool> PreparePinchedPlanarFace(FaceData& face);
   Result<bool> PrepareRotationalFace(FaceData& face);
@@ -1541,8 +1543,8 @@ Result<std::vector<std::pair<Vector3, Vector3>>> PolesAwayFrom(
 }
 // Notches in a face can reach its boundary in one vertex. Files store both as
 // one loop through this vertex twice, STEP needs two.
-Result<SplitLoops> BodyWriter::SplitPinchedLoops(
-    const FaceTrimming& source) const {
+Result<SplitLoops> BodyWriter::SplitPinchedLoops(const FaceTrimming& source,
+                                                 bool closed_edges) const {
   using Return = Result<SplitLoops>;
   FaceTrimming split{source.face, source.surface, source.face_sense, {}};
   std::vector<std::pair<std::size_t, std::size_t>> touching;
@@ -1558,7 +1560,18 @@ Result<SplitLoops> BodyWriter::SplitPinchedLoops(
       if (!fin.use.end_vertex.value)
         return Return::Err(Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
                                  "Pinched loops require vertices"));
-      if (fin.use.start_vertex == fin.use.end_vertex) continue;
+      if (fin.use.start_vertex == fin.use.end_vertex) {
+        if (!closed_edges) continue;
+        // The rest of the loop begins and ends at this vertex.
+        const auto at = static_cast<std::size_t>(&fin - loop.fins.data());
+        FaceTrimLoop rest{loop.loop, {}, {}};
+        for (std::size_t i = 1; i < loop.fins.size(); ++i)
+          rest.fins.push_back(loop.fins[(at + i) % loop.fins.size()]);
+        split.loops.push_back({loop.loop, {fin}, {}});
+        split.loops.push_back(std::move(rest));
+        open.clear();
+        break;
+      }
       const auto from =
           std::find_if(open.begin(), open.end(), [&](const auto& other) {
             return other.use.start_vertex == fin.use.end_vertex;
@@ -1589,11 +1602,23 @@ Result<SplitLoops> BodyWriter::SplitPinchedLoops(
   return Return::Ok({std::move(split), std::move(touching)});
 }
 Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
-  auto split = SplitPinchedLoops(*face.source);
-  if (!split.ok()) return Result<bool>::Err(split.error());
-  face.unsplit = face.source;
-  face.source = &split_faces_.emplace_back(std::move(split.value().face));
-  return PrepareAnalyticRegionFace(face, split.value().touching);
+  const auto source = Untrimmed(face);
+  auto result = Result<bool>::Ok(false);
+  for (const bool closed_edges : {false, true}) {
+    auto split = SplitPinchedLoops(*source.source, closed_edges);
+    if (!split.ok()) {
+      if (!closed_edges) result = Result<bool>::Err(split.error());
+      continue;
+    }
+    DropUses();
+    auto parts = source;
+    parts.unsplit = parts.source;
+    parts.source = &split_faces_.emplace_back(std::move(split.value().face));
+    result = PrepareAnalyticRegionFace(parts, split.value().touching);
+    face = std::move(parts);
+    if (result.ok() || result.error().code == ErrorCode::kResourceLimit) break;
+  }
+  return result;
 }
 // A plane face with a loop that visits a vertex twice. Its parts only have the
 // vertex in common if they meet there within its tolerance. The curves
