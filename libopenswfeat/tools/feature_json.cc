@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "feature_json.h"
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <string_view>
+#include <utility>
+#include <variant>
+
+namespace swx_features {
+namespace {
+
+using openswfeat::Feature;
+using openswfeat::SketchKind;
+
+constexpr int kFormatVersion = 1;
+
+// The templates below need the declarations.
+Json ToJson(const openswfeat::Point& p);
+Json ToJson(const openswfeat::Tolerance& tolerance);
+Json ToJson(const openswfeat::Dimension& dimension);
+Json ToJson(const openswfeat::ExtrusionReference& reference);
+Json ToJson(const openswfeat::SketchPlacement& placement);
+Json ToJson(const Feature& feature);
+Json ToJson(const openswfeat::ObjectState& state);
+
+template <typename T>
+Json ListToJson(const std::vector<T>& values) {
+  Json list = Json::array();
+  for (const auto& value : values) list.push_back(ToJson(value));
+  return list;
+}
+
+template <typename T>
+Json OptionalToJson(const std::optional<T>& value) {
+  return value ? ToJson(*value) : Json(nullptr);
+}
+
+template <typename T>
+Json NameToJson(const std::optional<T>& value) {
+  return value ? Json(ToString(*value)) : Json(nullptr);
+}
+
+Json NamesToJson(const std::vector<std::string>& names) {
+  Json list = Json::array();
+  for (const auto& name : names) list.push_back(name);
+  return list;
+}
+
+Json FlagToJson(const std::optional<bool>& flag) {
+  return flag ? Json(*flag) : Json(nullptr);
+}
+
+Json Vector(double x, double y, double z) { return Json::array({x, y, z}); }
+
+Json ToJson(const openswfeat::Point& p) { return Vector(p.x, p.y, p.z); }
+Json ToJson(const openswfeat::Direction& d) { return Vector(d.x, d.y, d.z); }
+
+struct ValueToJson {
+  Json operator()(const openswfeat::Length& value) const {
+    return {{"value", value.metres}, {"unit", "m"}};
+  }
+  Json operator()(const openswfeat::Angle& value) const {
+    return {{"value", value.radians}, {"unit", "rad"}};
+  }
+  Json operator()(const openswfeat::Count& value) const {
+    return {{"value", value.value}, {"unit", "count"}};
+  }
+  Json operator()(const openswfeat::Factor& value) const {
+    return {{"value", value.value}, {"unit", "factor"}};
+  }
+};
+
+Json ToJson(const openswfeat::Tolerance& tolerance) {
+  return {{"type", ToString(tolerance.type)},
+          {"upper", tolerance.upper},
+          {"lower", tolerance.lower},
+          {"hole_fit", tolerance.hole_fit},
+          {"shaft_fit", tolerance.shaft_fit}};
+}
+
+Json ToJson(const openswfeat::Dimension& dimension) {
+  Json json{{"name", dimension.name}};
+  json.update(std::visit(ValueToJson{}, dimension.value));
+  json["form"] = ToString(dimension.form);
+  json["tolerance"] = OptionalToJson(dimension.tolerance);
+  return json;
+}
+
+Json ToJson(const openswfeat::ExtrusionReference& reference) {
+  Json json;
+  json["feature"] =
+      reference.feature_id ? Json(reference.feature_id->value) : Json(nullptr);
+  json["point"] = OptionalToJson(reference.point);
+  return json;
+}
+
+Json ToJson(const openswfeat::Extrusion& extrusion) {
+  return {
+      {"start", ToString(extrusion.start)},
+      {"start_offset_reversed", FlagToJson(extrusion.is_start_offset_reversed)},
+      {"start_reference", OptionalToJson(extrusion.start_reference)},
+      {"end", ToString(extrusion.end)},
+      {"end_reference", OptionalToJson(extrusion.end_reference)},
+      {"second_end", NameToJson(extrusion.second_end)},
+      {"second_end_reference", OptionalToJson(extrusion.second_end_reference)},
+      {"reversed", extrusion.is_reversed},
+      {"cuts_outside", extrusion.cuts_outside}};
+}
+
+Json ToJson(const openswfeat::Hole& hole) {
+  Json json;
+  json["end"] = ToString(hole.end);
+  return json;
+}
+
+Json ToJson(const openswfeat::Revolution& revolution) {
+  return {{"end", ToString(revolution.end)},
+          {"second_end", NameToJson(revolution.second_end)},
+          {"reversed", FlagToJson(revolution.is_reversed)}};
+}
+
+// Writes the parts of a sketch. The points of a plane sketch have two
+// coordinates, and its curves need no normal.
+class SketchToJson {
+ public:
+  explicit SketchToJson(SketchKind kind) : kind_(kind) {}
+
+  Json Point(const openswfeat::SketchPoint& point) const {
+    return IsSpatial() ? Vector(point.x, point.y, point.z)
+                       : Json::array({point.x, point.y});
+  }
+  Json Points(const std::vector<openswfeat::SketchPoint>& points) const {
+    Json list = Json::array();
+    for (const auto& point : points) list.push_back(Point(point));
+    return list;
+  }
+  Json References(
+      const std::vector<openswfeat::SketchReference>& references) const {
+    Json list = Json::array();
+    for (const auto& reference : references)
+      list.push_back(std::visit(*this, reference));
+    return list;
+  }
+
+  Json operator()(openswfeat::UnreadCurve curve) const {
+    return {{"type", "unread"}, {"kind", ToString(curve)}};
+  }
+  Json operator()(const openswfeat::SketchLine& line) const {
+    return {{"type", "line"},
+            {"start", Point(line.start)},
+            {"end", Point(line.end)}};
+  }
+  Json operator()(const openswfeat::SketchCircle& circle) const {
+    Json json{{"type", "circle"},
+              {"center", Point(circle.center)},
+              {"radius", circle.radius}};
+    if (IsSpatial()) json["normal"] = ToJson(circle.normal);
+    return json;
+  }
+  Json operator()(const openswfeat::SketchArc& arc) const {
+    Json json{{"type", "arc"},
+              {"center", Point(arc.center)},
+              {"start", Point(arc.start)},
+              {"end", Point(arc.end)},
+              {"clockwise", arc.is_clockwise}};
+    if (IsSpatial()) json["normal"] = ToJson(arc.normal);
+    return json;
+  }
+  Json operator()(const openswfeat::SketchEllipse& ellipse) const {
+    Json json{{"type", "ellipse"},
+              {"center", Point(ellipse.center)},
+              {"first_axis_end", Point(ellipse.first_axis_end)},
+              {"second_axis_end", Point(ellipse.second_axis_end)}};
+    json["arc"] = ellipse.arc ? (*this)(*ellipse.arc) : Json(nullptr);
+    return json;
+  }
+  Json operator()(const openswfeat::SketchParabola& parabola) const {
+    return {{"type", "parabola"},
+            {"focus", Point(parabola.focus)},
+            {"apex", Point(parabola.apex)},
+            {"start", Point(parabola.start)},
+            {"end", Point(parabola.end)}};
+  }
+  Json operator()(const openswfeat::SketchConic& conic) const {
+    return {{"type", "conic"},
+            {"start", Point(conic.start)},
+            {"end", Point(conic.end)},
+            {"vertex", Point(conic.vertex)},
+            {"rho", conic.rho}};
+  }
+  Json operator()(const openswfeat::SketchSpline& spline) const {
+    Json poles = Json::array();
+    for (const auto& [position, weight] : spline.poles)
+      poles.push_back({{"position", Point(position)}, {"weight", weight}});
+    return {{"type", "spline"},
+            {"degree", spline.degree},
+            {"knots", spline.knots},
+            {"poles", std::move(poles)},
+            {"points", Points(spline.points)}};
+  }
+  Json operator()(const openswfeat::SketchText& text) const {
+    Json json{{"type", "text"},
+              {"text", text.text},
+              {"position", Point(text.position)}};
+    json["format"] = text.format ? Format(*text.format) : Json(nullptr);
+    return json;
+  }
+
+  Json operator()(openswfeat::UnknownReference) const { return "unknown"; }
+  Json operator()(openswfeat::ExternalReference) const { return "external"; }
+  Json operator()(const openswfeat::SketchPoint& point) const {
+    Json json;
+    json["point"] = Point(point);
+    return json;
+  }
+  Json operator()(const openswfeat::CurveReference& curve) const {
+    Json json;
+    json["curve"] = curve.index;
+    return json;
+  }
+
+ private:
+  bool IsSpatial() const { return kind_ == SketchKind::kSpatial; }
+
+  static Json Format(const openswfeat::SketchTextFormat& format) {
+    const auto* length = std::get_if<openswfeat::Length>(&format.height);
+    Json height =
+        length != nullptr
+            ? ValueToJson{}(*length)
+            : Json{{"value",
+                    std::get<openswfeat::FontPoints>(format.height).value},
+                   {"unit", "pt"}};
+    return {{"font", format.font},
+            {"height", std::move(height)},
+            {"width_factor", format.width_factor},
+            {"spacing_factor", format.spacing_factor}};
+  }
+
+  SketchKind kind_;
+};
+
+Json ConstraintsToJson(const openswfeat::SketchConstraints& constraints,
+                       const SketchToJson& write) {
+  Json dimensions = Json::array();
+  for (const auto& dimension : constraints.dimensions) {
+    Json json = ToJson(dimension.dimension);
+    json["type"] = ToString(dimension.type);
+    json["driven"] = dimension.is_driven;
+    json["references"] = write.References(dimension.references);
+    dimensions.push_back(std::move(json));
+  }
+  Json relations = Json::array();
+  for (const auto& relation : constraints.relations)
+    relations.push_back(
+        {{"type", ToString(relation.type)},
+         {"references", write.References(relation.references)}});
+  return {
+      {"dimensions", std::move(dimensions)},
+      {"unreadable_dimensions", NamesToJson(constraints.unreadable_dimensions)},
+      {"relations", std::move(relations)}};
+}
+
+Json ToJson(const openswfeat::SketchPlacement& placement) {
+  return {{"origin", ToJson(placement.origin)},
+          {"x_axis", ToJson(placement.x_axis)},
+          {"y_axis", ToJson(placement.y_axis)}};
+}
+
+Json ToJson(const openswfeat::Sketch& sketch) {
+  const SketchToJson write(sketch.kind);
+  Json curves = Json::array();
+  for (std::size_t i = 0; i < sketch.curves.size(); ++i) {
+    // The relations refer to this index.
+    Json json{{"index", i}};
+    json.update(std::visit(write, sketch.curves[i].geometry));
+    json["construction"] = sketch.curves[i].is_construction;
+    curves.push_back(std::move(json));
+  }
+  Json json{{"kind", sketch.kind == SketchKind::kSpatial ? "3D" : "plane"},
+            {"placement", OptionalToJson(sketch.placement)},
+            {"curves", std::move(curves)},
+            {"points", write.Points(sketch.points)}};
+  json["constraints"] = sketch.constraints
+                            ? ConstraintsToJson(*sketch.constraints, write)
+                            : Json(nullptr);
+  return json;
+}
+
+Json ToJson(const Feature& feature) {
+  Json json{{"id", feature.id.value}, {"name", feature.name}};
+  json["class"] =
+      feature.class_name.empty() ? Json(nullptr) : Json(feature.class_name);
+  if (feature.class_name.empty())
+    json["possible_classes"] = NamesToJson(feature.possible_classes);
+  json["suppression"] = ToString(feature.suppression);
+  json["suppression_source"] = ToString(feature.suppression_source);
+  json["rolled_back"] = feature.rolled_back;
+  json["folder_end"] = feature.is_folder_end;
+  // Only what the feature has, as most features have none of these.
+  if (feature.extrusion) json["extrusion"] = ToJson(*feature.extrusion);
+  if (feature.hole) json["hole"] = ToJson(*feature.hole);
+  if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
+  if (!feature.dimensions.empty())
+    json["dimensions"] = ListToJson(feature.dimensions);
+  if (!feature.unreadable_dimensions.empty())
+    json["unreadable_dimensions"] = NamesToJson(feature.unreadable_dimensions);
+  if (feature.sketch) json["sketch"] = ToJson(*feature.sketch);
+  return json;
+}
+
+Json ToJson(const openswfeat::ObjectState& state) {
+  return {{"id", state.id.value}, {"suppression", ToString(state.suppression)}};
+}
+
+// As in ISO 8601, in UTC.
+std::string TimeText(std::chrono::sys_seconds time) {
+  const auto day = std::chrono::floor<std::chrono::days>(time);
+  const std::chrono::year_month_day date(day);
+  const std::chrono::hh_mm_ss clock(time - day);
+  constexpr std::size_t kMaxSize = 64;
+  std::array<char, kMaxSize> text{};
+  std::snprintf(text.data(), text.size(), "%04d-%02u-%02uT%02d:%02d:%02dZ",
+                static_cast<int>(date.year()),
+                static_cast<unsigned>(date.month()),
+                static_cast<unsigned>(date.day()),
+                static_cast<int>(clock.hours().count()),
+                static_cast<int>(clock.minutes().count()),
+                static_cast<int>(clock.seconds().count()));
+  return text.data();
+}
+
+Json StepToJson(const openswfeat::FaceStep& step,
+                const std::vector<Feature>& features) {
+  return {{"feature", step.feature_id.value},
+          {"name", step.feature_index ? Json(features[*step.feature_index].name)
+                                      : Json(nullptr)},
+          {"in_source_part", step.in_source_part},
+          {"time", TimeText(step.time)},
+          {"kind", step.kind},
+          {"numbers", step.numbers}};
+}
+
+Json FaceToJson(const PartFace& face, const std::vector<Feature>& features) {
+  Json histories = Json::array();
+  for (const auto& history : face.histories) {
+    Json steps = Json::array();
+    for (const auto& step : history.steps)
+      steps.push_back(StepToJson(step, features));
+    histories.push_back(
+        {{"status", ToString(history.status)}, {"steps", std::move(steps)}});
+  }
+  return {{"node", face.node}, {"histories", std::move(histories)}};
+}
+
+Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
+                         const ConfigurationFaces& faces) {
+  Json json{{"name", configuration.configuration},
+            {"index", configuration.index},
+            {"shared_dimensions", ListToJson(configuration.shared_dimensions)}};
+  json["features"] = configuration.features
+                         ? ListToJson(*configuration.features)
+                         : Json(nullptr);
+  json["faces"] = nullptr;
+  if (configuration.features && faces) {
+    if (faces->ok()) {
+      json["faces"] = Json::array();
+      for (const auto& face : faces->value())
+        json["faces"].push_back(FaceToJson(face, *configuration.features));
+    } else {
+      json["faces_error"] = faces->error();
+    }
+  }
+  json["document_states"] =
+      configuration.states ? ListToJson(*configuration.states) : Json(nullptr);
+  return json;
+}
+
+std::string ScalarText(const Json& value) {
+  return value.dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+
+// Appends the value without line breaks. Returns false as soon as the text is
+// longer than the limit.
+bool AppendLine(const Json& value, std::size_t limit, std::string& text) {
+  if (!value.is_structured()) {
+    text += ScalarText(value);
+    return text.size() <= limit;
+  }
+  text += value.is_object() ? '{' : '[';
+  bool is_first = true;
+  for (const auto& [key, member] : value.items()) {
+    if (!is_first) text += ", ";
+    is_first = false;
+    if (value.is_object()) text += ScalarText(key) + ": ";
+    if (!AppendLine(member, limit, text)) return false;
+  }
+  text += value.is_object() ? '}' : ']';
+  return text.size() <= limit;
+}
+
+void AppendPretty(const Json& value, std::size_t indent, std::string& text) {
+  // Without the indentation, so that equal values look the same everywhere.
+  constexpr std::size_t kLineWidth = 120, kIndent = 2;
+  std::string line;
+  if (!value.is_structured() || AppendLine(value, kLineWidth, line)) {
+    text += value.is_structured() ? line : ScalarText(value);
+    return;
+  }
+  text += value.is_object() ? '{' : '[';
+  bool is_first = true;
+  for (const auto& [key, member] : value.items()) {
+    text += is_first ? "\n" : ",\n";
+    is_first = false;
+    text.append(indent + kIndent, ' ');
+    if (value.is_object()) text += ScalarText(key) + ": ";
+    AppendPretty(member, indent + kIndent, text);
+  }
+  text += '\n';
+  text.append(indent, ' ');
+  text += value.is_object() ? '}' : ']';
+}
+
+}  // namespace
+
+Json PartToJson(const std::string& file, const openswfeat::FeatureTree& tree,
+                std::span<const ConfigurationFaces> faces) {
+  Json limitations = Json::array();
+  for (const auto& limitation : tree.limitations) {
+    Json json{{"code", ToString(limitation.code)}};
+    json["configuration"] = limitation.configuration_index
+                                ? Json(*limitation.configuration_index)
+                                : Json(nullptr);
+    limitations.push_back(std::move(json));
+  }
+  Json configurations = Json::array();
+  for (std::size_t i = 0; i < tree.configurations.size(); ++i)
+    configurations.push_back(ConfigurationToJson(
+        tree.configurations[i], i < faces.size() ? faces[i] : std::nullopt));
+  return {{"file", file},
+          {"limitations", std::move(limitations)},
+          {"configurations", std::move(configurations)}};
+}
+
+Json ErrorToJson(const std::string& file, const std::string& message) {
+  return {{"file", file}, {"error", message}};
+}
+
+Json DocumentToJson(std::vector<Json> files) {
+  Json list = Json::array();
+  for (auto& file : files) list.push_back(std::move(file));
+  return {{"format", "swx_features"},
+          {"version", kFormatVersion},
+          {"units", {{"length", "m"}, {"angle", "rad"}}},
+          {"files", std::move(list)}};
+}
+
+std::string PrettyPrint(const Json& value) {
+  std::string text;
+  AppendPretty(value, 0, text);
+  return text + "\n";
+}
+
+}  // namespace swx_features

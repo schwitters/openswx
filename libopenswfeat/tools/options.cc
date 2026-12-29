@@ -29,6 +29,7 @@ constexpr std::array kSwitches{
            &Options::dimensions},
     Switch{"--sketches", kSketchesVariable, &Environment::sketches,
            &Options::sketches},
+    Switch{"--json", kJsonVariable, &Environment::json, &Options::json},
 };
 
 }  // namespace

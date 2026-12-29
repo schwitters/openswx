@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
-// Prints the feature tree of SolidWorks parts as tab-separated text.
+// Prints the feature tree of SolidWorks parts as tab-separated text or JSON.
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -11,16 +11,16 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
-#include "openparasolid/model.h"
-#include "openparasolid/schema.h"
+#include "feature_json.h"
 #include "openswfeat/face_history.h"
 #include "openswfeat/feature_tree.h"
 #include "openswx/container.h"
-#include "openswx/saved_geometry.h"
 #include "options.h"
+#include "part_faces.h"
 
 namespace {
 
@@ -34,16 +34,20 @@ constexpr int kUsage = 2;
 void PrintUsage(std::ostream& out) {
   out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
          "[--sketches[=0|1]]\n"
-         "                    PART.SLDPRT...\n"
+         "                    [--json[=0|1]] PART.SLDPRT...\n"
          "  --dimensions  Print the dimensions, the start and end conditions "
          "and\n"
          "                their references of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
+         "  --json        Print everything as indented JSON. The options above "
+         "have no\n"
+         "                effect then.\n"
          "The environment variables "
       << swx_features::kDimensionsVariable << ", "
-      << swx_features::kFacesVariable << " and\n"
-      << swx_features::kSketchesVariable << " set the defaults.\n";
+      << swx_features::kFacesVariable << ",\n"
+      << swx_features::kSketchesVariable << " and "
+      << swx_features::kJsonVariable << " set the defaults.\n";
 }
 
 void PrintError(const std::filesystem::path& path, std::string_view message) {
@@ -380,12 +384,11 @@ std::string_view StepText(const openswfeat::FaceStep& step,
 
 // Prints a line for each list of a face, with its features from the one that
 // SolidWorks shows to the one that made the original face.
-void PrintFace(const openparasolid::ModelNode& face,
+void PrintFace(const swx_features::PartFace& face,
                const std::vector<Feature>& features) {
-  if (face.face_ids.empty()) std::cout << "face\t" << face.id.value << "\n";
-  for (const auto& face_id : face.face_ids) {
-    std::cout << "face\t" << face.id.value;
-    const auto history = openswfeat::ReadFaceHistory(face_id, features);
+  if (face.histories.empty()) std::cout << "face\t" << face.node << "\n";
+  for (const auto& history : face.histories) {
+    std::cout << "face\t" << face.node;
     for (const auto& step : history.steps)
       std::cout << "\t" << step.feature_id.value << " "
                 << StepText(step, features);
@@ -395,40 +398,14 @@ void PrintFace(const openparasolid::ModelNode& face,
   }
 }
 
-openswx::Result<openparasolid::Model> ReadModel(
-    const openswx::ParasolidPayload& payload) {
-  using Return = openswx::Result<openparasolid::Model>;
-  constexpr uint64_t kMaxNodes = 2'000'000, kMaxValues = 20'000'000;
-  openparasolid::SchemaLimits limits;
-  limits.max_nodes = kMaxNodes;
-  limits.max_total_fields = limits.max_values = kMaxValues;
-  const auto report =
-      openparasolid::SchemaParser::Parse(payload.payload.data, nullptr, limits);
-  if (!report.ok()) return Return::Err(report.error().message);
-  openparasolid::ModelOptions options;
-  options.max_nodes = kMaxNodes;
-  options.max_fields = options.max_values = options.max_references = kMaxValues;
-  auto model = openparasolid::ModelBuilder::Build(report.value(), options);
-  if (!model.ok()) return Return::Err(model.error().message);
-  return Return::Ok(std::move(model).value());
-}
-
 // Returns the message of an error.
 std::optional<std::string> PrintFaces(
     const openswx::ContainerInspection& inspection,
     const std::string& configuration, const std::vector<Feature>& features) {
-  constexpr int kFace = 14;  // node type
-  const auto geometry =
-      openswx::ResolveSavedGeometry(inspection, configuration);
-  if (!geometry.ok()) return geometry.error();
-  const auto extraction = openswx::ExtractParasolidStreams(inspection);
-  for (const auto& candidate : geometry.value().candidates) {
-    if (!candidate.selected_body_source) continue;
-    const auto model = ReadModel(extraction.payloads[candidate.payload_index]);
-    if (!model.ok()) return model.error();
-    for (const auto& node : model.value().nodes())
-      if (node.node_type == kFace) PrintFace(node, features);
-  }
+  const auto faces =
+      swx_features::ReadFaces(inspection, configuration, features);
+  if (!faces.ok()) return faces.error();
+  for (const auto& face : faces.value()) PrintFace(face, features);
   return std::nullopt;
 }
 
@@ -476,6 +453,42 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
   return std::nullopt;
 }
 
+// Reads a part and reports its errors, which are in the JSON as well.
+swx_features::Json ReadPart(const std::filesystem::path& path,
+                            bool& has_error) {
+  const auto fail = [&](const std::string& message) {
+    PrintError(path, message);
+    has_error = true;
+    return swx_features::ErrorToJson(path.string(), message);
+  };
+  const auto inspection = openswx::InspectContainer(path);
+  if (!inspection.ok()) return fail(inspection.error());
+  const auto tree = openswfeat::ReadFeatureTree(inspection.value());
+  if (!tree.ok()) return fail(tree.error());
+  std::vector<swx_features::ConfigurationFaces> faces;
+  for (const auto& configuration : tree.value().configurations) {
+    auto& entry = faces.emplace_back();
+    if (!configuration.features) continue;
+    entry =
+        swx_features::ReadFaces(inspection.value(), configuration.configuration,
+                                *configuration.features);
+    if (entry->ok()) continue;
+    PrintError(path, entry->error());
+    has_error = true;
+  }
+  return swx_features::PartToJson(path.string(), tree.value(), faces);
+}
+
+// Returns the exit code.
+int PrintJson(const std::vector<std::filesystem::path>& paths) {
+  bool has_error = false;
+  std::vector<swx_features::Json> files;
+  for (const auto& path : paths) files.push_back(ReadPart(path, has_error));
+  std::cout << swx_features::PrettyPrint(
+      swx_features::DocumentToJson(std::move(files)));
+  return has_error ? kError : 0;
+}
+
 std::optional<std::string_view> ReadVariable(const char* name) {
   const char* value = std::getenv(name);
   if (value == nullptr) return std::nullopt;
@@ -488,7 +501,9 @@ int main(int argc, char* argv[]) {
   const std::vector<std::string_view> arguments(argv + 1, argv + argc);
   const auto options = swx_features::ParseOptions(
       arguments, {ReadVariable(swx_features::kFacesVariable),
-                  ReadVariable(swx_features::kDimensionsVariable)});
+                  ReadVariable(swx_features::kDimensionsVariable),
+                  ReadVariable(swx_features::kSketchesVariable),
+                  ReadVariable(swx_features::kJsonVariable)});
   if (!options.ok()) {
     std::cerr << "Error: " << options.error() << "\n";
     PrintUsage(std::cerr);
@@ -498,6 +513,7 @@ int main(int argc, char* argv[]) {
     PrintUsage(std::cout);
     return 0;
   }
+  if (options.value().json) return PrintJson(options.value().files);
   int result = 0;
   for (const auto& path : options.value().files)
     if (const auto error = PrintPart(path, options.value())) {

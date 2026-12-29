@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "feature_json.h"
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace swx_features {
+namespace {
+
+using openswfeat::Feature;
+using openswfeat::FeatureId;
+
+openswfeat::FeatureTree TreeWith(Feature feature) {
+  openswfeat::FeatureTree tree;
+  auto& configuration = tree.configurations.emplace_back();
+  configuration.configuration = "Default";
+  configuration.features.emplace().push_back(std::move(feature));
+  return tree;
+}
+
+Json FeatureJson(Feature feature) {
+  return PartToJson("a.SLDPRT", TreeWith(std::move(feature)),
+                    {})["configurations"][0]["features"][0];
+}
+
+TEST(FeatureJsonTest, WritesDimensionsAndConditions) {
+  Feature feature;
+  feature.id = FeatureId{32};
+  feature.name = "Boss";
+  feature.class_name = "moExtrusion_c";
+  feature.dimensions = {
+      {"D1", openswfeat::Length{0.01}, openswfeat::DimensionForm::kDistance,
+       openswfeat::Tolerance{openswfeat::ToleranceType::kFit, 0, 0, "H7", ""}},
+      {"D2", openswfeat::Count{4}, openswfeat::DimensionForm::kUnknown, {}}};
+  auto& extrusion = feature.extrusion.emplace();
+  extrusion.end = openswfeat::EndCondition::kUpToSurface;
+  extrusion.end_reference = {FeatureId{7}, std::nullopt};
+  const Json json = FeatureJson(feature);
+  EXPECT_EQ(json["id"], 32);
+  EXPECT_EQ(json["class"], "moExtrusion_c");
+  EXPECT_EQ(json["dimensions"][0]["value"], 0.01);
+  EXPECT_EQ(json["dimensions"][0]["unit"], "m");
+  EXPECT_EQ(json["dimensions"][0]["tolerance"]["hole_fit"], "H7");
+  EXPECT_EQ(json["dimensions"][1]["value"], 4);
+  EXPECT_TRUE(json["dimensions"][1]["tolerance"].is_null());
+  EXPECT_EQ(json["extrusion"]["end"],
+            ToString(openswfeat::EndCondition::kUpToSurface));
+  EXPECT_EQ(json["extrusion"]["end_reference"]["feature"], 7);
+  EXPECT_TRUE(json["extrusion"]["second_end"].is_null());
+  EXPECT_FALSE(json.contains("hole"));
+}
+
+TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
+  Feature feature;
+  feature.possible_classes = {"moCut_c", "moExtrusion_c"};
+  feature.revolution.emplace();
+  feature.sketch.emplace().curves = {{openswfeat::UnreadCurve::kSpline}};
+  const Json json = FeatureJson(feature);
+  EXPECT_TRUE(json["class"].is_null());
+  EXPECT_EQ(json["possible_classes"].size(), 2);
+  EXPECT_TRUE(json["revolution"]["reversed"].is_null());
+  EXPECT_TRUE(json["sketch"]["placement"].is_null());
+  EXPECT_TRUE(json["sketch"]["constraints"].is_null());
+  EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
+}
+
+TEST(FeatureJsonTest, WritesSketches) {
+  openswfeat::Sketch sketch;
+  sketch.curves = {{openswfeat::SketchLine{{0, 0}, {1, 2}}, true},
+                   {openswfeat::SketchCircle{{0, 0}, 3}}};
+  sketch.constraints.emplace().relations = {
+      {openswfeat::SketchRelationType::kTangent,
+       {openswfeat::CurveReference{1}, openswfeat::ExternalReference{},
+        openswfeat::SketchPoint{1, 2}}}};
+  Feature feature;
+  feature.sketch = sketch;
+  Json json = FeatureJson(feature)["sketch"];
+  EXPECT_EQ(json["curves"][0]["end"], Json::array({1.0, 2.0}));
+  EXPECT_EQ(json["curves"][0]["construction"], true);
+  EXPECT_EQ(json["curves"][1]["index"], 1);
+  EXPECT_FALSE(json["curves"][1].contains("normal"));
+  const Json& references = json["constraints"]["relations"][0]["references"];
+  EXPECT_EQ(references[0]["curve"], 1);
+  EXPECT_EQ(references[1], "external");
+  EXPECT_EQ(references[2]["point"], Json::array({1.0, 2.0}));
+
+  feature.sketch->kind = openswfeat::SketchKind::kSpatial;
+  json = FeatureJson(feature)["sketch"];
+  EXPECT_EQ(json["curves"][0]["end"], Json::array({1.0, 2.0, 0.0}));
+  EXPECT_TRUE(json["curves"][1].contains("normal"));
+}
+
+TEST(FeatureJsonTest, WritesFacesAndTheirErrors) {
+  using Faces = openswx::Result<std::vector<PartFace>>;
+  Feature feature;
+  feature.id = FeatureId{32};
+  feature.name = "Boss";
+  const auto tree = TreeWith(feature);
+  openswfeat::FaceStep step;
+  step.feature_id = feature.id;
+  step.time = std::chrono::sys_seconds{std::chrono::seconds{86461}};
+  step.feature_index = 0;
+  const PartFace face{5, {{{step}, openswfeat::FaceHistoryStatus::kComplete}}};
+  std::vector<ConfigurationFaces> faces{Faces::Ok({face})};
+  Json json = PartToJson("a", tree, faces)["configurations"][0];
+  const Json& written = json["faces"][0];
+  EXPECT_EQ(written["node"], 5);
+  EXPECT_EQ(written["histories"][0]["steps"][0]["name"], "Boss");
+  EXPECT_EQ(written["histories"][0]["steps"][0]["time"],
+            "1970-01-02T00:01:01Z");
+  EXPECT_FALSE(json.contains("faces_error"));
+
+  faces = {Faces::Err("broken")};
+  json = PartToJson("a", tree, faces)["configurations"][0];
+  EXPECT_TRUE(json["faces"].is_null());
+  EXPECT_EQ(json["faces_error"], "broken");
+  EXPECT_EQ(json["features"].size(), 1);
+}
+
+TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {
+  openswfeat::FeatureTree tree;
+  tree.configurations.emplace_back().states = {
+      {FeatureId{3}, openswfeat::Suppression::kSuppressed}};
+  tree.limitations = {{openswfeat::LimitationCode::kUnreadableHoles, 2}};
+  const Json json = PartToJson("a", tree, {});
+  EXPECT_TRUE(json["configurations"][0]["features"].is_null());
+  EXPECT_EQ(json["configurations"][0]["document_states"][0]["id"], 3);
+  EXPECT_EQ(json["limitations"][0]["configuration"], 2);
+}
+
+TEST(FeatureJsonTest, KeepsFilesWithErrors) {
+  const Json json = DocumentToJson({ErrorToJson("a", "not found")});
+  EXPECT_EQ(json["version"], 1);
+  ASSERT_EQ(json["files"].size(), 1);
+  EXPECT_EQ(json["files"][0]["error"], "not found");
+  EXPECT_TRUE(DocumentToJson({})["files"].is_array());
+}
+
+TEST(PrettyPrintTest, KeepsShortValuesOnALine) {
+  Json json;
+  json["point"] = {1.5, 2};
+  json["text"] = std::string(110, 'x');
+  EXPECT_EQ(PrettyPrint(json), "{\n  \"point\": [1.5, 2],\n  \"text\": \"" +
+                                   std::string(110, 'x') + "\"\n}\n");
+  EXPECT_EQ(PrettyPrint(Json::object()), "{}\n");
+}
+
+TEST(PrettyPrintTest, IsValidForAnyContent) {
+  Json json;
+  json["bad\xff"] = std::string("a\"\n\xfe") + std::string(100, 'y');
+  json["number"] = std::numeric_limits<double>::quiet_NaN();
+  json["long"] = std::vector<double>(100, 0.1);
+  const Json read = Json::parse(PrettyPrint(json), nullptr, false);
+  ASSERT_FALSE(read.is_discarded());
+  EXPECT_TRUE(read["number"].is_null());
+  EXPECT_EQ(read["long"], json["long"]);
+}
+
+}  // namespace
+}  // namespace swx_features

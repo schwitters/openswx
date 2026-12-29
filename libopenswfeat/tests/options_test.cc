@@ -12,8 +12,9 @@ namespace {
 openswx::Result<Options> Parse(std::vector<std::string_view> arguments,
                                std::optional<std::string_view> faces = {},
                                std::optional<std::string_view> dimensions = {},
-                               std::optional<std::string_view> sketches = {}) {
-  return ParseOptions(arguments, {faces, dimensions, sketches});
+                               std::optional<std::string_view> sketches = {},
+                               std::optional<std::string_view> json = {}) {
+  return ParseOptions(arguments, {faces, dimensions, sketches, json});
 }
 
 TEST(OptionsTest, FilesAndDefaults) {
@@ -42,6 +43,14 @@ TEST(OptionsTest, SwitchesAreIndependent) {
   EXPECT_TRUE(Parse({"--sketches", "a"}).value().sketches);
   EXPECT_TRUE(Parse({"a"}, {}, {}, "1").value().sketches);
   EXPECT_FALSE(Parse({"--sketches=0", "a"}, {}, {}, "1").value().sketches);
+}
+
+TEST(OptionsTest, Json) {
+  EXPECT_FALSE(Parse({"a"}).value().json);
+  EXPECT_TRUE(Parse({"--json", "a"}).value().json);
+  EXPECT_TRUE(Parse({"a"}, {}, {}, {}, "1").value().json);
+  EXPECT_FALSE(Parse({"--json=0", "a"}, {}, {}, {}, "1").value().json);
+  EXPECT_FALSE(Parse({"a"}, {}, {}, {}, "yes").ok());
 }
 
 TEST(OptionsTest, Errors) {

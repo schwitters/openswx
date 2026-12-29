@@ -56,8 +56,18 @@ target_compile_options(openswfeat PRIVATE
 # ── Command-line tool ─────────────────────────────────────────────────────────
 option(OPENSWFEAT_BUILD_TOOLS "Build the swx_features command-line tool" ON)
 if(OPENSWFEAT_BUILD_TOOLS)
-  add_executable(swx_features tools/options.cc tools/swx_features.cc)
-  target_link_libraries(swx_features PRIVATE openswfeat openparasolid)
+  find_package(nlohmann_json CONFIG REQUIRED)
+  add_executable(swx_features
+    tools/feature_json.cc
+    tools/options.cc
+    tools/part_faces.cc
+    tools/swx_features.cc
+  )
+  target_link_libraries(swx_features PRIVATE
+    openswfeat
+    openparasolid
+    nlohmann_json::nlohmann_json   # only for --json
+  )
   install(TARGETS swx_features RUNTIME DESTINATION bin)
 endif()
 
@@ -93,6 +103,14 @@ if(BUILD_TESTING)
     GTest::gtest_main
     ZLIB::ZLIB
   )
+  if(OPENSWFEAT_BUILD_TOOLS)
+    target_sources(libopenswfeat_tests PRIVATE
+      tests/feature_json_test.cc
+      tools/feature_json.cc
+    )
+    target_link_libraries(libopenswfeat_tests PRIVATE
+      nlohmann_json::nlohmann_json)
+  endif()
   include(GoogleTest)
   gtest_discover_tests(libopenswfeat_tests)
   if(OPENSWFEAT_BUILD_TOOLS)
