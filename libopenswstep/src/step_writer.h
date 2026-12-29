@@ -36,7 +36,7 @@ struct BodyShape {
 };
 [[nodiscard]] Result<bool> ValidateOptions(const ExportOptions& options);
 // Binds and converts one body of the model.
-// `fine_tolerance`, unless it is zero, is tried for flat faces that are too
+// `fine_tolerance`, unless it is zero, is tried for faces that are too
 // narrow for `options.tolerance`.
 [[nodiscard]] Result<BodyShape> ExportShape(const openparasolid::Model& model,
                                             openparasolid::NodeId body,

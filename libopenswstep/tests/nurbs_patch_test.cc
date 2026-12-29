@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -598,6 +599,58 @@ TEST(NurbsPatch, RejectsInvalidInputAndSmallBudgets) {
   uint64_t checks = 100000000;
   EXPECT_FALSE(
       internal::ValidateNurbsPatch(curves, surface, true, {}, 0, checks).ok());
+}
+TEST(NurbsPatch, EnclosesTheVolumeDensityCloserThanItsFactors) {
+  auto surface = BicubicSheet(.2).surface;
+  // The same control points with different weights.
+  auto rational = surface;
+  rational.controls.dimension = 4;
+  rational.controls.rational = true;
+  rational.controls.values.clear();
+  for (std::size_t i = 0; i < 16; ++i) {
+    const double w = 1 + .1 * static_cast<double>(i % 5);
+    for (std::size_t k = 0; k < 3; ++k)
+      rational.controls.values.push_back(w *
+                                         surface.controls.values[3 * i + k]);
+    rational.controls.values.push_back(w);
+  }
+  const Vector3 origin{20, -10, 5};
+  const std::array<double, 4> part{.25, .375, .5, .625};
+  for (const auto& s : {surface, rational}) {
+    uint64_t checks = 1000000;
+    const auto density =
+        internal::EncloseVolumeDensity(s, part, origin, checks);
+    ASSERT_TRUE(density.ok()) << density.error().message;
+    const auto bounds = internal::EncloseNurbsSurface(s, part, origin, checks);
+    ASSERT_TRUE(bounds.ok()) << bounds.error().message;
+    namespace b = internal::sweep_bounds;
+    const auto product = b::Dot(bounds.value().position,
+                                b::Cross(bounds.value().u, bounds.value().v));
+    constexpr unsigned kSteps = 8;
+    double low = std::numeric_limits<double>::infinity(), high = -low;
+    for (unsigned i = 0; i <= kSteps; ++i)
+      for (unsigned j = 0; j <= kSteps; ++j) {
+        const auto at = EvaluateSurface(
+            GeometryPayload{s}, std::lerp(part[0], part[1], i / double{kSteps}),
+            std::lerp(part[2], part[3], j / double{kSteps}));
+        ASSERT_TRUE(at.ok()) << at.error().message;
+        const auto &p = at.value().position, &u = at.value().u_derivative,
+                   &v = at.value().v_derivative;
+        const double value = (p.x - origin.x) * (u.y * v.z - u.z * v.y) +
+                             (p.y - origin.y) * (u.z * v.x - u.x * v.z) +
+                             (p.z - origin.z) * (u.x * v.y - u.y * v.x);
+        low = std::min(low, value);
+        high = std::max(high, value);
+      }
+    const auto [lower, upper] = density.value();
+    EXPECT_LE(lower, low + 1e-9);
+    EXPECT_GE(upper, high - 1e-9);
+    // Close to the real range, unlike the product of the bounds.
+    EXPECT_LT(upper - lower, 1.5 * (high - low));
+    EXPECT_GT(product.high - product.low, 1.2 * (upper - lower));
+    checks = 1;
+    EXPECT_FALSE(internal::EncloseVolumeDensity(s, part, origin, checks).ok());
+  }
 }
 }  // namespace
 }  // namespace openswstep

@@ -146,11 +146,10 @@ class Flux {
       if (!strip.ok()) return Return::Err(strip.error());
       for (unsigned j = 0; j < cells[1]; ++j) {
         const auto& v = out.lines_[1];
-        const auto cell = EncloseNurbsSurface(
+        const auto cell = EncloseVolumeDensity(
             strip.value(), {u[i], u[i + 1], v[j], v[j + 1]}, origin, checks);
         if (!cell.ok()) return Return::Err(cell.error());
-        const auto& c = cell.value();
-        out.density_[j][i] = b::Dot(c.position, b::Cross(c.u, c.v));
+        out.density_[j][i] = cell.value();
         if (i)
           out.before_[j][i] =
               b::Add(out.before_[j][i - 1],

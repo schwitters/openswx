@@ -592,6 +592,9 @@ bool CertifySeparate(
     const Surface& s, const Segment& a, const Segment& c, double tolerance,
     uint64_t& checks,
     std::optional<std::array<long double, 2>> joint = std::nullopt) {
+  // Next to a corner, only the gap between the ends of two edges can be left,
+  // which is much smaller than the tolerance.
+  const unsigned max_depth = tolerance == 0 ? 32 : 20;
   std::vector<std::pair<Segment, Segment>> pending{{a, c}};
   while (!pending.empty()) {
     if (!b::Spend(checks, 1)) return false;
@@ -614,12 +617,12 @@ bool CertifySeparate(
       return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low);
     };
     if (width(x) > width(y)) {
-      if (x.p.depth >= 20) return false;
+      if (x.p.depth >= max_depth) return false;
       const auto [left, right] = SplitSegment(s, x);
       pending.push_back({left, y});
       pending.push_back({right, y});
     } else {
-      if (y.p.depth >= 20) return false;
+      if (y.p.depth >= max_depth) return false;
       const auto [left, right] = SplitSegment(s, y);
       pending.push_back({x, left});
       pending.push_back({x, right});
@@ -1432,56 +1435,86 @@ struct CutLoop {
   std::vector<PlanarCurve> curves;
   long double area = 0;  // bound of the area of the surface that is cut off
 };
-// A loop with a corner at a pole of a spindle torus, where the chart has a
-// whole circle for one point. Cuts the two curves of this corner just before
-// the pole and connects them by an arc around the axis. In the chart, the
-// winding of the other curves determines its direction. Returns nothing if no
-// corner is there. `storage` keeps the arc.
+// Where a loop with a corner at a pole is cut, along the axis of the surface.
+struct PoleCut {
+  double pole, level;
+  double radius;  // of the surface at this level
+  double reach;   // no point that is cut off is farther from the pole
+};
+// The cuts at the poles of a spindle torus or at the apex of a cone.
+std::vector<PoleCut> PoleCuts(const Surface& s, double tolerance) {
+  // Close to the pole, the two sheets of a torus are too close to tell them
+  // apart, and a cone has no radius.
+  constexpr double kReach = 16, kMaxReach = 64;
+  const auto reach_for = [&](double slope) {
+    return std::min(kReach / std::abs(slope), kMaxReach) * tolerance;
+  };
+  if (s.kind == Surface::Kind::kCone) {
+    if (s.slope == 0) return {};
+    const double length = std::hypot(1, s.slope), pole = -s.radius / s.slope,
+                 reach = reach_for(s.slope / length), height = reach / length;
+    return {{pole, pole + std::copysign(height, s.slope),
+             height * std::abs(s.slope), reach}};
+  }
+  if (!s.spindle) return {};
+  const double cosine = -s.major / s.radius,
+               sine = std::sqrt((1 - cosine) * (1 + cosine)),
+               pole = s.radius * sine;
+  if (!(sine > 0) || cosine == 0) return {};
+  const double reach = reach_for(cosine);
+  std::vector<PoleCut> out;
+  for (const int side : {-1, 1}) {
+    // The outer sheet comes from above to the pole, the inner one from below.
+    const double level = side * (pole - reach * cosine),
+                 tube2 = (s.radius - level) * (s.radius + level);
+    out.push_back({side * pole, level,
+                   s.major + std::copysign(std::sqrt(tube2), cosine), reach});
+  }
+  return out;
+}
+// A loop with a corner at a pole of a spindle torus or at the apex of a cone,
+// where the chart has a whole circle for one point. Cuts the two curves of this
+// corner just before the pole and connects them by an arc around the axis. In
+// the chart, the winding of the other curves determines its direction. Returns
+// nothing if no corner is there. `storage` keeps the arc.
 Result<std::optional<CutLoop>> CutAtPole(const std::vector<PlanarCurve>& loop,
                                          const Surface& s, double tolerance,
                                          std::deque<GeometryPayload>& storage,
                                          uint64_t& checks) {
   using Return = Result<std::optional<CutLoop>>;
-  const double cosine = -s.major / s.radius,
-               sine = std::sqrt((1 - cosine) * (1 + cosine)),
-               pole = s.radius * sine;
-  if (!(sine > 0) || cosine == 0) return Return::Ok(std::nullopt);
-  // Close to the pole, the two sheets are too close to tell them apart.
-  constexpr double kReach = 16, kMaxReach = 64;
-  const double reach =
-      std::min(kReach / std::abs(cosine), kMaxReach) * tolerance;
+  const auto cuts = PoleCuts(s, tolerance);
   const auto local = [&](Vector3 p) {
     const Vector3 d{p.x - s.origin.x, p.y - s.origin.y, p.z - s.origin.z};
     return Vector3{Dot(d, s.x), Dot(d, s.y), Dot(d, s.z)};
   };
-  // The pole at an end of a curve, as its side of the center, or zero.
-  const auto side_at = [&](const PlanarCurve& c, double t) -> Result<int> {
+  // The pole at an end of a curve, or null.
+  const auto cut_at = [&](const PlanarCurve& c,
+                          double t) -> Result<const PoleCut*> {
     const auto at = EvaluateCurve(*c.geometry, t);
-    if (!at.ok()) return Result<int>::Err(at.error());
+    if (!at.ok()) return Result<const PoleCut*>::Err(at.error());
     const auto p = local(at.value().position);
-    const int side = p.z > 0 ? 1 : -1;
-    return Result<int>::Ok(
-        std::hypot(p.x, p.y, p.z - side * pole) <= tolerance ? side : 0);
+    for (const auto& cut : cuts)
+      if (std::hypot(p.x, p.y, p.z - cut.pole) <= tolerance)
+        return Result<const PoleCut*>::Ok(&cut);
+    return Result<const PoleCut*>::Ok(nullptr);
   };
   std::optional<std::size_t> corner;
-  int side = 0;
+  const PoleCut* chosen = nullptr;
   for (std::size_t i = 0; i < loop.size(); ++i) {
     if (!loop[i].geometry) return Return::Ok(std::nullopt);
-    const auto at = side_at(loop[i], loop[i].start);
+    const auto at = cut_at(loop[i], loop[i].start);
     if (!at.ok()) return Return::Err(at.error());
     if (!at.value()) continue;
     if (corner || loop.size() < 2)
       return Return::Err(
-          Failure("Analytic trim has several corners at a torus pole"));
+          Failure("Analytic trim has several corners at a pole"));
     corner = i;
-    side = at.value();
+    chosen = at.value();
   }
   if (!corner) return Return::Ok(std::nullopt);
-  // The outer sheet comes from above to the pole, the inner one from below.
-  const double level = side * (pole - reach * cosine),
-               tube2 = (s.radius - level) * (s.radius + level);
-  if (!(tube2 > 0))
-    return Return::Err(Failure("Analytic trim ends at a flat torus pole"));
+  const auto [pole, level, radius, reach] = *chosen;
+  if (!(radius > 0))
+    return Return::Err(Failure("Analytic trim ends at a flat pole"));
   CutLoop out;
   for (std::size_t i = 0; i < loop.size(); ++i)
     out.curves.push_back(loop[(*corner + i) % loop.size()]);
@@ -1493,7 +1526,7 @@ Result<std::optional<CutLoop>> CutAtPole(const std::vector<PlanarCurve>& loop,
     const auto inside = [&](double t) -> Cut {
       const auto at = EvaluateCurve(*c.geometry, t);
       if (!at.ok()) return Cut::Err(at.error());
-      return Cut::Ok(side * cosine * (local(at.value().position).z - level) >
+      return Cut::Ok((pole - level) * (local(at.value().position).z - level) >
                      0);
     };
     double near = end, far = other;
@@ -1509,7 +1542,7 @@ Result<std::optional<CutLoop>> CutAtPole(const std::vector<PlanarCurve>& loop,
       near = t;
     }
     if (near == far || near == other)
-      return Cut::Err(Failure("Analytic trim does not leave a torus pole"));
+      return Cut::Err(Failure("Analytic trim does not leave a pole"));
     for (int k = 0; k < 80; ++k) {
       const double middle = std::midpoint(near, far);
       if (middle == near || middle == far) break;
@@ -1527,9 +1560,9 @@ Result<std::optional<CutLoop>> CutAtPole(const std::vector<PlanarCurve>& loop,
         const auto distance =
             std::hypot(Middle(b::Div(piece.h[k][0], piece.w[k])),
                        Middle(b::Div(piece.h[k][1], piece.w[k])),
-                       Middle(b::Div(piece.h[k][2], piece.w[k])) - side * pole);
+                       Middle(b::Div(piece.h[k][2], piece.w[k])) - pole);
         if (!(distance <= 2 * reach))
-          return Cut::Err(Failure("Analytic trim comes back to a torus pole"));
+          return Cut::Err(Failure("Analytic trim comes back to a pole"));
       }
     (at_start ? c.start : c.end) = far;
     return Cut::Ok(true);
@@ -1544,9 +1577,7 @@ Result<std::optional<CutLoop>> CutAtPole(const std::vector<PlanarCurve>& loop,
   const double from = static_cast<double>(rest.value().back().c[0]),
                to = static_cast<double>(rest.value().front().a[0]);
   if (!(std::abs(to - from) < 2 * std::numbers::pi) || from == to)
-    return Return::Err(
-        Failure("Analytic trim corner at a torus pole is unresolved"));
-  const double radius = s.major + std::copysign(std::sqrt(tube2), cosine);
+    return Return::Err(Failure("Analytic trim corner at a pole is unresolved"));
   storage.emplace_back(
       CircleGeometry{{s.origin.x + level * s.z.x, s.origin.y + level * s.z.y,
                       s.origin.z + level * s.z.z},
@@ -1588,7 +1619,7 @@ Result<AnalyticRegion> ValidateRegion(
   auto& [loops, touched] = parts;
   std::deque<GeometryPayload> arcs;
   long double cut_area = 0;
-  if (s.spindle)
+  if (s.spindle || (s.kind == Surface::Kind::kCone && !apex))
     for (auto& loop : loops) {
       auto cut = CutAtPole(loop, s, tolerance, arcs, checks);
       if (!cut.ok()) return Return::Err(cut.error());

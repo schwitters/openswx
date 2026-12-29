@@ -145,7 +145,7 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
       if (own.max_edge_tolerance <= own.tolerance ||
           (factor > 1 && stored.vertex <= options.tolerance))
         break;
-      auto next = ExportShape(model, body, own);
+      auto next = ExportShape(model, body, own, fallback_tolerance);
       if (next.ok()) return next;
     }
   return shape;

@@ -5398,5 +5398,115 @@ TEST(OpenSwStep, ExportsCompleteTurnsOfSplineProfiles) {
     EXPECT_FALSE(Export(barrel(middle, 3.001, '-')).ok());
   }
 }
+// A cone face between two generators from the apex and an arc of radius 3.
+test::ModelFixture ConeTip(double span, bool inward, bool narrowing,
+                           double shift = 0) {
+  constexpr double kRadius = 3, kHeight = 2;
+  const double base = narrowing ? -kHeight : kHeight;
+  auto f = test::Polyhedron(
+      {{shift, 0, 0},
+       {kRadius, 0, base},
+       {kRadius * std::cos(span), kRadius * std::sin(span), base}},
+      {inward == narrowing ? std::vector<unsigned>{0, 2, 1}
+                           : std::vector<unsigned>{0, 1, 2}});
+  for (const auto& node : f.report.nodes)
+    if (node.node_type == 16) {
+      const auto fin = test::PointerValue(f, node.index, "halfedge");
+      const auto a = test::PointerValue(f, test::PointerValue(f, fin, "other"),
+                                        "vertex"),
+                 b = test::PointerValue(f, fin, "vertex");
+      if (a == 200 || b == 200) continue;
+      test::CircleBasis(f, test::PointerValue(f, node.index, "curve"),
+                        {0, 0, base}, kRadius);
+      break;
+    }
+  test::ConeBasis(f, 700, (narrowing ? -1 : 1) * kRadius / kHeight);
+  for (auto& node : f.report.nodes)
+    if (node.index == 700) node.fields[2].values = {0.};
+  test::Set(f, 300, "sense", inward ? '-' : '+');
+  return f;
+}
+TEST(OpenSwStep, ExportsConeFacesWithACornerAtTheApex) {
+  for (const double span :
+       {std::numbers::pi / 2, std::numbers::pi, 1.5 * std::numbers::pi})
+    for (const bool inward : {false, true})
+      for (const bool narrowing : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << span << inward << narrowing);
+        const auto fixture = ConeTip(span, inward, narrowing);
+        for (const auto& source :
+             {fixture, test::RotateAndTranslate(fixture)}) {
+          const auto result = Export(source);
+          ASSERT_TRUE(result.ok()) << result.error().message;
+          EXPECT_EQ(result.value().statistics.faces, 1u);
+          EXPECT_EQ(result.value().statistics.edges, 3u);
+          EXPECT_EQ(result.value().statistics.vertices, 3u);
+          CheckReferences(result.value());
+        }
+      }
+  // The edges meet beside the apex and leave the cone.
+  EXPECT_FALSE(Export(ConeTip(std::numbers::pi, false, false, 1e-3)).ok());
+}
+Result<internal::BodyShape> Shape(const test::ModelFixture& f, double tolerance,
+                                  double fine_tolerance) {
+  const auto model = ModelBuilder::Build(f.report);
+  if (!model.ok()) return Result<internal::BodyShape>::Err(model.error());
+  auto options = Options();
+  options.tolerance = tolerance;
+  return internal::ExportShape(model.value(), NodeId{1}, options,
+                               fine_tolerance);
+}
+TEST(OpenSwStep, ProvesNarrowBandsWithTheFineTolerance) {
+  constexpr double kCoarse = 2.5e-6, kFine = 1e-7;
+  const auto thin = [](double height) {
+    auto disk = test::Cylinder();
+    for (auto& node : disk.report.nodes)
+      if (node.index == 4001 || node.index == 701)
+        node.fields[0].values = {0., 0., height};
+    return disk;
+  };
+  EXPECT_FALSE(Shape(thin(kCoarse), kCoarse, 0).ok());
+  const auto fine = Shape(thin(kCoarse), kCoarse, kFine);
+  ASSERT_TRUE(fine.ok()) << fine.error().message;
+  EXPECT_EQ(fine.value().statistics.faces, 3u);
+  // It is even narrower than the fine tolerance.
+  EXPECT_FALSE(Shape(thin(kFine / 2), kCoarse, kFine).ok());
+}
+// A rectangle whose loop visits the vertex 0 twice: the second time, it runs
+// around a circular hole that begins at this distance from the edge.
+test::ModelFixture PinchedPlate(double gap) {
+  auto f = test::Polyhedron({{0, 0, 0},
+                             {2, 0, 0},
+                             {2, 3, 0},
+                             {-2, 3, 0},
+                             {-2, 0, 0},
+                             {-1, 1 + gap, 0},
+                             {0, 2 + gap, 0}},
+                            {{0, 1, 2, 3, 4, 0, 5, 6}});
+  std::vector<std::pair<uint32_t, char>> arcs;
+  for (const auto& node : f.report.nodes) {
+    if (node.node_type != 16) continue;
+    const auto fin = test::PointerValue(f, node.index, "halfedge");
+    const std::pair ends{
+        test::PointerValue(f, test::PointerValue(f, fin, "other"), "vertex"),
+        test::PointerValue(f, fin, "vertex")};
+    if (ends.second >= 205)
+      arcs.emplace_back(test::PointerValue(f, node.index, "curve"),
+                        ends == std::pair{200u, 206u} ? '+' : '-');
+  }
+  for (const auto& [curve, sense] : arcs)
+    test::CircleBasis(f, curve, {0, 1 + gap, 0}, 1, sense);
+  return f;
+}
+TEST(OpenSwStep, SplitsPlanarLoopsThatVisitAVertexTwice) {
+  constexpr double kCoarse = 1e-6, kFine = 1e-7;
+  const auto shape = Shape(PinchedPlate(6e-7), kCoarse, kFine);
+  ASSERT_TRUE(shape.ok()) << shape.error().message;
+  EXPECT_EQ(shape.value().statistics.faces, 1u);
+  EXPECT_EQ(shape.value().statistics.edges, 8u);
+  EXPECT_EQ(shape.value().statistics.vertices, 7u);
+  // Curves that touch or cross each other are not proven.
+  for (const double gap : {0., -6e-7})
+    EXPECT_FALSE(Shape(PinchedPlate(gap), kCoarse, kFine).ok()) << gap;
+}
 }  // namespace
 }  // namespace openswstep

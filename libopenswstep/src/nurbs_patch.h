@@ -46,6 +46,12 @@ ParameterLine(const openparasolid::NurbsSurfaceGeometry& surface, bool along_u,
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 RestrictNurbsSurface(const openparasolid::NurbsSurfaceGeometry& surface,
                      const std::array<double, 4>& rectangle, uint64_t& checks);
+// Bounds of (p-origin) . (dS/du x dS/dv) over the parameter rectangle. They are
+// closer than the product of the bounds of each factor.
+[[nodiscard]] openparasolid::Result<sweep_bounds::Interval>
+EncloseVolumeDensity(const openparasolid::NurbsSurfaceGeometry& surface,
+                     const std::array<double, 4>& rectangle,
+                     openparasolid::Vector3 origin, uint64_t& checks);
 // Bounds of the position relative to the origin and of both derivatives.
 struct SurfaceBounds {
   sweep_bounds::Vector position, u, v;

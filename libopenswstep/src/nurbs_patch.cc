@@ -515,6 +515,28 @@ I Range(const Tensor& t) {
   for (const auto x : t.c) out = Hull(out, x);
   return out;
 }
+// h . (dh/du x dh/dv). Divided by the cube of the weight, it is the same
+// product of the position and its derivatives, as the terms with derivatives of
+// the weight are parallel to another factor.
+Tensor TripleProduct(const std::vector<Tensor>& h) {
+  std::vector<Tensor> u, v;
+  for (const auto& x : h) {
+    u.push_back(DerivativeU(x));
+    v.push_back(DerivativeV(x));
+  }
+  std::optional<Tensor> out;
+  for (unsigned k = 0; k < 3; ++k) {
+    const unsigned l = (k + 1) % 3, m = (k + 2) % 3;
+    auto normal = Product(u[l], v[m]);
+    Accumulate(normal, Product(u[m], v[l]), true);
+    const auto term = Product(h[k], normal);
+    if (out)
+      Accumulate(*out, term, false);
+    else
+      out = term;
+  }
+  return *std::move(out);
+}
 // Bounds of the position and both derivatives over a clamped patch.
 // With positive coefficients of the denominator, a quotient is a mean of the
 // quotients of the coefficients, once both have the same degree.
@@ -1055,6 +1077,37 @@ Result<NurbsSurfaceGeometry> RestrictNurbsSurface(
   };
   const auto strip = cut(surface, u_first);
   return strip.ok() ? cut(strip.value(), !u_first) : strip;
+}
+Result<sweep_bounds::Interval> EncloseVolumeDensity(
+    const NurbsSurfaceGeometry& surface, const std::array<double, 4>& r,
+    Vector3 origin, uint64_t& checks) {
+  using Return = Result<I>;
+  const auto part = RestrictNurbsSurface(surface, r, checks);
+  if (!part.ok()) return Return::Err(part.error());
+  const auto& s = part.value();
+  I out{b::kInfinity, -b::kInfinity};
+  for (std::size_t i = 0; i + 1 < s.u.knots.size(); ++i) {
+    const auto strip =
+        RestrictAxis(s, true, s.u.knots[i], s.u.knots[i + 1], checks);
+    if (!strip.ok()) return Return::Err(strip.error());
+    for (std::size_t j = 0; j + 1 < s.v.knots.size(); ++j) {
+      const auto bezier = RestrictAxis(strip.value(), false, s.v.knots[j],
+                                       s.v.knots[j + 1], checks);
+      if (!bezier.ok()) return Return::Err(bezier.error());
+      if (!b::Spend(checks, 64)) return Return::Err(Limit());
+      const auto [h, w] = Relative(bezier.value(), origin);
+      const auto density = TripleProduct(h);
+      const auto one = s.controls.rational
+                           ? Ratio(density, Product(Product(w, w), w))
+                           : Range(density);
+      const auto du =
+                     b::Sub(b::Exact(s.u.knots[i + 1]), b::Exact(s.u.knots[i])),
+                 dv =
+                     b::Sub(b::Exact(s.v.knots[j + 1]), b::Exact(s.v.knots[j]));
+      out = Hull(out, b::Div(one, b::Mul(du, dv)));
+    }
+  }
+  return Return::Ok(out);
 }
 Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
                                           const std::array<double, 4>& r,

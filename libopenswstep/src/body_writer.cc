@@ -134,6 +134,11 @@ struct FaceData {
 bool IsInnerSpindle(const FaceData& face) {
   return face.torus && face.torus->major_radius < 0;
 }
+// The loops of a face, split where they visit a vertex twice.
+struct SplitLoops {
+  FaceTrimming face;
+  std::vector<std::pair<std::size_t, std::size_t>> touching;
+};
 struct EdgeUse {
   std::size_t face;
   bool forward;
@@ -244,8 +249,13 @@ class BodyWriter {
   Result<bool> PrepareAnalyticRegionFace(
       FaceData& face,
       std::span<const std::pair<std::size_t, std::size_t>> touching = {});
+  Result<SplitLoops> SplitPinchedLoops(const FaceTrimming& source) const;
   Result<bool> PreparePinchedRegionFace(FaceData& face);
+  Result<bool> PreparePinchedPlanarFace(FaceData& face);
   Result<bool> PrepareRotationalFace(FaceData& face);
+  Result<bool> PrepareTrimmedFace(FaceData& face);
+  static FaceData Untrimmed(const FaceData& face);
+  void DropUses();
   Result<Vector3> IsolatedPoint(const FaceTrimLoop& loop) const;
   Result<bool> AddSingularVertex(const FaceTrimLoop& loop);
   Result<ConicBoundary> ReadConicLoop(NodeId face, const FaceTrimLoop& loop);
@@ -1531,8 +1541,9 @@ Result<std::vector<std::pair<Vector3, Vector3>>> PolesAwayFrom(
 }
 // Notches in a face can reach its boundary in one vertex. Files store both as
 // one loop through this vertex twice, STEP needs two.
-Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
-  const auto& source = *face.source;
+Result<SplitLoops> BodyWriter::SplitPinchedLoops(
+    const FaceTrimming& source) const {
+  using Return = Result<SplitLoops>;
   FaceTrimming split{source.face, source.surface, source.face_sense, {}};
   std::vector<std::pair<std::size_t, std::size_t>> touching;
   for (const auto& loop : source.loops) {
@@ -1545,9 +1556,8 @@ Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
     for (const auto& fin : loop.fins) {
       open.push_back(fin);
       if (!fin.use.end_vertex.value)
-        return Result<bool>::Err(Error(fin.use.fin,
-                                       ErrorCode::kUnsupportedFormat,
-                                       "Pinched loops require vertices"));
+        return Return::Err(Error(fin.use.fin, ErrorCode::kUnsupportedFormat,
+                                 "Pinched loops require vertices"));
       if (fin.use.start_vertex == fin.use.end_vertex) continue;
       const auto from =
           std::find_if(open.begin(), open.end(), [&](const auto& other) {
@@ -1558,8 +1568,8 @@ Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
       open.erase(from, open.end());
     }
     if (!open.empty())
-      return Result<bool>::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
-                                     "Pinched loop does not close"));
+      return Return::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
+                               "Pinched loop does not close"));
     for (std::size_t i = first; i < split.loops.size(); ++i)
       for (std::size_t j = i + 1; j < split.loops.size(); ++j) {
         const auto& other = split.loops[j].fins;
@@ -1574,11 +1584,66 @@ Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
       }
   }
   if (touching.empty())
-    return Result<bool>::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
-                                   "Loops visit no vertex twice"));
+    return Return::Err(Error(source.face, ErrorCode::kUnsupportedFormat,
+                             "Loops visit no vertex twice"));
+  return Return::Ok({std::move(split), std::move(touching)});
+}
+Result<bool> BodyWriter::PreparePinchedRegionFace(FaceData& face) {
+  auto split = SplitPinchedLoops(*face.source);
+  if (!split.ok()) return Result<bool>::Err(split.error());
   face.unsplit = face.source;
-  face.source = &split_faces_.emplace_back(std::move(split));
-  return PrepareAnalyticRegionFace(face, touching);
+  face.source = &split_faces_.emplace_back(std::move(split.value().face));
+  return PrepareAnalyticRegionFace(face, split.value().touching);
+}
+// A plane face with a loop that visits a vertex twice. Its parts only have the
+// vertex in common if they meet there within its tolerance. The curves
+// themselves must not touch.
+Result<bool> BodyWriter::PreparePinchedPlanarFace(FaceData& face) {
+  auto split = SplitPinchedLoops(*face.source);
+  if (!split.ok()) return Result<bool>::Err(split.error());
+  face.unsplit = face.source;
+  face.source = &split_faces_.emplace_back(std::move(split.value().face));
+  const auto prepared = PrepareSimplePlanarFace(face);
+  if (!prepared.ok()) return prepared;
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins)
+      uses_[fin.use.edge.value].push_back(
+          {faces_.size(), fin.use.sense == TopologySense::kForward});
+  return prepared;
+}
+double AxialLevel(const ConeGeometry& cone, Vector3 p) {
+  const auto d = Difference(p, cone.origin);
+  return d.x * cone.axis.x + d.y * cone.axis.y + d.z * cone.axis.z;
+}
+// The same cone with its origin at another level.
+void MoveOrigin(ConeGeometry& cone, double level) {
+  const auto& n = cone.axis;
+  cone.origin = {cone.origin.x + level * n.x, cone.origin.y + level * n.y,
+                 cone.origin.z + level * n.z};
+  cone.radius += level * cone.sin_half_angle / cone.cos_half_angle;
+}
+// If edges meet at the apex of the cone, moves its origin to their end that is
+// farthest from it. The origin can be the apex, and the certificate needs one
+// with a radius.
+Result<bool> MoveFromApex(std::span<const std::vector<PlanarCurve>> loops,
+                          double tolerance, ConeGeometry& cone) {
+  const double apex = -cone.radius * cone.cos_half_angle / cone.sin_half_angle;
+  bool corner = false;
+  double farthest = apex;
+  for (const auto& loop : loops)
+    for (const auto& curve : loop) {
+      const auto point = EvaluateCurve(*curve.geometry, curve.start);
+      if (!point.ok()) return Result<bool>::Err(point.error());
+      const auto p = point.value().position;
+      const double level = AxialLevel(cone, p);
+      const auto d = Difference(p, cone.origin);
+      corner = corner ||
+               std::hypot(d.x - apex * cone.axis.x, d.y - apex * cone.axis.y,
+                          d.z - apex * cone.axis.z) <= tolerance;
+      if (std::abs(level - apex) > std::abs(farthest - apex)) farthest = level;
+    }
+  if (corner) MoveOrigin(cone, farthest);
+  return Result<bool>::Ok(corner);
 }
 Result<bool> BodyWriter::PrepareAnalyticRegionFace(
     FaceData& face,
@@ -1658,18 +1723,17 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
   }
   std::optional<ConeGeometry> cone;
   if (face.cone) cone = *face.cone;
+  if (cone && !apex) {
+    const auto corner = MoveFromApex(loops, tolerance_, *cone);
+    if (!corner.ok()) return Result<bool>::Err(corner.error());
+  }
   if (cone && apex && !loops.empty()) {
     // The origin can be the apex. The certificate needs one with a radius, so
     // it takes that of the first boundary point.
     const auto& curve = loops.front().front();
     const auto point = EvaluateCurve(*curve.geometry, curve.start);
     if (!point.ok()) return Result<bool>::Err(point.error());
-    const auto d = Difference(point.value().position, cone->origin);
-    const auto& n = cone->axis;
-    const double level = d.x * n.x + d.y * n.y + d.z * n.z;
-    cone->origin = {cone->origin.x + level * n.x, cone->origin.y + level * n.y,
-                    cone->origin.z + level * n.z};
-    cone->radius += level * cone->sin_half_angle / cone->cos_half_angle;
+    MoveOrigin(*cone, AxialLevel(*cone, point.value().position));
   }
   const GeometryPayload support = cone ? GeometryPayload{*cone}
                                   : face.cylinder
@@ -1960,6 +2024,62 @@ Result<double> BodyWriter::FaceTolerance(const FaceTrimming& face) const {
   constexpr double kRoom = 1.125;
   return Return::Ok(std::max(options_.tolerance, kRoom * widest));
 }
+// Forgets the edges of the face that is being prepared.
+void BodyWriter::DropUses() {
+  for (auto& [edge, uses] : uses_)
+    std::erase_if(uses,
+                  [&](const auto& use) { return use.face == faces_.size(); });
+}
+// The surface of a face without the results of an attempt to trim it.
+FaceData BodyWriter::Untrimmed(const FaceData& face) {
+  FaceData out;
+  out.source = face.source;
+  out.plane = face.plane;
+  out.cylinder = face.cylinder;
+  out.cone = face.cone;
+  out.torus = face.torus;
+  out.sphere = face.sphere;
+  out.spherical_spun = face.spherical_spun;
+  out.natural_sense = face.natural_sense;
+  return out;
+}
+// A face of a plane or a surface of revolution that is bounded by its loops.
+Result<bool> BodyWriter::PrepareTrimmedFace(FaceData& face) {
+  const bool apex =
+      face.cone && std::any_of(face.source->loops.begin(),
+                               face.source->loops.end(), [](const auto& loop) {
+                                 return loop.isolated_vertex.has_value();
+                               });
+  auto prepared =
+      apex ? PrepareConeApexFace(face) : PrepareRotationalFace(face);
+  if (!prepared.ok() && prepared.error().code != ErrorCode::kResourceLimit &&
+      !face.plane) {
+    // The special cases above keep closed-form areas. Try the general
+    // trimmed region before rejecting the face.
+    DropUses();
+    auto region = Untrimmed(face);
+    auto pinched = region;
+    auto general = PrepareAnalyticRegionFace(region);
+    if (!general.ok() && general.error().code != ErrorCode::kResourceLimit) {
+      const auto split = PreparePinchedRegionFace(pinched);
+      if (split.ok()) {
+        general = split;
+        region = std::move(pinched);
+      } else if (pinched.unsplit) {
+        general = split;
+      }
+    }
+    if (general.ok()) {
+      prepared = general;
+      face = std::move(region);
+    } else {
+      auto error = prepared.error();
+      error.message += "; general region: " + general.error().message;
+      prepared = Result<bool>::Err(std::move(error));
+    }
+  }
+  return prepared;
+}
 Result<bool> BodyWriter::PrepareFaces() {
   for (const auto& source : body_.faces) {
     tolerance_ = options_.tolerance;
@@ -2184,49 +2304,20 @@ Result<bool> BodyWriter::PrepareFaces() {
                                           basis.value()->payload);
                              });
     if (!plane || all_conic) {
-      const bool apex =
-          cone && std::any_of(source.loops.begin(), source.loops.end(),
-                              [](const auto& loop) {
-                                return loop.isolated_vertex.has_value();
-                              });
-      auto prepared =
-          apex ? PrepareConeApexFace(face) : PrepareRotationalFace(face);
-      if (!prepared.ok() &&
-          prepared.error().code != ErrorCode::kResourceLimit && !plane) {
-        // The special cases above keep closed-form areas. Try the general
-        // trimmed region before rejecting the face.
-        for (auto& [edge, uses] : uses_)
-          std::erase_if(uses, [&](const auto& use) {
-            return use.face == faces_.size();
-          });
-        FaceData region;
-        region.source = face.source;
-        region.cylinder = face.cylinder;
-        region.cone = face.cone;
-        region.torus = face.torus;
-        region.sphere = face.sphere;
-        region.spherical_spun = face.spherical_spun;
-        region.natural_sense = face.natural_sense;
-        auto pinched = region;
-        auto general = PrepareAnalyticRegionFace(region);
-        if (!general.ok() &&
-            general.error().code != ErrorCode::kResourceLimit) {
-          const auto split = PreparePinchedRegionFace(pinched);
-          if (split.ok()) {
-            general = split;
-            region = std::move(pinched);
-          } else if (pinched.unsplit) {
-            general = split;
-          }
-        }
-        if (general.ok()) {
-          prepared = general;
-          face = std::move(region);
-        } else {
-          auto error = prepared.error();
-          error.message += "; general region: " + general.error().message;
-          prepared = Result<bool>::Err(std::move(error));
-        }
+      auto prepared = PrepareTrimmedFace(face);
+      if (!prepared.ok() && !plane && fine_tolerance_ > 0 &&
+          prepared.error().code != ErrorCode::kResourceLimit) {
+        // Bands can be narrower than the coarse tolerance that edges elsewhere
+        // need. Their own edges are often accurate.
+        DropUses();
+        auto accurate = Untrimmed(face);
+        const double coarse = tolerance_;
+        tolerance_ = fine_tolerance_;
+        const auto fine = PrepareTrimmedFace(accurate);
+        tolerance_ = coarse;
+        if (fine.ok()) face = std::move(accurate);
+        if (fine.ok() || fine.error().code == ErrorCode::kResourceLimit)
+          prepared = fine;
       }
       if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
@@ -2257,7 +2348,16 @@ Result<bool> BodyWriter::PrepareFaces() {
       }
       if (curved) {
         const auto boundary = PrepareCurvedPlanarFace(face);
-        if (!boundary.ok()) return boundary;
+        if (!boundary.ok()) {
+          if (boundary.error().code == ErrorCode::kResourceLimit)
+            return boundary;
+          DropUses();
+          auto pinched = Untrimmed(face);
+          const auto prepared = PreparePinchedPlanarFace(pinched);
+          // Only the faces with such a vertex have another error.
+          if (!prepared.ok()) return pinched.unsplit ? prepared : boundary;
+          face = std::move(pinched);
+        }
         faces_.push_back(std::move(face));
         continue;
       }

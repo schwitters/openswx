@@ -40,6 +40,8 @@ geometry binding. It has no CAD-kernel dependency. The core builds with
 | Complete CYLINDER bands between separated monotone CIRCLE/ELLIPSE profiles with isolated axial steps | Exact source bounds, oblique cuts and stepped rims; analytic variable-height volume |
 | Partial CYLINDER patches with two circular arcs and two axial generators | Exact `CYLINDRICAL_SURFACE` with one four-edge outer bound, including major arcs and parameter-seam crossings |
 | Complete CONE bands between two full coaxial circles with positive radii | Exact `CONICAL_SURFACE`, including expanding/narrowing frustums and conical tubes |
+| CONE faces with one corner at the apex | Exact `CONICAL_SURFACE` with the unchanged edges up to the apex; the check replaces the last micrometres by an arc around the axis |
+| Plane faces with a loop through a vertex twice | One `FACE_BOUND` for each part of the loop; the curves of the parts must not touch |
 | Complete CONE caps with one circular loop and one isolated apex | Exact `CONICAL_SURFACE` with one circular `FACE_OUTER_BOUND`; the certified apex remains an implicit surface singularity |
 | TORUS caps up to a pole, where the tube crosses the axis, with one loop and one isolated vertex | The torus with only the loop, as in SolidWorks; the pole remains an implicit surface singularity |
 | Partial CONE patches with two circular arcs and two straight cone generators | Exact `CONICAL_SURFACE` with one four-edge outer bound, including expanding/narrowing sectors |
@@ -525,8 +527,9 @@ without an empty EDGE_LOOP, an additional VERTEX_LOOP or a fabricated edge.
 No face or regular source edge is omitted. The apex is not counted as a
 separately serialized STEP vertex; OCCT reconstructs it on import. A vertex
 shared with another isolated cap or a regular face boundary is rejected.
-Partial apex cuts, noncircular cuts, additional loops and points away from the
-apex remain unsupported or invalid. Synthetic radius-3/height-2 cones cover
+Faces with only a corner at the apex are described with the general trimmed
+regions. Additional loops and points away from the apex remain unsupported or
+invalid. Synthetic radius-3/height-2 cones cover
 both signed profile directions, source loop orders, reference origins,
 translated frames, binary decoding and independent OCCT volume checks. Private
 native reference files used during investigation are not stored in the project.
@@ -545,7 +548,7 @@ Major arcs, parameter-seam crossings, inward sheets, reversed axes and narrowing
 cones are supported. Together with planar caps and radial walls this permits
 closed conical sector solids. Signed volume uses the exact conical divergence
 integral, retaining both transverse and axial origin terms. Five shared checks
-cover each patch. Other conical trimming contours, partial apex boundaries, elliptic
+cover each patch. Other conical trimming contours, elliptic
 cuts and additional hole loops remain unsupported.
 
 Spherical bands use two complete coaxial latitude circles on a positive-radius
@@ -1274,7 +1277,7 @@ the loop, and the rest of the loop must be simple.
 
 This accepts some boundaries that the special checks reject although they lie on
 the surface, for example two parallel oblique cuts of a cylinder. Loops through a
-cone apex or a sphere pole, self-intersecting tori, tangential loop contacts and
+sphere pole, or more than once through a cone apex, self-intersecting tori, tangential loop contacts and
 gaps below an eighth of the tolerance remain unsupported.
 
 The original MIT parts in `openswx-testdata/verification/trimmed-regions-001` and
@@ -1313,7 +1316,7 @@ analytic area independently. Private issue models were used only for local
 verification; their geometry and SolidWorks reference exports are not fixtures.
 Three previously rejected bodies now export and import as valid OCCT solids.
 
-Closed or singular branches, cone-apex trims, horn/spindle tori, multiple loops
+Closed or singular branches, horn/spindle tori, multiple loops
 on these general analytic patches, and other implicit support pairs remain
 unsupported. This export extension does not resolve saved configuration state
 or establish membership of internal feature bodies.
