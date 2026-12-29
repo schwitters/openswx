@@ -589,21 +589,23 @@ Result<SwxDocument> SwxDocument::Parse(std::span<const uint8_t> data,
     }
 
     // Deduplicate: SolidWorks stores display-state variants as separate config
-    // indices that share the same configuration name.  Keep only the first
-    // occurrence of each name (which has the lowest index = most canonical).
+    // indices that share the same configuration name, and files can keep data
+    // of deleted configurations whose name is only a guess.  Keep the first
+    // entry of each name that the configuration manager lists, or else the
+    // first one (which has the lowest index = most canonical).
     // Unnamed configs ('') are kept as-is for later inference processing.
     {
-      std::set<std::string> seen_names;
-      auto it = doc.configurations.begin();
-      while (it != doc.configurations.end()) {
-        if (!it->name.empty()) {
-          if (!seen_names.insert(it->name).second) {
-            it = doc.configurations.erase(it);
-            continue;
-          }
-        }
-        ++it;
-      }
+      const auto is_listed = [&](const Configuration& cfg) {
+        const auto it = cmgrhdr2_entries.find(cfg.index);
+        return it != cmgrhdr2_entries.end() && it->second.name == cfg.name;
+      };
+      std::map<std::string, int> kept;  // index by name
+      for (const bool listed : {true, false})
+        for (const auto& cfg : doc.configurations)
+          if (is_listed(cfg) == listed) kept.emplace(cfg.name, cfg.index);
+      std::erase_if(doc.configurations, [&](const Configuration& cfg) {
+        return !cfg.name.empty() && kept.at(cfg.name) != cfg.index;
+      });
     }
 
     // Post-process: if exactly one configuration has no name, try

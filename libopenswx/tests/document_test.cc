@@ -277,6 +277,58 @@ TEST(SwxDocumentTest, ReadsBitmapPreviews) {
   EXPECT_TRUE(damaged.value().doc().preview_bmp.empty());
 }
 
+// Configuration manager with one configuration in the format of old versions.
+std::vector<uint8_t> MakeConfigurationManager(const std::string& name,
+                                              uint32_t index) {
+  std::vector<uint8_t> data;
+  const auto add_class = [&](const std::string& class_name) {
+    data.insert(data.end(), {0xFF, 0xFF, 1, 0,
+                             static_cast<uint8_t>(class_name.size()), 0});
+    data.insert(data.end(), class_name.begin(), class_name.end());
+  };
+  add_class("dmConfigMgrHeader_c");
+  data.insert(data.end(), {1, 0});  // number of configurations
+  add_class("dmConfigHeader_c");
+  test::AppendU32Le(&data, 0);
+  data.insert(data.end(), {0xFF, 0xFE, static_cast<uint8_t>(name.size())});
+  for (const char c : name)
+    data.insert(data.end(), {static_cast<uint8_t>(c), 0});
+  test::AppendU32Le(&data, index);
+  return data;
+}
+
+TEST(SwxDocumentTest, PrefersListedConfigurationsToLeftovers) {
+  const auto properties = [](const std::string& material) {
+    test::OlepsBuilder out(std::nullopt);
+    out.AddNames({{2, "Material"}, {3, "Configuration"}});
+    out.AddText(2, material);
+    out.AddText(3, "Default");
+    return out.Build();
+  };
+  const auto parse = [&](const std::string& listed_name) {
+    return SwxDocument::Parse(
+        MakeLegacyFile({{"Contents/CMgrHdr2",
+                         MakeConfigurationManager(listed_name, 1)},
+                        {"Config-0-Properties", properties("Leftover")},
+                        {"Config-1-Properties", properties("Current")},
+                        {"Config-2-Properties", properties("Leftover 2")}}),
+        DocumentType::kPart);
+  };
+  const auto same = parse("Default");
+  ASSERT_TRUE(same.ok()) << same.error();
+  ASSERT_EQ(same.value().configurations().size(), 1u);
+  EXPECT_EQ(same.value().configurations()[0].index, 1);
+  EXPECT_EQ(same.value().configurations()[0].properties.at("Material"),
+            "Current");
+  // Without a listed one, the lowest index precedes.
+  const auto other = parse("Other");
+  ASSERT_TRUE(other.ok()) << other.error();
+  ASSERT_EQ(other.value().configurations().size(), 2u);
+  EXPECT_EQ(other.value().configurations()[0].index, 0);
+  EXPECT_EQ(other.value().configurations()[0].name, "Default");
+  EXPECT_EQ(other.value().configurations()[1].name, "Other");
+}
+
 TEST(SwxDocumentTest, ReadsLengthUnit) {
   const auto unit = [](const std::string& code) {
     const std::string xml =

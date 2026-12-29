@@ -375,7 +375,8 @@ struct Document {
   /// One entry per configuration, ordered by ascending Config-N index.
   ///
   /// Display-state variants that share a configuration name with an earlier
-  /// entry are deduplicated (only the lowest-index entry is kept).
+  /// entry are deduplicated: the lowest-index entry is kept, but entries that
+  /// the configuration manager lists precede leftovers of deleted ones.
   /// Always contains at least one entry for successfully parsed part and
   /// assembly files.  Empty for drawing files.
   std::vector<Configuration> configurations;
