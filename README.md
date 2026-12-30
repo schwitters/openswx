@@ -301,6 +301,24 @@ and text, sheet-format lines and notes, and sketch bitmaps. Cached face meshes
 support shaded views and hidden-line classification. Coverage depends on the
 stored record layout; this is not a complete SolidWorks drawing renderer.
 
+The edges, hatch and shaded image of each view are in `<g>` elements with these
+attributes, which do not change how the sheet looks:
+
+| Attribute | Contents |
+| --- | --- |
+| `data-swx-view` | Name of the view as stored in `Contents/Definition`. A section view can have the name of its cut model, such as `part-SectionAssembly-1` |
+| `data-swx-doc` | File name of the model, without its folder. Absent if it is not certain, for example for many detail views |
+| `data-swx-matrix` | Nine numbers `m0` to `m8` |
+| `data-swx-scale` | Scale `s` of the view |
+| `data-swx-translation` | Two numbers `tx` and `ty` in metres |
+
+A point of the model in metres is at
+`x = 1000 (s (m0 px + m3 py + m6 pz) + tx)` and
+`y = -1000 (s (m1 px + m4 py + m7 pz) + ty)` in the SVG. A view can have several
+groups, because the order of the elements decides what is on top, and each piece of a
+broken view has its own translation. Dimensions and other annotations are not in these
+groups.
+
 Document JSON includes drawing replacement and header reference paths, sheet
 preview PNGs when present, and `derived_from_index` for configurations whose
 parent is stored in `Contents/CMgrHdr2` (see its

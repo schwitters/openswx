@@ -228,6 +228,29 @@ double StrokeWidthMm(const LineStyle &style,
   return options.default_stroke_width_mm;
 }
 
+std::optional<std::size_t> ViewOf(const DrawingEntity &entity) {
+  return std::visit(
+      [](const auto &item) -> std::optional<std::size_t> {
+        if constexpr (requires { item.view; })
+          return item.view;
+        else
+          return std::nullopt;
+      },
+      entity);
+}
+
+// The attributes do not change how the sheet looks.
+void WriteViewStart(std::ostream &svg, const DrawingSheetView &view) {
+  svg << "    <g data-swx-view=\"" << EscapeXml(view.name) << '"';
+  if (!view.document_file.empty())
+    svg << " data-swx-doc=\"" << EscapeXml(view.document_file) << '"';
+  svg << " data-swx-matrix=\"";
+  for (std::size_t index = 0u; index < view.model_to_view.size(); ++index)
+    svg << (index == 0u ? "" : " ") << view.model_to_view[index];
+  svg << "\" data-swx-scale=\"" << view.scale << "\" data-swx-translation=\""
+      << view.translation.x << ' ' << view.translation.y << "\">\n";
+}
+
 } // namespace
 
 Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
@@ -335,7 +358,19 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
 
   const Line2D *previous_pattern_line = nullptr;
   double pattern_distance_mm = 0.0;
+  std::optional<std::size_t> open_view;
   for (const DrawingEntity &entity : sheet.entities) {
+    // The order of the entities decides what is on top. A view can therefore
+    // have several groups.
+    if (const auto view = ViewOf(entity); view != open_view) {
+      if (view && *view >= sheet.views.size())
+        return Result<std::string>::Err("Entity of a missing drawing view");
+      if (open_view)
+        svg << "    </g>\n";
+      if (view)
+        WriteViewStart(svg, sheet.views[*view]);
+      open_view = view;
+    }
     if (!std::holds_alternative<Line2D>(entity)) {
       previous_pattern_line = nullptr;
     }
@@ -700,6 +735,8 @@ Result<std::string> SvgWriter::WriteSheet(const DrawingSheetGeometry &sheet,
         },
         entity);
   }
+  if (open_view)
+    svg << "    </g>\n";
   svg << "  </g>\n</svg>\n";
   return Result<std::string>::Ok(svg.str());
 }

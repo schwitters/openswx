@@ -1448,6 +1448,16 @@ TEST(DrawingViewGeometryTest, ComposesSectionAssemblyBucketOnOwningSheet) {
   ASSERT_NE(hidden, nullptr);
   EXPECT_EQ(hidden->style.pattern, LinePattern::kHidden);
   EXPECT_TRUE(result.value().views_without_edges.empty());
+  ASSERT_EQ(result.value().views.size(), 1u);
+  const DrawingSheetView &view = result.value().views.front();
+  EXPECT_EQ(view.name, "model-SectionAssembly-3");
+  EXPECT_EQ(view.document_file, "");
+  EXPECT_EQ(view.model_to_view, identity);
+  EXPECT_EQ(view.scale, 0.1);
+  EXPECT_EQ(view.translation.x, 0.10);
+  EXPECT_EQ(view.translation.y, 0.15);
+  EXPECT_EQ(line->view, 0u);
+  EXPECT_EQ(hidden->view, 0u);
 
   // A hatch pattern in the view object fills the cached cut face.
   std::vector<uint8_t> hatch;
@@ -1490,8 +1500,10 @@ TEST(DrawingViewGeometryTest, ComposesSectionAssemblyBucketOnOwningSheet) {
   for (const DrawingEntity &entity : hatched.value().entities) {
     const auto *edge = std::get_if<Line2D>(&entity);
     if (edge != nullptr && edge->source_table.find("moHatchOverrideEntry_c") !=
-                               std::string::npos)
+                               std::string::npos) {
       ++hatch_lines;
+      EXPECT_EQ(edge->view, 0u);
+    }
   }
   // A right triangle with 40 mm legs is 56.6 mm wide across the lines.
   EXPECT_EQ(hatch_lines, 17u);

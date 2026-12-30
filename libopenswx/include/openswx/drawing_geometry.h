@@ -172,6 +172,8 @@ struct Line2D {
   Vec2 end;
   LineStyle style;
   std::string source_table;
+  /// Index in DrawingSheetGeometry::views of the view whose model it shows.
+  std::optional<std::size_t> view = std::nullopt;
 };
 
 /// A circular display-list arc in sheet coordinates. Positive normal_z means
@@ -192,6 +194,8 @@ struct FilledTriangle2D {
   uint32_t rgb = 0xD9D9D9u;
   double opacity = 1.0;
   std::string source_table;
+  /// Index in DrawingSheetGeometry::views of the view whose model it shows.
+  std::optional<std::size_t> view = std::nullopt;
 };
 
 /// A filled area, for example a part of a logo. A point is inside if it is
@@ -242,6 +246,8 @@ struct RasterImage2D {
   std::string source_table;
   /// The complete PNG file as stored in the drawing. `rgba` is empty then.
   std::vector<uint8_t> png;
+  /// Index in DrawingSheetGeometry::views of the view whose model it shows.
+  std::optional<std::size_t> view = std::nullopt;
 };
 
 enum class DimensionOrientation {
@@ -293,6 +299,20 @@ struct DisplaySymbols {
   std::vector<std::string> unknown;
 };
 
+/// A view, or a piece of a broken view, whose model is drawn on the sheet.
+struct DrawingSheetView {
+  /// As in the drawing. Section views can have the name of their cut model.
+  std::string name;
+  /// Name of the file without its folder. Empty if it is not known.
+  std::string document_file;
+  /// A point p of the model, in metres, is on the sheet at
+  ///   x = scale * (m[0] * p.x + m[3] * p.y + m[6] * p.z) + translation.x
+  ///   y = scale * (m[1] * p.x + m[4] * p.y + m[7] * p.z) + translation.y
+  std::array<double, 9> model_to_view{};
+  double scale = 1.0;
+  Vec2 translation;
+};
+
 struct DrawingSheetGeometry {
   std::string name;
   /// The number of sheets in the document, including this one.
@@ -312,6 +332,8 @@ struct DrawingSheetGeometry {
   /// Names of the symbols in texts that are missing from `entities`, because
   /// their shape is not known.
   std::vector<std::string> unknown_symbols;
+  /// The views that entities refer to. Only a line, triangle or image can.
+  std::vector<DrawingSheetView> views;
 };
 
 struct DrawingGeometry {

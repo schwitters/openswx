@@ -11,6 +11,7 @@
 #include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
 #include "drawing_section_views.h"
+#include "drawing_view_documents.h"
 #include "openswx/drawing_geometry.h"
 
 #include <algorithm>
@@ -1496,6 +1497,16 @@ std::optional<KeywordViews> ParseKeywordViews(std::span<const uint8_t> xml,
   if (!found_sheet)
     return std::nullopt;
   return result;
+}
+
+void SetView(std::span<DrawingEntity> entities, std::size_t view) {
+  for (DrawingEntity &entity : entities)
+    std::visit(
+        [view](auto &item) {
+          if constexpr (requires { item.view; })
+            item.view = view;
+        },
+        entity);
 }
 
 // The bucket direction is the third row of the matrix, also where the third
@@ -3604,6 +3615,13 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     if (std::find(views.begin(), views.end(), name) == views.end())
       views.push_back(name);
   };
+  struct ViewStart {
+    std::size_t entity = 0;
+    std::size_t hatch_line = 0;
+  };
+  const internal::ViewDocuments view_documents(definition);
+  // Where the entities of each view in `sheet.views` begin, then the end.
+  std::vector<ViewStart> view_starts;
   for (const auto &[placement, whole] : placed_views) {
     if (sheet_object_range &&
         (placement.source_offset < sheet_object_range->first ||
@@ -3619,6 +3637,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                                            });
     CachedDrawingView *bucket =
         found_bucket == buckets.end() ? nullptr : &*found_bucket;
+    view_starts.push_back({sheet.entities.size(), section_hatch_lines.size()});
+    sheet.views.push_back({placement.name,
+                           view_documents.FindFile(placement),
+                           placement.model_to_view, placement.scale,
+                           {placement.translation.x, placement.translation.y}});
     // Array order is not a relationship: omitted, suppressed, or section
     // views make the placement and cache arrays diverge. Emit a bucket only
     // when its serialized reference equals the owning placement name.
@@ -4839,6 +4862,15 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         sheet.entities.end());
     if (sheet.entities.size() == view_entity_begin)
       sheet.views_without_edges.push_back(placement.name);
+  }
+  view_starts.push_back({sheet.entities.size(), section_hatch_lines.size()});
+  for (std::size_t view = 0u; view < sheet.views.size(); ++view) {
+    const ViewStart begin = view_starts[view], end = view_starts[view + 1u];
+    SetView(std::span(sheet.entities)
+                .subspan(begin.entity, end.entity - begin.entity),
+            view);
+    for (std::size_t line = begin.hatch_line; line < end.hatch_line; ++line)
+      section_hatch_lines[line].view = view;
   }
   std::move(section_hatch_lines.begin(), section_hatch_lines.end(),
             std::back_inserter(sheet.entities));

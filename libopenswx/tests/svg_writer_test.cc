@@ -3,7 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "openswx/svg_writer.h"
 
@@ -63,6 +65,59 @@ TEST(SvgWriterTest, WritesFilledArcsAndRegions) {
   EXPECT_NE(svg.value().find("M 0 -0 L 4 -0 L 4 -4 Z M 2 -1 L 3 -1 L 3 -2 Z \" "
                              "fill=\"#000000\" fill-rule=\"evenodd\""),
             std::string::npos);
+}
+
+TEST(SvgWriterTest, GroupsTheEntitiesOfViewsInTheirOrder) {
+  DrawingSheetGeometry sheet;
+  sheet.name = "Views";
+  sheet.views = {{"View & 1",
+                  "plate.SLDPRT",
+                  {1, 0, 0, 0, 0, -1, 0, 1, 0},
+                  0.5,
+                  {0.1, 0.2}},
+                 {"View2", "", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 1.0, {0, 0}}};
+  for (const std::optional<std::size_t> view :
+       {std::optional<std::size_t>(), std::optional<std::size_t>(0u),
+        std::optional<std::size_t>(0u), std::optional<std::size_t>(1u),
+        std::optional<std::size_t>(0u)}) {
+    Line2D line{{0, 0}, {.01, .01}, {}, "line"};
+    line.view = view;
+    sheet.entities.emplace_back(line);
+  }
+
+  const auto result = SvgWriter::WriteSheet(sheet);
+
+  ASSERT_TRUE(result.ok()) << result.error();
+  const std::string first =
+      "<g data-swx-view=\"View &amp; 1\" data-swx-doc=\"plate.SLDPRT\" "
+      "data-swx-matrix=\"1 0 0 0 0 -1 0 1 0\" data-swx-scale=\"0.5\" "
+      "data-swx-translation=\"0.1 0.2\">";
+  const std::string second =
+      "<g data-swx-view=\"View2\" data-swx-matrix=\"1 0 0 0 1 0 0 0 1\" "
+      "data-swx-scale=\"1\" data-swx-translation=\"0 0\">";
+  std::string structure;
+  std::size_t at = 0;
+  while ((at = result.value().find('<', at)) != std::string::npos) {
+    const std::string_view rest = std::string_view(result.value()).substr(at++);
+    if (rest.starts_with(first))
+      structure += "1(";
+    else if (rest.starts_with(second))
+      structure += "2(";
+    else if (rest.starts_with("</g>"))
+      structure += ")";
+    else if (rest.starts_with("<line"))
+      structure += "-";
+  }
+  // The last one closes the group around all entities.
+  EXPECT_EQ(structure, "-1(--)2(-)1(-))");
+}
+
+TEST(SvgWriterTest, RejectsEntityOfMissingView) {
+  DrawingSheetGeometry sheet;
+  Line2D line{{0, 0}, {.01, .01}, {}, "line"};
+  line.view = 0u;
+  sheet.entities.emplace_back(line);
+  EXPECT_FALSE(SvgWriter::WriteSheet(sheet).ok());
 }
 
 TEST(SvgWriterTest, RejectsEmptySheet) {
