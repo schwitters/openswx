@@ -85,8 +85,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
-checked for contradictions. Cosmetic threads were not compared with the API, but
-with their dimensions and with the cylinders of the bodies.
+checked for contradictions.
 
 ## Stored data
 
@@ -478,8 +477,9 @@ A cosmetic thread, also one inside a hole, refers to an edge and then has a
 | an empty text; f64 pitch or zero; a point; u32 zero; the callout |
 
 A transform has u8 one and nine f64 of a rotation, or u8 zero without one, then a
-translation, f64 scale and u8 zero. A point p becomes p·R + t. Copies come from holes
-with several places. Some files lack the fields between the last two texts, or
+translation, f64 scale and u8 zero. A point p becomes p·R + t. SolidWorks 2025 stores
+the other places of a hole or a pattern as threads of their own instead, without any
+text. Some files lack the fields between the last two texts, or
 only the u32. Older ones have the callout instead of the empty text.
 
 The radius is that of the cylinder in the body. It is the core of an internal and
