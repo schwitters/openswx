@@ -21,6 +21,9 @@ enum class SketchRole {
   kPosition,
   /// What a sweep follows. This can also be a curve such as a helix.
   kPath,
+  /// What the outline of a sweep or loft follows, in their order. This can
+  /// also be a curve.
+  kGuide,
 };
 
 [[nodiscard]] const char* ToString(SketchRole role) noexcept;

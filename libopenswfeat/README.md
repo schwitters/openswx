@@ -77,7 +77,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
-| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Not read are the guide curves of sweeps and lofts, surface sweeps and lofts, and the contours of a sketch that a feature selects |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts, and the contours of a sketch that a feature selects |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -284,7 +284,12 @@ Without a profile, the section is a circle with a dimension. A loft has the numb
 sections and then the sections in their order. The XML summary does not name these
 sketches. Where the inputs of the feature could be resolved, they are the same sketches.
 In two parts made for this purpose, they agree with the API of SolidWorks 2025. A sweep
-along an edge has no path that is a feature and is reported as uncertain.
+along an edge has no path that is a feature and is reported as uncertain, like one
+along a selection of several curves.
+
+The number of guide curves follows behind the path or the last section. If it does not
+agree with the references behind it, for example because a guide curve is an edge, this
+is reported as well.
 
 ## Patterns and mirrors
 

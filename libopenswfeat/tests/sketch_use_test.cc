@@ -222,7 +222,10 @@ TEST(UsedSketchTest, SurvivesTruncation) {
 // References to whole features, as sweeps and lofts have them.
 class ReferenceWriter : public SketchUseWriter {
  public:
-  void Reference(uint32_t id) {
+  enum class Behind { kNumber, kBodyAndNumber, kUnknown };
+
+  void Reference(uint32_t id, uint16_t guides = 0,
+                 Behind behind = Behind::kNumber) {
     constexpr uint32_t kTime = 0x5f000000, kMark = 0xffffcfc7;
     AppendU32(out, id);
     AppendU32(out, kTime);
@@ -232,6 +235,21 @@ class ReferenceWriter : public SketchUseWriter {
     }
     AppendU32(out, kMark);
     AppendU32(out, kMark);
+    if (behind == Behind::kUnknown) return;
+    constexpr uint32_t kBodySize = 100;
+    AppendZeros(out, 36);
+    AppendZeros(out, 6);  // f64 one
+    AppendU16(out, 0x3ff0);
+    if (behind == Behind::kBodyAndNumber) {
+      AppendU16(out, 1);
+      AppendU32(out, kBodySize);
+      out.insert(out.end(), kBodySize, 0x55);
+    } else {
+      AppendZeros(out, 1);
+    }
+    out.insert(out.end(), 8, 0xff);
+    AppendZeros(out, 6);
+    AppendU16(out, guides);
   }
   void Contact() {
     AppendZeros(out, 3 * sizeof(double));
@@ -319,7 +337,7 @@ TEST(UsedSketchTest, LoftsHaveTheirSectionsInOrder) {
     in.SectionCount(2);
     in.Reference(31);
     in.Reference(30);
-    in.Reference(32);  // no section, such as a guide curve
+    in.Reference(32);  // neither a section nor a guide curve
     const auto stream = internal::ReadFeatureStream(in.out);
     ASSERT_TRUE(stream);
     EXPECT_EQ(Uses(*stream, 4),
@@ -327,6 +345,106 @@ TEST(UsedSketchTest, LoftsHaveTheirSectionsInOrder) {
                                 {SketchRole::kProfile, 30, 1}}))
         << name;
     EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+  }
+}
+
+using Behind = ReferenceWriter::Behind;
+
+TEST(UsedSketchTest, SweepsCanHaveGuideCurves) {
+  for (const Behind behind : {Behind::kNumber, Behind::kBodyAndNumber}) {
+    ReferenceWriter in;
+    for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
+    in.Add("moHelix_c", 33);
+    in.Add("moSweep_c", 34);
+    in.Reference(30);
+    in.Contact();
+    in.Reference(31, 2, behind);
+    in.Reference(33);
+    in.Reference(32);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Uses(*stream, 5),
+              (std::vector<Use>{{SketchRole::kProfile, 30, 1},
+                                {SketchRole::kPath, 31, 2},
+                                {SketchRole::kGuide, 33, 4},
+                                {SketchRole::kGuide, 32, 3}}));
+  }
+}
+
+// An edge as a guide curve has no such reference.
+TEST(UsedSketchTest, SweepsWithOtherNumbersOfGuideCurvesAreReported) {
+  for (const uint16_t guides : {0, 2}) {
+    ReferenceWriter in;
+    for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
+    in.Add("moSweep_c", 33);
+    in.Reference(30);
+    in.Contact();
+    in.Reference(31, guides);
+    in.Reference(32);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Uses(*stream, 4), (std::vector<Use>{{SketchRole::kProfile, 30, 1},
+                                                  {SketchRole::kPath, 31, 2}}))
+        << guides;
+    EXPECT_EQ(stream->unreadable_sketch_uses, 1) << guides;
+  }
+}
+
+TEST(UsedSketchTest, PathsOfSeveralCurvesAreReported) {
+  ReferenceWriter in;
+  for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
+  in.Add("moSweep_c", 33);
+  in.Reference(30);
+  in.Contact();
+  in.Reference(31, 0, Behind::kUnknown);
+  in.Reference(32);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 4),
+            (std::vector<Use>{{SketchRole::kProfile, 30, 1}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 1);
+}
+
+TEST(UsedSketchTest, LoftsCanHaveGuideCurves) {
+  // The number of guide curves, and whether the second one is an edge
+  for (const auto& [guides, has_edge] :
+       {std::pair{2, false}, {2, true}, {1, false}}) {
+    ReferenceWriter in;
+    for (const uint32_t id : {30, 31, 32, 33}) in.Add(kSketch, id);
+    in.Add("moBlend_c", 34);
+    in.SectionCount(2);
+    in.Reference(30);
+    in.Reference(31, static_cast<uint16_t>(guides));
+    in.Contact();
+    in.Reference(33);
+    in.Contact();
+    if (!has_edge) in.Reference(32);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    std::vector<Use> expected{{SketchRole::kProfile, 30, 1},
+                              {SketchRole::kProfile, 31, 2}};
+    if (guides == 2) expected.push_back({SketchRole::kGuide, 33, 4});
+    if (guides == 2 && !has_edge)
+      expected.push_back({SketchRole::kGuide, 32, 3});
+    EXPECT_EQ(Uses(*stream, 5), expected);
+    EXPECT_EQ(stream->unreadable_sketch_uses, expected.size() == 4 ? 0 : 1);
+  }
+}
+
+TEST(UsedSketchTest, GuideCurvesSurviveTruncation) {
+  ReferenceWriter in;
+  for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
+  in.Add("moSweep_c", 33);
+  const std::size_t begin = in.out.size();
+  in.Reference(30);
+  in.Contact();
+  in.Reference(31, 1, Behind::kBodyAndNumber);
+  in.Reference(32);
+  for (std::size_t size = begin; size < in.out.size(); ++size) {
+    const auto stream =
+        internal::ReadFeatureStream(std::span(in.out).first(size));
+    ASSERT_TRUE(stream);
+    EXPECT_LE(Uses(*stream, 4).size(), 3) << size;
   }
 }
 

@@ -23,6 +23,15 @@
 // profile, the section is a circle with a dimension. A loft has the number of
 // its sections as u32 and u16 and then the sections.
 //
+// Guide curves follow behind the path or the last section, whose reference is
+// followed by the number of guide curves:
+//
+//   up to 36 bytes, f64 one, u8 that is one if a body follows, u32 ffffffff
+//   twice, 6 zeros, u16 number of guide curves
+//
+// Such a body has u8 zero, u32 size and its data. In sweeps, the guide curves
+// are only references. In lofts, each has a contact in front of its reference.
+//
 // The fields of sweeps and lofts are known from the notes of
 // https://github.com/cadmpeg/cadmpeg.
 //
@@ -111,6 +120,38 @@ bool IsContact(Cursor in) {
          in.U16() == kDimension && in.ok();
 }
 
+std::vector<std::size_t> FindContacts(std::span<const uint8_t> data,
+                                      std::size_t begin) {
+  std::vector<std::size_t> result;
+  for (std::size_t at = begin; at < data.size(); ++at)
+    if (IsContact(Cursor(data, at))) result.push_back(at);
+  return result;
+}
+
+// Reads the number of guide curves behind the reference to the path or to the
+// last section.
+std::optional<std::size_t> ReadGuideCount(std::span<const uint8_t> data,
+                                          std::size_t reference) {
+  constexpr std::size_t kReferenceSize = 40, kMaxUnknown = 48, kZeros = 6;
+  constexpr uint32_t kNone = 0xffffffff;
+  const std::size_t begin = reference + kReferenceSize;
+  for (std::size_t skipped = 0; skipped <= kMaxUnknown; ++skipped) {
+    Cursor in(data, begin + skipped);
+    if (in.F64() != 1) continue;
+    const uint8_t has_body = in.U8();
+    if (has_body > 1) continue;
+    if (has_body == 1) {
+      in.Zeros(1);
+      in.Skip(in.U32());
+    }
+    if (in.U32() != kNone || in.U32() != kNone) continue;
+    in.Zeros(kZeros);
+    const std::size_t count = in.U16();
+    if (in.ok()) return count;
+  }
+  return std::nullopt;
+}
+
 // Where the sections of a loft begin.
 struct Sections {
   std::size_t begin = 0;
@@ -164,18 +205,14 @@ class ReferencedFeatures {
 
 UsedSketches ReadSweep(std::span<const uint8_t> data, std::size_t begin,
                        const ReferencedFeatures& features) {
-  std::optional<std::size_t> contact;
-  for (std::size_t at = begin; at < data.size(); ++at) {
-    if (!IsContact(Cursor(data, at))) continue;
-    if (contact) return {{}, true};
-    contact = at;
-  }
-  if (!contact) return {{}, true};
+  const auto contacts = FindContacts(data, begin);
+  if (contacts.size() != 1) return {{}, true};
   UsedSketches result;
   const auto references = FindReferences(data, begin);
-  const auto path = std::ranges::find_if(
-      references,
-      [&](const Reference& reference) { return reference.begin > *contact; });
+  const auto path =
+      std::ranges::find_if(references, [&](const Reference& reference) {
+        return reference.begin > contacts.front();
+      });
   const auto add = [&](FeatureId id, SketchRole role) {
     if (const auto used = features.Find(id, role))
       result.sketches.push_back(*used);
@@ -185,11 +222,54 @@ UsedSketches ReadSweep(std::span<const uint8_t> data, std::size_t begin,
   if (path - references.begin() > 1) return {{}, true};
   if (path != references.begin())
     add(references.front().id, SketchRole::kProfile);
-  if (path != references.end())
-    add(path->id, SketchRole::kPath);
-  else
+  if (path == references.end()) {
     result.is_incomplete = true;
+    return result;
+  }
+  const auto guides = std::ranges::subrange(path + 1, references.end());
+  // Without the number, the path can consist of several curves.
+  const auto count = ReadGuideCount(data, path->begin);
+  if (!count) {
+    result.is_incomplete = true;
+    return result;
+  }
+  add(path->id, SketchRole::kPath);
+  // Edges are no references to features.
+  if (guides.size() != *count) {
+    result.is_incomplete = true;
+    return result;
+  }
+  for (const auto& guide : guides) add(guide.id, SketchRole::kGuide);
   return result;
+}
+
+// Adds the guide curves of a loft.
+//
+// @param last The reference to the last section.
+void ReadLoftGuides(std::span<const uint8_t> data,
+                    const std::vector<Reference>& references, std::size_t last,
+                    const ReferencedFeatures& features, UsedSketches& result) {
+  const auto contacts = FindContacts(data, references[last].begin);
+  const auto count = ReadGuideCount(data, references[last].begin);
+  if (count != contacts.size()) {
+    result.is_incomplete = true;
+    return;
+  }
+  for (std::size_t i = 0; i < contacts.size(); ++i) {
+    const std::size_t end =
+        i + 1 < contacts.size() ? contacts[i + 1] : data.size();
+    const auto guide =
+        std::ranges::find_if(references, [&](const Reference& reference) {
+          return reference.begin > contacts[i] && reference.begin < end;
+        });
+    const auto used = guide != references.end()
+                          ? features.Find(guide->id, SketchRole::kGuide)
+                          : std::nullopt;
+    if (used)
+      result.sketches.push_back(*used);
+    else
+      result.is_incomplete = true;
+  }
 }
 
 UsedSketches ReadLoft(std::span<const uint8_t> data, std::size_t begin,
@@ -209,6 +289,7 @@ UsedSketches ReadLoft(std::span<const uint8_t> data, std::size_t begin,
       return unknown;
     result.sketches.push_back(*used);
   }
+  ReadLoftGuides(data, references, sections->count - 1, features, result);
   return result;
 }
 
