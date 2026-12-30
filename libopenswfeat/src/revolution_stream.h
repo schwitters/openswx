@@ -12,6 +12,7 @@
 #include "class_numbers.h"
 #include "face_reader.h"
 #include "object_search.h"
+#include "openswfeat/dimension.h"
 #include "openswfeat/revolution.h"
 
 namespace openswfeat::internal {
@@ -29,6 +30,9 @@ struct RevolutionStream {
     std::span<const uint8_t> data, const StreamClasses& stream_classes,
     const FaceReader& faces, const std::vector<ObjectOwner>& owners,
     std::size_t feature_count);
+
+/// Sets the thicknesses from the dimensions of the feature.
+void SetSizes(const std::vector<Dimension>& dimensions, Revolution& revolution);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_REVOLUTION_STREAM_H_

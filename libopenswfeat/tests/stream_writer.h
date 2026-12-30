@@ -130,6 +130,22 @@ struct StoredReferenceFields {
   std::vector<StoredStep> face = {};
 };
 
+/// The fields of the drafts in front of the start of an extrusion.
+struct StoredDrafts {
+  /// Whether each direction has a draft, and then whether it is outward.
+  std::array<uint32_t, 4> flags{};
+  /// Whether there is a dimension for each direction.
+  std::array<bool, 2> has_dimension{};
+};
+
+struct StoredWall {
+  uint32_t type = 0;
+  bool has_caps = false;
+  double cap_thickness = 0.0007;
+  /// Only extrusions show a radius behind the fields.
+  bool has_radius = true;
+};
+
 struct StoredExtrusion {
   uint32_t end = 0;
   uint32_t second_end = 0;
@@ -141,6 +157,8 @@ struct StoredExtrusion {
   /// Written between the ends and the start.
   std::vector<StoredReferenceFields> end_references;
   std::optional<StoredReferenceFields> start_reference;
+  std::optional<StoredDrafts> drafts = {};
+  std::optional<StoredWall> wall = {};
   /// Written behind the dimension of the offset.
   std::optional<uint32_t> offset_direction;
   /// The number of characters in the last text of this dimension.
@@ -249,6 +267,53 @@ class ExtrusionWriter : public FeatureWriter {
     }
   }
 
+  void Number(double value) {
+    const auto bits = std::bit_cast<uint64_t>(value);
+    AppendU32(out, static_cast<uint32_t>(bits));
+    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+  }
+
+  /// The start of an object that shows a dimension.
+  void ShownDimension() {
+    Object("moDisplayDistanceDim_c");
+    AppendZeros(out, 16);
+    AppendU16(out, 0xffff);
+    AppendU16(out, 0);
+    out.push_back(3);
+    AppendU32(out, 0xffffffff);
+    AppendZeros(out, 40);
+  }
+
+  void Drafts(const StoredDrafts& drafts) {
+    out.insert(out.end(), {0, 1, 0, 0});
+    Number(0.25);
+    for (const uint32_t flag : drafts.flags) AppendU32(out, flag);
+    AppendZeros(out, 8);
+    for (const bool has_dimension : drafts.has_dimension) {
+      if (has_dimension)
+        ShownDimension();
+      else
+        AppendU16(out, 0);
+    }
+    AppendZeros(out, 20);
+  }
+
+  void Wall(const StoredWall& wall) {
+    AppendU32(out, 0xffffffff);
+    Object("moThinSpec_c");
+    ShownDimension();
+    ShownDimension();
+    AppendU32(out, wall.has_caps ? 1 : 0);
+    Number(wall.cap_thickness);
+    Number(-2.0);
+    AppendU32(out, wall.type);
+    AppendU32(out, wall.has_radius ? 0 : 1);
+    if (wall.has_radius)
+      ShownDimension();
+    else
+      AppendZeros(out, 10);
+  }
+
   void Extrusion(const StoredExtrusion& extrusion) {
     Object("moEndSpec_c");
     AppendU16(out, 0);
@@ -262,11 +327,13 @@ class ExtrusionWriter : public FeatureWriter {
     for (const auto& reference : extrusion.end_references) Reference(reference);
     AppendZeros(out, 8);
     if (!extrusion.start) return;
+    if (extrusion.drafts) Drafts(*extrusion.drafts);
     for (const uint32_t flag : extrusion.start_flags) AppendU32(out, flag);
     Object("moFromEndSpec_c");
     AppendU32(out, *extrusion.start);
     if (extrusion.start_reference) Reference(*extrusion.start_reference);
     AppendZeros(out, 28);
+    if (extrusion.wall) Wall(*extrusion.wall);
     if (!extrusion.offset_direction) return;
     const auto text = [&](uint8_t size) {
       out.insert(out.end(), {0xff, 0xfe, 0xff, size});
@@ -328,12 +395,26 @@ class EdgeWriter : public ExtrusionWriter {
   }
 };
 
+/// The line of an axis.
+struct StoredAxis {
+  uint32_t feature = 0;
+  std::array<double, 3> origin{};
+  std::array<double, 3> direction{0.0, 0.0, 1.0};
+  /// Newer files have more fields.
+  bool is_newer = true;
+};
+
 struct StoredRevolution {
   uint32_t end = 0;
   uint32_t second_end = 0;
   bool is_single = true;
   bool is_reversed = false;
   bool has_axis = true;
+  uint32_t merges_result = 1;
+  /// In older files, an empty text can take the place of the zeros in front.
+  bool has_text = false;
+  std::optional<StoredAxis> axis = {};
+  std::optional<StoredWall> wall = {};
   bool reaches_object = false;
   /// What it reaches, if the fields are needed.
   std::optional<StoredReferenceFields> reference = {};
@@ -348,14 +429,21 @@ class RevolutionWriter : public ExtrusionWriter {
   void Revolution(const StoredRevolution& revolution) {
     AppendU16(out, 1);
     AppendZeros(out, 30);
+    if (revolution.has_text) {
+      AppendText(out, "");
+      AppendZeros(out, 1);
+    }
     AppendU32(out, revolution.is_reversed ? 1 : 0);
     AppendZeros(out, 3);
     Tag(kOtherTag);
     AppendU16(out, 0);
     AppendU32(out, 3);
-    AppendU32(out, 1);
+    AppendU32(out, revolution.merges_result);
     Object(revolution.has_axis ? "moLineRef_w" : "moEdgeRef_w");
-    out.insert(out.end(), 20, 0xff);
+    if (revolution.axis)
+      Axis(*revolution.axis);
+    else
+      out.insert(out.end(), 20, 0xff);
     Object("moRevEndSpec_c");
     AppendU32(out, revolution.is_single ? 1 : 0);
     AppendZeros(out, 8);
@@ -377,6 +465,34 @@ class RevolutionWriter : public ExtrusionWriter {
       AppendU32(out, 0x3f847ae1);
     }
     AppendZeros(out, 12);
+    if (revolution.wall) Wall(*revolution.wall);
+  }
+
+ private:
+  void Axis(const StoredAxis& axis) {
+    const uint16_t version = axis.is_newer ? 18000 : 0;
+    AppendU16(out, 0x8104);
+    AppendU16(out, 0x8105);
+    AppendU32(out, 2);
+    AppendZeros(out, 39);
+    out.insert(out.end(), 16, 0xff);
+    AppendZeros(out, 20);
+    if (axis.is_newer) AppendU32(out, version);
+    AppendU32(out, axis.feature);
+    AppendU32(out, 0x6b33861f);
+    AppendU16(out, 0x8106);
+    AppendU16(out, 5);
+    AppendU32(out, 0xffffffff);
+    for (int i = 0; i < 3; ++i) AppendU32(out, 0xffffcfc7);
+    AppendU32(out, 0);
+    AppendU16(out, version);
+    AppendZeros(out, 14);
+    if (axis.is_newer) AppendU32(out, 0xffffffff);
+    Number(0.0);
+    Number(0.017);
+    for (const double value : axis.origin) Number(value);
+    for (const double value : axis.direction) Number(value);
+    AppendZeros(out, 1);
   }
 };
 

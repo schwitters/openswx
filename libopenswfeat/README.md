@@ -78,6 +78,10 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts, and the contours of a sketch that a feature selects |
+| Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
+| Merging of extruded and revolved bosses | Read. Which bodies a feature affects is not read |
+| Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
+| Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
 | End conditions of hole wizard holes | Read |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -180,7 +184,8 @@ An extruded boss or cut has an object `moEndSpec_c`:
 | 20 | u32, end condition of the second direction |
 
 The start is in an object `moFromEndSpec_c`. In front of it are a u32 zero and three
-u32 that are 0 or 1. Their meaning is not known. The first u32 of the object is:
+u32 that are 0 or 1. The first of them is 1 if a boss is merged with the bodies that it
+touches. The meaning of the others is not known. The first u32 of the object is:
 
 | Value | Start |
 | --- | --- |
@@ -191,6 +196,38 @@ u32 that are 0 or 1. Their meaning is not known. The first u32 of the object is:
 
 The direction is only read if the dimension has the usual size. A text in it, for
 example, changes the size, and the direction is then unknown.
+
+The drafts are between both objects, too:
+
+| Size | Contents |
+| --- | --- |
+| 12 | u8 zero, u8 one, u16 zero, f64 |
+| 8 | u32 for each direction, 1 if it has a draft |
+| 8 | u32 for each direction, 1 if the draft is outward. The section then becomes larger away from the sketch |
+| 8 | Not known |
+| | For each direction the object that shows the angle, or a u16 zero |
+
+Without dimensions, these fields begin 72 bytes in front of the `moFromEndSpec_c`.
+Otherwise, they are found by the dimension behind them. The dimension can remain if the
+draft has been switched off. The angles are the dimensions D3 and D4 of the feature. An
+angle is absent if this dimension has another name or does not exist.
+
+A thin feature has an object `moThinSpec_c` behind the `moFromEndSpec_c`, or behind the
+`moRevEndSpec_c` of a [revolution](#revolutions). It begins with two objects that show
+the thicknesses. These fields follow:
+
+| Size | Contents |
+| --- | --- |
+| 4 | u32, 1 if both ends are closed with caps |
+| 8 | f64, thickness of the caps |
+| 8 | f64, not known |
+| 4 | u32, type of the wall: 0 one side, 1 other side, 2 both sides with half of the thickness, 3 both sides with a thickness for each |
+| 4 | u32, 1 for a revolution |
+| | Object that shows the radius of rounded corners, or ten zeros and the end of the feature |
+
+The thicknesses are the dimensions D5 and D6 of an extrusion, and D3 and D4 of a
+revolution. An object that shows a dimension is recognised by its beginning: tag, 16
+bytes, u16 0xffff, u16 zero, u8 one or three, u32 0xffffffff.
 
 The references of the ends are between both objects, in the order of the
 directions. That of the start is directly behind its condition. All classes of
@@ -469,8 +506,24 @@ A revolved boss or cut has an object `moRevEndSpec_c`:
 
 It is found in the same way as that of an extrusion. The direction is stored in
 front of the reference `moLineRef_w` to the axis: a u32 that is 1 if the
-direction is reversed, 3 zeros, an object or none, a u16 zero and two u32. The reference
-to what the revolution reaches has the same fields as those of
+direction is reversed, 3 zeros, an object or none, a u16 zero, a u32 that is not known
+and a u32 that is 1 if a boss is merged with the bodies that it touches.
+
+The reference to a line of a sketch contains, behind its common fields, the u32 number
+of the sketch, the u32 time, a u16 tag, the u16 index of the line and a u32 0xffffffff.
+Newer files have a u16 version and a u16 zero in front of them. The reference ends with
+the line itself, directly in front of the `moRevEndSpec_c`:
+
+| Size | Contents |
+| --- | --- |
+| 12 | Three times the i32 -12345 |
+| 20 | u32 zero, u16 version or zero, 14 zeros |
+| 4 | u32 0xffffffff, only in newer files |
+| 16 | f64 start and f64 end on the line, seen from its origin |
+| 48 | three f64 origin and three f64 direction, in the coordinates of the part |
+| 1 | zero |
+
+The reference to what the revolution reaches has the same fields as those of
 [extrusions](#extrusions).
 
 ## Holes

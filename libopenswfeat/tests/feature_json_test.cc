@@ -98,6 +98,35 @@ TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
 }
 
+TEST(FeatureJsonTest, WritesDraftsWallsAndAxes) {
+  Feature feature;
+  auto& extrusion = feature.extrusion.emplace();
+  extrusion.merges_result = false;
+  extrusion.draft = {openswfeat::DraftType::kInward, 0.1};
+  extrusion.wall = {openswfeat::WallType::kBothSides, 0.001, 0.002, 0.003};
+  auto& revolution = feature.revolution.emplace();
+  revolution.axis = {{1, 2, 3}, {0, 0, 1}, FeatureId{30}};
+  const Json json = FeatureJson(feature);
+  EXPECT_EQ(json["extrusion"]["merges_result"], false);
+  EXPECT_EQ(json["extrusion"]["draft"]["type"], "inward");
+  EXPECT_EQ(json["extrusion"]["draft"]["angle"], 0.1);
+  EXPECT_EQ(json["extrusion"]["second_draft"]["type"], "unknown");
+  EXPECT_TRUE(json["extrusion"]["second_draft"]["angle"].is_null());
+  const Json& wall = json["extrusion"]["thin_wall"];
+  EXPECT_EQ(wall["type"], "both sides");
+  EXPECT_EQ(wall["thickness"], 0.001);
+  EXPECT_EQ(wall["second_thickness"], 0.002);
+  EXPECT_EQ(wall["cap_thickness"], 0.003);
+  EXPECT_TRUE(json["revolution"]["merges_result"].is_null());
+  const Json& axis = json["revolution"]["axis"];
+  EXPECT_EQ(axis["origin"], Json::array({1.0, 2.0, 3.0}));
+  EXPECT_EQ(axis["direction"], Json::array({0.0, 0.0, 1.0}));
+  EXPECT_EQ(axis["feature"], 30);
+
+  feature.revolution->axis.reset();
+  EXPECT_TRUE(FeatureJson(feature)["revolution"]["axis"].is_null());
+}
+
 TEST(FeatureJsonTest, WritesSketches) {
   openswfeat::Sketch sketch;
   sketch.curves = {{openswfeat::SketchLine{{0, 0}, {1, 2}}, true},

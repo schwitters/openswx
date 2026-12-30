@@ -23,6 +23,7 @@ add_library(openswfeat STATIC
   src/face_numbers.cc
   src/face_reader.cc
   src/hole_stream.cc
+  src/thin_wall_stream.cc
   src/thread_copies.cc
   src/thread_stream.cc
   src/object_search.cc

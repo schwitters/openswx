@@ -2,11 +2,15 @@
 // Copyright (c) 2026 openswx contributors
 #include "revolution_stream.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <set>
 
 #include "extrusion_stream.h"
 #include "object_stream.h"
 #include "reference_stream.h"
+#include "thin_wall_stream.h"
 
 // A revolution stores its ends in one object:
 //
@@ -17,8 +21,14 @@
 //
 // The direction is stored in front of the axis:
 //
-//   u32 one if it is reversed, 3 zeros, object or none, u16 zero, u32, u32,
-//   object moLineRef_w
+//   u32 one if it is reversed, 3 zeros, object or none, u16 zero, u32,
+//   u32 one if the result is merged, object moLineRef_w
+//
+// The line of the axis is directly in front of the moRevEndSpec_c:
+//
+//   three times the i32 -12345, u32 zero, u16 version or zero, 14 zeros,
+//   u32 0xffffffff in newer files, f64 start on the line, f64 end on the line,
+//   three f64 origin, three f64 direction, u8 zero
 
 namespace openswfeat::internal {
 namespace {
@@ -70,27 +80,40 @@ std::optional<uint32_t> FindNumber(std::span<const uint8_t> data,
   return *numbers.begin();
 }
 
-// Reads the direction in front of the reference to the axis.
-std::optional<bool> ReadDirection(std::span<const uint8_t> data,
-                                  std::size_t axis_at) {
+struct FieldsOfAxis {
+  bool is_reversed = false;
+  std::optional<bool> merges_result;
+};
+
+// Reads the fields in front of the reference to the axis.
+std::optional<FieldsOfAxis> ReadFieldsOfAxis(std::span<const uint8_t> data,
+                                             std::size_t axis_at) {
   constexpr std::size_t kZerosBefore = 16, kFieldsSize = 19;
-  constexpr uint32_t kMaxFlag = 3;  // of two fields that are not known
+  constexpr std::array<uint8_t, 5> kTextBefore{0xff, 0xfe, 0xff, 0, 0};
+  constexpr uint32_t kMaxType = 32, kMaxFlag = 3;
   if (axis_at < kZerosBefore + kFieldsSize) return {};
-  Cursor in(data, axis_at - kFieldsSize - kZerosBefore);
-  in.Zeros(kZerosBefore);
+  const std::size_t at = axis_at - kFieldsSize;
+  // In older files, an empty text can be in front of the fields.
+  const bool has_text = std::ranges::equal(
+      data.subspan(at - kTextBefore.size(), kTextBefore.size()), kTextBefore);
+  Cursor in(data, has_text ? at : at - kZerosBefore);
+  if (!has_text) in.Zeros(kZerosBefore);
   const uint32_t reversed = in.U32();
   in.Zeros(3);
   const uint32_t tag = in.U16();
   in.Zeros(2);
-  const uint32_t first = in.U32(), second = in.U32();
+  const uint32_t type = in.U32(), merges_result = in.U32();
   if (!in.ok() || reversed > 1 || (tag != 0 && tag <= kClassFlag) ||
-      tag == kNewClass || first > kMaxFlag || second > kMaxFlag)
+      tag == kNewClass || type > kMaxType || merges_result > kMaxFlag)
     return {};
-  return reversed == 1;
+  FieldsOfAxis result{reversed == 1, std::nullopt};
+  if (merges_result <= 1) result.merges_result = merges_result == 1;
+  return result;
 }
 
-// Finds the direction of the revolution that is stored from `begin` to `end`.
-std::optional<bool> FindDirection(
+// Finds the fields in front of the axis of the revolution that is stored from
+// `begin` to `end`.
+std::optional<FieldsOfAxis> FindFieldsOfAxis(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, std::size_t begin, std::size_t end) {
@@ -102,14 +125,71 @@ std::optional<bool> FindDirection(
   if (!classes.ranges.empty())
     for (const auto& tag : FindTags(data, begin, end, classes.ranges[*index]))
       axes.push_back(tag.begin);
-  std::optional<bool> result;
+  std::optional<FieldsOfAxis> result;
   for (const std::size_t axis : axes) {
-    const auto direction = ReadDirection(data, axis);
-    if (!direction) continue;
+    const auto fields = ReadFieldsOfAxis(data, axis);
+    if (!fields) continue;
     if (result) return {};
-    result = direction;
+    result = fields;
   }
   return result;
+}
+
+// Reads the line that ends in front of the moRevEndSpec_c at `end`.
+std::optional<RevolutionAxis> ReadAxisLine(std::span<const uint8_t> data,
+                                           std::size_t end) {
+  constexpr std::size_t kLineSize = 65, kOnesSize = 4, kHeadSize = 32;
+  constexpr uint32_t kOnes = 0xffffffff, kMark = 0xffffcfc7;  // i32 -12345
+  constexpr double kMaxCoordinate = 1e4, kMaxDeviation = 1e-9;
+  if (end < kLineSize + kOnesSize + kHeadSize) return std::nullopt;
+  const std::size_t line = end - kLineSize;
+  // In older files, this is a part of the zeros.
+  const bool has_ones = U32At(data, line - kOnesSize) == kOnes;
+  Cursor in(data, line - (has_ones ? kOnesSize : 0) - kHeadSize);
+  for (int i = 0; i < 3; ++i)
+    if (in.U32() != kMark) return std::nullopt;
+  in.Zeros(4);
+  in.Skip(2);
+  in.Zeros(14);
+  if (has_ones) in.Skip(kOnesSize);
+  const double line_begin = in.F64(), line_end = in.F64();
+  RevolutionAxis axis;
+  axis.origin = {in.F64(), in.F64(), in.F64()};
+  axis.direction = {in.F64(), in.F64(), in.F64()};
+  in.Zeros(1);
+  if (!in.ok() || !(line_begin < line_end)) return std::nullopt;
+  for (const double value : {axis.origin.x, axis.origin.y, axis.origin.z})
+    if (!(std::abs(value) <= kMaxCoordinate)) return std::nullopt;
+  const auto& direction = axis.direction;
+  const double length = std::hypot(direction.x, direction.y, direction.z);
+  if (!(std::abs(length - 1.0) <= kMaxDeviation)) return std::nullopt;
+  return axis;
+}
+
+// Reads the number of the feature with the line of an axis. The last reference
+// in the range is the one to the axis. If it is a line of a sketch, these
+// fields follow:
+//
+//   u16 version and u16 zero in newer files, u32 number of the sketch,
+//   u32 time, u16 tag, u16 index of the line, u32 0xffffffff
+std::optional<FeatureId> ReadFeatureOfAxis(std::span<const uint8_t> data,
+                                           const FaceReader& faces,
+                                           std::size_t begin, std::size_t end) {
+  constexpr std::size_t kVersionSize = 4;
+  const auto ends = FindReferenceEnds(data.first(end).subspan(begin));
+  if (ends.empty()) return std::nullopt;
+  for (const std::size_t skipped : {std::size_t{0}, kVersionSize}) {
+    Cursor in(data.first(end), begin + ends.back());
+    in.Skip(skipped);
+    const uint32_t number = in.U32();
+    in.Skip(8);
+    if (in.U32() == 0xffffffff && in.ok()) return FeatureId{number};
+  }
+  const auto references = FindReferences(data, faces, begin, end);
+  if (references.empty() || references.back().is_on_body ||
+      !references.back().feature_number)
+    return std::nullopt;
+  return FeatureId{*references.back().feature_number};
 }
 
 // Finds what the revolution reaches. The reference is directly behind the ends.
@@ -164,24 +244,44 @@ RevolutionStream ReadRevolutions(std::span<const uint8_t> data,
       continue;
     }
     auto revolution = stored->revolution;
-    revolution.is_reversed =
-        FindDirection(data, declarations, classes, owner->begin, object.begin);
-    revolution.end_reference = FindEndReference(
-        data, faces, object.end, FindNextFeature(data, owners, object.end),
-        revolution.end);
-    auto& known = result.features[owner->feature_index];
-    if (known) {
-      if (known->end_reference != revolution.end_reference) {
-        known->end_reference.reset();
-        revolution.end_reference.reset();
-      }
-      if (*known != revolution) contradictory.insert(owner->feature_index);
+    const std::size_t next = FindNextFeature(data, owners, object.end);
+    if (const auto fields = FindFieldsOfAxis(data, declarations, classes,
+                                             owner->begin, object.begin)) {
+      revolution.is_reversed = fields->is_reversed;
+      revolution.merges_result = fields->merges_result;
     }
-    known = revolution;
+    revolution.axis = ReadAxisLine(data, object.begin);
+    if (auto& axis = revolution.axis)
+      axis->feature_id =
+          ReadFeatureOfAxis(data, faces, owner->begin, object.begin);
+    revolution.wall = ReadThinWall(data, stream_classes, object.end, next);
+    revolution.end_reference =
+        FindEndReference(data, faces, object.end, next, revolution.end);
+    auto& known = result.features[owner->feature_index];
+    if (!known) {
+      known = revolution;
+      continue;
+    }
+    if (known->end != revolution.end ||
+        known->second_end != revolution.second_end ||
+        known->is_reversed != revolution.is_reversed)
+      contradictory.insert(owner->feature_index);
+    const auto keep_same = [](auto& first, const auto& second) {
+      if (first != second) first = {};
+    };
+    keep_same(known->end_reference, revolution.end_reference);
+    keep_same(known->axis, revolution.axis);
+    keep_same(known->merges_result, revolution.merges_result);
+    keep_same(known->wall, revolution.wall);
   }
   for (const std::size_t feature : contradictory)
     result.features[feature].reset();
   return result;
+}
+
+void SetSizes(const std::vector<Dimension>& dimensions,
+              Revolution& revolution) {
+  SetThicknesses(dimensions, "D3", "D4", revolution.wall);
 }
 
 }  // namespace openswfeat::internal

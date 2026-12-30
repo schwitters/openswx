@@ -4,12 +4,14 @@
 #define OPENSWFEAT_EXTRUSION_H_
 
 /// @file
-/// @brief Where extruded bosses and cuts start and end.
+/// @brief Extruded bosses and cuts: where they start and end, their draft and
+/// their walls.
 #include <optional>
 #include <vector>
 
 #include "openswfeat/face_step.h"
 #include "openswfeat/feature_id.h"
+#include "openswfeat/thin_wall.h"
 
 namespace openswfeat {
 
@@ -60,6 +62,24 @@ struct LimitReference {
   bool operator==(const LimitReference&) const = default;
 };
 
+enum class DraftType {
+  /// Not read for certain.
+  kUnknown,
+  kNone,
+  /// The section becomes smaller away from the sketch.
+  kInward,
+  /// The section becomes larger away from the sketch.
+  kOutward,
+};
+
+struct Draft {
+  DraftType type = DraftType::kUnknown;
+  /// In radians. Absent if there is no draft, or if its dimension cannot be
+  /// read for certain.
+  std::optional<double> angle = std::nullopt;
+  bool operator==(const Draft&) const = default;
+};
+
 struct Extrusion {
   EndCondition end = EndCondition::kUnknown;
   /// Present if the feature is extruded to both sides of its sketch.
@@ -79,11 +99,19 @@ struct Extrusion {
   std::optional<LimitReference> second_end_reference = std::nullopt;
   /// The same for the start.
   std::optional<LimitReference> start_reference = std::nullopt;
+  /// Whether a boss becomes one body with those that it touches. Has no meaning
+  /// for a cut. Absent if it cannot be read for certain.
+  std::optional<bool> merges_result = std::nullopt;
+  Draft draft = {};
+  /// Always DraftType::kNone if there is no second direction.
+  Draft second_draft = {};
+  ThinWall wall = {};
   bool operator==(const Extrusion&) const = default;
 };
 
 [[nodiscard]] const char* ToString(EndCondition condition) noexcept;
 [[nodiscard]] const char* ToString(StartCondition condition) noexcept;
+[[nodiscard]] const char* ToString(DraftType type) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_EXTRUSION_H_

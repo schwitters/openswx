@@ -195,8 +195,9 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
 }
 
 bool IsExtrusionClass(std::string_view name) {
-  constexpr std::array<std::string_view, 5> kNames{
-      "moExtrusion_c", "moExtruThin_c", "moBoss_c", "moCut_c", "moICE_c"};
+  constexpr std::array<std::string_view, 7> kNames{
+      "moExtrusion_c", "moExtruThin_c", "moBoss_c", "moBossThin_c",
+      "moCut_c",       "moCutThin_c",   "moICE_c"};
   return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
 }
 
@@ -215,7 +216,8 @@ bool CanBePartOfHole(const Feature& feature) {
 }
 
 bool IsRevolutionClass(std::string_view name) {
-  return name == "moRevolution_c" || name == "moRevCut_c";
+  return name == "moRevolution_c" || name == "moRevolutionThin_c" ||
+         name == "moRevCut_c";
 }
 
 // @param is_owner Whether features of a class have the objects.
@@ -262,9 +264,32 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
          {&extrusion->end_reference, &extrusion->second_end_reference,
           &extrusion->start_reference})
       RemoveUnknownReference(known, *reference);
-  if (feature.revolution)
-    RemoveUnknownReference(known, feature.revolution->end_reference);
+  if (auto& revolution = feature.revolution) {
+    RemoveUnknownReference(known, revolution->end_reference);
+    if (auto& axis = revolution->axis;
+        axis && axis->feature_id &&
+        std::ranges::find(known, *axis->feature_id, &Feature::id) ==
+            known.end())
+      axis->feature_id.reset();
+  }
   if (feature.hole) RemoveUnknownReference(known, feature.hole->end_reference);
+}
+
+// Completes extrusions and revolutions with what is stored elsewhere.
+void Complete(Feature& feature) {
+  // The class also tells whether there is a wall.
+  const auto check_wall = [&](ThinWall& wall) {
+    if (wall.type == WallType::kNone && feature.class_name.ends_with("Thin_c"))
+      wall.type = WallType::kUnknown;
+  };
+  if (auto& extrusion = feature.extrusion) {
+    check_wall(extrusion->wall);
+    SetSizes(feature.dimensions, *extrusion);
+  }
+  if (auto& revolution = feature.revolution) {
+    check_wall(revolution->wall);
+    SetSizes(feature.dimensions, *revolution);
+  }
 }
 
 // Reads the holes of the hole wizard. A feature can be stored several times.
@@ -588,6 +613,7 @@ std::optional<FeatureStream> ReadFeatureStream(
       ++result.unreadable_revolutions;
     result.features[i].dimensions = std::move(read);
     result.features[i].unreadable_dimensions = std::move(unreadable);
+    Complete(result.features[i]);
   }
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);

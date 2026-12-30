@@ -4,12 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <set>
+#include <string_view>
 #include <utility>
 
 #include "object_stream.h"
 #include "reference_stream.h"
+#include "thin_wall_stream.h"
 
 // An extrusion stores its ends in one object:
 //
@@ -19,8 +22,15 @@
 //
 // Its start is in another object:
 //
-//   u32 zero, three u32 zero or one, object moFromEndSpec_c,
-//   u32 start condition
+//   u32 zero, u32 one if the result is merged, two u32 zero or one,
+//   object moFromEndSpec_c, u32 start condition
+//
+// The drafts are between both objects. A dimension can also be there if the
+// draft of this direction is not used:
+//
+//   u8 zero, u8 one, u16 zero, f64, u32 one if the first direction has a
+//   draft, u32 the same for the second, u32 one if the first draft is outward,
+//   u32 the same for the second, 8 bytes, dimension or none, dimension or none
 //
 // The objects have no name. Once their class is declared, they are only
 // recognised by the class number.
@@ -228,13 +238,87 @@ std::vector<StoredStart> ReadStarts(
   return stored;
 }
 
-// Sets the references of one stored extrusion. Those of the ends are between
-// its two objects, and that of the start is behind the second one.
+struct Drafts {
+  Draft first;
+  Draft second;
+  bool operator==(const Drafts&) const = default;
+};
+
+constexpr std::size_t kDraftsSize = 36;  // up to the first dimension
+
+// Fails if the fields do not fit.
+std::optional<Drafts> ReadDraftFields(std::span<const uint8_t> data,
+                                      std::size_t at) {
+  constexpr double kMaxLength = 1e4;  // metres
+  Cursor in(data, at);
+  in.Zeros(1);
+  if (in.U8() != 1) return std::nullopt;
+  in.Zeros(2);
+  const double length = in.F64();
+  const std::array<uint32_t, 4> flags{in.U32(), in.U32(), in.U32(), in.U32()};
+  in.Skip(8);
+  if (!in.ok() || !(std::abs(length) <= kMaxLength) ||
+      std::ranges::any_of(flags, [](uint32_t flag) { return flag > 1; }))
+    return std::nullopt;
+  const auto draft = [](uint32_t is_used, uint32_t is_outward) {
+    if (is_used == 0) return Draft{DraftType::kNone};
+    return Draft{is_outward == 1 ? DraftType::kOutward : DraftType::kInward};
+  };
+  return Drafts{draft(flags[0], flags[2]), draft(flags[1], flags[3])};
+}
+
+// Whether the dimensions behind the fields of the drafts fit to them. Files can
+// have dimensions of drafts that are not used, but not the reverse.
+bool HasDimensionsOfDrafts(std::span<const uint8_t> data, std::size_t at,
+                           const Drafts& drafts) {
+  if (StartsDimension(data, at)) return true;
+  if (drafts.first.type != DraftType::kNone) return false;
+  Cursor in(data, at);
+  in.Zeros(sizeof(uint16_t));
+  return in.ok() && StartsDimension(data, in.at());
+}
+
+// Finds the drafts of the extrusion that is stored from `begin` up to its
+// moFromEndSpec_c at `end`.
+Drafts FindDrafts(std::span<const uint8_t> data, std::size_t begin,
+                  std::size_t end) {
+  // Without dimensions, the fields are always at the same place.
+  constexpr std::size_t kSizeWithoutDimensions = 72;
+  constexpr Drafts kNoDrafts{{DraftType::kNone}, {DraftType::kNone}};
+  data = data.first(end);
+  if (end >= begin + kSizeWithoutDimensions) {
+    const std::size_t at = end - kSizeWithoutDimensions;
+    Cursor behind(data, at + kDraftsSize);
+    behind.Zeros(2 * sizeof(uint16_t));
+    if (behind.ok() && ReadDraftFields(data, at) == kNoDrafts) return kNoDrafts;
+  }
+  std::optional<Drafts> result;
+  for (std::size_t at = begin; at + kDraftsSize < end; ++at) {
+    const auto drafts = ReadDraftFields(data, at);
+    if (!drafts || !HasDimensionsOfDrafts(data, at + kDraftsSize, *drafts))
+      continue;
+    if (result) return {};
+    result = drafts;
+  }
+  return result.value_or(Drafts{});
+}
+
+// Whether the result is merged, from the fields in front of a moFromEndSpec_c.
+std::optional<bool> ReadMerge(std::span<const uint8_t> data, std::size_t at) {
+  constexpr std::size_t kSizeBefore = 12;
+  if (FitsInFront(data, at) == Fit::kNone) return std::nullopt;
+  return U32At(data, at - kSizeBefore) == 1;
+}
+
+// Sets what is stored around the start of one stored extrusion, such as its
+// references. Those of the ends are between its two objects, and that of the
+// start is behind the second one.
 //
 // @param at Where the fields of the moEndSpec_c begin.
 // @param next Where the next feature begins.
-void ReadReferences(std::span<const uint8_t> data, const FaceReader& faces,
-                    std::size_t at, std::size_t next,
+void ReadAttributes(std::span<const uint8_t> data,
+                    const StreamClasses& stream_classes,
+                    const FaceReader& faces, std::size_t at, std::size_t next,
                     const std::vector<StoredStart>& starts,
                     Extrusion& extrusion) {
   const auto is_inside = [&](const StoredStart& start) {
@@ -243,6 +327,14 @@ void ReadReferences(std::span<const uint8_t> data, const FaceReader& faces,
   // The end of the references is only known with exactly one start.
   if (std::ranges::count_if(starts, is_inside) != 1) return;
   const auto& start = *std::ranges::find_if(starts, is_inside);
+
+  extrusion.merges_result = ReadMerge(data, start.begin);
+  const auto drafts = FindDrafts(data, at, start.begin);
+  extrusion.draft = drafts.first;
+  // The draft of a direction that is not used has no meaning.
+  extrusion.second_draft =
+      extrusion.second_end ? drafts.second : Draft{DraftType::kNone};
+  extrusion.wall = ReadThinWall(data, stream_classes, start.end, next);
 
   const auto ends = FindReferences(data, faces, at, start.begin);
   const bool has_first = HasReference(extrusion.end);
@@ -308,26 +400,42 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
     result.features[feature].reset();
   const auto starts = ReadStarts(data, declarations, classes, owners, result);
 
-  // A feature that is stored several times must have the same references.
+  // A feature that is stored several times must have the same attributes.
   std::map<std::size_t, Extrusion> read;
   for (const auto& [feature, position] : stored) {
     if (!result.features[feature]) continue;
     auto extrusion = *result.features[feature];
-    ReadReferences(data, faces, position,
+    ReadAttributes(data, stream_classes, faces, position,
                    FindNextFeature(data, owners, position), starts, extrusion);
     const auto [known, is_new] = read.try_emplace(feature, extrusion);
     if (is_new) continue;
     const auto keep_same = [](auto& first, const auto& second) {
-      if (first != second) first.reset();
+      if (first != second) first = {};
     };
     keep_same(known->second.end_reference, extrusion.end_reference);
     keep_same(known->second.second_end_reference,
               extrusion.second_end_reference);
     keep_same(known->second.start_reference, extrusion.start_reference);
+    keep_same(known->second.merges_result, extrusion.merges_result);
+    keep_same(known->second.draft, extrusion.draft);
+    keep_same(known->second.second_draft, extrusion.second_draft);
+    keep_same(known->second.wall, extrusion.wall);
   }
   for (const auto& [feature, extrusion] : read)
     result.features[feature] = extrusion;
   return result;
+}
+
+void SetSizes(const std::vector<Dimension>& dimensions, Extrusion& extrusion) {
+  const auto set_angle = [&](std::string_view name, Draft& draft) {
+    if (draft.type != DraftType::kInward && draft.type != DraftType::kOutward)
+      return;
+    if (const auto angle = FindValue<Angle>(dimensions, name))
+      draft.angle = angle->radians;
+  };
+  set_angle("D3", extrusion.draft);
+  set_angle("D4", extrusion.second_draft);
+  SetThicknesses(dimensions, "D5", "D6", extrusion.wall);
 }
 
 }  // namespace openswfeat::internal
@@ -372,6 +480,20 @@ const char* ToString(StartCondition condition) noexcept {
       return "vertex";
     case StartCondition::kOffset:
       return "offset";
+  }
+  return "invalid";
+}
+
+const char* ToString(DraftType type) noexcept {
+  switch (type) {
+    case DraftType::kUnknown:
+      return "unknown";
+    case DraftType::kNone:
+      return "none";
+    case DraftType::kInward:
+      return "inward";
+    case DraftType::kOutward:
+      return "outward";
   }
   return "invalid";
 }

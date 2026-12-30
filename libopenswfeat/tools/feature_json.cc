@@ -25,6 +25,7 @@ Json ToJson(const openswfeat::Point& p);
 Json ToJson(const openswfeat::Tolerance& tolerance);
 Json ToJson(const openswfeat::Dimension& dimension);
 Json ToJson(const openswfeat::LimitReference& reference);
+Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::SketchPlacement& placement);
@@ -135,6 +136,29 @@ Json ToJson(const openswfeat::LimitReference& reference) {
   return json;
 }
 
+template <typename T>
+Json NumberToJson(const std::optional<T>& number) {
+  return number ? Json(*number) : Json(nullptr);
+}
+
+Json ToJson(const openswfeat::Draft& draft) {
+  return {{"type", ToString(draft.type)}, {"angle", NumberToJson(draft.angle)}};
+}
+
+Json ToJson(const openswfeat::ThinWall& wall) {
+  return {{"type", ToString(wall.type)},
+          {"thickness", NumberToJson(wall.thickness)},
+          {"second_thickness", NumberToJson(wall.second_thickness)},
+          {"cap_thickness", NumberToJson(wall.cap_thickness)}};
+}
+
+Json ToJson(const openswfeat::RevolutionAxis& axis) {
+  return {{"origin", ToJson(axis.origin)},
+          {"direction", ToJson(axis.direction)},
+          {"feature",
+           axis.feature_id ? Json(axis.feature_id->value) : Json(nullptr)}};
+}
+
 Json ToJson(const openswfeat::Extrusion& extrusion) {
   return {
       {"start", ToString(extrusion.start)},
@@ -145,7 +169,11 @@ Json ToJson(const openswfeat::Extrusion& extrusion) {
       {"second_end", NameToJson(extrusion.second_end)},
       {"second_end_reference", OptionalToJson(extrusion.second_end_reference)},
       {"reversed", extrusion.is_reversed},
-      {"cuts_outside", extrusion.cuts_outside}};
+      {"cuts_outside", extrusion.cuts_outside},
+      {"merges_result", FlagToJson(extrusion.merges_result)},
+      {"draft", ToJson(extrusion.draft)},
+      {"second_draft", ToJson(extrusion.second_draft)},
+      {"thin_wall", ToJson(extrusion.wall)}};
 }
 
 Json ToJson(const openswfeat::Hole& hole) {
@@ -180,7 +208,10 @@ Json ToJson(const openswfeat::Revolution& revolution) {
   return {{"end", ToString(revolution.end)},
           {"end_reference", OptionalToJson(revolution.end_reference)},
           {"second_end", NameToJson(revolution.second_end)},
-          {"reversed", FlagToJson(revolution.is_reversed)}};
+          {"reversed", FlagToJson(revolution.is_reversed)},
+          {"axis", OptionalToJson(revolution.axis)},
+          {"merges_result", FlagToJson(revolution.merges_result)},
+          {"thin_wall", ToJson(revolution.wall)}};
 }
 
 Json ToJson(const openswfeat::Edge& edge) {

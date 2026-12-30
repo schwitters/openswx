@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "extrusion_stream.h"
 #include "feature_stream.h"
 #include "stream_writer.h"
 
@@ -82,6 +83,128 @@ TEST(ExtrusionTest, DirectionAndSide) {
   EXPECT_FALSE(boss->cuts_outside);
   EXPECT_FALSE(cut->is_reversed);
   EXPECT_TRUE(cut->cuts_outside);
+}
+
+// The attributes of the only extrusion.
+std::optional<Extrusion> ReadSingle(StoredExtrusion stored,
+                                    const std::string& name = "moCut_c") {
+  if (!stored.start) stored.start = 0;
+  auto in = Start();
+  in.Feature(name, 40, "Extrusion");
+  in.Extrusion(stored);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  if (!stream || stream->features.size() != 2) return std::nullopt;
+  return stream->features[1].extrusion;
+}
+
+TEST(ExtrusionTest, ReadsMerge) {
+  for (const uint32_t stored : {0, 1}) {
+    const auto extrusion = ReadSingle({.start_flags = {stored, 0, 0}});
+    ASSERT_TRUE(extrusion);
+    EXPECT_EQ(extrusion->merges_result, stored == 1);
+  }
+}
+
+struct DraftCase {
+  StoredDrafts stored;
+  bool is_single;
+  DraftType first;
+  DraftType second;
+};
+class DraftTest : public testing::TestWithParam<DraftCase> {};
+
+TEST_P(DraftTest, ReadsBothDirections) {
+  const auto& [stored, is_single, first, second] = GetParam();
+  const auto extrusion = ReadSingle({.is_single = is_single, .drafts = stored});
+  ASSERT_TRUE(extrusion);
+  EXPECT_EQ(extrusion->draft.type, first);
+  EXPECT_EQ(extrusion->second_draft.type, second);
+}
+INSTANTIATE_TEST_SUITE_P(
+    Values, DraftTest,
+    testing::Values(
+        DraftCase{{}, false, DraftType::kNone, DraftType::kNone},
+        DraftCase{{{0, 0, 1, 1}}, false, DraftType::kNone, DraftType::kNone},
+        DraftCase{{{1, 0, 1, 0}, {true, false}},
+                  true,
+                  DraftType::kOutward,
+                  DraftType::kNone},
+        DraftCase{{{1, 1, 0, 1}, {true, true}},
+                  false,
+                  DraftType::kInward,
+                  DraftType::kOutward},
+        DraftCase{{{0, 1, 1, 0}, {false, true}},
+                  false,
+                  DraftType::kNone,
+                  DraftType::kInward},
+        // The dimensions of drafts that are not used can remain.
+        DraftCase{{{0, 0, 1, 1}, {true, true}},
+                  false,
+                  DraftType::kNone,
+                  DraftType::kNone},
+        // The second direction is not used.
+        DraftCase{{{1, 1, 0, 0}, {true, true}},
+                  true,
+                  DraftType::kInward,
+                  DraftType::kNone},
+        // A draft needs its dimension.
+        DraftCase{
+            {{1, 0, 0, 0}}, false, DraftType::kUnknown, DraftType::kUnknown},
+        DraftCase{{{2, 0, 0, 0}, {true, false}},
+                  false,
+                  DraftType::kUnknown,
+                  DraftType::kUnknown}));
+
+struct WallCase {
+  uint32_t stored;
+  WallType expected;
+};
+class WallTest : public testing::TestWithParam<WallCase> {};
+
+TEST_P(WallTest, ReadsTypeAndCaps) {
+  for (const bool has_caps : {false, true}) {
+    const auto extrusion = ReadSingle(
+        {.wall = StoredWall{.type = GetParam().stored, .has_caps = has_caps}},
+        "moBossThin_c");
+    ASSERT_TRUE(extrusion);
+    EXPECT_EQ(extrusion->wall.type, GetParam().expected);
+    EXPECT_EQ(extrusion->wall.cap_thickness.has_value(),
+              has_caps && GetParam().expected != WallType::kUnknown);
+  }
+}
+INSTANTIATE_TEST_SUITE_P(Values, WallTest,
+                         testing::Values(WallCase{0, WallType::kOneSide},
+                                         WallCase{1, WallType::kOtherSide},
+                                         WallCase{2, WallType::kMidPlane},
+                                         WallCase{3, WallType::kBothSides},
+                                         WallCase{4, WallType::kUnknown}));
+
+TEST(ExtrusionTest, WallOfThinClassIsNeverMissing) {
+  const auto thin = ReadSingle({}, "moCutThin_c");
+  const auto solid = ReadSingle({}, "moCut_c");
+  ASSERT_TRUE(thin && solid);
+  EXPECT_EQ(thin->wall.type, WallType::kUnknown);
+  EXPECT_EQ(solid->wall.type, WallType::kNone);
+}
+
+TEST(ExtrusionTest, TakesSizesFromDimensions) {
+  Extrusion extrusion;
+  extrusion.draft.type = DraftType::kInward;
+  extrusion.second_draft.type = DraftType::kOutward;
+  extrusion.wall.type = WallType::kMidPlane;
+  // D4 is not an angle, and the wall has no second side.
+  internal::SetSizes({{"D3", Angle{0.1}},
+                      {"D4", Length{0.2}},
+                      {"D5", Length{0.001}},
+                      {"D6", Length{0.002}}},
+                     extrusion);
+  EXPECT_EQ(extrusion.draft, (Draft{DraftType::kInward, 0.1}));
+  EXPECT_EQ(extrusion.second_draft, Draft{DraftType::kOutward});
+  EXPECT_EQ(extrusion.wall, (ThinWall{WallType::kMidPlane, 0.001}));
+
+  Extrusion without;
+  internal::SetSizes({{"D3", Angle{0.1}}, {"D5", Length{0.001}}}, without);
+  EXPECT_EQ(without, Extrusion{});
 }
 
 struct StartCase {

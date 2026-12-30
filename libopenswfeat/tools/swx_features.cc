@@ -150,6 +150,44 @@ void PrintReference(
   PrintReferencedFace(feature, place, reference->face);
 }
 
+std::string OptionalText(const std::optional<double>& value) {
+  return value ? NumberText(*value) : "-";
+}
+
+void PrintMerge(const Feature& feature, const std::optional<bool>& merges) {
+  std::cout << "merges result\t" << feature.id.value << "\t"
+            << (!merges   ? "unknown"
+                : *merges ? "yes"
+                          : "no")
+            << "\n";
+}
+
+void PrintDraft(const Feature& feature, const char* place,
+                const openswfeat::Draft& draft) {
+  if (draft.type == openswfeat::DraftType::kNone) return;
+  std::cout << "draft\t" << feature.id.value << "\t" << place << "\t"
+            << ToString(draft.type) << "\t" << OptionalText(draft.angle)
+            << "\n";
+}
+
+void PrintWall(const Feature& feature, const openswfeat::ThinWall& wall) {
+  if (wall.type == openswfeat::WallType::kNone) return;
+  std::cout << "thin wall\t" << feature.id.value << "\t" << ToString(wall.type)
+            << "\t" << OptionalText(wall.thickness) << "\t"
+            << OptionalText(wall.second_thickness) << "\t"
+            << OptionalText(wall.cap_thickness) << "\n";
+}
+
+void PrintAxis(const Feature& feature, const openswfeat::RevolutionAxis& axis) {
+  const auto& [origin, direction, source] = axis;
+  std::cout << "axis\t" << feature.id.value << "\t"
+            << (source ? std::to_string(source->value) : "-") << "\t"
+            << NumberText(origin.x) << " " << NumberText(origin.y) << " "
+            << NumberText(origin.z) << "\t" << NumberText(direction.x) << " "
+            << NumberText(direction.y) << " " << NumberText(direction.z)
+            << "\n";
+}
+
 void PrintExtrusion(const Feature& feature) {
   if (!feature.extrusion) return;
   const auto& extrusion = *feature.extrusion;
@@ -163,6 +201,10 @@ void PrintExtrusion(const Feature& feature) {
   PrintReference(feature, "end", extrusion.end_reference);
   PrintReference(feature, "second end", extrusion.second_end_reference);
   PrintReference(feature, "start", extrusion.start_reference);
+  PrintMerge(feature, extrusion.merges_result);
+  PrintDraft(feature, "end", extrusion.draft);
+  PrintDraft(feature, "second end", extrusion.second_draft);
+  PrintWall(feature, extrusion.wall);
 }
 
 // Text of the user on one line.
@@ -209,6 +251,9 @@ void PrintRevolution(const Feature& feature) {
   else
     std::cout << "unknown\n";
   PrintReference(feature, "end", revolution.end_reference);
+  if (revolution.axis) PrintAxis(feature, *revolution.axis);
+  PrintMerge(feature, revolution.merges_result);
+  PrintWall(feature, revolution.wall);
 }
 
 // Each step as its feature, its kind and its numbers.
