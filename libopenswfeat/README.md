@@ -77,7 +77,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
-| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices and holes. Several features can use the same sketch. Absent if it is not certain. The profiles and paths of sweeps and lofts are not read, nor are the contours of a sketch that a feature selects |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Not read are the guide curves of sweeps and lofts, surface sweeps and lofts, and the contours of a sketch that a feature selects |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -275,6 +275,13 @@ inside. A hole wizard hole first has the one with its positions and then the one
 its section.
 
 The result was compared with the XML summary, which names the sketches of some features.
+
+Sweeps and lofts name their sketches with the number of the feature in references, which
+are described in `src/sketch_use.cc`. A sweep first has its profile, then the point where
+the profile meets the path, and then the path, which can also be a curve such as a helix.
+Without a profile, the section is a circle with a dimension. A loft has the number of its
+sections and then the sections in their order. The XML summary does not name these
+sketches. Where the inputs of the feature could be resolved, they are the same sketches.
 
 ## Patterns and mirrors
 

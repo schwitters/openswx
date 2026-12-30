@@ -198,6 +198,8 @@ const char* ToString(SketchRole role) noexcept {
       return "profile";
     case SketchRole::kPosition:
       return "position";
+    case SketchRole::kPath:
+      return "path";
   }
   return "invalid";
 }

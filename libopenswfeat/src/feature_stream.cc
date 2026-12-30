@@ -444,10 +444,13 @@ void ReadUsedFeatures(std::span<const uint8_t> data,
       feature.repeated_features = std::move(repeated);
     }
     if (UsesSketches(feature.class_name)) {
-      auto sketches =
+      auto [sketches, is_incomplete] =
           ReadUsedSketches(data, result.features, places, i, numbers);
-      if (!is_new && feature.sketches != sketches) sketches.clear();
-      if (sketches.empty()) users.insert(index);
+      if (!is_new && feature.sketches != sketches) {
+        sketches.clear();
+        is_incomplete = true;
+      }
+      if (is_incomplete) users.insert(index);
       feature.sketches = std::move(sketches);
     }
   }

@@ -17,10 +17,15 @@ namespace openswfeat::internal {
 /// Whether features of this class have sketches that ReadUsedSketches finds.
 [[nodiscard]] bool UsesSketches(std::string_view class_name);
 
+struct UsedSketches {
+  std::vector<UsedSketch> sketches;
+  /// Whether some or all of them are not certain.
+  bool is_incomplete = false;
+};
+
 /// @param places In the order of the stream.
 /// @param position The feature in `places`.
-/// @return Empty if the sketches are not certain.
-[[nodiscard]] std::vector<UsedSketch> ReadUsedSketches(
+[[nodiscard]] UsedSketches ReadUsedSketches(
     std::span<const uint8_t> data, const std::vector<Feature>& features,
     const std::vector<FeaturePlace>& places, std::size_t position,
     const FeatureNumbers& numbers);

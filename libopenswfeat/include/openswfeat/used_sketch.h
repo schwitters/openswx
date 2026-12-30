@@ -12,11 +12,15 @@
 namespace openswfeat {
 
 enum class SketchRole {
-  /// The shape that is extruded or revolved. For a hole the section that is
-  /// revolved, or the circle of a simple hole.
+  /// The shape that is extruded, revolved or swept, and each section of a loft
+  /// in their order. For a hole the section that is revolved, or the circle of
+  /// a
+  /// simple hole.
   kProfile,
   /// The points where the hole wizard has placed holes.
   kPosition,
+  /// What a sweep follows. This can also be a curve such as a helix.
+  kPath,
 };
 
 [[nodiscard]] const char* ToString(SketchRole role) noexcept;

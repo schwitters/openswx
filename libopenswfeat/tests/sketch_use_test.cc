@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "feature_stream.h"
@@ -218,9 +219,141 @@ TEST(UsedSketchTest, SurvivesTruncation) {
   }
 }
 
+// References to whole features, as sweeps and lofts have them.
+class ReferenceWriter : public SketchUseWriter {
+ public:
+  void Reference(uint32_t id) {
+    constexpr uint32_t kTime = 0x5f000000, kMark = 0xffffcfc7;
+    AppendU32(out, id);
+    AppendU32(out, kTime);
+    for (int i = 0; i < 3; ++i) {
+      AppendU32(out, 3);
+      AppendU32(out, 0);
+    }
+    AppendU32(out, kMark);
+    AppendU32(out, kMark);
+  }
+  void Contact() {
+    AppendZeros(out, 3 * sizeof(double));
+    AppendU32(out, 0);
+    AppendU32(out, 1);
+    AppendU32(out, 0xffffffff);
+    AppendU16(out, 2);
+    AppendZeros(out, 3 * sizeof(double));
+  }
+  void SectionCount(uint32_t count) {
+    AppendU32(out, count);
+    AppendU16(out, count);
+    AppendU16(out, 0x8000 | kOtherTag);
+  }
+};
+
+TEST(UsedSketchTest, SweepsHaveAProfileAndAPath) {
+  for (const std::string name : {"moSweep_c", "moSweepCut_c"})
+    for (const std::string path : {kSketch, std::string("moHelix_c")}) {
+      ReferenceWriter in;
+      in.Add(kSketch, 30);
+      in.Add(path, 31);
+      in.Add(name, 32);
+      in.Reference(30);
+      in.Contact();
+      in.Reference(31);
+      const auto stream = internal::ReadFeatureStream(in.out);
+      ASSERT_TRUE(stream);
+      EXPECT_EQ(Uses(*stream, 3),
+                (std::vector<Use>{{SketchRole::kProfile, 30, 1},
+                                  {SketchRole::kPath, 31, 2}}))
+          << name << path;
+    }
+}
+
+TEST(UsedSketchTest, SweepsOfACircleHaveOnlyAPath) {
+  ReferenceWriter in;
+  in.Add(kSketch, 30);
+  in.Add("moSweep_c", 31);
+  in.Contact();
+  in.Reference(30);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 2), (std::vector<Use>{{SketchRole::kPath, 30, 1}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+}
+
+TEST(UsedSketchTest, PathsThatAreNotFeaturesAreReported) {
+  ReferenceWriter in;
+  in.Add(kSketch, 30);
+  in.Add("moSweep_c", 31);
+  in.Reference(30);
+  in.Contact();
+  in.Reference(99);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 2),
+            (std::vector<Use>{{SketchRole::kProfile, 30, 1}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 1);
+}
+
+TEST(UsedSketchTest, SweepsNeedOneContact) {
+  for (const int contacts : {0, 2}) {
+    ReferenceWriter in;
+    in.Add(kSketch, 30);
+    in.Add(kSketch, 31);
+    in.Add("moSweep_c", 32);
+    in.Reference(30);
+    for (int i = 0; i < contacts; ++i) in.Contact();
+    in.Reference(31);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Uses(*stream, 3), kNone) << contacts;
+    EXPECT_EQ(stream->unreadable_sketch_uses, 1) << contacts;
+  }
+}
+
+TEST(UsedSketchTest, LoftsHaveTheirSectionsInOrder) {
+  for (const std::string name : {"moBlend_c", "moBlendCut_c"}) {
+    ReferenceWriter in;
+    in.Add(kSketch, 30);
+    in.Add(kSketch, 31);
+    in.Add(kSketch, 32);
+    in.Add(name, 33);
+    in.SectionCount(2);
+    in.Reference(31);
+    in.Reference(30);
+    in.Reference(32);  // no section, such as a guide curve
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Uses(*stream, 4),
+              (std::vector<Use>{{SketchRole::kProfile, 31, 2},
+                                {SketchRole::kProfile, 30, 1}}))
+        << name;
+    EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+  }
+}
+
+TEST(UsedSketchTest, LoftsWithUncertainSectionsAreReported) {
+  // Number of sections and their sketches: too few, the same twice, not a
+  // sketch, and no number of sections.
+  for (const auto& [count, second] :
+       {std::pair{3, 31}, {2, 30}, {2, 32}, {0, 31}}) {
+    ReferenceWriter in;
+    in.Add(kSketch, 30);
+    in.Add(kSketch, 31);
+    in.Add("moCut_c", 32);
+    in.Add("moBlend_c", 33);
+    if (count > 0) in.SectionCount(static_cast<uint32_t>(count));
+    in.Reference(30);
+    in.Reference(static_cast<uint32_t>(second));
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Uses(*stream, 4), kNone) << count << ' ' << second;
+    EXPECT_GE(stream->unreadable_sketch_uses, 1);
+  }
+}
+
 TEST(UsedSketchTest, RolesHaveNames) {
   EXPECT_STREQ(ToString(SketchRole::kProfile), "profile");
   EXPECT_STREQ(ToString(SketchRole::kPosition), "position");
+  EXPECT_STREQ(ToString(SketchRole::kPath), "path");
 }
 
 }  // namespace

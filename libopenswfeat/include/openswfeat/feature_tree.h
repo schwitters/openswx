@@ -83,9 +83,10 @@ struct Feature {
   /// LimitationCode::kUnreadablePatterns, also if only some features are
   /// missing.
   std::optional<RepeatedFeatures> repeated_features;
-  /// The sketches that an extrusion, revolution, rib, base flange, helix or
-  /// hole starts from. Empty for other features, and if they are not certain.
-  /// The latter is reported as LimitationCode::kUnknownFeatureSketches.
+  /// The sketches that an extrusion, revolution, rib, base flange, helix, hole,
+  /// sweep or loft starts from. Empty for other features. What is not certain
+  /// is missing and reported as LimitationCode::kUnknownFeatureSketches. A
+  /// sweep has no profile if its section is a circle without a sketch.
   std::vector<UsedSketch> sketches;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
