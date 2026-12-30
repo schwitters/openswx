@@ -282,6 +282,8 @@ the profile meets the path, and then the path, which can also be a curve such as
 Without a profile, the section is a circle with a dimension. A loft has the number of its
 sections and then the sections in their order. The XML summary does not name these
 sketches. Where the inputs of the feature could be resolved, they are the same sketches.
+In two parts made for this purpose, they agree with the API of SolidWorks 2025. A sweep
+along an edge has no path that is a feature and is reported as uncertain.
 
 ## Patterns and mirrors
 
