@@ -23,7 +23,7 @@ struct StepClass {
   bool has_next;
 };
 constexpr uint32_t kSketchSideKind = 83;
-constexpr std::array<StepClass, 21> kStepClasses{
+constexpr std::array<StepClass, 24> kStepClasses{
     {{"moBendEndSurfIdRep_c", 39, 2, false},
      {"moEndFaceSurfIdRep_c", 40, 2, false},
      {"moRadiateSurfIdRep_c", 44, 2, false},
@@ -32,7 +32,9 @@ constexpr std::array<StepClass, 21> kStepClasses{
      {"moUnBendSurfIdRep_c", 48, 2, false},
      {"moWzdHoleSurfIdRep_c", 49, 2, false},
      {"moCirPatternSurfIdRep_c", 52, 1, true},
+     {"moCurvePatternSurfIdRep_c", 54, 2, true},
      {"moDerivedSurfIdRep_c", 55, 0, true},
+     {"moIndirectSurfIdRep_c", 56, 0, true},
      {"moLPatternSurfIdRep_c", 57, 2, true},
      {"moMirPatternSurfIdRep_c", 59, 0, true},
      {"moBendModifiedSurfIdRep_c", 61, 1, true},
@@ -44,6 +46,7 @@ constexpr std::array<StepClass, 21> kStepClasses{
      {"moSimpleSurfIdRep_c", 77, 1, false},
      {"moThinOffsetSurfIdRep_c", 78, 1, false},
      {"moEndFace3IntSurfIdRep_c", 81, 3, false},
+     {"moSideFace3IntSurfIdRep_c", 82, 3, false},
      {"moFromSktEnt3IntSurfIdRep_c", kSketchSideKind, 3, false}}};
 
 const StepClass* FindStepClass(std::string_view name) {

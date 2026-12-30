@@ -214,8 +214,10 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moUnBendSurfIdRep_c` | 48 | 2 | | `moFromSktEntSurfIdRep_c` | 74 | 1 |
 | `moWzdHoleSurfIdRep_c` | 49 | 2 | | `moSimpleSurfIdRep_c` | 77 | 1 |
 | `moCirPatternSurfIdRep_c` | 52 | 1, step | | `moThinOffsetSurfIdRep_c` | 78 | 1 |
-| `moDerivedSurfIdRep_c` | 55 | 0, step | | `moEndFace3IntSurfIdRep_c` | 81 | 3 |
-| `moLPatternSurfIdRep_c` | 57 | 2, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
+| `moCurvePatternSurfIdRep_c` | 54 | 2, step | | `moEndFace3IntSurfIdRep_c` | 81 | 3 |
+| `moDerivedSurfIdRep_c` | 55 | 0, step | | `moSideFace3IntSurfIdRep_c` | 82 | 3 |
+| `moIndirectSurfIdRep_c` | 56 | 0, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
+| `moLPatternSurfIdRep_c` | 57 | 2, step | | | | |
 | `moMirPatternSurfIdRep_c` | 59 | 0, step | | | | |
 
 Classes with "step" have the next step, with the same fields, between the time and

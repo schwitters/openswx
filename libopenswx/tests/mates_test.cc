@@ -67,6 +67,8 @@ struct MateData {
   std::optional<double> value;
   std::vector<Side> sides = {};
   Class name_class{"", 5};
+  // Numbers of the selected features, or 0 for a face.
+  std::vector<uint32_t> selected = {};
   uint32_t operands = 2;
   Class tolerance_class;
   uint32_t tolerance_kind = 0;
@@ -77,6 +79,16 @@ void AppendF64(Bytes& out, double value) {
   const auto bits = std::bit_cast<uint64_t>(value);
   AppendU32(out, static_cast<uint32_t>(bits));
   AppendU32(out, static_cast<uint32_t>(bits >> 32));
+}
+
+void AppendSelected(Bytes& out, uint32_t feature, Layout layout) {
+  constexpr uint32_t kVersion = 18000, kTime = 0x68f1769b;
+  out.push_back(1);
+  out.insert(out.end(), 16, uint8_t{0xff});
+  AppendZeros(out, 20);
+  if (layout == Layout::k2020) AppendU32(out, kVersion);
+  AppendU32(out, feature == 0 ? 0x81490000 : feature);
+  AppendU32(out, feature == 0 ? 1 : kTime);
 }
 
 void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
@@ -124,6 +136,7 @@ void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
       AppendText(out, side.feature_name + "@" + side.component);
     AppendZeros(out, 9);
   }
+  for (const auto feature : mate.selected) AppendSelected(out, feature, layout);
   if (mate.value) {
     AppendU16(out, 0x800b);
     AppendU16(out, 0x8005);
@@ -267,6 +280,100 @@ TEST(MateReferenceTest, UnknownFacesAreLeftOut) {
     ASSERT_EQ(references.size(), 1u) << text;
     EXPECT_TRUE(references[0].faces.empty()) << text;
     EXPECT_FALSE(references[0].feature_id) << text;
+  }
+}
+
+MateData OwnSideMate(const Side& side, std::vector<uint32_t> selected) {
+  MateData mate{{"moMateCoincident"}, "Coincident1", 7, false, 1, {}, {}};
+  mate.sides = {side};
+  mate.selected = std::move(selected);
+  return mate;
+}
+const Side kFaceSide{"block-1@top", "moEndFaceSurfIdRep_c,32,1,0, \n"};
+const Side kPlaneSide{"block-1@top", "", 2, "Front Plane"};
+
+TEST(MateReferenceTest, FindsTheSideOfTheAssembly) {
+  struct Case {
+    Side side;
+    std::vector<uint32_t> selected;
+    std::size_t own;
+    uint32_t feature;
+  };
+  for (const auto layout : {Layout::k2010, Layout::k2020})
+    for (const auto& value : std::vector<Case>{{kFaceSide, {0, 3}, 1, 3},
+                                               {kFaceSide, {3, 0}, 0, 3},
+                                               {kPlaneSide, {2, 4}, 1, 4},
+                                               {kPlaneSide, {4, 2}, 0, 4},
+                                               {kPlaneSide, {2, 2}, 1, 2}}) {
+      const auto mates =
+          Parse(MakeList({OwnSideMate(value.side, value.selected)}, layout));
+      ASSERT_EQ(mates.size(), 1u);
+      const auto& references = mates[0].references;
+      ASSERT_EQ(references.size(), 2u);
+      EXPECT_EQ(references[value.own],
+                (MateReference{{}, {}, value.feature, ""}));
+      EXPECT_EQ(references[1 - value.own].component, Names{{"block-1"}}[0]);
+      EXPECT_EQ(mates[0].components, (Names{{"block-1"}}));
+    }
+}
+
+TEST(MateReferenceTest, IgnoresTheDimensionOfTheMate) {
+  auto mate = OwnSideMate(kFaceSide, {0, 3, 0});
+  mate.type = {"moMateDistanceDim_c"};
+  mate.value = 0.025;
+  auto mates = Parse(MakeList({mate}, Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  ASSERT_EQ(mates[0].references.size(), 2u);
+  EXPECT_EQ(mates[0].references[1].feature_id, 3u);
+  mate.value.reset();
+  mates = Parse(MakeList({mate}, Layout::k2020));
+  ASSERT_EQ(mates.size(), 1u);
+  EXPECT_EQ(mates[0].references.size(), 1u);
+}
+
+TEST(MateReferenceTest, UncertainSideOfTheAssemblyIsMissing) {
+  const Side whole{"block-1@top", ""};
+  for (const auto& mate :
+       {OwnSideMate(kFaceSide, {}), OwnSideMate(kFaceSide, {3}),
+        OwnSideMate(kFaceSide, {0, 0}), OwnSideMate(kFaceSide, {3, 4}),
+        OwnSideMate(kFaceSide, {0, 3, 4}), OwnSideMate(kPlaneSide, {0, 2}),
+        OwnSideMate(kPlaneSide, {3, 4}), OwnSideMate(whole, {0, 3})}) {
+    const auto mates = Parse(MakeList({mate}, Layout::k2020));
+    ASSERT_EQ(mates.size(), 1u);
+    EXPECT_EQ(mates[0].references.size(), 1u);
+  }
+}
+
+TEST(MateReferenceTest, NamesTheFeatureOfTheAssembly) {
+  Bytes tree;
+  const auto append = [&](uint32_t id, std::string_view name) {
+    AppendText(tree, name);
+    AppendAll(tree, {0, 1, 0, 0, 0, 0, 0, 0x40});
+    AppendU32(tree, id);
+    AppendZeros(tree, 30);
+  };
+  append(3, "Front Plane");
+  append(3, "Front Plane");
+  append(4, "Top Plane");
+  append(4, "Other");
+  const auto list = MakeList({OwnSideMate(kFaceSide, {0, 3}),
+                              OwnSideMate(kFaceSide, {0, 4}),
+                              OwnSideMate(kFaceSide, {0, 5})},
+                             Layout::k2020);
+  const auto file =
+      test::MakeModernFile({{"Contents/Config-0-MatesList", list},
+                            {"Contents/Config-0-ResolvedFeatures", tree}});
+  const auto inspection = InspectContainer(std::span<const uint8_t>(file));
+  ASSERT_TRUE(inspection.ok()) << inspection.error();
+  const auto mates = ReadMates(inspection.value(), 0);
+  ASSERT_TRUE(mates.ok()) << mates.error();
+  ASSERT_EQ(mates.value().size(), 3u);
+  const std::vector<std::string> names{"Front Plane", "", ""};
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    const auto& references = mates.value()[i].references;
+    ASSERT_EQ(references.size(), 2u);
+    EXPECT_EQ(references[1].feature_name, names[i]);
+    EXPECT_EQ(references[1].feature_id, 3 + i);
   }
 }
 

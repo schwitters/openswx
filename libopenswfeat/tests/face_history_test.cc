@@ -87,6 +87,18 @@ TEST(FaceHistoryTest, BendIsNoDerivedPart) {
   EXPECT_TRUE(open.steps[1].in_source_part);
 }
 
+TEST(FaceHistoryTest, CurvePatternOfAnIndirectSide) {
+  const auto history = Read({54, 50, kTime, 0, 1, 0,  //
+                             56, 47, kTime, 0,        //
+                             82, 32, kTime, 0, 3, 104, 1});
+  EXPECT_EQ(history.status, FaceHistoryStatus::kComplete);
+  ASSERT_EQ(history.steps.size(), 3);
+  EXPECT_TRUE(IsMatedFace(history.steps,
+                          {{"moCurvePatternSurfIdRep_c", 50, {1, 0}},
+                           {"moIndirectSurfIdRep_c", 47, {}},
+                           {"moSideFace3IntSurfIdRep_c", 32, {3, 104, 1}}}));
+}
+
 TEST(FaceHistoryTest, IncompleteLists) {
   const auto unknown = Read({99, 40, kTime, 0, 1, 2});
   EXPECT_EQ(unknown.status, FaceHistoryStatus::kUnknownKind);

@@ -491,7 +491,8 @@ a `minimum` and a `maximum`. The options of width, slot and path mates are not r
 a plane or an axis, or to `faces`: one for a face, several for an edge or a vertex. Each
 face has the features that made it, the last one first, with their numbers in the part.
 `openswfeat::IsMatedFace` finds the face in the body of the part. A side that belongs to
-the assembly itself is missing. A side without `faces` and `feature` refers to the whole
+the assembly itself has an empty `component`. It is missing if it is a face or not
+known for certain. A side without `faces` and `feature` refers to the whole
 component, or the reference is not known.
 
 Component names and sides are stored from model version 12000 on. Files of version

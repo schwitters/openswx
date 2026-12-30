@@ -63,15 +63,17 @@ using MateFace = std::vector<MateFaceStep>;
 
 /// What a mate refers to on one of its sides.
 struct MateReference {
-  /// The names on the way from the assembly, as in Mate::components.
+  /// The names on the way from the assembly, as in Mate::components. Empty if
+  /// the side belongs to the assembly itself.
   std::vector<std::string> component;
   /// One for a face, and several for an edge or a vertex between them. Empty
   /// for other references, and if they are not known.
   std::vector<MateFace> faces;
-  /// The feature of the part or subassembly that is mated, such as a plane, an
+  /// The feature of the part or assembly that is mated, such as a plane, an
   /// axis or a sketch. Absent if there is none or if it is not known.
   std::optional<uint32_t> feature_id;
-  /// Name of this feature. Can be empty if only the number is stored.
+  /// Name of this feature. Can be empty if only the number is stored. ReadMates()
+  /// knows that of a feature of the assembly itself, ParseMates() does not.
   std::string feature_name;
   bool operator==(const MateReference&) const = default;
 };
@@ -102,7 +104,8 @@ struct Mate {
   std::vector<std::vector<std::string>> components;
   /// The sides of the mate, in the order of the file and with the same
   /// limitations as the components. A width mate alternates between its two
-  /// pairs of faces. A side that belongs to the assembly itself is missing.
+  /// pairs of faces. A side that belongs to the assembly itself is missing if
+  /// it is a face or not known for certain.
   std::vector<MateReference> references;
 };
 

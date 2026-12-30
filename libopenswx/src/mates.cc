@@ -340,7 +340,71 @@ class Reader {
       if (auto reference = ReadReference(i, *path))
         mate.references.push_back(*std::move(reference));
     }
+    AddOwnSide(record, mate);
     return mate;
+  }
+  // The features that were selected for the mate, in the order of its sides, or
+  // nothing for a side that is a face. Each has 16 bytes ff, 20 zero bytes, in
+  // newer files the u32 version, the u32 number of the feature and its u32
+  // time.
+  [[nodiscard]] std::vector<std::optional<uint32_t>> SelectedFeatures(
+      std::size_t begin, std::size_t end) const {
+    constexpr std::size_t kOnes = 16, kZeros = 20;
+    static const std::string kMark =
+        std::string(kOnes, '\xff') + std::string(kZeros, '\0');
+    std::vector<std::optional<uint32_t>> result;
+    const auto text = data_.Text(begin, end - begin);
+    for (auto at = text.find(kMark); at != text.npos;
+         at = text.find(kMark, at + kMark.size())) {
+      const auto fields = begin + at + kMark.size();
+      auto feature = FeatureWithTime(fields);
+      if (!feature && IsVersion(data_.U32(fields)))
+        feature = FeatureWithTime(fields + 4);
+      result.push_back(feature);
+    }
+    return result;
+  }
+  [[nodiscard]] static bool IsVersion(uint32_t value) {
+    return value >= 1000 && value < 40000;
+  }
+  [[nodiscard]] std::optional<uint32_t> FeatureWithTime(std::size_t at) const {
+    constexpr uint32_t kMaxFeature = 1 << 20;
+    // From 1995, when SolidWorks was released, to 2029.
+    constexpr uint32_t kMinTime = 0x30000000, kMaxTime = 0x70000000;
+    const auto feature = data_.U32(at), time = data_.U32(at + 4);
+    if (feature == 0 || feature >= kMaxFeature || time < kMinTime ||
+        time >= kMaxTime)
+      return std::nullopt;
+    return feature;
+  }
+  // A side that belongs to the assembly itself has no text. It is the selected
+  // feature that is not the side with a component.
+  void AddOwnSide(const Record& record, Mate& mate) const {
+    if (mate.references.size() != 1) return;
+    auto selected = SelectedFeatures(record.name->end, record.end);
+    // The dimension of a mate follows and looks like a face.
+    if (record.parameter && selected.size() == 3 && !selected.back())
+      selected.pop_back();
+    if (selected.size() != 2) return;
+    const auto& known = mate.references.front();
+    std::size_t own = 0;
+    if (known.feature_id) {
+      if (!selected[0] || !selected[1]) return;
+      if (selected[0] == known.feature_id)
+        own = 1;
+      else if (selected[1] != known.feature_id)
+        return;
+    } else {
+      if (known.faces.empty() || selected[0].has_value() ==
+                                     selected[1].has_value())
+        return;
+      own = selected[0] ? 0 : 1;
+    }
+    MateReference reference;
+    reference.feature_id = selected[own];
+    mate.references.insert(
+        mate.references.begin() + static_cast<std::ptrdiff_t>(own),
+        std::move(reference));
   }
   [[nodiscard]] bool HasEmptyString(std::size_t at) const {
     return data_.U32(at) == 0x00fffeff;
@@ -497,6 +561,40 @@ class Reader {
   std::optional<uint32_t> first_number_;
   std::vector<Record> records_;
 };
+
+// The names of the features in the feature tree of the assembly. A number with
+// several names has an empty one.
+std::map<uint32_t, std::string> FindFeatureNames(
+    std::span<const uint8_t> stream) {
+  const Bytes data(stream);
+  std::map<uint32_t, std::string> names;
+  for (auto& string : FindStrings(data)) {
+    if (string.end + 12 > data.size() || !HasNameFlags(data, string.end))
+      continue;
+    const auto [found, is_new] =
+        names.try_emplace(data.U32(string.end + 8), string.text);
+    if (!is_new && found->second != string.text) found->second.clear();
+  }
+  return names;
+}
+
+const StreamInfo* FindStream(const ContainerInspection& inspection,
+                                std::string_view name) {
+  for (const auto& stream : inspection.streams)
+    if (stream.name == name && stream.selected_as_primary) return &stream;
+  return nullptr;
+}
+
+void NameOwnFeatures(std::span<const uint8_t> tree, std::vector<Mate>& mates) {
+  const auto names = FindFeatureNames(tree);
+  for (auto& mate : mates)
+    for (auto& reference : mate.references) {
+      if (!reference.component.empty() || !reference.feature_id) continue;
+      if (const auto found = names.find(*reference.feature_id);
+          found != names.end())
+        reference.feature_name = found->second;
+    }
+}
 }  // namespace
 
 Result<std::vector<Mate>> ParseMates(std::span<const uint8_t> stream) {
@@ -506,15 +604,21 @@ Result<std::vector<Mate>> ParseMates(std::span<const uint8_t> stream) {
 Result<std::vector<Mate>> ReadMates(const ContainerInspection& inspection,
                                     int configuration_index) {
   using Return = Result<std::vector<Mate>>;
-  const auto name =
-      "Contents/Config-" + std::to_string(configuration_index) + "-MatesList";
-  for (const auto& stream : inspection.streams) {
-    if (stream.name != name || !stream.selected_as_primary) continue;
-    if (stream.status != StreamDecodeStatus::kDecoded)
-      return Return::Err("The list of mates cannot be decoded");
-    return ParseMates(stream.decoded_data);
-  }
-  return Return::Err("The file has no list of mates for this configuration");
+  const auto prefix =
+      "Contents/Config-" + std::to_string(configuration_index) + "-";
+  const auto* list = FindStream(inspection, prefix + "MatesList");
+  if (!list)
+    return Return::Err("The file has no list of mates for this configuration");
+  if (list->status != StreamDecodeStatus::kDecoded)
+    return Return::Err("The list of mates cannot be decoded");
+  const auto parsed = ParseMates(list->decoded_data);
+  if (!parsed.ok()) return parsed;
+  auto mates = parsed.value();
+  // Without the tree, only the names are missing.
+  const auto* tree = FindStream(inspection, prefix + "ResolvedFeatures");
+  if (tree && tree->status == StreamDecodeStatus::kDecoded)
+    NameOwnFeatures(tree->decoded_data, mates);
+  return Return::Ok(std::move(mates));
 }
 
 const char* ToString(MateType type) noexcept {

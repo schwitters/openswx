@@ -20,14 +20,15 @@ struct Kind {
   bool has_next;  // the step repeats or changes a face of another feature
 };
 // Found in 867 parts of SolidWorks 2020 to 2025, whose lists end exactly.
-constexpr std::array<Kind, 26> kKinds{
+constexpr std::array<Kind, 29> kKinds{
     {{36, 0, false}, {39, 2, false}, {40, 2, false}, {42, 2, false},
      {44, 2, false}, {45, 2, false}, {46, 2, false}, {47, 2, false},
-     {48, 2, false}, {49, 2, false}, {52, 1, true},  {55, 0, true},
-     {57, 2, true},  {59, 0, true},  {61, 1, true},  {62, 1, true},
-     {65, 0, true},  {66, 1, true},  {69, 1, false}, {72, 1, false},
-     {74, 1, false}, {77, 1, false}, {78, 1, false}, {81, 3, false},
-     {83, 3, false}, {124, 2, true}}};
+     {48, 2, false}, {49, 2, false}, {52, 1, true},  {54, 2, true},
+     {55, 0, true},  {56, 0, true},  {57, 2, true},  {59, 0, true},
+     {61, 1, true},  {62, 1, true},  {65, 0, true},  {66, 1, true},
+     {69, 1, false}, {72, 1, false}, {74, 1, false}, {77, 1, false},
+     {78, 1, false}, {81, 3, false}, {82, 3, false}, {83, 3, false},
+     {124, 2, true}}};
 // Used for derived parts, but also for some bends.
 constexpr uint32_t kCopy = 55;
 
