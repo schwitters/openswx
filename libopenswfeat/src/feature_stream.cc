@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include "body_stream.h"
 #include "class_numbers.h"
 #include "contour_stream.h"
 #include "dimension_stream.h"
@@ -381,6 +382,68 @@ void ReadThreads(std::span<const uint8_t> data, const FaceReader& faces,
   result.unreadable_threads = unreadable.size();
 }
 
+// Whether the feature is stored inside another one, of which the other parts
+// follow it. Nothing if the class is not certain enough to tell.
+std::optional<bool> IsInsideOther(const Feature& feature) {
+  constexpr std::array<std::string_view, 3> kInside = {
+      kSketchClass, "mo3DProfileFeature_c", "moCosmeticThread_c"};
+  const auto is_inside = [&](std::string_view name) {
+    return std::ranges::find(kInside, name) != kInside.end();
+  };
+  if (!feature.class_name.empty()) return is_inside(feature.class_name);
+  const auto& classes = feature.possible_classes;
+  if (classes.empty()) return std::nullopt;
+  if (std::ranges::all_of(classes, is_inside)) return true;
+  if (std::ranges::none_of(classes, is_inside)) return false;
+  return std::nullopt;
+}
+
+bool HasUnreadableBodies(const Feature& feature) {
+  if (feature.bodies) return feature.bodies->unreadable > 0;
+  return feature.suppression != Suppression::kSuppressed &&
+         (feature.extrusion || feature.revolution || feature.hole);
+}
+
+// Reads the bodies of all features. Those that are stored several times must
+// agree.
+//
+// @param stored The features in the order of the stream.
+void ReadBodies(std::span<const uint8_t> data,
+                const std::vector<StoredFeature>& stored,
+                FeatureStream& result) {
+  // Lists that are this close to a name are those of the feature, as a sketch
+  // or thread has other data there.
+  constexpr std::size_t kMaxOwnDistance = 400;
+  BodyReader reader(data);
+  std::set<std::size_t> read;
+  // The feature that sketches and threads are inside of, until its lists are
+  // found.
+  std::optional<std::size_t> owner;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index, name_text] = stored[i];
+    const auto is_inside = IsInsideOther(result.features[index]);
+    if (is_inside != true) owner = index;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    const auto lists = reader.Find(name_text, end);
+    if (!lists || !owner) continue;
+    const bool is_certain =
+        is_inside || lists->position < name_text + kMaxOwnDistance;
+    if (!is_certain) {
+      owner.reset();
+      continue;
+    }
+    auto& feature = result.features[*owner];
+    std::optional<FeatureBodies> bodies =
+        reader.Resolve(*lists, {feature.id, *owner});
+    if (!read.insert(*owner).second && feature.bodies != bodies) bodies.reset();
+    feature.bodies = std::move(bodies);
+    owner.reset();
+  }
+  result.unreadable_bodies = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, HasUnreadableBodies));
+}
+
 // Finds the end of a sketch. Groups of dimensions are stored within it.
 std::size_t FindSketchEnd(std::span<const uint8_t> data,
                           const std::vector<StoredFeature>& stored,
@@ -624,6 +687,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
+  ReadBodies(data, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
   return result;
 }

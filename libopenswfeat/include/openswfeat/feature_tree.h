@@ -16,6 +16,7 @@
 #include "openswfeat/dimension.h"
 #include "openswfeat/edge.h"
 #include "openswfeat/extrusion.h"
+#include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/pattern.h"
@@ -93,6 +94,12 @@ struct Feature {
   /// is missing and reported as LimitationCode::kUnknownFeatureSketches. A
   /// sweep has no profile if its section is a circle without a sketch.
   std::vector<UsedSketch> sketches;
+  /// The bodies that the feature makes and changes. Absent if SolidWorks has
+  /// not listed them, as for suppressed features and most fillets, or if they
+  /// cannot be read for certain. The latter is reported for extrusions,
+  /// revolutions and hole wizard holes as LimitationCode::kUnreadableBodies,
+  /// and for all features if only some of the changed bodies are missing.
+  std::optional<FeatureBodies> bodies;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -158,6 +165,8 @@ enum class LimitationCode {
   kUnreadableEdges,
   /// What some patterns and mirrors of a configuration repeat cannot be read.
   kUnreadablePatterns,
+  /// Which bodies some features of a configuration change is not certain.
+  kUnreadableBodies,
   /// Which sketches some features of a configuration start from is not certain.
   kUnknownFeatureSketches,
   /// The shared dimensions of a configuration are stored, but cannot be read.

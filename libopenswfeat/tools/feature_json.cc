@@ -403,6 +403,16 @@ Json ToJson(const openswfeat::Sketch& sketch) {
   return json;
 }
 
+Json ToJson(const openswfeat::FeatureBodies& bodies) {
+  Json changed = Json::array();
+  for (const auto& body : bodies.changed)
+    changed.push_back(
+        {{"feature", body.feature_id.value}, {"position", body.position}});
+  return {{"result_count", bodies.result_count},
+          {"changed", std::move(changed)},
+          {"unreadable", bodies.unreadable}};
+}
+
 Json ToJson(const openswfeat::RepeatedFeatures& repeated) {
   Json ids = Json::array();
   for (const auto& feature : repeated.features) ids.push_back(feature.id.value);
@@ -428,6 +438,7 @@ Json ToJson(const Feature& feature) {
   if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
   if (feature.replaced_edges)
     json["replaced_edges"] = ToJson(*feature.replaced_edges);
+  if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
   if (!feature.sketches.empty())

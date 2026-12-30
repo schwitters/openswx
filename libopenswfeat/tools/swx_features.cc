@@ -280,6 +280,18 @@ void PrintEdges(const Feature& feature) {
               << "\n";
 }
 
+void PrintBodies(const Feature& feature) {
+  if (!feature.bodies) return;
+  std::cout << "bodies\t" << feature.id.value << "\t"
+            << feature.bodies->result_count << "\n";
+  for (const auto& body : feature.bodies->changed)
+    std::cout << "changed body\t" << feature.id.value << "\t"
+              << body.feature_id.value << "\t" << body.position << "\n";
+  if (const auto count = feature.bodies->unreadable; count > 0)
+    std::cout << "unreadable changed bodies\t" << feature.id.value << "\t"
+              << count << "\n";
+}
+
 void PrintRepeatedFeatures(const Feature& feature) {
   if (!feature.repeated_features) return;
   for (const auto& repeated : feature.repeated_features->features)
@@ -495,6 +507,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kUnreadablePatterns ||
+         code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnknownFeatureSketches ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
@@ -522,6 +535,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintThread(feature);
     PrintRevolution(feature);
     PrintEdges(feature);
+    PrintBodies(feature);
     PrintRepeatedFeatures(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);

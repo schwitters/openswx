@@ -108,6 +108,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_patterns > 0)
     limitations.push_back(
         {LimitationCode::kUnreadablePatterns, configuration.index});
+  if (stream->unreadable_bodies > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableBodies, configuration.index});
   if (stream->unreadable_sketch_uses > 0)
     limitations.push_back(
         {LimitationCode::kUnknownFeatureSketches, configuration.index});
@@ -249,6 +252,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable edges";
     case LimitationCode::kUnreadablePatterns:
       return "unreadable patterns";
+    case LimitationCode::kUnreadableBodies:
+      return "unreadable bodies";
     case LimitationCode::kUnknownFeatureSketches:
       return "unknown sketches of features";
     case LimitationCode::kUnreadableSharedDimensions:

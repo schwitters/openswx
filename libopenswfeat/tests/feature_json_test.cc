@@ -100,6 +100,18 @@ TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
 }
 
+TEST(FeatureJsonTest, WritesBodies) {
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("bodies"));
+  feature.bodies = {3, {{FeatureId{7}, 0, 1}}, 2};
+  const Json json = FeatureJson(feature)["bodies"];
+  EXPECT_EQ(json["result_count"], 3);
+  ASSERT_EQ(json["changed"].size(), 1);
+  EXPECT_EQ(json["changed"][0]["feature"], 7);
+  EXPECT_EQ(json["changed"][0]["position"], 1);
+  EXPECT_EQ(json["unreadable"], 2);
+}
+
 TEST(FeatureJsonTest, WritesDraftsWallsAndAxes) {
   Feature feature;
   auto& extrusion = feature.extrusion.emplace();

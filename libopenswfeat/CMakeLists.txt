@@ -15,6 +15,7 @@ endif()
 
 # ── openswfeat static library ───────────────────────────────────────────────────
 add_library(openswfeat STATIC
+  src/body_stream.cc
   src/class_numbers.cc
   src/configuration_states.cc
   src/contour_stream.cc
@@ -89,6 +90,7 @@ if(BUILD_TESTING)
   endif()
   find_package(ZLIB REQUIRED)
   add_executable(libopenswfeat_tests
+    tests/body_test.cc
     tests/contour_test.cc
     tests/dimension_test.cc
     tests/edge_test.cc

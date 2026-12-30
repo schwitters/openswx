@@ -284,7 +284,8 @@ TEST(ReplacedEdgesTest, AllFacesTellTheirClassesTogether) {
 TEST(ReplacedEdgesTest, AStepCanHaveItsDocumentInside) {
   for (const auto document :
        {StoredDocument::kNew, StoredDocument::kNewWithKnownPath,
-        StoredDocument::kOlder, StoredDocument::kOldest}) {
+        StoredDocument::kNewWithoutMark, StoredDocument::kOlder,
+        StoredDocument::kOldest}) {
     auto first = kTop;
     first.front().document = document;
     const auto stream = Read(

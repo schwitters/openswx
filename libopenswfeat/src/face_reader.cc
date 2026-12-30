@@ -89,6 +89,10 @@ bool IsText(Cursor in) {
   return in.U8() == 0xff && in.U8() == 0xfe && in.U8() == 0xff;
 }
 
+std::chrono::sys_seconds ReadTime(Cursor& in) {
+  return std::chrono::sys_seconds{std::chrono::seconds{in.U32()}};
+}
+
 // Skips the path or the name of a document.
 void SkipTextObject(Cursor& in, std::span<const uint8_t> data,
                     StoredObjects* objects) {
@@ -102,14 +106,13 @@ void SkipTextObject(Cursor& in, std::span<const uint8_t> data,
 //
 //   tag, path, name, u16, u8, u32 time, up to three texts, u8 zero, u8 that is
 //   missing in older files, 16 bytes, name of the configuration, 12 bytes, and
-//   4 more if the second u8 is 8
+//   4 more in some files
 //
 // The path and the name are a moCStringHandle_c each.
 void SkipDocument(Cursor& in, std::span<const uint8_t> data,
                   StoredObjects* objects) {
   constexpr std::size_t kTypeAndTime = 7, kMaxTexts = 3, kFields = 17,
-                        kBehindName = 12;
-  constexpr uint8_t kHasMore = 8;
+                        kBehindName = 12, kMoreFields = 4;
   if (SkipOtherEntry(in)) return;
   if (!SkipClass(in, data, objects)) in.Fail();
   SkipTextObject(in, data, objects);
@@ -117,16 +120,14 @@ void SkipDocument(Cursor& in, std::span<const uint8_t> data,
   in.Skip(kTypeAndTime);
   for (std::size_t i = 0; i < kMaxTexts && IsText(in); ++i)
     static_cast<void>(in.Text());
-  Cursor fields = in;
   in.Skip(kFields);
-  bool has_more = false;
-  if (!IsText(in)) {
-    fields.Skip(1);
-    has_more = fields.U8() == kHasMore;
-    in.Skip(1);
-  }
+  if (!IsText(in)) in.Skip(1);
   static_cast<void>(in.Text());
-  in.Skip(kBehindName + (has_more ? 4 : 0));
+  in.Skip(kBehindName);
+  // The number and the time of the feature follow.
+  Cursor feature = in;
+  feature.Skip(kNumberSize);
+  if (ReadTime(feature) < kFirstTime) in.Skip(kMoreFields);
 }
 
 // Reads what follows the class of a step, up to its time.
@@ -138,7 +139,7 @@ std::optional<FaceStep> ReadStep(Cursor& in, std::span<const uint8_t> data,
   SkipDocument(in, data, objects);
   FaceStep step;
   step.feature_id = FeatureId{in.U32()};
-  step.time = std::chrono::sys_seconds{std::chrono::seconds{in.U32()}};
+  step.time = ReadTime(in);
   if (!in.ok()) return std::nullopt;
   return step;
 }

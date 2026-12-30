@@ -108,7 +108,15 @@ class FeatureWriter : public ObjectWriter {
 };
 
 /// How a step stores the document of its feature.
-enum class StoredDocument { kNumber, kNew, kNewWithKnownPath, kOlder, kOldest };
+enum class StoredDocument {
+  kNumber,
+  kNew,
+  kNewWithKnownPath,
+  /// Has the further fields without the value 8 in front.
+  kNewWithoutMark,
+  kOlder,
+  kOldest
+};
 
 /// A step of a face in a reference.
 struct StoredStep {
@@ -211,7 +219,8 @@ class ExtrusionWriter : public FeatureWriter {
     if (!is_oldest) out.push_back(is_new ? 8 : 0);
     AppendZeros(out, 16);
     AppendText(out, "Default");
-    AppendZeros(out, is_new ? 16 : 12);
+    const bool has_more = is_new || document == StoredDocument::kNewWithoutMark;
+    AppendZeros(out, has_more ? 16 : 12);
   }
 
   void Reference(const StoredReferenceFields& reference) {

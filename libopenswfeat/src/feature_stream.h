@@ -26,6 +26,8 @@ struct FeatureStream {
   std::size_t unreadable_edges = 0;
   /// Number of the patterns and mirrors of which features cannot be read.
   std::size_t unreadable_patterns = 0;
+  /// Number of the features of which the bodies are not certain.
+  std::size_t unreadable_bodies = 0;
   /// Number of the features of which the sketches are not certain.
   std::size_t unreadable_sketch_uses = 0;
   /// Number of the holes of the hole wizard that cannot be read.
