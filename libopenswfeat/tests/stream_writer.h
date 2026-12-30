@@ -99,6 +99,21 @@ class FeatureWriter : public ObjectWriter {
     AppendU16(out, suppressed ? 1 : 0);
     AppendZeros(out, 20);
   }
+  /// The features that it contains have to follow.
+  void FeatureWithParts(const std::string& class_name, uint32_t id,
+                        std::string_view name, uint32_t count) {
+    Object(class_name);
+    Tag(kNameTag);
+    AppendText(out, name);
+    AppendU32(out, 0);
+    AppendU32(out, 0xc0000000);
+    AppendU32(out, id);
+    AppendU32(out, 0);
+    AppendText(out, "");
+    AppendU32(out, 0);
+    AppendU16(out, 0);
+    AppendU16(out, count);
+  }
   void OtherObjects(uint32_t count) {
     for (; count > 0; --count) {
       Tag(kOtherTag);
@@ -528,6 +543,8 @@ struct StoredHole {
   std::vector<std::string> names{"Hole Dia.", "Hole Depth"};
   /// The fields of the reference, if they are needed.
   std::optional<StoredReferenceFields> fields = {};
+  /// What follows behind the type.
+  Bytes specification = Bytes(8);
 };
 
 class HoleWriter : public ExtrusionWriter {
@@ -557,7 +574,7 @@ class HoleWriter : public ExtrusionWriter {
     AppendU32(out, 1);
     for (const auto& name : hole.names) AppendText(out, name);
     AppendU32(out, hole.type);
-    AppendZeros(out, 8);
+    out.insert(out.end(), hole.specification.begin(), hole.specification.end());
   }
 
  private:

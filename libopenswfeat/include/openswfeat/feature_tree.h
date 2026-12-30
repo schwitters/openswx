@@ -68,9 +68,9 @@ struct Feature {
   /// for an extrusion if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableExtrusions.
   std::optional<Extrusion> extrusion;
-  /// How far a hole of the hole wizard reaches. Absent for other features, and
-  /// for a hole if it cannot be read for certain. The latter is reported as
-  /// LimitationCode::kUnreadableHoles.
+  /// The type, end and place of a hole of the hole wizard. Absent for other
+  /// features, and for a hole if it cannot be read for certain. The latter is
+  /// reported as LimitationCode::kUnreadableHoles.
   std::optional<Hole> hole;
   /// The thread, if the feature is a cosmetic thread. Absent for other
   /// features, and for a thread if it cannot be read for certain. The latter is
@@ -171,6 +171,9 @@ enum class LimitationCode {
   kUnreadableExtrusions,
   /// Some holes of a configuration cannot be read.
   kUnreadableHoles,
+  /// The type, the dimensions or the start of some holes of a configuration are
+  /// not certain.
+  kIncompleteHoles,
   /// Some cosmetic threads of a configuration cannot be read.
   kUnreadableThreads,
   /// Some revolutions of a configuration cannot be read, or their feature is

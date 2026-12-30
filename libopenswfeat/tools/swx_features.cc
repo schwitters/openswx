@@ -257,13 +257,6 @@ void PrintThread(const Feature& feature) {
             << thread.size << "\t" << LineText(thread.callout) << "\n";
 }
 
-void PrintHole(const Feature& feature) {
-  if (!feature.hole) return;
-  std::cout << "hole\t" << feature.id.value << "\t"
-            << ToString(feature.hole->end) << "\n";
-  PrintReference(feature, "end", feature.hole->end_reference);
-}
-
 void PrintRevolution(const Feature& feature) {
   if (!feature.revolution) return;
   const auto& revolution = *feature.revolution;
@@ -294,22 +287,82 @@ std::string FaceText(const std::vector<openswfeat::FaceStep>& face) {
   return text;
 }
 
+void PrintParent(const Feature& feature, const char* label,
+                 const openswfeat::ParentReference& parent) {
+  std::cout << label << "\t" << feature.id.value << "\t"
+            << ToString(parent.type) << "\t";
+  if (parent.feature_id)
+    std::cout << parent.feature_id->value;
+  else
+    std::cout << "-";
+  if (!parent.face.empty()) std::cout << "\t" << FaceText(parent.face);
+  if (parent.edge)
+    std::cout << "\t" << FaceText(parent.edge->first_face) << "\t"
+              << FaceText(parent.edge->second_face);
+  if (const auto& point = parent.point) std::cout << "\t" << VectorText(*point);
+  std::cout << "\n";
+}
+
 void PrintParents(const Feature& feature) {
-  for (const auto& parent : feature.parents) {
-    std::cout << "parent\t" << feature.id.value << "\t" << ToString(parent.type)
-              << "\t";
-    if (parent.feature_id)
-      std::cout << parent.feature_id->value;
-    else
-      std::cout << "-";
-    if (!parent.face.empty()) std::cout << "\t" << FaceText(parent.face);
-    if (parent.edge)
-      std::cout << "\t" << FaceText(parent.edge->first_face) << "\t"
-                << FaceText(parent.edge->second_face);
-    if (const auto& point = parent.point)
-      std::cout << "\t" << VectorText(*point);
-    std::cout << "\n";
+  for (const auto& parent : feature.parents)
+    PrintParent(feature, "parent", parent);
+}
+
+void PrintHoleSize(const Feature& feature, const char* name,
+                   const std::optional<double>& value) {
+  if (value)
+    std::cout << "hole size\t" << feature.id.value << "\t" << name << "\t"
+              << NumberText(*value) << "\n";
+}
+
+void PrintCountersink(const Feature& feature, const char* name,
+                      const std::optional<openswfeat::Countersink>& sink) {
+  if (sink)
+    std::cout << "hole size\t" << feature.id.value << "\t" << name << "\t"
+              << NumberText(sink->diameter) << "\t" << NumberText(sink->angle)
+              << "\n";
+}
+
+void PrintHoleDimensions(const Feature& feature,
+                         const openswfeat::HoleDimensions& hole) {
+  PrintHoleSize(feature, "diameter", hole.diameter);
+  PrintHoleSize(feature, "depth", hole.depth);
+  PrintHoleSize(feature, "drill angle", hole.drill_angle);
+  if (const auto& bore = hole.counterbore) {
+    PrintHoleSize(feature, "counterbore diameter", bore->diameter);
+    PrintHoleSize(feature, "counterbore depth", bore->depth);
   }
+  if (const auto& drill = hole.counterdrill) {
+    PrintHoleSize(feature, "counterdrill diameter", drill->diameter);
+    PrintHoleSize(feature, "counterdrill depth", drill->depth);
+    PrintHoleSize(feature, "counterdrill angle", drill->angle);
+  }
+  PrintCountersink(feature, "near countersink", hole.near_countersink);
+  PrintCountersink(feature, "middle countersink", hole.middle_countersink);
+  PrintCountersink(feature, "far countersink", hole.far_countersink);
+  if (const auto& thread = hole.thread) {
+    PrintHoleSize(feature, "thread diameter", thread->diameter);
+    PrintHoleSize(feature, "thread depth", thread->depth);
+    PrintHoleSize(feature, "thread taper angle", thread->taper_angle);
+  }
+  if (const auto& clearance = hole.head_clearance)
+    PrintHoleSize(feature,
+                  clearance->is_included ? "included head clearance"
+                                         : "added head clearance",
+                  clearance->length);
+  PrintHoleSize(feature, "slot length", hole.slot_length);
+}
+
+void PrintHole(const Feature& feature) {
+  if (!feature.hole) return;
+  const auto& hole = *feature.hole;
+  std::cout << "hole\t" << feature.id.value << "\t" << ToString(hole.end)
+            << "\t" << ToString(hole.type) << "\t" << LineText(hole.standard)
+            << "\t" << LineText(hole.fastener) << "\t" << LineText(hole.size)
+            << "\n";
+  PrintReference(feature, "end", hole.end_reference);
+  if (hole.dimensions) PrintHoleDimensions(feature, *hole.dimensions);
+  if (hole.start) PrintParent(feature, "hole start", *hole.start);
 }
 
 void PrintEdges(const Feature& feature) {
@@ -546,6 +599,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
   return code == LimitationCode::kDimensionsWithoutFeature ||
          code == LimitationCode::kUnreadableExtrusions ||
          code == LimitationCode::kUnreadableHoles ||
+         code == LimitationCode::kIncompleteHoles ||
          code == LimitationCode::kUnreadableThreads ||
          code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableEdges ||

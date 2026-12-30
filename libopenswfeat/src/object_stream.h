@@ -32,6 +32,14 @@ inline constexpr uint32_t kClassFlag = 0x8000;
 inline constexpr uint32_t kLongIndex = 0x7fff;
 inline constexpr uint32_t kLongClassFlag = 0x80000000;
 
+/// Whether a text as in Cursor::Text() starts at `at`.
+[[nodiscard]] inline bool HasTextAt(std::span<const uint8_t> data,
+                                    std::size_t at) {
+  constexpr std::size_t kMarkSize = 3;
+  return at + kMarkSize < data.size() && data[at] == 0xff &&
+         data[at + 1] == 0xfe && data[at + 2] == 0xff;
+}
+
 /// Reads forward. After a read beyond the end, `ok` is false and all values are
 /// zero.
 class Cursor {

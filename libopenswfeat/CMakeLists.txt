@@ -25,6 +25,7 @@ add_library(openswfeat STATIC
   src/extrusion_stream.cc
   src/face_numbers.cc
   src/face_reader.cc
+  src/hole_specification.cc
   src/hole_stream.cc
   src/thin_wall_stream.cc
   src/thread_copies.cc
@@ -101,6 +102,7 @@ if(BUILD_TESTING)
     tests/face_history_test.cc
     tests/face_numbers_test.cc
     tests/feature_tree_test.cc
+    tests/hole_specification_test.cc
     tests/hole_test.cc
     tests/thread_test.cc
     tests/options_test.cc

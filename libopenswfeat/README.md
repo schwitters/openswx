@@ -67,7 +67,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Features of a face | Read, including those behind patterns, mirrors and shells |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
-| Dimensions of hole wizard holes | Read. They belong to the sketch of the hole and have names in the language of SolidWorks |
+| Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
 | Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
@@ -697,13 +697,60 @@ of the hole:
 | f64, a length |
 | u32, 1 |
 | two or more names in the language of SolidWorks, such as `Hole Dia.` |
-| u32, type of the hole |
+| u32, shape |
+| u32, category |
+| u32, not known |
+| texts with the standard, the type of the fastener and its size |
+| five f64, parameters |
+| text, two u32, two texts with the description and the thread, two u32, text, u32 |
+| u32, number of entries with a u32 and a f64 each |
+| 52 bytes, text, 32 bytes, two texts |
+| u32, 1 for a slot |
+| f64, distance between the centres of the ends of a slot |
 
 The reference is searched backwards from the names, up to the last text. If there is
 more than one candidate, the hole counts as unreadable. The reference has the same
 fields as those of [extrusions](#extrusions). It can also be there if the hole does not
 end at it.
 The sketches, threads and alignment groups of a hole are stored inside it.
+
+The category is what the user chooses first in the hole wizard: 0 hole, 1 counterbore,
+2 countersink, 3 straight tap, 4 tapered tap, 5 legacy, 7 counterbore slot,
+8 countersink slot and 9 slot.
+
+The shape tells which dimensions the profile sketch has. They are always in the same
+order, whatever their names are: diameter, depth, then these parts:
+
+| Shape | Parts, `*` with an angle of the drill at the end |
+| --- | --- |
+| 200 to 203 | counterbore; the same with a middle, a near, and both countersinks `*` |
+| 210 to 217 | counterbore; the same with far; middle; middle, far; near; near, far; near, middle; near, middle, far |
+| 220, 221 | none; near `*` |
+| 230 to 233 | none; far; near; near, far |
+| 223, 236, 237 | near countersink for the head, in 237 a far one, too, then the head clearance. In 223 the angle of the drill is in front of the clearance |
+| 224, 234, 235 | the same without clearance, `*` in 224 |
+| 240, 241 | thread; thread, near `*` |
+| 243, 244 | none; near `*`. The thread is a cosmetic one |
+| 254 to 257 | none; near; far; near, far. The thread is a cosmetic one |
+| 260, 270 | tapered thread with diameter, angle and depth, `*` in 260 |
+| 0, 2, 3, 5, 7, 8, 9 | Legacy holes with the values of `swWzdHoleTypes_e` |
+
+A counterbore has a diameter and a depth, a countersink a diameter and an angle. The
+near one is where the hole starts, the middle one below the head of the screw and the
+far one where the hole leaves the body. Other shapes are reported as unknown. A hole
+that is not blind still has a depth. SolidWorks calculated it, so it is not reported.
+
+The head clearance is the first parameter of a counterbore and the third one of a
+countersink. If it is not a dimension, the depth of the counterbore or the diameter of
+the countersink already contains it.
+
+The position sketch ends with the reference to the face where the hole starts. In front
+of it is one to a plane with the feature `ffffffff`. If the sketch is on a reference
+plane, there is only the reference to that plane.
+
+All dimensions of 55 holes in SolidWorks 2025 agree with `IWizardHoleFeatureData2`. In
+the other parts, the sketch lies in the start face for all holes of the configuration
+that was saved.
 
 ## Cosmetic threads
 

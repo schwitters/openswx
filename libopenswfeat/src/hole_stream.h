@@ -11,15 +11,23 @@
 
 #include "class_numbers.h"
 #include "face_reader.h"
+#include "hole_specification.h"
 #include "openswfeat/hole.h"
 
 namespace openswfeat::internal {
+
+struct StoredHole {
+  /// Only with the end and its reference.
+  Hole hole;
+  /// Absent if it cannot be read for certain.
+  std::optional<HoleSpecification> specification;
+};
 
 /// Reads the hole that is stored from `begin` to `end`.
 ///
 /// @param end Start of the next feature that is not a part of the hole.
 /// @return Nothing if the hole cannot be read for certain.
-[[nodiscard]] std::optional<Hole> ReadHole(
+[[nodiscard]] std::optional<StoredHole> ReadHole(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, const FaceReader& faces, std::size_t begin,

@@ -153,6 +153,18 @@ ParentReference ToFeatureReference(std::span<const Feature> known,
   return result;
 }
 
+ParentReference ToFaceReference(std::span<const Feature> known,
+                                StoredReference stored) {
+  ParentReference result;
+  result.type = ParentType::kFace;
+  if (stored.feature_number)
+    if (const auto* feature =
+            FindFeature(known, FeatureId{*stored.feature_number}))
+      result.feature_id = feature->id;
+  if (ResolveFace(known, stored.face)) result.face = std::move(stored.face);
+  return result;
+}
+
 }  // namespace
 
 bool HasParents(std::string_view class_name) {
@@ -169,36 +181,64 @@ ParentReader::ParentReader(std::span<const uint8_t> data,
       faces_(faces),
       tags_(data, classes.declarations) {}
 
+ParentReference ParentReader::ToParent(std::span<const Feature> known,
+                                       StoredReference stored,
+                                       std::size_t end) const {
+  if (!stored.is_on_body)
+    return ToFeatureReference(known, stored,
+                              FindTypesByComponent(classes_, tags_, stored));
+  ParentReference parent;
+  parent.type = FindTypeOnBody(data_, classes_, tags_, stored);
+  if (parent.type == ParentType::kFace)
+    return ToFaceReference(known, std::move(stored));
+  if (parent.type == ParentType::kEdge) {
+    parent.edge = ReadEdge(data_.first(std::min(end, data_.size())), faces_,
+                           *stored.faces_mark);
+    if (parent.edge && (!ResolveFace(known, parent.edge->first_face) ||
+                        !ResolveFace(known, parent.edge->second_face)))
+      parent.edge.reset();
+  } else if (parent.type == ParentType::kVertex) {
+    parent.point = stored.point;
+  }
+  return parent;
+}
+
 std::vector<ParentReference> ParentReader::Read(std::span<const Feature> known,
                                                 std::size_t begin,
                                                 std::size_t end) const {
   std::vector<ParentReference> result;
-  for (auto& stored : FindReferences(data_, faces_, begin, end)) {
-    if (!stored.is_on_body) {
-      result.push_back(ToFeatureReference(
-          known, stored, FindTypesByComponent(classes_, tags_, stored)));
-      continue;
-    }
-    ParentReference parent;
-    parent.type = FindTypeOnBody(data_, classes_, tags_, stored);
-    if (parent.type == ParentType::kFace) {
-      if (stored.feature_number)
-        if (const auto* feature =
-                FindFeature(known, FeatureId{*stored.feature_number}))
-          parent.feature_id = feature->id;
-      if (ResolveFace(known, stored.face)) parent.face = std::move(stored.face);
-    } else if (parent.type == ParentType::kEdge) {
-      parent.edge = ReadEdge(data_.first(std::min(end, data_.size())), faces_,
-                             *stored.faces_mark);
-      if (parent.edge && (!ResolveFace(known, parent.edge->first_face) ||
-                          !ResolveFace(known, parent.edge->second_face)))
-        parent.edge.reset();
-    } else if (parent.type == ParentType::kVertex) {
-      parent.point = stored.point;
-    }
-    result.push_back(std::move(parent));
-  }
+  for (auto& stored : FindReferences(data_, faces_, begin, end))
+    result.push_back(ToParent(known, std::move(stored), end));
   return result;
+}
+
+// The references of a sketch to other geometry come first. A sketch on a face
+// then has one without a feature and one to the face. One on a plane has only
+// that to the plane.
+std::optional<ParentReference> ParentReader::ReadSketchPlane(
+    std::span<const Feature> known, std::size_t begin, std::size_t end) const {
+  auto references = FindReferences(data_, faces_, begin, end);
+  if (references.empty()) return {};
+  auto& last = references.back();
+  const auto is_mark = [](const StoredReference& reference) {
+    constexpr uint32_t kNoFeature = 0xffffffff;
+    return !reference.is_on_body &&
+           reference.feature_number.value_or(kNoFeature) == kNoFeature;
+  };
+  if (references.size() > 1 && is_mark(references[references.size() - 2])) {
+    if (!last.is_on_body) return {};
+    // Of a body, only a face can have a sketch. The type is often not certain.
+    const auto type = FindTypeOnBody(data_, classes_, tags_, last);
+    if (type != ParentType::kFace && type != ParentType::kUnknown) return {};
+    auto face = ToFaceReference(known, std::move(last));
+    if (!face.feature_id) return {};
+    return face;
+  }
+  const auto parent = ToParent(known, std::move(last), end);
+  if (parent.type != ParentType::kFeature || !IsComplete(parent)) return {};
+  const auto* feature = FindFeature(known, *parent.feature_id);
+  if (feature == nullptr || feature->class_name != "moRefPlane_c") return {};
+  return parent;
 }
 
 }  // namespace openswfeat::internal

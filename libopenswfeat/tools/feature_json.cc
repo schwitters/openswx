@@ -29,6 +29,13 @@ Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::ParentReference& parent);
+Json ToJson(const openswfeat::Counterbore& counterbore);
+Json ToJson(const openswfeat::Countersink& countersink);
+Json ToJson(const openswfeat::Counterdrill& counterdrill);
+Json ToJson(const openswfeat::HoleThread& thread);
+Json ToJson(const openswfeat::HeadClearance& clearance);
+Json ToJson(const openswfeat::HoleDimensions& dimensions);
+Json ToJson(double number) { return number; }
 Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
@@ -178,8 +185,52 @@ Json ToJson(const openswfeat::Extrusion& extrusion) {
       {"thin_wall", ToJson(extrusion.wall)}};
 }
 
+Json ToJson(const openswfeat::Counterbore& counterbore) {
+  return {{"diameter", counterbore.diameter}, {"depth", counterbore.depth}};
+}
+
+Json ToJson(const openswfeat::Countersink& countersink) {
+  return {{"diameter", countersink.diameter}, {"angle", countersink.angle}};
+}
+
+Json ToJson(const openswfeat::Counterdrill& counterdrill) {
+  return {{"diameter", counterdrill.diameter},
+          {"depth", counterdrill.depth},
+          {"angle", counterdrill.angle}};
+}
+
+Json ToJson(const openswfeat::HoleThread& thread) {
+  return {{"diameter", thread.diameter},
+          {"depth", thread.depth},
+          {"taper_angle", OptionalToJson(thread.taper_angle)}};
+}
+
+Json ToJson(const openswfeat::HeadClearance& clearance) {
+  return {{"length", clearance.length}, {"included", clearance.is_included}};
+}
+
+Json ToJson(const openswfeat::HoleDimensions& dimensions) {
+  return {{"diameter", dimensions.diameter},
+          {"depth", OptionalToJson(dimensions.depth)},
+          {"drill_angle", OptionalToJson(dimensions.drill_angle)},
+          {"counterbore", OptionalToJson(dimensions.counterbore)},
+          {"counterdrill", OptionalToJson(dimensions.counterdrill)},
+          {"near_countersink", OptionalToJson(dimensions.near_countersink)},
+          {"middle_countersink", OptionalToJson(dimensions.middle_countersink)},
+          {"far_countersink", OptionalToJson(dimensions.far_countersink)},
+          {"thread", OptionalToJson(dimensions.thread)},
+          {"head_clearance", OptionalToJson(dimensions.head_clearance)},
+          {"slot_length", OptionalToJson(dimensions.slot_length)}};
+}
+
 Json ToJson(const openswfeat::Hole& hole) {
-  return {{"end", ToString(hole.end)},
+  return {{"type", ToString(hole.type)},
+          {"standard", hole.standard},
+          {"fastener", hole.fastener},
+          {"size", hole.size},
+          {"dimensions", OptionalToJson(hole.dimensions)},
+          {"start", OptionalToJson(hole.start)},
+          {"end", ToString(hole.end)},
           {"end_reference", OptionalToJson(hole.end_reference)}};
 }
 
@@ -554,12 +605,16 @@ void AddNodes(const openswfeat::ReplacedEdges& replaced,
     AddNodes(replaced.edges[i], faces, json["edges"][i]);
 }
 
+void AddNodes(const openswfeat::ParentReference& parent,
+              const std::vector<PartFace>& faces, Json& json) {
+  if (!parent.face.empty()) AddNodes(parent.face, faces, json);
+  if (parent.edge) AddNodes(*parent.edge, faces, json["edge"]);
+}
+
 void AddNodes(const std::vector<openswfeat::ParentReference>& parents,
               const std::vector<PartFace>& faces, Json& json) {
-  for (std::size_t i = 0; i < parents.size(); ++i) {
-    if (!parents[i].face.empty()) AddNodes(parents[i].face, faces, json[i]);
-    if (parents[i].edge) AddNodes(*parents[i].edge, faces, json[i]["edge"]);
-  }
+  for (std::size_t i = 0; i < parents.size(); ++i)
+    AddNodes(parents[i], faces, json[i]);
 }
 
 void AddNodes(const std::vector<Feature>& features,
@@ -569,8 +624,10 @@ void AddNodes(const std::vector<Feature>& features,
       AddNodes(*replaced, faces, json[i]["replaced_edges"]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
-    if (const auto& hole = features[i].hole)
+    if (const auto& hole = features[i].hole) {
       AddNodes(hole->end_reference, faces, json[i]["hole"]["end_reference"]);
+      if (hole->start) AddNodes(*hole->start, faces, json[i]["hole"]["start"]);
+    }
     if (const auto& revolution = features[i].revolution)
       AddNodes(revolution->end_reference, faces,
                json[i]["revolution"]["end_reference"]);

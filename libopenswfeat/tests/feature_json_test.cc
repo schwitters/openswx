@@ -130,6 +130,34 @@ TEST(FeatureJsonTest, WritesReferenceGeometry) {
   EXPECT_EQ(json["coordinate_system"]["z_axis"], Json({1.0, 0.0, 0.0}));
 }
 
+TEST(FeatureJsonTest, WritesHoles) {
+  openswfeat::Hole hole{.end = openswfeat::EndCondition::kThroughAll};
+  hole.type = openswfeat::HoleType::kCounterbore;
+  hole.size = "M6";
+  Feature feature;
+  feature.hole = hole;
+  EXPECT_TRUE(FeatureJson(feature)["hole"]["dimensions"].is_null());
+  EXPECT_TRUE(FeatureJson(feature)["hole"]["start"].is_null());
+  feature.hole->dimensions = openswfeat::HoleDimensions{
+      .diameter = 0.5,
+      .counterbore = openswfeat::Counterbore{1, 0.25},
+      .head_clearance = openswfeat::HeadClearance{0.125, true}};
+  feature.hole->start = openswfeat::ParentReference{
+      .type = openswfeat::ParentType::kFeature, .feature_id = FeatureId{7}};
+  const Json json = FeatureJson(feature)["hole"];
+  EXPECT_EQ(json["type"], "counterbore");
+  EXPECT_EQ(json["size"], "M6");
+  EXPECT_EQ(json["end"], "through all");
+  EXPECT_EQ(json["start"]["feature"], 7);
+  const Json& dimensions = json["dimensions"];
+  EXPECT_EQ(dimensions["diameter"], 0.5);
+  EXPECT_TRUE(dimensions["depth"].is_null());
+  EXPECT_EQ(dimensions["counterbore"],
+            Json({{"diameter", 1.0}, {"depth", 0.25}}));
+  EXPECT_EQ(dimensions["head_clearance"]["included"], true);
+  EXPECT_TRUE(dimensions["slot_length"].is_null());
+}
+
 TEST(FeatureJsonTest, WritesParents) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("parents"));

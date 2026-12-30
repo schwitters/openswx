@@ -37,6 +37,8 @@ struct FeatureStream {
   std::size_t unreadable_sketch_uses = 0;
   /// Number of the holes of the hole wizard that cannot be read.
   std::size_t unreadable_holes = 0;
+  /// Number of the other ones whose type, dimensions or start is not certain.
+  std::size_t incomplete_holes = 0;
   /// Number of the cosmetic threads that cannot be read.
   std::size_t unreadable_threads = 0;
   /// Number of the plane sketches that cannot be read.

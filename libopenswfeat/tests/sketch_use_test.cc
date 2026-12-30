@@ -38,17 +38,7 @@ class SketchUseWriter : public FeatureWriter {
   // The objects of the inputs have to follow.
   void AddWithObjects(const std::string& class_name, uint32_t id,
                       uint32_t count) {
-    Object(class_name);
-    Tag(kNameTag);
-    AppendText(out, class_name + std::to_string(id));
-    AppendU32(out, 0);
-    AppendU32(out, 0xc0000000);
-    AppendU32(out, id);
-    AppendU32(out, 0);
-    AppendText(out, "");
-    AppendU32(out, 0);
-    AppendU16(out, 0);
-    AppendU16(out, count);
+    FeatureWithParts(class_name, id, class_name + std::to_string(id), count);
   }
 };
 

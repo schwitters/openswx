@@ -13,6 +13,7 @@
 #include "face_reader.h"
 #include "openswfeat/feature_tree.h"
 #include "openswfeat/parent_reference.h"
+#include "reference_stream.h"
 
 namespace openswfeat::internal {
 
@@ -33,7 +34,19 @@ class ParentReader {
   [[nodiscard]] std::vector<ParentReference> Read(
       std::span<const Feature> known, std::size_t begin, std::size_t end) const;
 
+  /// Reads the face or plane that a plane sketch is on.
+  ///
+  /// @param known, begin, end As above.
+  /// @return Nothing if it cannot be read for certain. ParentReference::face is
+  /// empty if only the feature of the face is known.
+  [[nodiscard]] std::optional<ParentReference> ReadSketchPlane(
+      std::span<const Feature> known, std::size_t begin, std::size_t end) const;
+
  private:
+  [[nodiscard]] ParentReference ToParent(std::span<const Feature> known,
+                                         StoredReference stored,
+                                         std::size_t end) const;
+
   std::span<const uint8_t> data_;
   const StreamClasses& classes_;
   const FaceReader& faces_;

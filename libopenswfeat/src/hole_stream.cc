@@ -31,12 +31,6 @@ constexpr uint32_t kMaxCondition = 32;
 constexpr std::string_view kFaceClass = "moSingleFaceRef_w";
 constexpr std::string_view kPointClass = "moPointRef_w";
 
-bool HasTextAt(std::span<const uint8_t> data, std::size_t at) {
-  constexpr std::size_t kMarkSize = 3;
-  return at + kMarkSize < data.size() && data[at] == 0xff &&
-         data[at + 1] == 0xfe && data[at + 2] == 0xff;
-}
-
 // Position behind the last text, or `begin`. A reference contains no text.
 std::size_t AfterLastText(std::span<const uint8_t> data, std::size_t begin,
                           std::size_t end) {
@@ -130,11 +124,11 @@ void FindEnds(std::span<const uint8_t> data,
 
 }  // namespace
 
-std::optional<Hole> ReadHole(std::span<const uint8_t> data,
-                             const std::vector<ClassDeclaration>& declarations,
-                             const ResolvedClasses& classes,
-                             const FaceReader& faces, std::size_t begin,
-                             std::size_t end) {
+std::optional<StoredHole> ReadHole(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const ResolvedClasses& classes, const FaceReader& faces, std::size_t begin,
+    std::size_t end) {
   constexpr double kMaxLength = 1000;  // metres
   constexpr std::size_t kMaxReferenceSize = 2000;
   end = std::min(end, data.size());
@@ -157,13 +151,15 @@ std::optional<Hole> ReadHole(std::span<const uint8_t> data,
         U16At(data, length_at - kTagSize) == 0)
       ends.insert(without_reference);
     if (ends.size() != 1) return {};
-    Hole hole{ToEndCondition(U32At(data, *ends.begin()))};
-    if (!HasReference(hole.end)) return hole;
+    StoredHole result{{ToEndCondition(U32At(data, *ends.begin()))},
+                      ReadHoleSpecification(data, at)};
+    auto& hole = result.hole;
+    if (!HasReference(hole.end)) return result;
     const auto references =
         FindReferences(data, faces, *ends.begin() + kEndSize, length_at);
     if (references.size() == 1)
       hole.end_reference = ToReference(references.front(), hole.end);
-    return hole;
+    return result;
   }
   return {};
 }

@@ -96,6 +96,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_holes > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableHoles, configuration.index});
+  if (stream->incomplete_holes > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteHoles, configuration.index});
   if (stream->unreadable_threads > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableThreads, configuration.index});
@@ -250,6 +253,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable extrusions";
     case LimitationCode::kUnreadableHoles:
       return "unreadable holes";
+    case LimitationCode::kIncompleteHoles:
+      return "holes without type, dimensions or start";
     case LimitationCode::kUnreadableThreads:
       return "unreadable threads";
     case LimitationCode::kUnreadableRevolutions:

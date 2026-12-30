@@ -65,11 +65,6 @@ struct NamedObjects {
   std::vector<Parameter> parameters;
 };
 
-bool HasTextAt(std::span<const uint8_t> data, std::size_t at) {
-  return at + 4 <= data.size() && data[at] == 0xff && data[at + 1] == 0xfe &&
-         data[at + 2] == 0xff;
-}
-
 // The number of the class of the objects that hold a name. The class itself is
 // declared in another stream. There are always folders at the start.
 std::optional<uint32_t> FindNameTag(
@@ -304,15 +299,20 @@ void Complete(Feature& feature) {
   }
 }
 
-// Reads the holes of the hole wizard. A feature can be stored several times.
+// The holes whose specification is known, by the index of their feature.
+using HoleSpecifications = std::map<std::size_t, HoleSpecification>;
+
+// Reads the ends of the holes of the hole wizard. A feature can be stored
+// several times.
 //
 // @param stored The features in the order of the stream.
-void ReadHoles(std::span<const uint8_t> data,
-               const std::vector<ClassDeclaration>& declarations,
-               const ResolvedClasses& classes, const FaceReader& faces,
-               const std::vector<StoredFeature>& stored,
-               FeatureStream& result) {
-  std::map<std::size_t, std::vector<std::optional<Hole>>> holes;
+HoleSpecifications ReadHoles(std::span<const uint8_t> data,
+                             const std::vector<ClassDeclaration>& declarations,
+                             const ResolvedClasses& classes,
+                             const FaceReader& faces,
+                             const std::vector<StoredFeature>& stored,
+                             FeatureStream& result) {
+  std::map<std::size_t, std::vector<std::optional<StoredHole>>> holes;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index, name_text] = stored[i];
     if (result.features[index].class_name != kHoleClass) continue;
@@ -325,20 +325,29 @@ void ReadHoles(std::span<const uint8_t> data,
     holes[index].push_back(
         ReadHole(data, declarations, classes, faces, begin, end));
   }
+  HoleSpecifications specifications;
   for (const auto& [index, read] : holes) {
     const auto& first = read.front();
-    if (!first || !std::ranges::all_of(read, [&](const auto& hole) {
-          return hole && hole->end == first->end;
+    if (!first || !std::ranges::all_of(read, [&](const auto& other) {
+          return other && other->hole.end == first->hole.end;
         })) {
       ++result.unreadable_holes;
       continue;
     }
     auto& hole = result.features[index].hole;
-    hole = first;
-    if (std::ranges::count(read, first) != std::ssize(read))
+    hole = first->hole;
+    if (!std::ranges::all_of(read, [&](const auto& other) {
+          return other->hole == first->hole;
+        }))
       hole->end_reference.reset();
+    if (first->specification &&
+        std::ranges::all_of(read, [&](const auto& other) {
+          return other->specification == first->specification;
+        }))
+      specifications.emplace(index, *first->specification);
     RemoveUnknownReferences(result.features, index);
   }
+  return specifications;
 }
 
 // Whether the diameter that SolidWorks draws is that of the dimension D2. Both
@@ -627,6 +636,73 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
   result.sketches_without_geometry = all.size() - with_geometry.size();
 }
 
+// @return Nothing if the hole does not have exactly one such sketch.
+const Feature* FindSketch(const std::vector<Feature>& features,
+                          const Feature& hole, SketchRole role) {
+  if (std::ranges::count(hole.sketches, role, &UsedSketch::role) != 1)
+    return nullptr;
+  return &features[std::ranges::find(hole.sketches, role, &UsedSketch::role)
+                       ->index];
+}
+
+// Reads the face or plane of a sketch. What is stored several times must agree.
+std::optional<ParentReference> ReadSketchPlane(
+    std::span<const uint8_t> data, const ParentReader& reader,
+    std::span<const Feature> known, const std::vector<StoredFeature>& stored,
+    std::size_t sketch_index) {
+  std::optional<ParentReference> result;
+  bool is_first = true;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    if (stored[i].feature_index != sketch_index) continue;
+    // The groups of dimensions behind it have references, too.
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    auto plane = reader.ReadSketchPlane(known, stored[i].name_text, end);
+    if (!is_first && plane != result) return {};
+    result = std::move(plane);
+    is_first = false;
+  }
+  return result;
+}
+
+// Completes the holes with what is stored in their sketches.
+void CompleteHoles(std::span<const uint8_t> data, const StreamClasses& classes,
+                   const FaceReader& faces,
+                   const HoleSpecifications& specifications,
+                   const std::vector<StoredFeature>& stored,
+                   FeatureStream& result) {
+  const ParentReader reader(data, classes, faces);
+  for (std::size_t index = 0; index < result.features.size(); ++index) {
+    auto& feature = result.features[index];
+    if (!feature.hole) continue;
+    auto& hole = *feature.hole;
+    if (const auto found = specifications.find(index);
+        found != specifications.end()) {
+      const auto& specification = found->second;
+      hole.type = ToHoleType(specification);
+      hole.standard = specification.standard;
+      hole.fastener = specification.fastener;
+      hole.size = specification.size;
+      const auto* profile =
+          FindSketch(result.features, feature, SketchRole::kProfile);
+      if (profile != nullptr && profile->unreadable_dimensions.empty())
+        hole.dimensions =
+            ToHoleDimensions(specification, hole.end, profile->dimensions);
+    }
+    const auto* position =
+        FindSketch(result.features, feature, SketchRole::kPosition);
+    const bool is_spatial =
+        position != nullptr && position->class_name == kSpatialSketchClass;
+    if (position != nullptr && !is_spatial)
+      hole.start = ReadSketchPlane(
+          data, reader, std::span(result.features).first(index), stored,
+          static_cast<std::size_t>(position - result.features.data()));
+    const bool has_start = hole.start && IsComplete(*hole.start);
+    if (!hole.dimensions || (!has_start && !is_spatial))
+      ++result.incomplete_holes;
+  }
+}
+
 // Sets FaceStep::feature_index of the steps of the edges. A feature can only
 // replace edges between faces that itself or a feature in front of it has made.
 // Others were not read correctly.
@@ -815,12 +891,14 @@ std::optional<FeatureStream> ReadFeatureStream(
   }
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
-  ReadHoles(data, declarations, classes, faces, stored, result);
+  const auto specifications =
+      ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
   ReadBodies(data, stored, result);
   ReadReferenceGeometry(data, stream_classes, stored, result);
   ReadParents(data, stream_classes, faces, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
+  CompleteHoles(data, stream_classes, faces, specifications, stored, result);
   return result;
 }
 
