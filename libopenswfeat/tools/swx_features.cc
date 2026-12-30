@@ -448,6 +448,18 @@ void PrintConstraints(const Feature& feature) {
               << "\n";
 }
 
+void PrintContourSelection(const Feature& feature) {
+  const auto& [type, contours] = feature.sketch->selection;
+  if (type == openswfeat::ContourSelectionType::kUnknown)
+    std::cout << "contours\t" << feature.id.value << "\tunknown\n";
+  for (const auto& contour : contours) {
+    std::cout << "contour\t" << feature.id.value << "\t";
+    for (std::size_t i = 0; i < contour.curves.size(); ++i)
+      std::cout << (i > 0 ? " " : "") << contour.curves[i];
+    std::cout << "\n";
+  }
+}
+
 void PrintSketch(const Feature& feature) {
   if (!feature.sketch) return;
   const auto kind = feature.sketch->kind;
@@ -470,6 +482,7 @@ void PrintSketch(const Feature& feature) {
   for (const auto& point : feature.sketch->points)
     std::cout << "point\t" << feature.id.value << "\t" << PointText(point, kind)
               << "\n";
+  PrintContourSelection(feature);
   PrintConstraints(feature);
 }
 

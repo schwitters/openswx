@@ -95,6 +95,8 @@ TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   EXPECT_EQ(json["hole"]["end_reference"]["feature"], 8);
   EXPECT_TRUE(json["sketch"]["placement"].is_null());
   EXPECT_TRUE(json["sketch"]["constraints"].is_null());
+  EXPECT_EQ(json["sketch"]["contour_selection"]["type"], "unknown");
+  EXPECT_TRUE(json["sketch"]["contour_selection"]["contours"].empty());
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
 }
 
@@ -135,6 +137,7 @@ TEST(FeatureJsonTest, WritesSketches) {
       {openswfeat::SketchRelationType::kTangent,
        {openswfeat::CurveReference{1}, openswfeat::ExternalReference{},
         openswfeat::SketchPoint{1, 2}}}};
+  sketch.selection = {openswfeat::ContourSelectionType::kContours, {{{1, 0}}}};
   Feature feature;
   feature.sketch = sketch;
   Json json = FeatureJson(feature)["sketch"];
@@ -142,6 +145,9 @@ TEST(FeatureJsonTest, WritesSketches) {
   EXPECT_EQ(json["curves"][0]["construction"], true);
   EXPECT_EQ(json["curves"][1]["index"], 1);
   EXPECT_FALSE(json["curves"][1].contains("normal"));
+  EXPECT_EQ(json["contour_selection"]["type"], "contours");
+  EXPECT_EQ(json["contour_selection"]["contours"][0]["curves"],
+            Json::array({1, 0}));
   const Json& references = json["constraints"]["relations"][0]["references"];
   EXPECT_EQ(references[0]["curve"], 1);
   EXPECT_EQ(references[1], "external");

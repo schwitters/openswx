@@ -773,6 +773,8 @@ struct StoredHead {
   /// A copy of geometry outside of the sketch.
   bool is_external = false;
   bool is_hidden = false;
+  /// By which a selection of contours refers to a curve.
+  uint32_t curve_number = 0;
 };
 
 struct StoredArc {
@@ -1025,7 +1027,7 @@ class SketchWriter : public FeatureWriter {
   void Head(const StoredHead& head) {
     constexpr uint32_t kMinusOne = 0xbf800000;
     AppendU16(out, 0);
-    AppendU32(out, 0);
+    AppendU32(out, head.curve_number);
     AppendU32(out, 1);
     if (form == HeadForm::kOldest) {
       AppendU32(out, 1);

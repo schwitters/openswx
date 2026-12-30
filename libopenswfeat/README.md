@@ -77,7 +77,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Faces, planes and points that the ends of extrusions, revolutions and hole wizard holes and the starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
-| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts, and the contours of a sketch that a feature selects |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
+| Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read. Which bodies a feature affects is not read |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
@@ -461,6 +462,35 @@ A point s of the sketch is at R (s - t) in the part. Other objects have the same
 fields. That of the sketch is followed by 3 zeros, a u32 from 1 to 8 and a small
 negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, the
 position is unknown.
+
+### Selected contours
+
+Behind the 3 zeros, or behind the three f64, a further f64 and a zero, are:
+
+| Contents |
+| --- |
+| u32 from 1 to 8, i32 -1, or less in older files |
+| u32 zero, u32, u16 |
+| no object if features use the whole sketch, or a `moContourChooser_c` |
+
+The object has a u16 number of areas and the areas. Then follow u32 1, the number of an
+object, two u32, a u16 number of `suObArray` objects and these objects. Each has a u16
+number of `moSketchChain_c` objects and these objects. An area is what curves enclose, a
+chain consists of whole curves. Both refer to a curve with the u32 that is 8 bytes in
+front of its entry. This number is not the position in the list.
+
+A chain has a u16 number of curves and their numbers. An area (`moOneContour_c`) has a
+u16 number of edges and the edges, in their order around the area and then around its
+holes. Each edge has a list of faces: the plane of the sketch, an empty entry, the curves
+of the edges next to it and its own curve. The curves are stored like faces, with the
+class `moSegmLeftTrimEdgeIdRep_c` or `moSegmRightTrimEdgeIdRep_c` and two u32: the number
+of the curve and zero. Then follows a `moBBoxCenterData_c` with the centre and the
+diagonal of the box around the area. It can be outdated and is not used.
+
+This was found with synthetic parts, which have a chain, and with the areas of other
+parts: the edges of 342 areas and chains of lines, arcs and circles form closed loops.
+The edges of 7 others are parts of curves that cross each other. The fields were
+compared with the notes of cadmpeg.
 
 ### Dimensions and relations
 

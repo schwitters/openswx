@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "class_numbers.h"
+#include "contour_stream.h"
 #include "dimension_stream.h"
 #include "edge_stream.h"
 #include "extrusion_stream.h"
@@ -394,9 +395,8 @@ std::size_t FindSketchEnd(std::span<const uint8_t> data,
 // Reads the plane sketches. Those that are stored several times must agree.
 //
 // @param stored The features in the order of the stream.
-void ReadSketches(std::span<const uint8_t> data,
-                  const std::vector<ClassDeclaration>& declarations,
-                  const ResolvedClasses& classes,
+void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
+                  const FaceReader& faces,
                   const std::vector<Parameter>& parameters,
                   const std::vector<StoredFeature>& stored,
                   FeatureStream& result) {
@@ -407,13 +407,18 @@ void ReadSketches(std::span<const uint8_t> data,
     const bool is_spatial = feature.class_name == kSpatialSketchClass;
     if (feature.class_name != kSketchClass && !is_spatial) continue;
     all.insert(index);
+    const std::size_t end = FindSketchEnd(data, stored, i, result);
     auto found =
-        ReadSketch(data, begin, FindSketchEnd(data, stored, i, result),
+        ReadSketch(data, begin, end,
                    is_spatial ? SketchKind::kSpatial : SketchKind::kPlane);
     if (!found.has_geometry) continue;
-    if (found.sketch)
-      found.sketch->constraints = ReadSketchConstraints(
-          data, declarations, classes, parameters, found.layout);
+    if (found.sketch) {
+      found.sketch->constraints =
+          ReadSketchConstraints(data, classes.declarations, classes.numbers,
+                                parameters, found.layout);
+      found.sketch->selection = ReadContourSelection(
+          data.first(end), classes, faces, found.layout, feature.id);
+    }
     if (!found.sketch || (feature.sketch && feature.sketch != found.sketch))
       unreadable.insert(index);
     with_geometry.insert(index);
@@ -619,7 +624,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
-  ReadSketches(data, declarations, classes, named.parameters, stored, result);
+  ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
   return result;
 }
 

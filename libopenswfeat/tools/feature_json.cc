@@ -32,6 +32,7 @@ Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
 Json ToJson(const openswfeat::UsedSketch& sketch);
+Json ToJson(const openswfeat::SelectedContour& contour);
 Json ToJson(const openswfeat::ThreadPlacement& placement);
 
 template <typename T>
@@ -372,6 +373,15 @@ Json ToJson(const openswfeat::SketchPlacement& placement) {
           {"y_axis", ToJson(placement.y_axis)}};
 }
 
+Json ToJson(const openswfeat::SelectedContour& contour) {
+  return {{"curves", contour.curves}};
+}
+
+Json ToJson(const openswfeat::ContourSelection& selection) {
+  return {{"type", ToString(selection.type)},
+          {"contours", ListToJson(selection.contours)}};
+}
+
 Json ToJson(const openswfeat::Sketch& sketch) {
   const SketchToJson write(sketch.kind);
   Json curves = Json::array();
@@ -389,6 +399,7 @@ Json ToJson(const openswfeat::Sketch& sketch) {
   json["constraints"] = sketch.constraints
                             ? ConstraintsToJson(*sketch.constraints, write)
                             : Json(nullptr);
+  json["contour_selection"] = ToJson(sketch.selection);
   return json;
 }
 

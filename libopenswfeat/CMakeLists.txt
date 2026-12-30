@@ -17,6 +17,7 @@ endif()
 add_library(openswfeat STATIC
   src/class_numbers.cc
   src/configuration_states.cc
+  src/contour_stream.cc
   src/dimension_stream.cc
   src/edge_stream.cc
   src/extrusion_stream.cc
@@ -88,6 +89,7 @@ if(BUILD_TESTING)
   endif()
   find_package(ZLIB REQUIRED)
   add_executable(libopenswfeat_tests
+    tests/contour_test.cc
     tests/dimension_test.cc
     tests/edge_test.cc
     tests/extrusion_test.cc

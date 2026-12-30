@@ -425,14 +425,14 @@ bool FaceReader::ReadObjects(Cursor& in, FaceList& list) const {
   return false;
 }
 
-// Reads a face that is stored somewhere else.
-std::vector<FaceStep> FaceReader::ReadStored(uint32_t number) const {
+// Finds a face that is stored in this stream or in that of the configuration.
+std::optional<FaceReader::StoredFace> FaceReader::FindStored(
+    uint32_t number) const {
   if (configuration_ && number < first_number_)
-    return configuration_->ReadStored(number);
+    return configuration_->FindStored(number);
   const auto found = known_.faces.find(number);
-  if (found == known_.faces.end()) return {};
-  Cursor in(data_, found->second);
-  return Read(in);
+  if (found == known_.faces.end()) return std::nullopt;
+  return StoredFace{this, found->second};
 }
 
 // A class that is declared later has a greater number.
@@ -457,7 +457,10 @@ void FaceReader::Order() {
 std::vector<FaceStep> FaceReader::Read(Cursor& in) const {
   if (Cursor stored = in; const auto number = ReadNumber(stored)) {
     in = stored;
-    return ReadStored(*number);
+    const auto face = FindStored(*number);
+    if (!face) return {};
+    Cursor other(face->reader->data_, face->begin);
+    return face->reader->Read(other);
   }
   std::vector<FaceStep> steps;
   std::vector<const StepClass*> step_classes;
@@ -487,6 +490,44 @@ std::vector<FaceStep> FaceReader::Read(Cursor& in) const {
   }
   if (!in.ok()) return {};
   return steps;
+}
+
+// The plane of the sketch comes first and has no face on its other side. The
+// curves at both ends of the edge follow, and then its own one. A curve has the
+// fields of a face. Other entries have been seen, but are not understood.
+std::optional<SketchCurveNumber> FaceReader::ReadSketchEdge(Cursor& in) const {
+  if (!SkipOtherEntry(in)) {
+    if (!SkipClass(in, data_) || !ReadStep(in, data_)) return std::nullopt;
+    in.Skip(kNumberSize);
+  }
+  in.Zeros(kTagSize);
+  if (!in.ok() || !ReadSketchCurve(in) || !ReadSketchCurve(in))
+    return std::nullopt;
+  return ReadSketchCurve(in);
+}
+
+// Reads a curve of a sketch, or the number of one that is stored already.
+std::optional<SketchCurveNumber> FaceReader::ReadSketchCurve(Cursor& in) const {
+  if (Cursor stored = in; const auto number = ReadNumber(stored)) {
+    in = stored;
+    const auto curve = FindStored(*number);
+    if (!curve) return std::nullopt;
+    Cursor other(curve->reader->data_, curve->begin);
+    return curve->reader->ReadSketchCurve(other);
+  }
+  uint32_t class_number = 0;
+  const auto candidates = ReadClass(in, class_number);
+  const auto step = ReadStep(in, data_);
+  // The fields are the same for each of these classes.
+  if (!step || std::ranges::none_of(candidates, [&](std::size_t i) {
+        const auto* step_class = FindStepClass(declared_[i].name);
+        return step_class != nullptr && step_class->kind == kEdgeKind;
+      }))
+    return std::nullopt;
+  const uint32_t number = in.U32();
+  in.Zeros(kNumberSize);
+  if (!in.ok()) return std::nullopt;
+  return SketchCurveNumber{step->feature_id, number};
 }
 
 // Reads a tag and finds the classes that it can mean. The number is zero if the

@@ -57,6 +57,11 @@ inline constexpr std::size_t kFacesOffset = 2;
 /// @return Whether there was such an entry.
 bool SkipOtherEntry(Cursor& in);
 
+struct SketchCurveNumber {
+  FeatureId sketch;
+  uint32_t number = 0;
+};
+
 /// Knows the classes of the steps in a stream. A number means the same class
 /// everywhere, so that all faces of the stream together tell which one it is.
 class FaceReader {
@@ -75,6 +80,14 @@ class FaceReader {
   /// @return The steps without FaceStep::feature_index. Empty if they cannot be
   /// read for certain. The cursor has no useful position then.
   [[nodiscard]] std::vector<FaceStep> Read(Cursor& in) const;
+
+  /// Reads the faces of an edge that is a curve of a sketch.
+  ///
+  /// @param in Has the first face at the cursor.
+  /// @return Nothing if this is another edge. The cursor has no useful position
+  /// then.
+  [[nodiscard]] std::optional<SketchCurveNumber> ReadSketchEdge(
+      Cursor& in) const;
 
  private:
   /// A class of a step that a stream declares.
@@ -102,7 +115,14 @@ class FaceReader {
   void UseClassesOfConfiguration();
   [[nodiscard]] FaceList ReadList(std::size_t at) const;
   [[nodiscard]] bool ReadObjects(Cursor& in, FaceList& list) const;
-  [[nodiscard]] std::vector<FaceStep> ReadStored(uint32_t number) const;
+  /// Where an object is that is stored already.
+  struct StoredFace {
+    const FaceReader* reader = nullptr;
+    std::size_t begin = 0;
+  };
+  [[nodiscard]] std::optional<StoredFace> FindStored(uint32_t number) const;
+  [[nodiscard]] std::optional<SketchCurveNumber> ReadSketchCurve(
+      Cursor& in) const;
   void Survey();
   void SurveyFaces(Cursor in, uint32_t count);
   void Order();

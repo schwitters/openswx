@@ -33,6 +33,11 @@ struct SketchLayout {
   };
   std::vector<SketchReference> points;
   std::vector<List> curves;
+  /// The number of each curve of the sketch, zero for some construction
+  /// curves.
+  std::vector<uint32_t> curve_numbers;
+  /// Where the fields behind the placement begin, if it was found.
+  std::optional<std::size_t> placement_end;
   /// Such as slots.
   bool has_other_entries = false;
   /// Behind the start of the last curve or point.
@@ -45,7 +50,7 @@ struct StoredSketch {
   /// SolidWorks does not store the geometry of each sketch.
   bool has_geometry = false;
   /// Absent if there is none, or if its lists are not consistent.
-  /// Without the constraints.
+  /// Without the constraints and the selection.
   std::optional<Sketch> sketch;
   SketchLayout layout;
 };

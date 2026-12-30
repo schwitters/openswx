@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "openswfeat/contour_selection.h"
 #include "openswfeat/dimension.h"
 #include "openswfeat/extrusion.h"
 
@@ -334,6 +335,8 @@ struct Sketch {
   std::optional<SketchPlacement> placement;
   /// Absent if they cannot be read for certain.
   std::optional<SketchConstraints> constraints;
+  /// What the feature uses that the sketch belongs to.
+  ContourSelection selection;
 
   bool operator==(const Sketch&) const = default;
 };

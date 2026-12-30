@@ -15,7 +15,8 @@
 // A sketch stores a list of points and then one or more lists of curves, which
 // refer to the points by their position. In front of each entry are:
 //
-//   u16 one if the entry belongs to another object, u32, u32 number
+//   u16 one if the entry belongs to another object, u32 number of the curve,
+//   u32 number
 //
 // and in front of the first entry of a list also the u32 number of entries. The
 // u16 is missing for texts. An entry starts with a head of 64 bytes, or 56 in
@@ -48,7 +49,10 @@
 // The placement is at the end of the sketch:
 //
 //   u32 feature, u32 time, u16 zero, u32 principal plane or zero,
-//   u8 one if a rotation of 9 f64 follows, 3 f64 translation, f64 one
+//   u8 one if a rotation of 9 f64 follows, 3 f64 translation, f64 one, u8 zero,
+//   u16 that is one if u8, 4 f64 and u8 zero follow
+//
+// See contour_stream.cc for what is behind it.
 
 namespace openswfeat::internal {
 namespace {
@@ -81,6 +85,8 @@ bool HasZeros(std::span<const uint8_t> data, std::size_t at, std::size_t size) {
 struct Entry {
   std::size_t begin = 0;
   std::size_t body = 0;  // behind the head
+  /// By which a selection of contours refers to a curve.
+  uint32_t curve_number = 0;
   /// Number of entries, only valid for the first one of a list.
   uint32_t count = 0;
   uint32_t state = 0;
@@ -99,7 +105,7 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   constexpr uint32_t kVersion = 0x1f, kOldVersion = 0x07;
   constexpr uint32_t kMinusOne = 0xbf800000;  // as f32
   constexpr uint32_t kOldestVersion = 1;
-  constexpr std::size_t kNumberOffset = 4;
+  constexpr std::size_t kNumberOffset = 4, kCurveNumberOffset = 8;
   if (at < kMinusOneAt + kNumberOffset + kCountOffset ||
       at - kMinusOneAt + kOldHeadSize > data.size() ||
       U32At(data, at) != 0xffffffff)
@@ -119,6 +125,7 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   const std::size_t count_at = begin - kNumberOffset - kCountOffset;
   result.count = U16At(data, count_at) != 0 ? U32At(data, count_at)
                                             : U32At(data, count_at + 2);
+  result.curve_number = U32At(data, begin - kCurveNumberOffset);
   result.state = U16At(data, begin + kStateAt);
   result.is_external = U16At(data, begin + kObjectAt) != 0;
   // The flags of the others are behind an object of unknown size.
@@ -424,11 +431,17 @@ std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
                          {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}};
 }
 
+struct FoundPlacement {
+  SketchPlacement placement;
+  std::size_t end = 0;  // of its fields
+};
+
 // Placements of other objects can be there too. That of the sketch is followed
 // by certain fields, of which there are two forms.
-std::optional<SketchPlacement> FindPlacement(std::span<const uint8_t> data,
-                                             std::size_t begin,
-                                             std::size_t end) {
+std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
+                                            std::size_t begin,
+                                            std::size_t end) {
+  constexpr std::size_t kEndSize = 3, kContinuedEndSize = 37;
   constexpr std::array<uint8_t, 8> kOne{0, 0, 0, 0, 0, 0, 0xf0, 0x3f};
   const auto is_end = [&](std::size_t at) {
     constexpr uint32_t kMaxFirst = 8;
@@ -448,7 +461,7 @@ std::optional<SketchPlacement> FindPlacement(std::span<const uint8_t> data,
     return in.ok() && flag == 1 && other <= 1 &&
            std::ranges::all_of(numbers, IsPlausible);
   };
-  std::optional<SketchPlacement> ended, continued;
+  std::optional<FoundPlacement> ended, continued;
   for (std::size_t at = begin; at + kOne.size() <= end; ++at) {
     if (!std::equal(kOne.begin(), kOne.end(),
                     data.begin() + static_cast<std::ptrdiff_t>(at)))
@@ -458,7 +471,11 @@ std::optional<SketchPlacement> FindPlacement(std::span<const uint8_t> data,
     if (!first_form && !is_continued(next)) continue;
     auto placement = ReadPlacement(data, begin, at, true);
     if (!placement) placement = ReadPlacement(data, begin, at, false);
-    if (placement) (first_form ? ended : continued) = placement;
+    if (!placement) continue;
+    if (first_form)
+      ended = {*placement, next + kEndSize};
+    else
+      continued = {*placement, next + kContinuedEndSize};
   }
   return ended ? ended : continued;
 }
@@ -532,6 +549,7 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
       list.kind = kind;
       list.entries.emplace_back(CurveReference{result.curves.size()});
       result.curves.push_back(std::move(*curve));
+      layout.curve_numbers.push_back(entries[next].curve_number);
     }
     if (is_other)
       layout.has_other_entries = true;
@@ -539,10 +557,12 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
       layout.curves.push_back(std::move(list));
     last = next - 1;
   }
-  if (sketch == SketchKind::kSpatial)
+  if (sketch == SketchKind::kSpatial) {
     result.placement = SketchPlacement{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
-  else
-    result.placement = FindPlacement(data, entries[last].begin, end);
+  } else if (const auto found = FindPlacement(data, entries[last].begin, end)) {
+    result.placement = found->placement;
+    layout.placement_end = found->end;
+  }
   layout.curves_end = entries[last].begin + kOldHeadSize;
   return {.has_geometry = true,
           .sketch = std::move(result),
