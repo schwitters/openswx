@@ -83,6 +83,9 @@ private:
   std::vector<Node> nodes_;
   // The indices of the triangles in the order of the leaves.
   std::vector<std::size_t> order_;
+  // The triangles that hide parts of the current line and of the last one.
+  std::vector<std::size_t> hiding_;
+  std::vector<std::size_t> last_hiding_;
   // The nodes that are still to be tested against the current line.
   std::vector<std::size_t> pending_;
 };

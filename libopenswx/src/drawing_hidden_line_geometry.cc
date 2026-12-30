@@ -196,17 +196,29 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
   nodes_.push_back(node);
   if (last - first <= kLeafSize)
     return;
-  std::size_t widest = 0u;
-  for (std::size_t k = 1u; k < directions_.size(); ++k) {
-    if (node.high[k] - node.low[k] > node.high[widest] - node.low[widest])
-      widest = k;
-  }
   // Three times the coordinate of the center.
-  const auto position = [&](std::size_t triangle) {
+  const auto position = [&](std::size_t triangle, std::size_t direction) {
     const auto &[a, b, c] = triangles_[triangle];
-    return Along(directions_[widest], a) + Along(directions_[widest], b) +
-           Along(directions_[widest], c);
+    return Along(directions_[direction], a) + Along(directions_[direction], b) +
+           Along(directions_[direction], c);
   };
+  // The direction in which the centers are farthest apart. The size of the node
+  // does not tell it: a single long triangle would choose the same direction
+  // again and again, although it does not separate the other ones.
+  std::size_t widest = 0u;
+  double width = -1.0;
+  for (std::size_t k = 0u; k < directions_.size(); ++k) {
+    double low = kInfinity, high = -kInfinity;
+    for (std::size_t i = first; i < last; ++i) {
+      const double value = position(order_[i], k);
+      low = std::min(low, value);
+      high = std::max(high, value);
+    }
+    if (high - low > width) {
+      width = high - low;
+      widest = k;
+    }
+  }
   // Halves the number of triangles, so that the depth of the tree is limited.
   const std::size_t middle = first + (last - first) / 2u;
   const auto begin = order_.begin();
@@ -214,7 +226,7 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
                    begin + static_cast<std::ptrdiff_t>(middle),
                    begin + static_cast<std::ptrdiff_t>(last),
                    [&](std::size_t a, std::size_t b) {
-                     return position(a) < position(b);
+                     return position(a, widest) < position(b, widest);
                    });
   BuildNode(first, middle);
   nodes_[index].right = nodes_.size();
@@ -374,6 +386,78 @@ FaceOccluder::Split(const Line3D &line, std::span<const Line3D> curve) {
     }
     return !is_known(inside);
   };
+  const auto test_triangle = [&](std::size_t triangle) {
+    const auto &[a, b, c] = triangles_[triangle];
+    const double denominator =
+        (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+    if (std::abs(denominator) < 1e-18)
+      return;
+    const auto weights = [&, &a = a, &b = b, &c = c](Point point) {
+      const double weight_a =
+          ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) /
+          denominator;
+      const double weight_b =
+          ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) /
+          denominator;
+      return std::array<double, 3>{weight_a, weight_b,
+                                   1.0 - weight_a - weight_b};
+    };
+    const std::array<double, 3> start_weights = weights(line_start);
+    const std::array<double, 3> end_weights = weights(line_end);
+    ParameterInterval interval;
+    bool intersects = true;
+    for (std::size_t index = 0u; index < 3u; ++index) {
+      if (!ClipLinearLowerBound(start_weights[index], end_weights[index],
+                                -kBarycentricTolerance, interval)) {
+        intersects = false;
+        break;
+      }
+    }
+    if (!intersects)
+      return;
+
+    const double face_depth_at_start = start_weights[0] * a.depth +
+                                       start_weights[1] * b.depth +
+                                       start_weights[2] * c.depth;
+    const double face_depth_at_end = end_weights[0] * a.depth +
+                                     end_weights[1] * b.depth +
+                                     end_weights[2] * c.depth;
+    const double depth_difference_at_start =
+        face_depth_at_start - line_start.depth;
+    const double depth_difference_at_end = face_depth_at_end - line_end.depth;
+    const ParameterInterval covered = interval;
+    if (!ClipLinearLowerBound(depth_difference_at_start,
+                              depth_difference_at_end, kDepthToleranceM,
+                              interval)) {
+      return;
+    }
+    const double tolerance = depth_tolerances_[triangle];
+    if (tolerance > kDepthToleranceM && !curve.empty() &&
+        std::min(depth_difference_at_start, depth_difference_at_end) <
+            tolerance &&
+        EndsAt(triangle_faces_[triangle], curve)) {
+      interval = covered;
+      if (!ClipLinearLowerBound(depth_difference_at_start,
+                                depth_difference_at_end, tolerance, interval))
+        return;
+    }
+    interval.start = std::clamp(interval.start, 0.0, 1.0);
+    interval.end = std::clamp(interval.end, 0.0, 1.0);
+    if (interval.end - interval.start > kParameterMergeTolerance &&
+        !is_known(interval)) {
+      hidden_intervals.push_back(interval);
+      add_known(interval);
+      hiding_.push_back(triangle);
+    }
+  };
+  const ParameterInterval whole;
+  // The next line is often behind the same triangles.
+  std::swap(hiding_, last_hiding_);
+  hiding_.clear();
+  for (const std::size_t triangle : last_hiding_)
+    test_triangle(triangle);
+  if (is_known(whole))
+    return {{0.0, 1.0, true}};
   pending_.assign(1u, 0u);
   while (!pending_.empty()) {
     const std::size_t node_index = pending_.back();
@@ -389,72 +473,10 @@ FaceOccluder::Split(const Line3D &line, std::span<const Line3D> curve) {
       pending_.push_back(right_first ? node.right : node_index + 1u);
       continue;
     }
-    for (std::size_t entry = node.first; entry < node.last; ++entry) {
-      const std::size_t triangle = order_[entry];
-      const auto &[a, b, c] = triangles_[triangle];
-      const double denominator =
-          (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
-      if (std::abs(denominator) < 1e-18)
-        continue;
-      const auto weights = [&, &a = a, &b = b, &c = c](Point point) {
-        const double weight_a =
-            ((b.y - c.y) * (point.x - c.x) + (c.x - b.x) * (point.y - c.y)) /
-            denominator;
-        const double weight_b =
-            ((c.y - a.y) * (point.x - c.x) + (a.x - c.x) * (point.y - c.y)) /
-            denominator;
-        return std::array<double, 3>{weight_a, weight_b,
-                                     1.0 - weight_a - weight_b};
-      };
-      const std::array<double, 3> start_weights = weights(line_start);
-      const std::array<double, 3> end_weights = weights(line_end);
-      ParameterInterval interval;
-      bool intersects = true;
-      for (std::size_t index = 0u; index < 3u; ++index) {
-        if (!ClipLinearLowerBound(start_weights[index], end_weights[index],
-                                  -kBarycentricTolerance, interval)) {
-          intersects = false;
-          break;
-        }
-      }
-      if (!intersects)
-        continue;
-
-      const double face_depth_at_start = start_weights[0] * a.depth +
-                                         start_weights[1] * b.depth +
-                                         start_weights[2] * c.depth;
-      const double face_depth_at_end = end_weights[0] * a.depth +
-                                       end_weights[1] * b.depth +
-                                       end_weights[2] * c.depth;
-      const double depth_difference_at_start =
-          face_depth_at_start - line_start.depth;
-      const double depth_difference_at_end = face_depth_at_end - line_end.depth;
-      const ParameterInterval covered = interval;
-      if (!ClipLinearLowerBound(depth_difference_at_start,
-                                depth_difference_at_end, kDepthToleranceM,
-                                interval)) {
-        continue;
-      }
-      const double tolerance = depth_tolerances_[triangle];
-      if (tolerance > kDepthToleranceM && !curve.empty() &&
-          std::min(depth_difference_at_start, depth_difference_at_end) <
-              tolerance &&
-          EndsAt(triangle_faces_[triangle], curve)) {
-        interval = covered;
-        if (!ClipLinearLowerBound(depth_difference_at_start,
-                                  depth_difference_at_end, tolerance, interval))
-          continue;
-      }
-      interval.start = std::clamp(interval.start, 0.0, 1.0);
-      interval.end = std::clamp(interval.end, 0.0, 1.0);
-      if (interval.end - interval.start > kParameterMergeTolerance &&
-          !is_known(interval)) {
-        hidden_intervals.push_back(interval);
-        add_known(interval);
-        if (is_known({0.0, 1.0}))
-          return {{0.0, 1.0, true}};
-      }
-    }
+    for (std::size_t entry = node.first; entry < node.last; ++entry)
+      test_triangle(order_[entry]);
+    if (is_known(whole))
+      return {{0.0, 1.0, true}};
   }
 
   if (hidden_intervals.empty())
