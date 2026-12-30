@@ -71,7 +71,10 @@ std::optional<ParseError> ReadLimit(const GeometryContext& context,
   positions = Positions(fields);
   if (!positions)
     return Invalid(node, "Intersection limit requires finite positions");
-  if (result.type != 'H' && result.type != 'L' && result.type != 'T')
+  // A help point, an arbitrary limit, a terminator, or the boundary of one of
+  // the surfaces.
+  if (result.type != 'H' && result.type != 'L' && result.type != 'T' &&
+      result.type != 'B')
     return ParseError{ErrorCode::kUnsupportedFormat, node.offset,
                       "Unsupported intersection limit type"};
   const uint32_t expected = result.type == 'T' ? 2 : 1;

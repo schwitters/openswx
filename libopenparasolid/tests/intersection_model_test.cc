@@ -160,11 +160,24 @@ TEST(ParasolidIntersectionModel, LimitCardinalityAndUnknownKindsAreExplicit) {
     const auto built = ModelBuilder::Build(f.report);
     ASSERT_TRUE(built.ok());
     EXPECT_FALSE(built.value().FindNode(NodeId{1})->geometry);
-    if (type == 'H' || type == 'L')
+    if (type != '?')
       EXPECT_EQ(built.value().statistics().invalid_geometry, 1);
     else
       EXPECT_EQ(built.value().statistics().unsupported_geometry, 1);
   }
+}
+TEST(ParasolidIntersectionModel, KeepsLimitsAtTheBoundaryOfASurface) {
+  ModelFixture f;
+  Intersection(f);
+  Chart(f);
+  Limit(f, 3, 'T');
+  Limit(f, 4, 'B');
+  const auto built = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(built.ok());
+  ASSERT_TRUE(built.value().FindNode(NodeId{1})->geometry);
+  const auto& limit = Curve(built.value()).end;
+  EXPECT_EQ(limit.type, 'B');
+  EXPECT_EQ(limit.positions.size(), 1u);
 }
 TEST(ParasolidIntersectionModel, DoesNotIgnoreWrongCodecOfOptionalFields) {
   for (bool chart_field : {false, true}) {

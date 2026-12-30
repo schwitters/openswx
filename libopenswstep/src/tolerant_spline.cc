@@ -334,13 +334,19 @@ std::optional<CylinderLine> OnCylinder(const CylinderGeometry& cylinder,
   return out;
 }
 
-// Both ends of an interval and the knots between them, in ascending order.
+// By how much a parameter can differ from a knot at the same place, as a part
+// of the interval.
+constexpr double kRounding = 1e-9;
+// Both ends of an interval and the knots between them, in ascending order. The
+// ends of an edge can differ from a knot by rounding errors. A piece between
+// them would be a single point.
 std::vector<double> Breaks(const std::vector<double>& knots, double start,
                            double end) {
   const auto [low, high] = std::minmax(start, end);
+  const double rounding = kRounding * (high - low);
   std::vector<double> out{low};
   for (const double knot : knots)
-    if (knot > low && knot < high) out.push_back(knot);
+    if (knot > low + rounding && knot < high - rounding) out.push_back(knot);
   out.push_back(high);
   return out;
 }
@@ -458,11 +464,14 @@ Result<std::optional<NurbsCurveGeometry>> Trace(
     const Model& model, const BoundFinGeometry& fin,
     const NurbsCurveGeometry& source, double allowance, uint64_t& checks) {
   const auto& axis = source.axis;
+  const double rounding = kRounding * std::abs(fin.end - fin.start);
   return TracePieces(
       Breaks(axis.knots, fin.start, fin.end),
       [&](double t) { return EvaluateCurve(model, fin.curve, t); },
       [&](double t) {
-        const auto knot = std::ranges::find(axis.knots, t);
+        const auto knot = std::ranges::find_if(axis.knots, [&](double at) {
+          return std::abs(at - t) <= rounding;
+        });
         return knot != axis.knots.end() &&
                axis.multiplicities[static_cast<std::size_t>(
                    knot - axis.knots.begin())] >= axis.degree;

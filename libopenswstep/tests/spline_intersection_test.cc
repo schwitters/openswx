@@ -226,9 +226,11 @@ TEST(TolerantSplines, TraceEdgesWithoutAnExactCurveOnRequest) {
     EXPECT_LT(Distance(at.value().position, Helix(t)), kTolerance / 32);
   }
 }
-TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
-  // A line in the parameters of a sphere, whose first half covers only a short
-  // part of it.
+// Traces a line in the parameters of a sphere from its start to a parameter.
+// The first half of the parameters covers only a short part of the line.
+Result<std::vector<internal::IntersectionCurveRecovery>> TraceUnevenLine(
+    double last) {
+  using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
   constexpr double kEnd = .001;
   auto fixture = Strip(Kind::kTolerant);
   auto& f = fixture.f;
@@ -264,20 +266,26 @@ TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
     fin.curve = fin.use.fin_curve = NodeId{200};
   }
   auto& back = fixture.body.faces[1].loops[0].fins[0];
-  back.start = 1;
+  fixture.body.faces[0].loops[0].fins[0].end = last;
+  back.start = last;
   back.end = 0;
   const auto at = [](double t) {
     const double u = t * kTurn, v = t * .3;
     return Vector3{kRadius * std::cos(v) * std::cos(u),
                    kRadius * std::cos(v) * std::sin(u), kRadius * std::sin(v)};
   };
-  fixture.body.vertices = {{NodeId{60}, {}, at(0)}, {NodeId{61}, {}, at(1)}};
+  const double part =
+      last <= .5 ? 2 * last * kEnd : std::lerp(kEnd, 1., 2 * last - 1);
+  fixture.body.vertices = {{NodeId{60}, {}, at(0)}, {NodeId{61}, {}, at(part)}};
   const auto model = ModelBuilder::Build(f.report);
-  ASSERT_TRUE(model.ok()) << model.error().message;
+  if (!model.ok()) return Return::Err(model.error());
   uint64_t checks = 100000000;
   const std::set<uint32_t> edges{20};
-  const auto result = internal::RecoverTolerantSplines(
-      model.value(), fixture.body, kTolerance, checks, &edges);
+  return internal::RecoverTolerantSplines(model.value(), fixture.body,
+                                          kTolerance, checks, &edges);
+}
+TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
+  const auto result = TraceUnevenLine(1);
   ASSERT_TRUE(result.ok()) << result.error().message;
   ASSERT_EQ(result.value().size(), 1u);
   // Close to the knot, the tangent of the other side would turn it back.
@@ -290,6 +298,26 @@ TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
       ASSERT_GE(point.value().position.z, before) << range << ' ' << i;
       before = point.value().position.z;
     }
+  }
+}
+TEST(TolerantSplines, LeaveKnotsBesideTheEndsOut) {
+  // Such an end is the knot apart from a rounding error.
+  for (const double end :
+       {std::nextafter(.5, 0.), .5, std::nextafter(.5, 1.)}) {
+    SCOPED_TRACE(end - .5);
+    const auto result = TraceUnevenLine(end);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    ASSERT_EQ(result.value().size(), 1u);
+    const auto* curve =
+        std::get_if<NurbsCurveGeometry>(&result.value()[0].geometry);
+    ASSERT_NE(curve, nullptr);
+    const auto& knots = curve->axis.knots;
+    for (std::size_t i = 1; i < knots.size(); ++i)
+      EXPECT_GT(knots[i] - knots[i - 1], 1e-6);
+    // The tangent at the end is that of the short part in front of it.
+    const auto last = EvaluateCurve(result.value()[0].geometry, knots.back());
+    ASSERT_TRUE(last.ok()) << last.error().message;
+    EXPECT_LT(Distance(last.value().first_derivative, {}), .01);
   }
 }
 TEST(TolerantSplines, FollowACurvedLineOnTheCylinder) {
