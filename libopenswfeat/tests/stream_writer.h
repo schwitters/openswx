@@ -81,7 +81,8 @@ class FeatureWriter : public ObjectWriter {
   }
   void Feature(const std::string& class_name, uint32_t id,
                std::string_view name, bool suppressed = false,
-               uint32_t state = 0, const Bytes& inputs = {0, 0}) {
+               uint32_t state = 0, const Bytes& inputs = {0, 0},
+               const Bytes& reference = {0, 0}) {
     Object(class_name);
     Tag(kNameTag);
     AppendText(out, name);
@@ -91,7 +92,7 @@ class FeatureWriter : public ObjectWriter {
     AppendU32(out, 0);
     AppendText(out, "");
     AppendU32(out, 0);
-    AppendU16(out, 0);
+    openswx::test::AppendAll(out, reference);
     openswx::test::AppendAll(out, inputs);
     AppendU32(out, 0);
     AppendU16(out, suppressed ? 1 : 0);

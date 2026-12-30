@@ -17,6 +17,7 @@
 #include "edge_stream.h"
 #include "extrusion_stream.h"
 #include "face_reader.h"
+#include "feature_numbers.h"
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
@@ -24,6 +25,7 @@
 #include "revolution_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
+#include "sketch_use.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
 // from front to back. The features are found by the object that holds the name:
@@ -47,6 +49,7 @@ struct Node {
 struct StoredFeature {
   std::size_t begin = 0;
   std::size_t feature_index = 0;  // in the result
+  std::size_t name_text = 0;
 };
 
 struct NamedObjects {
@@ -81,15 +84,12 @@ std::optional<uint32_t> FindNameTag(
 // Reads the flag that follows the text and the inputs of a feature.
 Suppression ReadSuppression(Cursor in) {
   constexpr uint32_t kMaxInputs = 64;
-  constexpr std::size_t kZeros = 4, kUnknown = 2;
-  in.Text();
-  in.Zeros(kZeros);
-  in.Skip(kUnknown);
-  const uint32_t inputs = in.U16();
-  if (inputs > kMaxInputs) return Suppression::kUnknown;
+  constexpr std::size_t kZeros = 4;
+  const auto inputs = ReadInputCount(in);
+  if (!inputs || *inputs > kMaxInputs) return Suppression::kUnknown;
   // An input that is stored here and not elsewhere has an unknown size.
-  for (uint32_t i = 0; i < inputs; ++i)
-    if (in.U16() >= kLongIndex) return Suppression::kUnknown;
+  for (uint32_t i = 0; i < *inputs; ++i)
+    if (!ReadStoredNumber(in)) return Suppression::kUnknown;
   in.Zeros(kZeros);
   const uint32_t flag = in.U16();
   if (!in.ok() || flag > 1) return Suppression::kUnknown;
@@ -241,7 +241,7 @@ void ReadHoles(std::span<const uint8_t> data,
                FeatureStream& result) {
   std::map<std::size_t, std::set<std::optional<EndCondition>>> ends;
   for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index] = stored[i];
+    const auto& [begin, index, name_text] = stored[i];
     if (result.features[index].class_name != kHoleClass) continue;
     const auto next = std::find_if(
         stored.begin() + static_cast<std::ptrdiff_t>(i) + 1, stored.end(),
@@ -282,7 +282,7 @@ void ReadSketches(std::span<const uint8_t> data,
                   FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable;
   for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index] = stored[i];
+    const auto& [begin, index, name_text] = stored[i];
     auto& feature = result.features[index];
     const bool is_spatial = feature.class_name == kSpatialSketchClass;
     if (feature.class_name != kSketchClass && !is_spatial) continue;
@@ -364,7 +364,7 @@ void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
                FeatureStream& result) {
   std::set<std::size_t> read, unreadable;
   for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index] = stored[i];
+    const auto& [begin, index, name_text] = stored[i];
     auto& feature = result.features[index];
     if (!ReplacesEdges(feature.class_name)) continue;
     const std::size_t end =
@@ -383,53 +383,76 @@ void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
   result.unreadable_edges = unreadable.size();
 }
 
-// Reads what patterns and mirrors repeat. Those that are stored several times
-// must agree.
+std::optional<RepeatedFeatures> ReadRepeatedFeatures(
+    std::span<const uint8_t> data, const std::vector<Feature>& features,
+    const FeaturePlace& place, const FeatureNumbers& numbers) {
+  const auto pattern = data.subspan(place.begin, place.end - place.begin);
+  RepeatedFeatures result;
+  const auto list = ReadRepeatedNumbers(pattern);
+  if (!list) {
+    result.bodies = CountRepeatedBodies(pattern);
+    return result.bodies > 0 ? std::optional(result) : std::nullopt;
+  }
+  std::set<std::size_t> found;
+  for (const uint32_t number : *list) {
+    const auto index =
+        numbers.Find(number, place.begin, &FeaturePlace::can_be_repeated);
+    // Each feature is only repeated once.
+    if (index && *index < place.feature_index && found.insert(*index).second)
+      result.features.push_back({features[*index].id, *index});
+    else
+      ++result.unreadable;
+  }
+  return result;
+}
+
+// Reads which features and sketches others use. Features that are stored
+// several times must agree.
 //
 // @param stored The features in the order of the stream.
-void ReadPatterns(std::span<const uint8_t> data,
-                  const std::vector<ClassDeclaration>& declarations,
-                  const ResolvedClasses& classes,
-                  const std::vector<StoredFeature>& stored,
-                  FeatureStream& result) {
+void ReadUsedFeatures(std::span<const uint8_t> data,
+                      const std::vector<ClassDeclaration>& declarations,
+                      const ResolvedClasses& classes,
+                      const std::vector<StoredFeature>& stored,
+                      FeatureStream& result) {
   if (std::ranges::none_of(result.features, [](const Feature& feature) {
-        return RepeatsFeatures(feature.class_name);
+        return RepeatsFeatures(feature.class_name) ||
+               UsesSketches(feature.class_name);
       }))
     return;
   std::vector<FeaturePlace> places;
   for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index] = stored[i];
-    places.push_back(ToFeaturePlace(
-        result.features[index], index, begin,
-        i + 1 < stored.size() ? stored[i + 1].begin : data.size()));
+    const auto& [begin, index, name_text] = stored[i];
+    auto place = ToFeaturePlace(result.features[index]);
+    place.begin = begin;
+    place.end = i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    place.name_text = name_text;
+    place.feature_index = index;
+    places.push_back(place);
   }
   const FeatureNumbers numbers(data, declarations, classes, places);
-  std::set<std::size_t> read, unreadable;
-  for (const auto& place : places) {
-    auto& feature = result.features[place.feature_index];
-    if (!RepeatsFeatures(feature.class_name)) continue;
-    std::optional<RepeatedFeatures> repeated;
-    if (const auto list = ReadRepeatedNumbers(
-            data.subspan(place.begin, place.end - place.begin))) {
-      repeated.emplace();
-      std::set<std::size_t> found;
-      for (const uint32_t number : *list) {
-        const auto index = numbers.Find(number, place.begin);
-        // Each feature is only repeated once.
-        if (index && *index < place.feature_index &&
-            found.insert(*index).second)
-          repeated->features.push_back({result.features[*index].id, *index});
-        else
-          ++repeated->unreadable;
-      }
+  std::set<std::size_t> read, patterns, users;  // the last two are unreadable
+  for (std::size_t i = 0; i < places.size(); ++i) {
+    const std::size_t index = places[i].feature_index;
+    auto& feature = result.features[index];
+    const bool is_new = read.insert(index).second;
+    if (RepeatsFeatures(feature.class_name)) {
+      auto repeated =
+          ReadRepeatedFeatures(data, result.features, places[i], numbers);
+      if (!is_new && feature.repeated_features != repeated) repeated.reset();
+      if (!repeated || repeated->unreadable > 0) patterns.insert(index);
+      feature.repeated_features = std::move(repeated);
     }
-    const bool is_new = read.insert(place.feature_index).second;
-    if (!is_new && feature.repeated_features != repeated) repeated.reset();
-    if (!repeated || repeated->unreadable > 0)
-      unreadable.insert(place.feature_index);
-    feature.repeated_features = std::move(repeated);
+    if (UsesSketches(feature.class_name)) {
+      auto sketches =
+          ReadUsedSketches(data, result.features, places, i, numbers);
+      if (!is_new && feature.sketches != sketches) sketches.clear();
+      if (sketches.empty()) users.insert(index);
+      feature.sketches = std::move(sketches);
+    }
   }
-  result.unreadable_patterns = unreadable.size();
+  result.unreadable_patterns = patterns.size();
+  result.unreadable_sketch_uses = users.size();
 }
 
 }  // namespace
@@ -462,7 +485,8 @@ std::optional<FeatureStream> ReadFeatureStream(
         ToObjectOwner(node, known->second, IsExtrusionClass));
     revolution_owners.push_back(
         ToObjectOwner(node, known->second, IsRevolutionClass));
-    stored.push_back({node.object.begin, known->second});
+    stored.push_back(
+        {node.object.begin, known->second, node.feature.source_offset});
     if (is_new) result.features.push_back(std::move(node.feature));
   }
   const auto earlier = FindDeclarations(configuration_data);
@@ -493,7 +517,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
-  ReadPatterns(data, declarations, classes, stored, result);
+  ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;

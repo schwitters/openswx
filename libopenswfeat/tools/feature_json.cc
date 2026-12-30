@@ -30,6 +30,7 @@ Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
+Json ToJson(const openswfeat::UsedSketch& sketch);
 
 template <typename T>
 Json ListToJson(const std::vector<T>& values) {
@@ -61,6 +62,11 @@ Json FlagToJson(const std::optional<bool>& flag) {
 Json Vector(double x, double y, double z) { return Json::array({x, y, z}); }
 
 Json ToJson(const openswfeat::Point& p) { return Vector(p.x, p.y, p.z); }
+
+Json ToJson(const openswfeat::UsedSketch& sketch) {
+  return {{"id", sketch.id.value}, {"role", ToString(sketch.role)}};
+}
+
 Json ToJson(const openswfeat::Direction& d) { return Vector(d.x, d.y, d.z); }
 
 struct ValueToJson {
@@ -334,7 +340,9 @@ Json ToJson(const openswfeat::Sketch& sketch) {
 Json ToJson(const openswfeat::RepeatedFeatures& repeated) {
   Json ids = Json::array();
   for (const auto& feature : repeated.features) ids.push_back(feature.id.value);
-  return {{"features", std::move(ids)}, {"unreadable", repeated.unreadable}};
+  return {{"features", std::move(ids)},
+          {"bodies", repeated.bodies},
+          {"unreadable", repeated.unreadable}};
 }
 
 Json ToJson(const Feature& feature) {
@@ -355,6 +363,8 @@ Json ToJson(const Feature& feature) {
     json["replaced_edges"] = ToJson(*feature.replaced_edges);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
+  if (!feature.sketches.empty())
+    json["sketches"] = ListToJson(feature.sketches);
   if (!feature.dimensions.empty())
     json["dimensions"] = ListToJson(feature.dimensions);
   if (!feature.unreadable_dimensions.empty())

@@ -128,6 +128,23 @@ TEST(FeatureStreamTest, SuppressionBehindInputs) {
   EXPECT_EQ(features->features[2].suppression_source, SuppressionSource::kNone);
 }
 
+TEST(FeatureStreamTest, SuppressionBehindLongNumbers) {
+  const Bytes reference{0xff, 0x7f, 0xbf, 0x20, 2, 0};
+  FeatureWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moExtrusion_c", 32, "Boss", true, 0,
+             {1, 0, 0xff, 0x7f, 0xbc, 0x55, 2, 0}, reference);
+  in.Feature("moCut_c", 40, "Cut", false, 0, {0, 0}, reference);
+  // An object is stored here instead of its number.
+  in.Feature("moRib_c", 41, "Rib", true, 0, {0, 0}, {7, 0x80});
+  const auto features = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(features);
+  ASSERT_EQ(features->features.size(), 4);
+  EXPECT_EQ(features->features[1].suppression, Suppression::kSuppressed);
+  EXPECT_EQ(features->features[2].suppression, Suppression::kActive);
+  EXPECT_EQ(features->features[3].suppression, Suppression::kUnknown);
+}
+
 TEST(FeatureStreamTest, FoldersAndRepeatedFeatures) {
   FeatureWriter in;
   in.Feature("moFtrFolder_c", 62, "Folder1");
@@ -299,11 +316,10 @@ Bytes ConfigurationList(
   return in.out;
 }
 
-Bytes TwoFeatures(bool boss_suppressed) {
-  ExtrusionWriter in;
+Bytes TwoFeatures(bool axis_suppressed) {
+  FeatureWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");
-  in.Feature("moExtrusion_c", 32, "Boss", boss_suppressed);
-  in.Extrusion({});
+  in.Feature("moRefAxis_c", 32, "Axis", axis_suppressed);
   return in.out;
 }
 

@@ -39,9 +39,9 @@ void PrintUsage(std::ostream& out) {
          "                    [--json[=0|1]] PART.SLDPRT...\n"
          "  --dimensions  Print the dimensions, the start and end conditions "
          "and\n"
-         "                their references, the replaced edges and the "
-         "repeated\n"
-         "                features of each feature, too.\n"
+         "                their references, the replaced edges, the repeated "
+         "features\n"
+         "                and the sketches of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -212,9 +212,18 @@ void PrintRepeatedFeatures(const Feature& feature) {
   for (const auto& repeated : feature.repeated_features->features)
     std::cout << "repeats\t" << feature.id.value << "\t" << repeated.id.value
               << "\n";
+  if (const auto count = feature.repeated_features->bodies; count > 0)
+    std::cout << "repeats bodies\t" << feature.id.value << "\t" << count
+              << "\n";
   if (const auto count = feature.repeated_features->unreadable; count > 0)
     std::cout << "unreadable repeats\t" << feature.id.value << "\t" << count
               << "\n";
+}
+
+void PrintUsedSketches(const Feature& feature) {
+  for (const auto& sketch : feature.sketches)
+    std::cout << "uses sketch\t" << feature.id.value << "\t" << sketch.id.value
+              << "\t" << ToString(sketch.role) << "\n";
 }
 
 std::string PointText(const openswfeat::SketchPoint& point, SketchKind kind) {
@@ -399,6 +408,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kUnreadablePatterns ||
+         code == LimitationCode::kUnknownFeatureSketches ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -425,6 +435,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintRevolution(feature);
     PrintEdges(feature);
     PrintRepeatedFeatures(feature);
+    PrintUsedSketches(feature);
     PrintDimensions(feature);
   }
 }

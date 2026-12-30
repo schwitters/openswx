@@ -21,6 +21,7 @@
 #include "openswfeat/pattern.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/sketch.h"
+#include "openswfeat/used_sketch.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -82,6 +83,10 @@ struct Feature {
   /// LimitationCode::kUnreadablePatterns, also if only some features are
   /// missing.
   std::optional<RepeatedFeatures> repeated_features;
+  /// The sketches that an extrusion, revolution, rib, base flange, helix or
+  /// hole starts from. Empty for other features, and if they are not certain.
+  /// The latter is reported as LimitationCode::kUnknownFeatureSketches.
+  std::vector<UsedSketch> sketches;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -145,6 +150,8 @@ enum class LimitationCode {
   kUnreadableEdges,
   /// What some patterns and mirrors of a configuration repeat cannot be read.
   kUnreadablePatterns,
+  /// Which sketches some features of a configuration start from is not certain.
+  kUnknownFeatureSketches,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
   /// Some plane sketches of a configuration cannot be read.

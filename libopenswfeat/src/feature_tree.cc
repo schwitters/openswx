@@ -105,6 +105,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_patterns > 0)
     limitations.push_back(
         {LimitationCode::kUnreadablePatterns, configuration.index});
+  if (stream->unreadable_sketch_uses > 0)
+    limitations.push_back(
+        {LimitationCode::kUnknownFeatureSketches, configuration.index});
   if (stream->unreadable_sketches > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableSketches, configuration.index});
@@ -189,6 +192,16 @@ const char* ToString(SuppressionSource source) noexcept {
   return "invalid";
 }
 
+const char* ToString(SketchRole role) noexcept {
+  switch (role) {
+    case SketchRole::kProfile:
+      return "profile";
+    case SketchRole::kPosition:
+      return "position";
+  }
+  return "invalid";
+}
+
 const char* ToString(LimitationCode code) noexcept {
   switch (code) {
     case LimitationCode::kNoStates:
@@ -209,6 +222,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable edges";
     case LimitationCode::kUnreadablePatterns:
       return "unreadable patterns";
+    case LimitationCode::kUnknownFeatureSketches:
+      return "unknown sketches of features";
     case LimitationCode::kUnreadableSharedDimensions:
       return "unreadable shared dimensions";
     case LimitationCode::kUnreadableSketches:

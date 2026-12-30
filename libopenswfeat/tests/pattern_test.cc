@@ -21,6 +21,7 @@ namespace {
 using namespace test;  // NOLINT: the writers are only for tests
 
 constexpr uint32_t kTime = 0x6b33861f;
+constexpr uint32_t kListTag = 0x8009;
 
 class PatternWriter : public FeatureWriter {
  public:
@@ -57,8 +58,20 @@ class PatternWriter : public FeatureWriter {
     AppendU32(out, time);
     AppendZeros(out, 20);
   }
+  void RepeatedBodies(uint32_t count) {
+    for (int i = 0; i < 2; ++i) {
+      AppendU16(out, kListTag);
+      AppendU16(out, 0);
+    }
+    AppendU32(out, 1);
+    AppendU16(out, 0);
+    AppendU16(out, 1);
+    AppendZeros(out, 3);
+    AppendU16(out, kListTag);
+    AppendU16(out, count);
+    AppendZeros(out, 20);
+  }
   void Repeated(const std::vector<uint32_t>& numbers) {
-    constexpr uint32_t kListTag = 0x8009;
     AppendU16(out, kListTag);
     AppendU16(out, static_cast<uint32_t>(numbers.size()));
     for (const uint32_t number : numbers) Number(number);
@@ -249,6 +262,44 @@ TEST(RepeatedFeaturesTest, AbsentIfTheStoredPatternsDisagree) {
     EXPECT_EQ(Read(in.out),
               agree ? std::optional(Result{{{30, 1}}, 0}) : std::nullopt);
   }
+}
+
+TEST(RepeatedFeaturesTest, CanBeBodiesInstead) {
+  const auto read = [](const std::vector<uint32_t>& counts) {
+    PatternWriter in;
+    in.Add("moICE_c", 30);
+    in.Add("moLPattern_c", 40);
+    for (const uint32_t count : counts) in.RepeatedBodies(count);
+    return internal::ReadFeatureStream(in.out);
+  };
+  const auto stream = read({3});
+  ASSERT_TRUE(stream);
+  const auto& repeated = stream->features.back().repeated_features;
+  ASSERT_TRUE(repeated);
+  EXPECT_EQ(repeated->bodies, 3);
+  EXPECT_TRUE(repeated->features.empty());
+  EXPECT_EQ(stream->unreadable_patterns, 0);
+  for (const auto& counts : {std::vector<uint32_t>{0}, {1, 2}}) {
+    const auto unclear = read(counts);
+    ASSERT_TRUE(unclear);
+    EXPECT_FALSE(unclear->features.back().repeated_features);
+    EXPECT_EQ(unclear->unreadable_patterns, 1);
+  }
+}
+
+// Some bytes only look like the number of a feature.
+TEST(RepeatedFeaturesTest, IgnoreNumbersInTheWrongOrder) {
+  PatternWriter in;
+  const uint32_t boss = in.Add("moICE_c", 30);
+  in.Profile(boss + 500);
+  in.Profile(boss);
+  in.Add("moICE_c", 31);
+  in.Object("moEndSpec_c");  // tells that the numbers here are still smaller
+  AppendZeros(in.out, 20);
+  const uint32_t hole = in.Add("moCut_c", 32);
+  in.Add("moLPattern_c", 40);
+  in.Repeated({boss, hole});
+  EXPECT_EQ(Read(in.out), (Result{{{30, 1}, {32, 3}}, 0}));
 }
 
 TEST(RepeatedFeaturesTest, OtherFeaturesHaveNone) {

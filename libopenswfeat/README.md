@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges and the repeated features of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features and the sketches of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -76,7 +76,8 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
-| Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Some patterns have no list of features where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
+| Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices and holes. Several features can use the same sketch. Absent if it is not certain. The profiles and paths of sweeps and lofts are not read, nor are the contours of a sketch that a feature selects |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -108,11 +109,12 @@ A feature consists of its class, an object with the name and its data:
 | 4 | u32, flags |
 | 8 | u32, object number |
 | 12 | u32, zero |
-| 16 | Text, then u32 zero, u16, u16 number of inputs and the inputs |
+| 16 | Text, then u32 zero, a reference to another object, u16 number of inputs and the inputs |
 | after the inputs | u32 zero, u16 with 1 if it is suppressed |
 
 An input can be an object that is stored in place. Its size is not known, and
-neither is then the place of the last field.
+neither is then the place of the last field. The number of an object that is
+stored elsewhere has 16 bits, or `7fff` and 32 bits if it is `7fff` or more.
 
 Only the first object of a class has the name of the class. The others have its
 number. How the numbers are found is described in `src/feature_stream.cc`.
@@ -264,6 +266,16 @@ The references to the selected edges follow. They have the same fields behind th
 that all references begin with, or only the number of an edge of the list. References
 of dimensions look the same as those of edges. This is why only the list is used.
 
+## Sketches of features
+
+The first input of an extrusion, a revolution, a rib, a base flange or a helix is the
+sketch that it starts from, mostly as the number of an object in the stream. How such a
+number is resolved is described in `src/feature_numbers.cc`. Holes have their sketches
+inside. A hole wizard hole first has the one with its positions and then the one with
+its section.
+
+The result was compared with the XML summary, which names the sketches of some features.
+
 ## Patterns and mirrors
 
 The classes `moLPattern_c`, `moCirPattern_c`, `moMirrorPattern_c`, `moSketchPattern_c`,
@@ -279,9 +291,13 @@ The classes `moLPattern_c`, `moCirPattern_c`, `moMirrorPattern_c`, `moSketchPatt
 
 These numbers count the classes and objects of the stream and are not the object
 numbers of the features. How the features are found is described in
-`src/pattern_stream.cc`. The result was compared with the steps of the faces, which
+`src/feature_numbers.cc`. The result was compared with the steps of the faces, which
 name the copied feature as well. A pattern can repeat another pattern. Its faces then
 have the steps of both.
+
+If a pattern repeats bodies, this list is empty. After the same tag come a u16 zero,
+u32 one, u16 zero, u16 one or two and three zero bytes, and then a list of the same kind
+with the bodies.
 
 ## Sketches
 

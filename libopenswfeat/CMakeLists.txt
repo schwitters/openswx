@@ -29,7 +29,9 @@ add_library(openswfeat STATIC
   src/sketch_curve_stream.cc
   src/sketch_relation_stream.cc
   src/sketch_stream.cc
+  src/sketch_use.cc
   src/face_history.cc
+  src/feature_numbers.cc
   src/feature_stream.cc
   src/feature_tree.cc
 )
@@ -94,6 +96,7 @@ if(BUILD_TESTING)
     tests/sketch_curve_test.cc
     tests/sketch_relation_test.cc
     tests/sketch_test.cc
+    tests/sketch_use_test.cc
     tests/spatial_sketch_test.cc
     tools/options.cc
   )

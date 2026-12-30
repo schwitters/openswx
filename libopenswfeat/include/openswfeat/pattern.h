@@ -22,8 +22,11 @@ struct RepeatedFeature {
 
 /// What a pattern or a mirror repeats.
 struct RepeatedFeatures {
-  /// In the order of the stream.
+  /// In the order of the stream. Empty if the pattern repeats bodies.
   std::vector<RepeatedFeature> features;
+  /// Number of the bodies if the pattern repeats bodies. Which bodies these are
+  /// is not read.
+  std::size_t bodies = 0;
   /// Number of further features that are not known for certain.
   std::size_t unreadable = 0;
   bool operator==(const RepeatedFeatures&) const = default;

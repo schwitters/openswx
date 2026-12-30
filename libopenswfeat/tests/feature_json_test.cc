@@ -176,12 +176,22 @@ TEST(FeatureJsonTest, FindsTheFacesOfEdges) {
 
 TEST(FeatureJsonTest, WritesRepeatedFeatures) {
   Feature feature;
-  feature.repeated_features = {{{FeatureId{30}, 0}, {FeatureId{32}, 2}}, 1};
+  feature.repeated_features = {{{FeatureId{30}, 0}, {FeatureId{32}, 2}}, 4, 1};
   const Json written =
       PartToJson("a", TreeWith(feature), NoDocument(),
                  {})["configurations"][0]["features"][0]["repeated_features"];
   EXPECT_EQ(written["features"], Json::array({30, 32}));
+  EXPECT_EQ(written["bodies"], 4);
   EXPECT_EQ(written["unreadable"], 1);
+}
+
+TEST(FeatureJsonTest, WritesUsedSketches) {
+  Feature feature;
+  feature.sketches = {{openswfeat::SketchRole::kPosition, FeatureId{33}, 4}};
+  const Json written =
+      PartToJson("a", TreeWith(feature), NoDocument(),
+                 {})["configurations"][0]["features"][0]["sketches"];
+  EXPECT_EQ(written, (Json::array({{{"id", 33}, {"role", "position"}}})));
 }
 
 TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {

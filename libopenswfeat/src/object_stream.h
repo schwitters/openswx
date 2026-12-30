@@ -18,6 +18,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -96,6 +97,53 @@ class Cursor {
   std::size_t at_;
   bool ok_ = true;
 };
+
+/// Reads a reference to an object that is stored already.
+///
+/// @return Zero if there is no object, and nothing if it is stored here.
+[[nodiscard]] inline std::optional<uint32_t> ReadStoredNumber(Cursor& in) {
+  uint32_t number = in.U16();
+  uint32_t flag = kClassFlag;
+  if (number == kLongIndex) {
+    number = in.U32();
+    flag = kLongClassFlag;
+  }
+  if (!in.ok() || (number & flag) != 0) return std::nullopt;
+  return number;
+}
+
+/// Reads the number of an object that is stored already.
+[[nodiscard]] inline std::optional<uint32_t> ReadNumber(Cursor& in) {
+  const auto number = ReadStoredNumber(in);
+  return number == 0U ? std::nullopt : number;
+}
+
+/// Reads the fields of a feature from the text behind its object number up to
+/// its inputs.
+///
+/// @return The number of inputs.
+[[nodiscard]] inline std::optional<uint32_t> ReadInputCount(Cursor& in) {
+  constexpr std::size_t kZeros = 4;
+  static_cast<void>(in.Text());
+  in.Zeros(kZeros);
+  if (!ReadStoredNumber(in)) return std::nullopt;
+  const uint32_t count = in.U16();
+  if (!in.ok()) return std::nullopt;
+  return count;
+}
+
+/// Reads the number of the class of an object, if another object declares it.
+[[nodiscard]] inline std::optional<uint32_t> ReadClassTag(Cursor& in) {
+  uint32_t number = in.U16();
+  uint32_t flag = kClassFlag;
+  if (number == kLongIndex) {
+    number = in.U32();
+    flag = kLongClassFlag;
+  }
+  if (!in.ok() || (number & flag) == 0 || number == kNewClass)
+    return std::nullopt;
+  return number & ~flag;
+}
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_OBJECT_STREAM_H_
