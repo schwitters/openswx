@@ -20,6 +20,7 @@ add_library(openswfeat STATIC
   src/dimension_stream.cc
   src/edge_stream.cc
   src/extrusion_stream.cc
+  src/face_numbers.cc
   src/face_reader.cc
   src/hole_stream.cc
   src/thread_copies.cc
@@ -90,6 +91,7 @@ if(BUILD_TESTING)
     tests/edge_test.cc
     tests/extrusion_test.cc
     tests/face_history_test.cc
+    tests/face_numbers_test.cc
     tests/feature_tree_test.cc
     tests/hole_test.cc
     tests/thread_test.cc

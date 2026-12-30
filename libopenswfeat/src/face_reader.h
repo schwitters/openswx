@@ -20,12 +20,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
 #include "class_numbers.h"
+#include "face_numbers.h"
 #include "object_stream.h"
 #include "openswfeat/face_step.h"
 
@@ -45,7 +47,10 @@ inline constexpr std::size_t kFacesOffset = 2;
 /// Skips the tag of an object with a known class.
 [[nodiscard]] bool SkipTag(Cursor& in);
 /// Skips the tag of an object, also of one that declares its class.
-[[nodiscard]] bool SkipClass(Cursor& in, std::span<const uint8_t> data);
+///
+/// @param objects If given, the object is added to it.
+[[nodiscard]] bool SkipClass(Cursor& in, std::span<const uint8_t> data,
+                             StoredObjects* objects = nullptr);
 
 /// Skips an entry of a list that is empty or that refers to an object stored
 /// earlier. Does nothing if there is a new object.
@@ -56,11 +61,16 @@ bool SkipOtherEntry(Cursor& in);
 /// everywhere, so that all faces of the stream together tell which one it is.
 class FaceReader {
  public:
-  /// Both parameters have to outlive the reader.
-  FaceReader(std::span<const uint8_t> data, const StreamClasses& classes);
+  /// The parameters have to outlive the reader.
+  ///
+  /// @param configuration_data The stream of the configuration, or nothing. It
+  /// has faces that this one refers to.
+  FaceReader(std::span<const uint8_t> data, const StreamClasses& classes,
+             std::span<const uint8_t> configuration_data = {});
 
   /// Reads the face with its first tag at the cursor and moves the cursor
-  /// behind it.
+  /// behind it. The number of a face that is stored already can be there
+  /// instead.
   ///
   /// @return The steps without FaceStep::feature_index. Empty if they cannot be
   /// read for certain. The cursor has no useful position then.
@@ -79,10 +89,25 @@ class FaceReader {
   /// have the same order.
   using Candidates = std::vector<std::size_t>;
 
+  /// The fields of a step behind its time.
+  struct Layout {
+    std::size_t numbers = 0;
+    bool has_next = false;
+    bool operator==(const Layout&) const = default;
+  };
+
   void CollectDeclarations(const StreamClasses& classes);
+  void FindFaces(const StreamClasses& classes,
+                 std::span<const uint8_t> configuration_data);
+  void UseClassesOfConfiguration();
+  [[nodiscard]] FaceList ReadList(std::size_t at) const;
+  [[nodiscard]] bool ReadObjects(Cursor& in, FaceList& list) const;
+  [[nodiscard]] std::vector<FaceStep> ReadStored(uint32_t number) const;
   void Survey();
   void SurveyFaces(Cursor in, uint32_t count);
   void Order();
+  [[nodiscard]] std::optional<Layout> CommonLayout(
+      const Candidates& candidates) const;
   [[nodiscard]] Candidates FindClasses(uint32_t number, std::size_t at) const;
   [[nodiscard]] Candidates ReadClass(Cursor& in, uint32_t& number) const;
   [[nodiscard]] bool IsStep(std::size_t at) const;
@@ -94,6 +119,12 @@ class FaceReader {
   /// What each class number can mean.
   std::map<uint32_t, Candidates> by_number_;
   bool has_contradiction_ = false;
+  /// Positions of the lists, behind their marks.
+  std::vector<std::size_t> lists_;
+  KnownNumbers known_;
+  /// Faces of the configuration, and the first number that is not from there.
+  std::unique_ptr<const FaceReader> configuration_;
+  int64_t first_number_ = 0;
 };
 
 }  // namespace openswfeat::internal

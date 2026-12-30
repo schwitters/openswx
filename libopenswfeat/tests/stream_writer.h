@@ -28,6 +28,7 @@ inline constexpr uint32_t kStart =
     100;  // number of the first class of a stream
 inline constexpr uint32_t kNameTag =
     4;  // class of the names, known from elsewhere
+inline constexpr uint32_t kFeatureTag = 6;  // moFR_c, known from elsewhere
 inline constexpr uint32_t kOtherTag = 7;  // any other class from elsewhere
 
 inline void AppendText(Bytes& out, std::string_view text) {
@@ -157,7 +158,7 @@ class ExtrusionWriter : public FeatureWriter {
       else
         Tag(std::get<uint32_t>(step.class_name));
       AppendU16(out, step.object);
-      AppendU16(out, 0x8102);
+      Tag(kFeatureTag);
       Document(step.document);
       AppendU32(out, step.feature);
       AppendU32(out, 0x6b33861f);
@@ -171,14 +172,14 @@ class ExtrusionWriter : public FeatureWriter {
       AppendU16(out, 7);
       return;
     }
-    AppendU16(out, 0x8110);
+    Tag(kOtherTag);
     if (document == StoredDocument::kNewWithKnownPath) {
       AppendU16(out, 8);
     } else {
-      AppendU16(out, 0x8111);
+      Tag(kOtherTag);
       AppendText(out, "C:\\parts\\part.sldprt");
     }
-    AppendU16(out, 0x8111);
+    Tag(kOtherTag);
     AppendText(out, "part");
     AppendU16(out, 2);
     AppendZeros(out, 1);
@@ -306,7 +307,7 @@ class EdgeWriter : public ExtrusionWriter {
       AppendU16(out, 18000);
       AppendU16(out, 0);
     }
-    AppendU16(out, 0x8106);
+    Tag(kOtherTag);
     AppendU32(out, 1);
     AppendU32(out, 0);
     AppendU32(out, static_cast<uint32_t>(edge.known_faces.size() +
@@ -318,7 +319,7 @@ class EdgeWriter : public ExtrusionWriter {
     AppendU16(out, 0);
     for (const uint16_t number : edge.known_faces) AppendU16(out, number);
     for (const auto& face : edge.faces) Face(face);
-    AppendZeros(out, 12);
+    AppendZeros(out, 8);
   }
 };
 

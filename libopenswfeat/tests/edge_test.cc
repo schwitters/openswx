@@ -191,6 +191,43 @@ TEST(ReplacedEdgesTest, CoresAndCavitiesDoNotHideOtherFaces) {
   EXPECT_EQ(replaced->unreadable, 1);  // the kind of a core is not known
 }
 
+TEST(ReplacedEdgesTest, CanBeAtFacesThatAreStoredAlready) {
+  auto in = Start();
+  in.Feature("Fillet_c", 40, "Fillet");
+  in.EdgeCount(2);
+  // The edge comes first and then the class of the first face.
+  const auto top = static_cast<uint16_t>(in.next() + 2);
+  in.Edge({.faces = {kTop, kLeft}});
+  in.Edge({.faces = {kRight}, .known_faces = {top}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& replaced = stream->features.back().replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->unreadable, 0);
+  EXPECT_EQ(Sides(*replaced),
+            (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide},
+                                                {kTopSide, kRightSide}}));
+}
+
+TEST(ReplacedEdgesTest, CanBeAtFacesOfTheConfiguration) {
+  constexpr uint32_t kFirst = 20;
+  EdgeWriter configuration(kFirst);
+  configuration.out.clear();
+  configuration.Edge({.faces = {kTop, kLeft}});
+  auto in = Start();
+  in.Feature("Fillet_c", 40, "Fillet");
+  in.EdgeCount(1);
+  // The edge takes the first number, and the class of the top the second one.
+  constexpr uint32_t kEndClass = kFirst + 1, kTopFace = kEndClass + 1;
+  in.Edge({.faces = {{{kEndClass, 32, {1, 0, 0}}}}, .known_faces = {kTopFace}});
+  const auto stream = internal::ReadFeatureStream(in.out, configuration.out);
+  ASSERT_TRUE(stream);
+  const auto& replaced = stream->features.back().replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(Sides(*replaced),
+            (std::vector<std::pair<Side, Side>>{{kTopSide, kTopSide}}));
+}
+
 TEST(ReplacedEdgesTest, AbsentWithoutTheirNumber) {
   const std::vector<StoredEdge> edges{{.faces = {kTop, kLeft}},
                                       {.faces = {kRight, kTop}}};

@@ -278,8 +278,13 @@ of these faces replaces:
 | | The entries |
 
 An entry is a face as above, a u16 zero, or the number of a face that is stored
-already. The edge is between the first two faces, and the others are at its ends. An
-edge counts as unreadable if one of the first two has only a number.
+already. The edge is between the first two faces, and the others are at its ends.
+
+Objects are numbered in the order in which they begin, and in a list of faces all of
+them are known. The numbers of its faces are therefore certain as soon as one number is.
+How it is found, also with the help of the numbers in other lists, is described in
+`src/face_numbers.cc`. The face can also be in a list of `Contents/Config-N`. An edge
+counts as unreadable if one of the first two faces has only a number that is not certain.
 
 The faces of a face fillet are stored in the same way, but without the number of edges
 in front of them.

@@ -553,7 +553,7 @@ std::optional<FeatureStream> ReadFeatureStream(
                      owners, result.features.size());
   result.dimensions_without_feature = dimensions.without_feature;
   const StreamClasses stream_classes{declarations, classes, earlier};
-  const FaceReader faces(data, stream_classes);
+  const FaceReader faces(data, stream_classes, configuration_data);
   const auto extrusions = ReadExtrusions(
       data, stream_classes, faces, extrusion_owners, result.features.size());
   result.unreadable_extrusions = extrusions.without_feature;

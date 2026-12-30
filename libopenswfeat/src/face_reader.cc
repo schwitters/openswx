@@ -7,6 +7,8 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <set>
+#include <utility>
 
 namespace openswfeat::internal {
 namespace {
@@ -88,9 +90,10 @@ bool IsText(Cursor in) {
 }
 
 // Skips the path or the name of a document.
-void SkipTextObject(Cursor& in, std::span<const uint8_t> data) {
+void SkipTextObject(Cursor& in, std::span<const uint8_t> data,
+                    StoredObjects* objects) {
   if (SkipOtherEntry(in)) return;
-  if (!SkipClass(in, data)) in.Fail();
+  if (!SkipClass(in, data, objects)) in.Fail();
   static_cast<void>(in.Text());
 }
 
@@ -102,14 +105,15 @@ void SkipTextObject(Cursor& in, std::span<const uint8_t> data) {
 //   4 more if the second u8 is 8
 //
 // The path and the name are a moCStringHandle_c each.
-void SkipDocument(Cursor& in, std::span<const uint8_t> data) {
+void SkipDocument(Cursor& in, std::span<const uint8_t> data,
+                  StoredObjects* objects) {
   constexpr std::size_t kTypeAndTime = 7, kMaxTexts = 3, kFields = 17,
                         kBehindName = 12;
   constexpr uint8_t kHasMore = 8;
   if (SkipOtherEntry(in)) return;
-  if (!SkipClass(in, data)) in.Fail();
-  SkipTextObject(in, data);
-  SkipTextObject(in, data);
+  if (!SkipClass(in, data, objects)) in.Fail();
+  SkipTextObject(in, data, objects);
+  SkipTextObject(in, data, objects);
   in.Skip(kTypeAndTime);
   for (std::size_t i = 0; i < kMaxTexts && IsText(in); ++i)
     static_cast<void>(in.Text());
@@ -126,9 +130,12 @@ void SkipDocument(Cursor& in, std::span<const uint8_t> data) {
 }
 
 // Reads what follows the class of a step, up to its time.
-std::optional<FaceStep> ReadStep(Cursor& in, std::span<const uint8_t> data) {
-  if (!SkipOtherEntry(in) || !SkipClass(in, data)) return std::nullopt;
-  SkipDocument(in, data);
+//
+// @param objects If given, the objects behind the first tag are added to it.
+std::optional<FaceStep> ReadStep(Cursor& in, std::span<const uint8_t> data,
+                                 StoredObjects* objects = nullptr) {
+  if (!SkipOtherEntry(in) || !SkipClass(in, data, objects)) return std::nullopt;
+  SkipDocument(in, data, objects);
   FaceStep step;
   step.feature_id = FeatureId{in.U32()};
   step.time = std::chrono::sys_seconds{std::chrono::seconds{in.U32()}};
@@ -136,16 +143,28 @@ std::optional<FaceStep> ReadStep(Cursor& in, std::span<const uint8_t> data) {
   return step;
 }
 
-// The number of entries of a list.
+// The number of entries of a list. Nothing if it has another layout.
 //
 // @param at Position behind the mark of the list.
-uint32_t FaceCount(std::span<const uint8_t> data, std::size_t at) {
+std::optional<uint32_t> FaceCount(std::span<const uint8_t> data,
+                                  std::size_t at) {
   constexpr std::size_t kCountOffset = kFacesMark.size() + 12;
   constexpr uint32_t kMaxCount = 64;
-  if (at < kCountOffset) return 1;
+  if (at < kCountOffset) return std::nullopt;
   const uint32_t count = U32At(data, at - kCountOffset);
-  // Other layouts exist, but they all have a first face.
-  return count == 0 || count > kMaxCount ? 1 : count;
+  if (count == 0 || count > kMaxCount) return std::nullopt;
+  return count;
+}
+
+// Each declaration takes a number for the class and one for its first object.
+void LimitByOrder(std::vector<ClassNumberRange>& ranges) {
+  constexpr int64_t kClassAndObject = 2;
+  for (std::size_t i = 1; i < ranges.size(); ++i)
+    ranges[i].low =
+        std::max(ranges[i].low, ranges[i - 1].low + kClassAndObject);
+  for (std::size_t i = ranges.size(); i-- > 1;)
+    ranges[i - 1].high =
+        std::min(ranges[i - 1].high, ranges[i].high - kClassAndObject);
 }
 
 }  // namespace
@@ -175,9 +194,17 @@ bool SkipOtherEntry(Cursor& in) {
   return true;
 }
 
-bool SkipClass(Cursor& in, std::span<const uint8_t> data) {
+bool SkipClass(Cursor& in, std::span<const uint8_t> data,
+               StoredObjects* objects) {
   Cursor declaration = in;
-  if (declaration.U16() != kNewClass) return SkipTag(in);
+  if (declaration.U16() != kNewClass) {
+    if (objects != nullptr) ++objects->count;
+    return SkipTag(in);
+  }
+  if (objects != nullptr) {
+    objects->classes.push_back({in.at(), objects->count});
+    objects->count += 2;
+  }
   declaration.Skip(2);
   declaration.Skip(declaration.U16());
   in = declaration;
@@ -185,12 +212,14 @@ bool SkipClass(Cursor& in, std::span<const uint8_t> data) {
 }
 
 FaceReader::FaceReader(std::span<const uint8_t> data,
-                       const StreamClasses& classes)
+                       const StreamClasses& classes,
+                       std::span<const uint8_t> configuration_data)
     : data_(data) {
   // Without the number of the first class, nothing is known.
   if (classes.numbers.ranges.empty()) return;
   CollectDeclarations(classes);
   Survey();
+  if (!has_contradiction_) FindFaces(classes, configuration_data);
 }
 
 void FaceReader::CollectDeclarations(const StreamClasses& classes) {
@@ -214,19 +243,20 @@ void FaceReader::CollectDeclarations(const StreamClasses& classes) {
 // tell its classes on its own.
 void FaceReader::Survey() {
   constexpr int kMaxRounds = 8;
-  std::vector<std::size_t> lists;
   const std::boyer_moore_searcher searcher(kFacesMark.begin(),
                                            kFacesMark.end());
   for (auto at = data_.begin();;) {
     at = std::search(at, data_.end(), searcher);
     if (at == data_.end()) break;
     at += kFacesMark.size();
-    lists.push_back(static_cast<std::size_t>(at - data_.begin()));
+    lists_.push_back(static_cast<std::size_t>(at - data_.begin()));
   }
   for (int round = 0; round < kMaxRounds; ++round) {
     const auto old = by_number_;
-    for (const std::size_t at : lists)
-      SurveyFaces(Cursor(data_, at + kFacesOffset), FaceCount(data_, at));
+    for (const std::size_t at : lists_)
+      // Other layouts all have a first face.
+      SurveyFaces(Cursor(data_, at + kFacesOffset),
+                  FaceCount(data_, at).value_or(1));
     Order();
     if (has_contradiction_) {
       by_number_.clear();
@@ -250,19 +280,159 @@ void FaceReader::SurveyFaces(Cursor in, uint32_t count) {
       has_contradiction_ = has_contradiction_ || candidates.empty();
       if (number != 0) by_number_[number] = candidates;
       if (candidates.empty()) return;
-      const auto* first = FindStepClass(declared_[candidates.front()].name);
-      for (const std::size_t i : candidates) {
-        const auto* other = FindStepClass(declared_[i].name);
-        if (first == nullptr || other == nullptr ||
-            other->numbers != first->numbers ||
-            other->has_next != first->has_next)
-          return;
-      }
-      numbers += first->numbers;
-      if (!first->has_next) break;
+      const auto layout = CommonLayout(candidates);
+      if (!layout) return;
+      numbers += layout->numbers;
+      if (!layout->has_next) break;
     }
     in.Skip(kNumberSize * numbers);
   }
+}
+
+// The fields of the step if they do not depend on which class it is.
+std::optional<FaceReader::Layout> FaceReader::CommonLayout(
+    const Candidates& candidates) const {
+  std::optional<Layout> result;
+  for (const std::size_t i : candidates) {
+    const auto* step = FindStepClass(declared_[i].name);
+    if (step == nullptr) return std::nullopt;
+    const Layout layout{step->numbers, step->has_next};
+    if (result && *result != layout) return std::nullopt;
+    result = layout;
+  }
+  return result;
+}
+
+// Finds out which numbers the faces have, here and in the configuration.
+void FaceReader::FindFaces(const StreamClasses& classes,
+                           std::span<const uint8_t> configuration_data) {
+  std::vector<FaceList> lists;
+  std::set<uint32_t> feature_classes;
+  for (const std::size_t at : lists_) {
+    lists.push_back(ReadList(at));
+    feature_classes.merge(lists.back().feature_classes);
+  }
+  // Where classes with a known number are declared.
+  std::map<std::size_t, uint32_t> own, earlier;
+  for (const auto& [number, candidates] : by_number_)
+    if (candidates.size() == 1) {
+      const auto& declared = declared_[candidates.front()];
+      (declared.is_earlier ? earlier : own)[declared.begin] = number;
+    }
+  if (feature_classes.size() == 1) {
+    constexpr std::string_view kFeatureClass = "moFR_c";
+    for (const auto* declarations :
+         {&classes.declarations, &classes.earlier_declarations})
+      if (const auto found = std::ranges::find(*declarations, kFeatureClass,
+                                               &ClassDeclaration::name);
+          found != declarations->end()) {
+        (declarations == &classes.declarations ? own : earlier)[found->begin] =
+            *feature_classes.begin();
+        break;
+      }
+  }
+  const auto set_known = [](const std::vector<ClassDeclaration>& declarations,
+                            const std::map<std::size_t, uint32_t>& known,
+                            std::vector<ClassNumberRange>& ranges) {
+    for (std::size_t i = 0; i < ranges.size(); ++i)
+      if (const auto found = known.find(declarations[i].begin);
+          found != known.end())
+        ranges[i] = {found->second, found->second};
+  };
+  auto ranges = classes.numbers.ranges;
+  first_number_ = ranges.front().low;
+  set_known(classes.declarations, own, ranges);
+  known_ = FindFaceNumbers(data_, classes.declarations, ranges, lists);
+  if (configuration_data.empty() || classes.earlier_declarations.empty())
+    return;
+  // The number of the first class is not known there.
+  ResolvedClasses numbers;
+  numbers.ranges.assign(classes.earlier_declarations.size(),
+                        {1, first_number_ - 1});
+  set_known(classes.earlier_declarations, earlier, numbers.ranges);
+  LimitByOrder(numbers.ranges);
+  configuration_ = std::make_unique<const FaceReader>(
+      configuration_data,
+      StreamClasses{classes.earlier_declarations, numbers, {}});
+  UseClassesOfConfiguration();
+}
+
+// The lists there can show the numbers of classes that are used here.
+void FaceReader::UseClassesOfConfiguration() {
+  for (const auto& [number, begin] : configuration_->known_.classes)
+    for (auto& declared : declared_)
+      if (declared.is_earlier && declared.begin == begin)
+        declared.range = {number, number};
+  for (auto& [number, candidates] : by_number_) {
+    auto left = candidates;
+    std::erase_if(left, [&](std::size_t i) {
+      const auto& range = declared_[i].range;
+      return number < range.low || number > range.high;
+    });
+    // Otherwise something was not understood.
+    if (!left.empty()) candidates = std::move(left);
+  }
+}
+
+// @param at Position behind the mark of the list.
+FaceList FaceReader::ReadList(std::size_t at) const {
+  FaceList list;
+  list.begin = at;
+  const auto count = FaceCount(data_, at);
+  Cursor in(data_, at + kFacesOffset);
+  list.end = in.at();
+  for (uint32_t i = 0; i < count.value_or(1); ++i) {
+    Cursor stored = in;
+    if (const auto number = ReadStoredNumber(stored)) {
+      in = stored;
+      if (*number != 0) list.references.push_back(*number);
+    } else if (auto longer = list; ReadObjects(in, longer)) {
+      list = std::move(longer);
+    } else {
+      return list;
+    }
+    if (!in.ok()) return list;
+    list.end = in.at();
+  }
+  list.is_complete = count.has_value();
+  return list;
+}
+
+// Reads a face only for the objects that it consists of.
+bool FaceReader::ReadObjects(Cursor& in, FaceList& list) const {
+  const std::size_t begin = in.at();
+  std::size_t numbers = 0;
+  for (std::size_t step = 0; step < kMaxSteps; ++step) {
+    Cursor tag = in;
+    if (!SkipClass(tag, data_, &list.objects)) return false;
+    list.steps.push_back({list.objects.count - 1, std::nullopt});
+    if (step == 0) list.steps.back().face = begin;
+    uint32_t number = 0;
+    auto candidates = ReadClass(in, number);
+    Cursor second = in;
+    if (!ReadStep(in, data_, &list.objects)) return false;
+    static_cast<void>(SkipOtherEntry(second));
+    if (const auto feature_class = ReadClassTag(second))
+      list.feature_classes.insert(*feature_class);
+    RemoveUnfit(candidates, in.at(), numbers);
+    const auto layout = CommonLayout(candidates);
+    if (!layout) return false;
+    numbers += layout->numbers;
+    if (layout->has_next) continue;
+    in.Skip(kNumberSize * numbers);
+    return in.ok();
+  }
+  return false;
+}
+
+// Reads a face that is stored somewhere else.
+std::vector<FaceStep> FaceReader::ReadStored(uint32_t number) const {
+  if (configuration_ && number < first_number_)
+    return configuration_->ReadStored(number);
+  const auto found = known_.faces.find(number);
+  if (found == known_.faces.end()) return {};
+  Cursor in(data_, found->second);
+  return Read(in);
 }
 
 // A class that is declared later has a greater number.
@@ -285,6 +455,10 @@ void FaceReader::Order() {
 }
 
 std::vector<FaceStep> FaceReader::Read(Cursor& in) const {
+  if (Cursor stored = in; const auto number = ReadNumber(stored)) {
+    in = stored;
+    return ReadStored(*number);
+  }
   std::vector<FaceStep> steps;
   std::vector<const StepClass*> step_classes;
   std::size_t numbers = 0;
