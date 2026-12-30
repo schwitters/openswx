@@ -162,6 +162,35 @@ TEST(ReplacedEdgesTest, TheirNumberTellsWhereTheyEnd) {
                                                 {kRightSide, kTopSide}}));
 }
 
+TEST(ReplacedEdgesTest, SelectedEdgesCanBeInFrontOfTheirNumber) {
+  auto in = Start();
+  in.Feature("Fillet_c", 40, "Fillet");
+  in.EdgeCount(0);
+  in.Edge({.faces = {kRight, kTop}});
+  in.EdgeCount(1);
+  in.Edge({.faces = {kTop, kLeft}});
+  in.Edge({.faces = {kTop, kRight}, .is_selected = true});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& replaced = stream->features.back().replaced_edges;
+  ASSERT_TRUE(replaced);
+  ASSERT_EQ(replaced->edges.size(), 1);
+  EXPECT_EQ(ToSide(replaced->edges[0].second_face), (Side{32, 1, 83, 5}));
+}
+
+TEST(ReplacedEdgesTest, CoresAndCavitiesDoNotHideOtherFaces) {
+  const StoredFace core{{"moSimpleCoreSurfIdRep_c", 32, {1}}};
+  const StoredFace cavity{{"moSimpleCavitySurfIdRep_c", 32, {2}}};
+  const auto stream = Read({{.edges = {{.faces = {kTop, kLeft, core, cavity}},
+                                       {.faces = {core, kLeft}},
+                                       {.faces = {kTop, kRight, cavity}}}}});
+  ASSERT_TRUE(stream);
+  const auto& replaced = stream->features.back().replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->edges.size(), 2);
+  EXPECT_EQ(replaced->unreadable, 1);  // the kind of a core is not known
+}
+
 TEST(ReplacedEdgesTest, AbsentWithoutTheirNumber) {
   const std::vector<StoredEdge> edges{{.faces = {kTop, kLeft}},
                                       {.faces = {kRight, kTop}}};

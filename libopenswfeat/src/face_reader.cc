@@ -33,7 +33,7 @@ constexpr uint32_t kEdgeKind = 0;
 constexpr uint32_t kUnknownKind = 0xffffffff;
 // Has a number that the attribute does not have. It is always zero.
 constexpr uint32_t kDerivedKind = 55;
-constexpr std::array<StepClass, 28> kStepClasses{
+constexpr std::array<StepClass, 30> kStepClasses{
     {{"moBendEndSurfIdRep_c", 39, 2, false},
      {"moEndFaceSurfIdRep_c", 40, 2, false},
      {"moRadiateSurfIdRep_c", 44, 2, false},
@@ -61,6 +61,8 @@ constexpr std::array<StepClass, 28> kStepClasses{
      {"moCirPatternSurfIdRep2_c", 124, 2, true},
      {"moSegmLeftTrimEdgeIdRep_c", kEdgeKind, 2, false},
      {"moSegmRightTrimEdgeIdRep_c", kEdgeKind, 2, false},
+     {"moSimpleCavitySurfIdRep_c", kUnknownKind, 1, false},
+     {"moSimpleCoreSurfIdRep_c", kUnknownKind, 1, false},
      {"moSurfaceIdRep_c", kUnknownKind, 0, true}}};
 
 const StepClass* FindStepClass(std::string_view name) {
@@ -193,7 +195,7 @@ FaceReader::FaceReader(std::span<const uint8_t> data,
 
 void FaceReader::CollectDeclarations(const StreamClasses& classes) {
   // Its own classes have greater numbers than those of the configuration.
-  const int64_t first = U32At(data_, 0);
+  const int64_t first = classes.numbers.FirstNumber();
   for (const auto& declaration : classes.earlier_declarations)
     if (CanBeStep(declaration.name))
       declared_.push_back(

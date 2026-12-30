@@ -75,10 +75,6 @@ class TagFinder {
   std::map<std::size_t, std::size_t> by_end_;
 };
 
-/// Whether the stream shows the number of its first class.
-[[nodiscard]] bool HasFirstNumber(
-    const std::vector<ClassDeclaration>& declarations);
-
 /// Both limits are included.
 struct ClassNumberRange {
   int64_t low = 0;
@@ -91,6 +87,16 @@ struct ResolvedClasses {
   std::map<uint32_t, std::vector<std::size_t>> by_number;
   /// The numbers that each declaration can have. Empty if they are not known.
   std::vector<ClassNumberRange> ranges;
+
+  /// @return The greatest number that the first class can have, or zero if
+  /// nothing is known. Classes and objects of other streams have smaller ones.
+  [[nodiscard]] uint32_t FirstNumber() const {
+    return ranges.empty() ? 0 : static_cast<uint32_t>(ranges.front().high);
+  }
+  /// @return Whether the number belongs to another stream for certain.
+  [[nodiscard]] bool IsOfOtherStream(uint32_t number) const {
+    return !ranges.empty() && number < ranges.front().low;
+  }
 };
 
 [[nodiscard]] ResolvedClasses ResolveClassNumbers(

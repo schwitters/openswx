@@ -3,6 +3,7 @@
 #include "class_numbers.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -11,7 +12,9 @@
 namespace openswfeat::internal {
 namespace {
 
-constexpr std::size_t kFirstClass = 6;  // if the stream shows its number
+// Position of the first class. Up to SolidWorks 2014, the stream does not show
+// its number.
+constexpr std::size_t kFirstClass = 6, kFirstClassWithoutNumber = 2;
 
 bool IsLetter(uint8_t c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
@@ -25,18 +28,28 @@ class ClassNumbers {
   ClassNumbers(std::span<const uint8_t> data,
                const std::vector<ClassDeclaration>& declarations,
                const std::vector<KnownObject>& objects)
-      : declarations_(declarations), start_(U32At(data, 0)) {
+      : declarations_(declarations) {
     FindTags(data, objects);
     CountCertainObjects(objects);
     for (const auto& object : objects)
-      if (object.class_number >= start_)
-        uses_.try_emplace(object.class_number, Use{object.begin, object.kind});
+      if (object.class_number != 0)
+        all_uses_.try_emplace(object.class_number,
+                              Use{object.begin, object.kind});
   }
 
-  ResolvedClasses Resolve() {
+  /// @param start The number of the first class.
+  ResolvedClasses Resolve(ClassNumberRange start) {
     constexpr int kMaxRounds = 8;
+    start_ = start;
+    // Smaller numbers can belong to classes of another stream.
+    uses_ = all_uses_;
+    std::erase_if(uses_, [&](const auto& use) {
+      return use.first <
+             (use.second.kind == ObjectKind::kFeature ? start.low : start.high);
+    });
     std::map<uint32_t, std::vector<std::size_t>> result;
-    for (const int64_t count : certain_) low_.push_back(start_ + count);
+    low_.clear();
+    for (const int64_t count : certain_) low_.push_back(start.low + count);
     high_.assign(declarations_.size(), std::numeric_limits<int32_t>::max());
     for (int round = 0; round < kMaxRounds; ++round) {
       const auto old_low = low_;
@@ -58,6 +71,20 @@ class ClassNumbers {
     return resolved;
   }
 
+  /// Tries all numbers that the first class can have. The classes of features
+  /// have to be declared in this stream.
+  ResolvedClasses ResolveWithoutStart() {
+    const auto least =
+        std::ranges::find(all_uses_, ObjectKind::kFeature,
+                          [](const auto& use) { return use.second.kind; });
+    if (least == all_uses_.end()) return {};
+    ResolvedClasses result;
+    attempts_ = 0;
+    CollectStarts({1, least->first}, result);
+    if (attempts_ > kMaxAttempts) return {};
+    return result;
+  }
+
  private:
   struct Use {
     std::size_t begin;
@@ -67,6 +94,49 @@ class ClassNumbers {
     std::size_t at;
     int64_t number;
   };
+
+  [[nodiscard]] bool ResolvesFeatures(const ResolvedClasses& classes) const {
+    return !classes.ranges.empty() &&
+           std::ranges::all_of(all_uses_, [&](const auto& use) {
+             return use.second.kind != ObjectKind::kFeature ||
+                    classes.by_number.contains(use.first);
+           });
+  }
+  // Halves the range until each number is excluded or known to be possible.
+  // Gives up if this takes too long, which only damaged streams need.
+  void CollectStarts(ClassNumberRange range, ResolvedClasses& result) {
+    if (++attempts_ > kMaxAttempts) return;
+    auto classes = Resolve(range);
+    if (!ResolvesFeatures(classes)) return;
+    if (range.low == range.high) {
+      Merge(std::move(classes), result);
+      return;
+    }
+    const int64_t middle = range.low + (range.high - range.low) / 2;
+    CollectStarts({range.low, middle}, result);
+    CollectStarts({middle + 1, range.high}, result);
+  }
+  // Keeps everything that is possible in one of the two cases.
+  static void Merge(ResolvedClasses classes, ResolvedClasses& result) {
+    if (result.ranges.empty()) {
+      result = std::move(classes);
+      return;
+    }
+    for (std::size_t i = 0; i < result.ranges.size(); ++i) {
+      auto& range = result.ranges[i];
+      range.low = std::min(range.low, classes.ranges[i].low);
+      range.high = std::max(range.high, classes.ranges[i].high);
+    }
+    std::erase_if(result.by_number, [&](auto& entry) {
+      const auto other = classes.by_number.find(entry.first);
+      if (other == classes.by_number.end()) return true;
+      std::vector<std::size_t> both;
+      std::ranges::set_union(entry.second, other->second,
+                             std::back_inserter(both));
+      entry.second = std::move(both);
+      return false;
+    });
+  }
 
   // Finds everything that looks like the start of an object of a known class,
   // except where the bytes are known to be something else.
@@ -126,7 +196,7 @@ class ClassNumbers {
   }
   // Whether the number can be a class that is known before declaration `end`.
   [[nodiscard]] bool IsPossible(int64_t number, std::size_t end) const {
-    if (number < start_) return true;  // declared in another stream
+    if (number < start_.high) return true;  // declared in another stream
     const auto last = std::upper_bound(
         low_.begin(), low_.begin() + static_cast<std::ptrdiff_t>(end), number);
     return last != low_.begin() &&
@@ -135,7 +205,7 @@ class ClassNumbers {
   void Tighten() {
     const std::size_t size = declarations_.size();
     for (std::size_t i = 0; i < size; ++i)
-      high_[i] = std::min(high_[i], start_ + possible_[i]);
+      high_[i] = std::min(high_[i], start_.high + possible_[i]);
     for (std::size_t i = 1; i < size; ++i) {
       low_[i] = std::max(low_[i], low_[i - 1] + certain_[i] - certain_[i - 1]);
       high_[i] =
@@ -190,10 +260,15 @@ class ClassNumbers {
     return result;
   }
 
+  // Real files needed up to 657.
+  static constexpr int kMaxAttempts = 2000;
+
   const std::vector<ClassDeclaration>& declarations_;
-  int64_t start_;
+  ClassNumberRange start_;
+  int attempts_ = 0;
   std::vector<Tag> tags_;
-  std::map<uint32_t, Use> uses_;  // number of a class and first use
+  // Number of a class and first use.
+  std::map<uint32_t, Use> all_uses_, uses_;
   // Numbers taken between the start and each declaration, at least and at most.
   std::vector<int64_t> certain_, possible_;
   // Bounds for the number of each declaration, both in ascending order.
@@ -261,16 +336,19 @@ std::optional<KnownObject> TagFinder::EndingAt(std::size_t end) const {
   return object;
 }
 
-bool HasFirstNumber(const std::vector<ClassDeclaration>& declarations) {
-  return !declarations.empty() && declarations.front().begin == kFirstClass;
-}
-
 ResolvedClasses ResolveClassNumbers(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects) {
-  if (!HasFirstNumber(declarations)) return {};
-  return ClassNumbers(data, declarations, objects).Resolve();
+  if (declarations.empty()) return {};
+  ClassNumbers numbers(data, declarations, objects);
+  if (declarations.front().begin == kFirstClass) {
+    const int64_t first = U32At(data, 0);
+    return numbers.Resolve({first, first});
+  }
+  if (declarations.front().begin == kFirstClassWithoutNumber)
+    return numbers.ResolveWithoutStart();
+  return {};
 }
 
 }  // namespace openswfeat::internal

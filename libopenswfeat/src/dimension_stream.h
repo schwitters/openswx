@@ -78,7 +78,7 @@ struct DimensionStream {
 [[nodiscard]] DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::map<uint32_t, std::vector<std::size_t>>& classes,
+    const ResolvedClasses& classes,
     const std::vector<ClassDeclaration>& earlier_classes,
     const std::vector<Parameter>& parameters,
     const std::vector<DimensionOwner>& owners, std::size_t feature_count);

@@ -120,6 +120,13 @@ stored elsewhere has 16 bits, or `7fff` and 32 bits if it is `7fff` or more.
 Only the first object of a class has the name of the class. The others have its
 number. How the numbers are found is described in `src/feature_stream.cc`.
 
+The stream begins with the number of its first class (u32) and a u16. Files up to
+SolidWorks 2014 lack the number. All numbers are then tried, and what fits with one
+of them counts as possible. As a test, the number was hidden in 2024 streams that have
+it. In 1930 of them the right class was always among the possible ones, though fewer
+classes were certain. In the other 94, a class of a feature is declared in
+`Contents/Config-N`, and all classes stayed open.
+
 ## Dimensions
 
 A dimension of a feature is an object of a class such as
@@ -223,6 +230,7 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moIndirectSurfIdRep_c` | 56 | 0, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
 | `moLPatternSurfIdRep_c` | 57 | 2, step | | `moCirPatternSurfIdRep2_c` | 124 | 2, step |
 | `moMirPatternSurfIdRep_c` | 59 | 0, step | | `moSurfaceIdRep_c` | not known | 0, step |
+| `moSimpleCavitySurfIdRep_c` | not known | 1 | | `moSimpleCoreSurfIdRep_c` | not known | 1 |
 
 Classes with "step" have the next step, with the same fields, between the time and their
 own numbers. The class of the second tag is always `moFR_c`. `moDerivedSurfIdRep_c` has
@@ -276,7 +284,9 @@ edge counts as unreadable if one of the first two has only a number.
 The faces of a face fillet are stored in the same way, but without the number of edges
 in front of them.
 
-The references to the selected edges follow. They have the same fields behind those
+References to selected edges can also be in front of the number. They have zero there.
+
+More references to the selected edges follow. They have the same fields behind those
 that all references begin with, or only the number of an edge of the list. References
 of dimensions look the same as those of edges. This is why only the list is used.
 

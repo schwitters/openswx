@@ -82,12 +82,10 @@ const Class* Find(const std::array<Class, kSize>& classes,
 class ClassNames {
  public:
   ClassNames(const std::vector<ClassDeclaration>& declarations,
-             const std::map<uint32_t, std::vector<std::size_t>>& classes,
+             const ResolvedClasses& classes,
              const std::vector<ClassDeclaration>& earlier_classes,
-             uint32_t first_number, const std::vector<Parameter>& parameters)
-      : declarations_(declarations),
-        classes_(classes),
-        first_number_(first_number) {
+             const std::vector<Parameter>& parameters)
+      : declarations_(declarations), classes_(classes) {
     // Classes with a smaller number come from the stream before. Only the
     // classes of dimensions matter.
     std::vector<std::string_view> names;
@@ -97,7 +95,7 @@ class ClassNames {
     std::set<uint32_t> numbers;
     for (const auto& parameter : parameters)
       if (parameter.dimension && parameter.object.class_number != 0 &&
-          parameter.object.class_number < first_number_)
+          classes_.IsOfOtherStream(parameter.object.class_number))
         numbers.insert(parameter.object.class_number);
     // The numbers have the order of the declarations.
     const bool all_used = numbers.size() == names.size();
@@ -112,14 +110,14 @@ class ClassNames {
       const KnownObject& object) const {
     if (object.class_number == 0)
       return {declarations_[object.declaration].name};
-    if (object.class_number < first_number_) {
+    if (classes_.IsOfOtherStream(object.class_number)) {
       const auto found = earlier_.find(object.class_number);
       return found == earlier_.end() ? std::vector<std::string_view>{}
                                      : found->second;
     }
     std::vector<std::string_view> result;
-    if (const auto found = classes_.find(object.class_number);
-        found != classes_.end())
+    if (const auto found = classes_.by_number.find(object.class_number);
+        found != classes_.by_number.end())
       for (const std::size_t i : found->second)
         result.push_back(declarations_[i].name);
     return result;
@@ -127,9 +125,8 @@ class ClassNames {
 
  private:
   const std::vector<ClassDeclaration>& declarations_;
-  const std::map<uint32_t, std::vector<std::size_t>>& classes_;
+  const ResolvedClasses& classes_;
   std::map<uint32_t, std::vector<std::string_view>> earlier_;
-  uint32_t first_number_;
 };
 
 enum class ClassStatus { kKnown, kAmbiguous, kNoDimension };
@@ -427,16 +424,13 @@ std::optional<ParameterEnd> ReadParameterEnd(std::span<const uint8_t> data,
 DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::map<uint32_t, std::vector<std::size_t>>& classes,
+    const ResolvedClasses& classes,
     const std::vector<ClassDeclaration>& earlier_classes,
     const std::vector<Parameter>& parameters,
     const std::vector<DimensionOwner>& owners, std::size_t feature_count) {
   DimensionStream result;
   result.features.resize(feature_count);
-  const uint32_t first_number =
-      HasFirstNumber(declarations) ? U32At(data, 0) : 0;
-  const ClassNames names(declarations, classes, earlier_classes, first_number,
-                         parameters);
+  const ClassNames names(declarations, classes, earlier_classes, parameters);
   // Parameters of a sketch that have more than one state.
   std::set<std::pair<std::size_t, std::string>> seen, repeated;
   std::vector<std::pair<std::size_t, const Parameter*>> of_sketches;

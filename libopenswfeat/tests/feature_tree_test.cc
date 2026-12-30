@@ -114,6 +114,76 @@ TEST(FeatureStreamTest, LeavesTheClassOpenWithoutTheFirstNumber) {
   EXPECT_TRUE(features->features[1].possible_classes.empty());
 }
 
+// Up to SolidWorks 2014, the stream begins without the number.
+Bytes WithoutFirstNumber(const FeatureWriter& in) {
+  return Bytes(in.out.begin() + 4, in.out.end());
+}
+
+// The distances between the numbers leave only one that fits.
+TEST(FeatureStreamTest, FindsTheClassesWithoutTheFirstNumber) {
+  const std::vector<std::string> classes{"moSensorFolder_c",
+                                         "moProfileFeature_c", "moExtrusion_c",
+                                         "moRefPlane_c", "moCut_c"};
+  FeatureWriter in;
+  uint32_t id = 20;
+  for (int i = 0; i < 2; ++i)
+    for (const auto& name : classes)
+      in.Feature(name, ++id, "Feature" + std::to_string(id));
+  const auto features = internal::ReadFeatureStream(WithoutFirstNumber(in));
+  ASSERT_TRUE(features);
+  auto expected = classes;
+  expected.insert(expected.end(), classes.begin(), classes.end());
+  EXPECT_EQ(Classes(features->features), expected);
+}
+
+TEST(FeatureStreamTest, KeepsAllClassesThatAFirstNumberAllows) {
+  FeatureWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moProfileFeature_c", 26, "Sketch1");
+  in.Feature("moProfileFeature_c", 34, "Sketch2");
+  const auto features = internal::ReadFeatureStream(WithoutFirstNumber(in));
+  ASSERT_TRUE(features);
+  ASSERT_EQ(features->features.size(), 3);
+  EXPECT_EQ(features->features[2].class_name, "");
+  EXPECT_EQ(
+      features->features[2].possible_classes,
+      (std::vector<std::string>{"moSensorFolder_c", "moProfileFeature_c"}));
+}
+
+TEST(FeatureStreamTest, LeavesTheClassesOpenIfTooManyFirstNumbersFit) {
+  FeatureWriter in(5000);
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.OtherObjects(3000);
+  in.Feature("moProfileFeature_c", 26, "Sketch1");
+  in.Feature("moProfileFeature_c", 34, "Sketch2");
+  const auto features = internal::ReadFeatureStream(WithoutFirstNumber(in));
+  ASSERT_TRUE(features);
+  ASSERT_EQ(features->features.size(), 3);
+  EXPECT_EQ(features->features[2].class_name, "");
+  EXPECT_TRUE(features->features[2].possible_classes.empty());
+}
+
+TEST(FeatureStreamTest, LeavesTheClassesOpenIfNoFirstNumberFits) {
+  FeatureWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moProfileFeature_c", 26, "Sketch1");
+  in.Feature("moExtrusion_c", 32, "Boss1");
+  in.Feature("moExtrusion_c", 33, "Boss2");
+  // A class of another stream. Its number is too small for this one.
+  in.Tag(1);
+  in.Tag(kNameTag);
+  AppendText(in.out, "Other");
+  AppendU32(in.out, 0);
+  AppendU32(in.out, 0);
+  AppendU32(in.out, 50);
+  AppendZeros(in.out, 40);
+  const auto features = internal::ReadFeatureStream(WithoutFirstNumber(in));
+  ASSERT_TRUE(features);
+  ASSERT_EQ(features->features.size(), 5);
+  EXPECT_EQ(features->features[3].class_name, "");
+  EXPECT_TRUE(features->features[3].possible_classes.empty());
+}
+
 TEST(FeatureStreamTest, SuppressionBehindInputs) {
   FeatureWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");

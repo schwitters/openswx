@@ -81,7 +81,7 @@ FeatureNumbers::FeatureNumbers(
     : places_(std::move(places)) {
   // Without the number of the first class, nothing is known.
   if (classes.ranges.empty()) return;
-  first_number_ = U32At(data, 0);
+  first_number_ = classes.FirstNumber();
   for (std::size_t i = 0; i < declarations.size(); ++i) {
     const auto& [low, high] = classes.ranges[i];
     if (low != high) continue;

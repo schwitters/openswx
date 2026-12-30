@@ -549,8 +549,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   }
   const auto earlier = FindDeclarations(configuration_data);
   auto dimensions =
-      ReadDimensions(data, declarations, classes.by_number, earlier,
-                     named.parameters, owners, result.features.size());
+      ReadDimensions(data, declarations, classes, earlier, named.parameters,
+                     owners, result.features.size());
   result.dimensions_without_feature = dimensions.without_feature;
   const StreamClasses stream_classes{declarations, classes, earlier};
   const FaceReader faces(data, stream_classes);

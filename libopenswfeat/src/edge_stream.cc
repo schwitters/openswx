@@ -25,7 +25,8 @@
 // The references to the selected edges follow. They have the same fields behind
 // those that all references have in common, or only the number of an edge from
 // the list. Other references, such as those of dimensions, look the same. Some
-// references are in front of the list already.
+// references are in front of the list already. They have zero instead of the
+// number of edges.
 //
 // The faces of a face fillet (moFaceBlendItem_c) have the same fields as an
 // edge, but there is no number of edges in front of them.
@@ -106,8 +107,14 @@ std::optional<ReplacedEdges> ReadReplacedEdges(std::span<const uint8_t> data,
   begin = std::min(begin, data.size());
   auto marks = FindEdges(data.subspan(begin));
   if (marks.empty()) return std::nullopt;
-  const std::size_t count = CountAt(data, tags, begin + marks.front());
-  if (count == 0 || count > marks.size()) return std::nullopt;
+  // Selected edges can come first. They have zero in front of them.
+  std::size_t count = 0;
+  const auto first = std::ranges::find_if(marks, [&](std::size_t mark) {
+    count = CountAt(data, tags, begin + mark);
+    return count != 0;
+  });
+  marks.erase(marks.begin(), first);
+  if (marks.empty() || count > marks.size()) return std::nullopt;
   marks.resize(count);
   ReplacedEdges result;
   for (const std::size_t mark : marks) {
