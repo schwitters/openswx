@@ -820,6 +820,41 @@ TEST(DrawingShadingTest, ShadesCroppedViewByOrderOfTheStates) {
       ColourAt(read({closed, open, open}, "Closed", "Open"), 0.6, 0.5));
 }
 
+TEST(DrawingShadingTest, ShadesWholeViewsByOrderOfTheStates) {
+  // Both states have the size that both views show, but only the second one
+  // has its part in the middle.
+  const Component closed{
+      "part-1@asm",
+      {},
+      {5, 0, 0},
+      1.0,
+      {},
+      {},
+      std::array<Vec3, 2>{Vec3{-2.6, 1.6, 0.1}, Vec3{-5.7, -0.8, 0}}};
+  Component open = closed;
+  open.translation = {0.5, 0, 0};
+  open.box = {Vec3{1.9, 1.6, 0.1}, Vec3{-1.2, -0.8, 0}};
+  const auto read = [](const std::vector<Component>& components,
+                       std::string_view second) {
+    const Bytes view = Definition(DrawingDisplayMode::kShaded, kIdentity);
+    return TwoViews(view, view, CacheOfOtherView(components), "Closed", second);
+  };
+  const auto by_order = read({closed, open}, "Open");
+  EXPECT_TRUE(ColourAt(by_order, 0.6, 0.5));
+  // Nothing but the order tells the states.
+  EXPECT_TRUE(std::find(by_order.views_matched_by_order.begin(),
+                        by_order.views_matched_by_order.end(),
+                        "View2") != by_order.views_matched_by_order.end());
+
+  // The views have another size than the states.
+  Component small_closed = closed, small_open = open;
+  small_closed.box = {Vec3{-2.7, 1.6, 0.1}, Vec3{-5.7, -0.8, 0}};
+  small_open.box = {Vec3{1.8, 1.6, 0.1}, Vec3{-1.2, -0.8, 0}};
+  EXPECT_FALSE(ColourAt(read({small_closed, small_open}, "Open"), 0.6, 0.5));
+  // There are more states than configurations.
+  EXPECT_FALSE(ColourAt(read({closed, open}, "Closed"), 0.6, 0.5));
+}
+
 /// The definition of a view that is cropped to a pentagon around (0.5, 0.5).
 Bytes FreelyCroppedDefinition(uint32_t colours) {
   Bytes data = Definition(DrawingDisplayMode::kShaded, kIdentity);

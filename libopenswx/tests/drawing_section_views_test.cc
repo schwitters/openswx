@@ -125,6 +125,27 @@ TEST(DrawingSectionViewsTest, NamesBucketsOfParallelSections) {
   EXPECT_EQ(buckets[2].name, "c");
 }
 
+TEST(DrawingSectionViewsTest, SkipsFolderBeforeTheView) {
+  Bytes data;
+  AppendSection(data, "Model-SectionAssembly-1", 40u, 9);
+  const auto views = ReadSectionViews(data);
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].view_id, 140u);
+  EXPECT_EQ(views[0].next_id, 40u);
+  std::vector<DrawingViewPlacement> placements = {
+      AppendView(data, "A-A", 40u, -1, 0.5)};
+  constexpr std::string_view kComponent = "part-1@Model-SectionAssembly-1/x";
+  std::vector<CachedDrawingView> buckets = {Bucket("a", kComponent, -1, 0.5)};
+  ResolveSectionBuckets(data, placements, buckets);
+  EXPECT_EQ(buckets[0].name, "A-A");
+
+  // The first entry is a view, so the next one is another view.
+  placements.push_back(AppendView(data, "B-B", 140u, -1, 0.5));
+  buckets = {Bucket("a", kComponent, -1, 0.5)};
+  ResolveSectionBuckets(data, placements, buckets);
+  EXPECT_EQ(buckets[0].name, "B-B");
+}
+
 TEST(DrawingSectionViewsTest, DoesNotGuess) {
   Bytes data;
   AppendSection(data, "Model-SectionAssembly-1", 40u);
@@ -163,6 +184,14 @@ TEST(DrawingSectionViewsTest, JoinsPiecesOnTheSheet) {
   EXPECT_TRUE(buckets[0].on_sheet);
   EXPECT_TRUE(buckets[0].joined_pieces);
   EXPECT_EQ(buckets[0].source_lines.size(), 2u);
+
+  // A view along the z axis has the direction of the sheet.
+  const std::vector<DrawingViewPlacement> along_z = {
+      AppendView(data, "A-A", 40u, 1, 0.5)};
+  buckets = {piece(-0.08), piece(0.08)};
+  ResolveSectionBuckets(data, along_z, buckets);
+  ASSERT_EQ(buckets.size(), 1u);
+  EXPECT_TRUE(buckets[0].joined_pieces);
 
   // The second one is outside of the view, so it belongs to another one.
   buckets = {piece(-0.08), piece(0.2)};

@@ -50,8 +50,23 @@ Entities ReadBitmapFile(Bytes data, const Picture& picture) {
   return std::vector<DrawingEntity>{std::move(*image)};
 }
 
+/// Whether the content of the object is an enhanced metafile itself. The size
+/// of its header is in front of it.
+bool IsEnhancedMetafile(Bytes contents) {
+  constexpr uint32_t kHeaderRecord = 1;
+  constexpr uint32_t kSignature = 0x464D4520;  // " EMF"
+  RecordReader reader(contents);
+  reader.Take(4);
+  const bool is_header = reader.U32() == kHeaderRecord;
+  reader.Take(36);  // size, bounds and frame
+  return is_header && reader.U32() == kSignature && reader.ok();
+}
+
 /// The metafile that a program stored as the picture of its object.
-Entities ReadPresentation(Bytes stream, const Picture& picture) {
+///
+/// @param any_aspect Whether the picture is right for every purpose.
+Entities ReadPresentation(Bytes stream, const Picture& picture,
+                          bool any_aspect) {
   constexpr uint32_t kStandardFormat = 0xFFFFFFFF;
   constexpr uint32_t kMetafile = 3;
   constexpr uint32_t kContentAspect = 1;
@@ -61,7 +76,7 @@ Entities ReadPresentation(Bytes stream, const Picture& picture) {
   // The target device is empty: its size includes the size itself.
   if (reader.U32() != 4) return std::nullopt;
   // Pictures for other purposes, such as icons, can be outdated.
-  if (reader.U32() != kContentAspect) return std::nullopt;
+  if (reader.U32() != kContentAspect && !any_aspect) return std::nullopt;
   reader.Take(20);  // index, flags, reserved, width and height
   const Bytes metafile = reader.Take(reader.U32());
   if (!reader.ok()) return std::nullopt;
@@ -85,7 +100,10 @@ Entities ReadObject(const EmbeddedObject& object, const Picture& picture) {
     if (auto entities = ReadBitmapFile(object.native.subspan(4), picture))
       return entities;
   }
-  if (auto entities = ReadPresentation(object.presentation, picture))
+  // An enhanced metafile is stored as a simple one, too. That is no icon, even
+  // if it is called so.
+  if (auto entities = ReadPresentation(object.presentation, picture,
+                                       IsEnhancedMetafile(object.contents)))
     return entities;
   return ReadStaticPicture(object.contents, picture);
 }

@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstring>
 #include <span>
 #include <string>
@@ -74,21 +75,29 @@ void AppendRecord(ByteVector& metafile, uint32_t function,
   Append(metafile, parameters);
 }
 
-ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E,
-                        uint32_t aspect = 1) {
+/// The header and the size of the window.
+ByteVector BeginMetafile(uint32_t window_width) {
   ByteVector metafile(18);
   ByteVector window;
   Append(window, 2, 2);
   Append(window, window_width, 2);
   AppendRecord(metafile, 0x020C, window);
-  AppendRecord(metafile, other_record, {});
+  return metafile;
+}
+
+/// Draws a bitmap of three by two pixels in its size.
+void AppendStretch(ByteVector& metafile, uint32_t operation,
+                   const ByteVector& bitmap) {
   ByteVector stretch;
-  Append(stretch, 0x00CC0020, 4);
+  Append(stretch, operation, 4);
   Append(stretch, 0, 2);
   for (const uint64_t value : {2, 3, 0, 0, 2, 3, 0, 0})
     Append(stretch, value, 2);
-  Append(stretch, PaletteBitmap());
+  Append(stretch, bitmap);
   AppendRecord(metafile, 0x0F43, stretch);
+}
+
+ByteVector PresentationOf(ByteVector metafile, uint32_t aspect = 1) {
   AppendRecord(metafile, 0, {});
   ByteVector data;
   for (const uint64_t value :
@@ -97,6 +106,14 @@ ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E,
   Append(data, metafile.size(), 4);
   Append(data, metafile);
   return data;
+}
+
+ByteVector Presentation(uint32_t window_width, uint32_t other_record = 0x1E,
+                        uint32_t aspect = 1) {
+  ByteVector metafile = BeginMetafile(window_width);
+  AppendRecord(metafile, other_record, {});
+  AppendStretch(metafile, 0x00CC0020, PaletteBitmap());
+  return PresentationOf(std::move(metafile), aspect);
 }
 
 ByteVector Object(std::u16string name, ByteVector stream) {
@@ -249,6 +266,116 @@ TEST(DrawingOleItemsTest, ReadsMetafileWithOneBitmap) {
   EXPECT_DOUBLE_EQ(Image(result.value(), 1).width, (0.3 - 0.1) / 2);
   // The last one is an icon, not the content.
   EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{9, 10}));
+}
+
+/// Two rows of three pixels. The first color is the left one at the bottom.
+ByteVector ColorBitmap(const std::array<uint32_t, 6>& colors) {
+  ByteVector data = BitmapHeader(3, 2, 32);
+  for (const uint32_t color : colors) Append(data, color, 4);
+  return data;
+}
+
+TEST(DrawingOleItemsTest, ReadsMetafileWithMaskedBitmap) {
+  constexpr uint32_t kPaint = 0x00EE0086, kAnd = 0x008800C6;
+  constexpr uint32_t kWhite = 0xFFFFFF, kGreen = 0x00FF00;
+  const ByteVector mask = ColorBitmap({0, kWhite, 0, kWhite, kWhite, 0});
+  const ByteVector colors =
+      ColorBitmap({kWhite, kGreen, kWhite, kWhite, 0, kWhite});
+  const auto object = [](ByteVector metafile) {
+    return Object(u"\u0002OlePres000", PresentationOf(std::move(metafile)));
+  };
+  ByteVector good = BeginMetafile(3);
+  AppendStretch(good, kPaint, mask);
+  AppendStretch(good, kAnd, colors);
+  // A command that keeps the picture.
+  ByteVector keep;
+  Append(keep, 0x00AA0029, 4);
+  keep.resize(18);
+  AppendRecord(good, 0x0940, keep);
+
+  // The same mask in black and white, but without a palette.
+  ByteVector bits = BitmapHeader(3, 2, 1);
+  Append(bits, 0x40, 4);
+  Append(bits, 0xC0, 4);
+  ByteVector no_palette = BeginMetafile(3);
+  AppendStretch(no_palette, kPaint, bits);
+  AppendStretch(no_palette, kAnd, colors);
+
+  ByteVector only_mask = BeginMetafile(3);
+  AppendStretch(only_mask, kPaint, mask);
+  ByteVector only_colors = BeginMetafile(3);
+  AppendStretch(only_colors, kAnd, colors);
+  // The green pixel would mix with the picture below.
+  ByteVector mixed = BeginMetafile(3);
+  AppendStretch(mixed, kPaint, ColorBitmap({0, 0, 0, 0, 0, 0}));
+  AppendStretch(mixed, kAnd, colors);
+  ByteVector between = BeginMetafile(3);
+  AppendStretch(between, kPaint, mask);
+  AppendStretch(between, 0x00CC0020, colors);
+  AppendStretch(between, kAnd, colors);
+
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({object(good), object(only_mask), object(only_colors),
+             object(mixed), object(between), object(no_palette)}));
+
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 2u);
+  EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{8, 9, 10, 11}));
+  EXPECT_EQ(Image(result.value(), 0).rgba, Image(result.value(), 1).rgba);
+  const ByteVector rgba = Image(result.value(), 0).rgba;
+  ASSERT_EQ(rgba.size(), 24u);
+  // The top row is the last one.
+  ByteVector alpha;
+  for (std::size_t index = 3; index < rgba.size(); index += 4)
+    alpha.push_back(rgba[index]);
+  EXPECT_EQ(alpha, (ByteVector{0xFF, 0xFF, 0, 0, 0xFF, 0}));
+  EXPECT_EQ(rgba[4], 0u);
+  EXPECT_EQ(rgba[17], 0xFFu);
+  EXPECT_EQ(rgba[16], 0u);
+}
+
+TEST(DrawingOleItemsTest, ReadsEnhancedMetafileFromItsPresentation) {
+  // The metafile is called an icon.
+  const ByteVector presentation = Presentation(3, 0x1E, 4);
+  ByteVector contents;
+  for (const uint32_t value : {108, 1, 108}) Append(contents, value, 4);
+  contents.resize(44);
+  Append(contents, 0x464D4520, 4);
+  contents.resize(112);
+  const auto read = [&](std::span<const uint8_t> content) {
+    EmbeddedObject object;
+    object.number = 7;
+    object.presentation = presentation;
+    object.contents = content;
+    return DrawingGeometryReader::ReadOleItems(
+        ItemsWithStorages({{"CRectItem", 0, 7}}, true, 12),
+        std::span(&object, 1));
+  };
+  const auto result = read(contents);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().entities.size(), 1u);
+  const auto truncated = read(std::span(contents).first(47));
+  ASSERT_TRUE(truncated.ok()) << truncated.error();
+  EXPECT_EQ(truncated.value().unsupported.size(), 1u);
+}
+
+TEST(DrawingOleItemsTest, ReadsBitmapWithColorMasks) {
+  const auto bitmap = [](uint32_t red) {
+    ByteVector data = BitmapHeader(1, 1, 32, 3);
+    for (const uint32_t mask : {red, 0x00FF00u, 0x0000FFu})
+      Append(data, mask, 4);
+    Append(data, 0xFF332211, 4);
+    return data;
+  };
+  const auto result = DrawingGeometryReader::ReadOleItems(
+      Items({BitmapObject(bitmap(0xFF0000), 14 + 40 + 12),
+             BitmapObject(bitmap(0xFF000000), 14 + 40 + 12),
+             BitmapObject(BitmapHeader(1, 1, 32, 3), 14 + 40)}));
+  ASSERT_TRUE(result.ok()) << result.error();
+  ASSERT_EQ(result.value().entities.size(), 1u);
+  EXPECT_EQ(Image(result.value(), 0).rgba,
+            (ByteVector{0x33, 0x22, 0x11, 0xFF}));
+  EXPECT_EQ(result.value().unsupported, (std::vector<uint32_t>{8, 9}));
 }
 
 TEST(DrawingOleItemsTest, ReadsStaticPictures) {

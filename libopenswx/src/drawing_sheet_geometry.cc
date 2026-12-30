@@ -894,6 +894,9 @@ FindMeshes(const FaceGroups &groups,
       any[model] = component.source_group_offset;
       if (!is_in_section(component))
         whole[model] = component.source_group_offset;
+    } else if (IsEmpty(component)) {
+      // A suppressed component stays without a mesh.
+      continue;
     } else if (const auto mesh = whole.find(model); mesh != whole.end()) {
       meshes[&component] = mesh->second;
     } else {
@@ -1794,12 +1797,19 @@ bool FillsClipBounds(const DrawingViewPlacement &placement,
   return false;
 }
 
-// The faces of an assembly in the configuration of a cropped view, for old
-// versions that do not store the configuration of a state. They store one state
-// for each configuration that the shaded views show, in the order of the views.
-// Returns nothing unless the size of another view proves this order for the
-// drawing and no size contradicts it.
-std::vector<FaceTessellation> FacesOfConfigurationByOrder(
+struct OrderedFaces {
+  std::vector<FaceTessellation> faces;
+  // Whether the size of a view proves the order for the drawing.
+  bool is_proved = false;
+  // Whether the faces fill the view.
+  bool fill_view = false;
+};
+
+// The faces of an assembly in the configuration of a view, for old versions
+// that do not store the configuration of a state. They store one state for each
+// configuration that the shaded views show, in the order of the views. Returns
+// no faces if a size contradicts this.
+OrderedFaces FacesOfConfigurationByOrder(
     std::span<const DrawingViewPlacement> placements,
     const DrawingViewPlacement &placement,
     const std::map<std::string, std::string> &documents,
@@ -1841,7 +1851,7 @@ std::vector<FaceTessellation> FacesOfConfigurationByOrder(
   if (order.size() != states.size() ||
       std::any_of(states.begin(), states.end(), stored))
     return {};
-  bool is_proved = false;
+  OrderedFaces result;
   for (const DrawingViewPlacement *view : views) {
     std::vector<std::string_view> filling;
     for (std::size_t index = 0u; index < states.size(); ++index) {
@@ -1853,19 +1863,16 @@ std::vector<FaceTessellation> FacesOfConfigurationByOrder(
     const std::string_view value = ValueOfView(configurations, *view);
     if (std::find(filling.begin(), filling.end(), value) == filling.end())
       return {};
-    is_proved |= filling.size() == 1u;
+    result.is_proved |= filling.size() == 1u;
   }
   const auto found = std::find(order.begin(), order.end(), shown);
-  if (!is_proved || found == order.end())
+  if (found == order.end())
     return {};
-  // The view does not show the components without geometry in this state, even
-  // if another state has their mesh.
-  std::vector<const DrawingComponent *> visible =
-      states[static_cast<std::size_t>(found - order.begin())].components;
-  std::erase_if(visible, [](const DrawingComponent *component) {
-    return IsEmpty(*component);
-  });
-  return PlaceFaces(visible, faces, components);
+  const AssemblyState &state =
+      states[static_cast<std::size_t>(found - order.begin())];
+  result.fill_view = FillsClipBounds(placement, state);
+  result.faces = PlaceFaces(state.components, faces, components);
+  return result;
 }
 
 // Returns the number of colours of the view. Its object has a table with them:
@@ -2532,9 +2539,13 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
     // Those of a section can be joined already.
     target.joined_pieces |= own.size() > 1u;
     for (std::size_t k = 1u; k < own.size(); ++k) {
-      const auto &lines = buckets[own[k].bucket].source_lines;
+      const CachedDrawingView &piece = buckets[own[k].bucket];
+      const auto &lines = piece.source_lines;
+      const auto &hatch = piece.hatch_lines;
       target.source_lines.insert(target.source_lines.end(), lines.begin(),
                                  lines.end());
+      target.hatch_lines.insert(target.hatch_lines.end(), hatch.begin(),
+                                hatch.end());
       merged[own[k].bucket] = true;
     }
   }
@@ -2759,19 +2770,29 @@ bool CanBeCropped(const DrawingViewPlacement &view,
       });
 }
 
+// The known views that have to confirm the order of the others.
+enum class OrderedViews {
+  kAll,
+  // Without those that only the place on the sheet told.
+  kNotPlaced,
+  // Without the sections, too. They can be out of order.
+  kModelOnly,
+};
+
 // The buckets have the order of the views, apart from those of alternate
 // positions and of some broken views. If the known pairs confirm it, a bucket
 // between two of them belongs to a view between them. A view can have further
 // buckets, so a pair counts only if the order leaves no other choice. Returns
-// nothing if the known pairs are not in order. Those that only the place on the
-// sheet told are left out if `use_placed` is false.
+// nothing if the known pairs are not in order.
 std::optional<std::vector<ViewMatch>>
 MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
                        const std::vector<DrawingViewPlacement> &placements,
                        const std::vector<std::optional<std::size_t>> &owners,
-                       bool use_placed) {
+                       OrderedViews used) {
   const auto is_left_out = [&](const CachedDrawingView &bucket) {
-    return bucket.only_placed && !use_placed;
+    return (bucket.only_placed && used != OrderedViews::kAll) ||
+           (used == OrderedViews::kModelOnly &&
+            internal::AssemblyNumberOf(bucket).has_value());
   };
   std::vector<std::size_t> views(placements.size());
   std::iota(views.begin(), views.end(), std::size_t{0u});
@@ -2857,11 +2878,23 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
   };
   std::vector<std::size_t> open_buckets, free_views;
   std::set<std::string> claimed;
+  // A section assembly belongs to one view. If that is known, the pieces left
+  // over on the sheet do not belong to another one.
+  std::set<uint32_t> claimed_sections;
+  for (const CachedDrawingView &bucket : buckets) {
+    const auto section = internal::AssemblyNumberOf(bucket);
+    if (section && !unresolved(bucket))
+      claimed_sections.insert(*section);
+  }
+  const auto is_left_over = [&](const CachedDrawingView &bucket) {
+    const auto section = internal::AssemblyNumberOf(bucket);
+    return section && claimed_sections.contains(*section) && IsFlat(bucket);
+  };
   for (std::size_t i = 0u; i < buckets.size(); ++i) {
-    if (unresolved(buckets[i]))
-      open_buckets.push_back(i);
-    else
+    if (!unresolved(buckets[i]))
       claimed.insert(buckets[i].name);
+    else if (!is_left_over(buckets[i]))
+      open_buckets.push_back(i);
   }
   for (std::size_t j = 0u; j < placements.size(); ++j) {
     if (!claimed.contains(placements[j].name))
@@ -2895,9 +2928,12 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
   for (const ViewMatch &match : matches)
     owners[match.bucket] = match.view;
   // Detail views can be out of order.
-  auto between = MatchBetweenKnownViews(buckets, placements, owners, true);
-  if (!between || between->empty())
-    between = MatchBetweenKnownViews(buckets, placements, owners, false);
+  std::optional<std::vector<ViewMatch>> between;
+  for (const OrderedViews used : {OrderedViews::kAll, OrderedViews::kNotPlaced,
+                                  OrderedViews::kModelOnly}) {
+    if (!between || between->empty())
+      between = MatchBetweenKnownViews(buckets, placements, owners, used);
+  }
   if (between)
     matches.insert(matches.end(), between->begin(), between->end());
   std::vector<std::string> by_order;
@@ -2929,6 +2965,29 @@ bool HasUsableEdges(const DrawingViewPlacement &placement,
                     const CachedDrawingView &bucket) {
   return HasActiveEdges(placement, bucket) ||
          (bucket.on_sheet && !bucket.source_lines.empty());
+}
+
+// Whether the edges can only be those of the view without breaks: They are
+// within its clip rectangle, but not within that of the broken view.
+bool IsWithoutBreaks(const DrawingViewPlacement &whole, const Rect2 &broken,
+                     const CachedDrawingView &bucket) {
+  constexpr double kToleranceM = 1e-4;
+  const auto is_within = [&](const Rect2 &bounds, const Vec3 &point) {
+    const double x = whole.scale * ColumnDot(whole.model_to_view, 0u, point) +
+                     whole.translation.x;
+    const double y = whole.scale * ColumnDot(whole.model_to_view, 1u, point) +
+                     whole.translation.y;
+    return x > bounds.min.x - kToleranceM && x < bounds.max.x + kToleranceM &&
+           y > bounds.min.y - kToleranceM && y < bounds.max.y + kToleranceM;
+  };
+  const auto all_within = [&](const Rect2 &bounds) {
+    return std::all_of(bucket.source_lines.begin(), bucket.source_lines.end(),
+                       [&](const Line3D &line) {
+                         return is_within(bounds, line.start) &&
+                                is_within(bounds, line.end);
+                       });
+  };
+  return all_within(whole.clip_bounds) && !all_within(broken);
 }
 
 // The cache has the pieces of a broken view on the sheet, the edges of the
@@ -2980,6 +3039,21 @@ bool PrepareBrokenView(std::vector<CachedDrawingView> &buckets,
       continue;
     model = &bucket;
     ++models;
+  }
+  // Without the outlines of round faces, the edges do not fill the rectangle.
+  if (models == 0u) {
+    for (CachedDrawingView &bucket : buckets) {
+      if (bucket.name != placement.name)
+        continue;
+      model = &bucket;
+      ++models;
+    }
+    if (models == 1u &&
+        (model->on_sheet || IsFlat(*model) ||
+         !HasUsableEdges(placement, *model) ||
+         !MatchesScaleAndDirection(whole, *model) ||
+         !IsWithoutBreaks(whole, placement.clip_bounds, *model)))
+      models = 0u;
   }
   if (models != 1u && has_edges)
     return false;
@@ -3689,13 +3763,22 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
             ValueOfView(keyword_views->configurations, placement),
             has_one_configuration(
                 ValueOfView(keyword_views->documents, placement)));
+      const auto outlined = outlined_views.find(placement.name);
       if (model_faces.empty() &&
           placement.display_mode == DrawingDisplayMode::kShaded &&
-          outlined_views.contains(placement.name) &&
-          outlined_views.at(placement.name).cropped)
-        model_faces = FacesOfConfigurationByOrder(
+          (outlined == outlined_views.end() || outlined->second.cropped)) {
+        OrderedFaces ordered = FacesOfConfigurationByOrder(
             placements, placement, keyword_views->documents,
             keyword_views->configurations, face_tessellations, components);
+        // A cropped view cannot be compared with the size of the faces. Another
+        // view has to prove the order then.
+        const bool is_cropped = outlined != outlined_views.end();
+        if (is_cropped ? ordered.is_proved : ordered.fill_view) {
+          model_faces = std::move(ordered.faces);
+          if (!ordered.is_proved && !model_faces.empty())
+            report(sheet.views_matched_by_order, placement.name);
+        }
+      }
       if (model_faces.empty() &&
           placement.display_mode == DrawingDisplayMode::kShaded) {
         if (const DrawingViewPlacement *parent = find_enlarged(placement))

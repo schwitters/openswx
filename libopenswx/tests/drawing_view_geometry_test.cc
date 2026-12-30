@@ -4272,6 +4272,40 @@ TEST(DrawingViewGeometryTest, BreaksWholeModelIfPieceIsMissing) {
   ExpectPiecesOfModel(DrawBrokenView({{{{-0.05, -0.05}, {0.0, 0.09}}}}));
 }
 
+// The edges lack the outlines of round faces, so they do not fill the view.
+TEST(DrawingViewGeometryTest, BreaksViewWithoutOutlinesOfRoundFaces) {
+  const auto draw = [](double start, double end) {
+    const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                           "<View Name=\"V\"/></Sheet></Keywords>";
+    auto cache = UnnamedBucketFixture();
+    SetF64(cache, cache.size() - 48u, start);
+    SetF64(cache, cache.size() - 24u, end);
+    AppendUtf16(cache, "part@V");
+    return DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), BrokenViewFixture(), cache, {}, "A");
+  };
+  const auto broken = draw(-0.9, 1.3);
+  ASSERT_TRUE(broken.ok()) << broken.error();
+  ASSERT_EQ(broken.value().entities.size(), 2u);
+  const auto *left = std::get_if<Line2D>(&broken.value().entities[0]);
+  const auto *right = std::get_if<Line2D>(&broken.value().entities[1]);
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  EXPECT_NEAR(left->start.x, 0.06, 1e-7);
+  EXPECT_NEAR(left->end.x, 0.10, 1e-7);
+  EXPECT_NEAR(right->start.x, 0.11, 1e-7);
+  EXPECT_NEAR(right->end.x, 0.18, 1e-7);
+
+  // Edges within the broken view do not tell that they are those of the whole.
+  const auto unknown = draw(-0.4, 0.8);
+  ASSERT_TRUE(unknown.ok()) << unknown.error();
+  ASSERT_EQ(unknown.value().entities.size(), 1u);
+  const auto *line = std::get_if<Line2D>(&unknown.value().entities[0]);
+  ASSERT_NE(line, nullptr);
+  EXPECT_NEAR(line->start.x, 0.06, 1e-7);
+  EXPECT_NEAR(line->end.x, 0.18, 1e-7);
+}
+
 TEST(DrawingViewGeometryTest, PrefersAllPiecesOnSheetToWholeModel) {
   const auto result = DrawBrokenView(
       {{{{-0.05, -0.05}, {0.0, 0.09}}}, {{{0.01, -0.05}, {0.09, 0.09}}}});
@@ -4393,6 +4427,112 @@ TEST(DrawingViewGeometryTest, DrawsAllPartsOfBrokenView) {
   EXPECT_NEAR(left->end.x, 0.09, 1e-12);
   EXPECT_NEAR(right->start.x, 0.12, 1e-12);
   EXPECT_NEAR(right->end.y, 0.19, 1e-12);
+}
+
+TEST(DrawingViewGeometryTest, DrawsHatchOfAllPartsOfBrokenView) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/></Sheet></Keywords>";
+  auto cache = UnnamedBucketFixture();
+  cache.resize(24u);
+  AppendFlatBucket(cache, {-0.05, -0.05}, {-0.01, 0.09});
+  // The class name takes the place of the class token.
+  cache.erase(cache.begin() + 24, cache.begin() + 26);
+  AppendNumberedRecord(cache, 0xFFFFFFFFu, -0.04, -0.03);
+  AppendFlatBucket(cache, {0.02, -0.05}, {0.09, 0.09});
+  AppendNumberedRecord(cache, 0xFFFFFFFFu, 0.05, 0.06);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), PlacementFixture("V"), cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  std::vector<double> hatch;
+  for (const DrawingEntity &entity : result.value().entities) {
+    const auto *line = std::get_if<Line2D>(&entity);
+    if (line != nullptr && line->style.source_line_weight == 0)
+      hatch.push_back(line->start.x);
+  }
+  ASSERT_EQ(hatch.size(), 2u);
+  EXPECT_NEAR(hatch[0], 0.06, 1e-12);
+  EXPECT_NEAR(hatch[1], 0.15, 1e-12);
+}
+
+// Appends an entry of the history of the drawing.
+void AppendHistoryEntry(std::vector<uint8_t> &data, uint32_t id,
+                        std::string_view name) {
+  AppendUtf16(data, "Created");
+  AppendU32(data, id);
+  AppendUtf16(data, name);
+}
+
+// The object of the section view S, which the history assigns to the section
+// assembly 1. It looks along the y axis in the scale 1:5.
+std::vector<uint8_t> SectionViewFixture() {
+  constexpr uint32_t kId = 40u;
+  std::vector<uint8_t> data;
+  AppendHistoryEntry(data, 0u, "asm-SectionAssembly-1");
+  for (uint32_t folder = 1u; folder <= 8u; ++folder)
+    AppendHistoryEntry(data, folder, "Folder");
+  AppendHistoryEntry(data, kId, "View");
+  auto view = PlacementFixture("S", {1, 0, 0, 0, 0, 1, 0, -1, 0}, 0.9);
+  SetF64(view, 179u, 0.2);
+  // It follows the name and eight other bytes.
+  view[16] = static_cast<uint8_t>(kId);
+  data.insert(data.end(), view.begin(), view.end());
+  return data;
+}
+
+// Appends the bucket of view S.
+void AppendSectionBucket(std::vector<uint8_t> &cache) {
+  const std::size_t offset = cache.size();
+  AppendUnnamedBucket(cache, 0.0, 0.1, 5.0);
+  SetF64(cache, offset + 2u + 8u, -1.0);
+  SetF64(cache, offset + 2u + 16u, 0.0);
+  AppendUtf16(cache, "part-1@asm-SectionAssembly-1/part-1@asm");
+}
+
+TEST(DrawingViewGeometryTest, KeepsRestOfSectionOutOfOtherViews) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"S\"/><View Name=\"V\"/>"
+                         "</Sheet></Keywords>";
+  auto definition = SectionViewFixture();
+  const auto view = PlacementFixture("V");
+  definition.insert(definition.end(), view.begin(), view.end());
+  const auto views_without_edges = [&](std::string_view component) {
+    auto cache = UnnamedBucketFixture();
+    cache.resize(24u);
+    AppendFlatBucket(cache, {0.01, 0.01}, {0.02, 0.02});
+    cache.erase(cache.begin() + 24, cache.begin() + 26);
+    AppendUtf16(cache, component);
+    AppendSectionBucket(cache);
+    const auto result = DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(kw), definition, cache, {}, "A");
+    EXPECT_TRUE(result.ok()) << result.error();
+    return result.ok() ? result.value().views_without_edges
+                       : std::vector<std::string>{"error"};
+  };
+  EXPECT_EQ(views_without_edges("part-1@asm-SectionAssembly-1/part-2@asm"),
+            (std::vector<std::string>{"V"}));
+  EXPECT_TRUE(views_without_edges("part-1@asm").empty());
+}
+
+// The section precedes the other views, but its bucket does not.
+TEST(DrawingViewGeometryTest, MatchesInOrderDespiteSectionOutOfOrder) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"S\"/><View Name=\"V\"/>"
+                         "<View Name=\"W\"/></Sheet></Keywords>";
+  auto definition = SectionViewFixture();
+  const auto view = PlacementFixture("V");
+  definition.insert(definition.end(), view.begin(), view.end());
+  auto cropped = PlacementFixture("W", {1, 0, 0, 0, 0, 1, 0, -1, 0}, 0.3);
+  SetF64(cropped, 179u, 0.25);
+  definition.insert(definition.end(), cropped.begin(), cropped.end());
+  auto cache = UnnamedBucketFixture();
+  AppendSectionBucket(cache);
+  AppendUnnamedBucket(cache, 0.1, 0.2, 4.0);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(kw), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"W"}));
 }
 
 // Older versions leave the margin of a detail view around a broken view, too.

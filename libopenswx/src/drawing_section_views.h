@@ -11,6 +11,7 @@
 // assembly, its planes and folders, and then the view that shows it.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,11 +27,20 @@ struct SectionView {
   /// its own.
   uint32_t assembly_number = 0;
   uint32_t view_id = 0;
+  /// The identifier of the next entry. In newer versions, a folder for the
+  /// equations precedes the view. Then `view_id` is that of the folder, which
+  /// no view has, and this one is that of the view.
+  std::optional<uint32_t> next_id;
 };
 
 /// Reads the pairs from the history of the drawing.
 [[nodiscard]] std::vector<SectionView> ReadSectionViews(
     std::span<const uint8_t> definition);
+
+/// The number of the section assembly that the components of the bucket name.
+/// Returns nothing if they name none or several.
+[[nodiscard]] std::optional<uint32_t> AssemblyNumberOf(
+    const CachedDrawingView& bucket);
 
 /// Gives each bucket that shows a section assembly the name of its view, if the
 /// history, the scale and the direction leave no other choice. Buckets with a

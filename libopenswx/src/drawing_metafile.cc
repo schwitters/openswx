@@ -148,7 +148,11 @@ class Player {
   /// Returns false if the record is damaged or not supported.
   bool Play(uint32_t function, RecordReader record);
 
-  std::vector<DrawingEntity> TakeEntities() && { return std::move(entities_); }
+  /// Returns nothing if the colors of a mask are missing.
+  std::optional<std::vector<DrawingEntity>> TakeEntities() && {
+    if (mask_ && mask_->is_visible) return std::nullopt;
+    return std::move(entities_);
+  }
 
  private:
   [[nodiscard]] bool HasWindow() const {
@@ -178,7 +182,19 @@ class Player {
   void FillBox(Box box, uint32_t rgb);
   void AddPolygons(const std::vector<std::vector<Vec2>>& loops);
   bool AddText(RecordReader& record);
+  /// Height, width, y and x in the bitmap and in the picture.
+  using BitmapBox = std::array<int, 8>;
+  struct Mask {
+    BitmapBox box{};
+    RasterImage2D image;
+    /// Whether it changes the picture.
+    bool is_visible = false;
+    /// The number of entities below it.
+    std::size_t entities = 0;
+  };
   bool AddBitmap(RecordReader& record, bool has_usage);
+  /// Makes the parts of `image` transparent that the last mask left out.
+  bool ApplyMask(const BitmapBox& box, RasterImage2D& image);
 
   PictureFrame frame_;
   std::string source_;
@@ -186,6 +202,7 @@ class Player {
   std::vector<State> saved_;
   std::map<uint32_t, Object> objects_;
   std::vector<DrawingEntity> entities_;
+  std::optional<Mask> mask_;
 };
 
 bool Player::AddObject(RecordReader& record, Object object) {
@@ -330,21 +347,43 @@ bool Player::AddText(RecordReader& record) {
   return true;
 }
 
+bool Player::ApplyMask(const BitmapBox& box, RasterImage2D& image) {
+  if (!mask_ || mask_->box != box || mask_->entities != entities_.size() ||
+      mask_->image.rgba.size() != image.rgba.size())
+    return false;
+  const std::vector<uint8_t>& mask = mask_->image.rgba;
+  for (std::size_t pixel = 0; pixel < image.rgba.size(); pixel += 4) {
+    // The mask has painted white where the image is.
+    const auto all = [&](const std::vector<uint8_t>& rgba, uint8_t value) {
+      return rgba[pixel] == value && rgba[pixel + 1] == value &&
+             rgba[pixel + 2] == value;
+    };
+    if (all(mask, 0xFF)) continue;
+    // Elsewhere, white keeps the picture. Another color would mix with it.
+    if (!all(mask, 0) || !all(image.rgba, 0xFF)) return false;
+    image.rgba[pixel + 3] = 0;
+  }
+  mask_.reset();
+  return true;
+}
+
 bool Player::AddBitmap(RecordReader& record, bool has_usage) {
   constexpr uint32_t kCopyPixels = 0x00CC0020;
   constexpr uint32_t kCombinePixels = 0x00EE0086;
+  constexpr uint32_t kMaskedPixels = 0x008800C6;
   const uint32_t operation = record.U32();
   if (has_usage && record.U16() != 0) return false;
-  // Height, width, y and x in the bitmap and in the picture.
-  std::array<int, 8> box{};
+  BitmapBox box{};
   for (int& value : box) value = record.I16();
   auto image = ReadBitmap(record.rest(), 0);
   if (!record.ok() || !image) return false;
   if (operation == kCombinePixels) {
-    // Black pixels do not change the picture.
-    for (std::size_t index = 0; index < image->rgba.size(); ++index) {
-      if (index % 4 != 3 && image->rgba[index] != 0) return false;
-    }
+    // Black pixels do not change the picture. Others belong to a mask.
+    if (mask_ && mask_->is_visible) return false;
+    Mask mask{box, std::move(*image), false, entities_.size()};
+    for (std::size_t index = 0; index < mask.image.rgba.size(); ++index)
+      mask.is_visible |= index % 4 != 3 && mask.image.rgba[index] != 0;
+    mask_ = std::move(mask);
     return true;
   }
   // Bitmaps are often one unit larger than the window.
@@ -356,9 +395,13 @@ bool Player::AddBitmap(RecordReader& record, bool has_usage) {
   visible.bottom += kTolerance;
   const Vec2 first = {static_cast<double>(box[7]), static_cast<double>(box[6])};
   const Vec2 last = {first.x + box[5], first.y + box[4]};
-  if (operation != kCopyPixels || box[2] != 0 || box[3] != 0 || box[4] <= 0 ||
-      box[5] <= 0 || box[0] < 0 || box[1] < 0 ||
-      image->pixel_height != static_cast<uint32_t>(box[0]) ||
+  if (operation == kMaskedPixels) {
+    if (!ApplyMask(box, *image)) return false;
+  } else if (operation != kCopyPixels) {
+    return false;
+  }
+  if (box[2] != 0 || box[3] != 0 || box[4] <= 0 || box[5] <= 0 || box[0] < 0 ||
+      box[1] < 0 || image->pixel_height != static_cast<uint32_t>(box[0]) ||
       image->pixel_width != static_cast<uint32_t>(box[1]) ||
       !visible.Contains(first) || !visible.Contains(last))
     return false;
@@ -518,8 +561,11 @@ bool Player::Play(uint32_t function, RecordReader record) {
     case 0x0940: {  // DibBitBlt without a bitmap: fill a box with the brush
       constexpr std::size_t kParameterBytes = 18;
       constexpr uint32_t kCopyBrush = 0x00F00021;
-      if (record.rest().size() != kParameterBytes || record.U32() != kCopyBrush)
-        return false;
+      constexpr uint32_t kKeepPicture = 0x00AA0029;
+      if (record.rest().size() != kParameterBytes) return false;
+      const uint32_t operation = record.U32();
+      if (operation == kKeepPicture) return true;
+      if (operation != kCopyBrush) return false;
       record.Take(6);
       const double height = record.I16();
       const double width = record.I16();
@@ -560,21 +606,43 @@ std::optional<RasterImage2D> ReadBitmap(std::span<const uint8_t> data,
   const bool top_down = stored_height > 0x7FFFFFFFu;
   const uint32_t height = top_down ? 0u - stored_height : stored_height;
   if (!header.ok() || header_bytes < kHeaderBytes ||
-      header_bytes > data.size() || compression != 0 || width == 0 ||
-      height == 0 || width > kMaximumSide || height > kMaximumSide)
+      header_bytes > data.size() || width == 0 || height == 0 ||
+      width > kMaximumSide || height > kMaximumSide)
     return std::nullopt;
   if (bits != 1 && bits != 4 && bits != 8 && bits != 24 && bits != 32)
     return std::nullopt;
-  if (colors == 0 && bits <= 8) colors = std::size_t{1} << bits;
-  if (colors > 256) return std::nullopt;
-  const std::size_t palette_end = header_bytes + colors * 4;
-  if (pixel_offset == 0) pixel_offset = palette_end;
+  // The masks tell where the bits of each color are.
+  constexpr uint32_t kHasMasks = 3;
+  std::size_t mask_bytes = 0;
+  if (compression == kHasMasks && bits == 32) {
+    RecordReader masks(data.subspan(kHeaderBytes));
+    if (masks.U32() != 0xFF0000 || masks.U32() != 0xFF00 ||
+        masks.U32() != 0xFF || !masks.ok())
+      return std::nullopt;
+    // Larger headers contain them.
+    if (header_bytes == kHeaderBytes) mask_bytes = 12;
+  } else if (compression != 0) {
+    return std::nullopt;
+  }
   const std::size_t row_bytes =
       (static_cast<std::size_t>(width) * bits + 31) / 32 * 4;
+  // Some programs forget the palette of a mask, black and white.
+  constexpr std::array<uint8_t, 8> kBlackAndWhite = {0,    0,    0,    0,
+                                                     0xFF, 0xFF, 0xFF, 0};
+  const bool has_no_palette = bits == 1 && colors == 0 && pixel_offset == 0 &&
+                              data.size() - header_bytes == row_bytes * height;
+  if (colors == 0 && bits <= 8 && !has_no_palette)
+    colors = std::size_t{1} << bits;
+  if (colors > 256) return std::nullopt;
+  const std::size_t palette_end = header_bytes + mask_bytes + colors * 4;
+  if (pixel_offset == 0) pixel_offset = palette_end;
   if (palette_end > data.size() || pixel_offset < palette_end ||
       pixel_offset > data.size() ||
       row_bytes * height > data.size() - pixel_offset)
     return std::nullopt;
+  const Bytes palette =
+      has_no_palette ? Bytes(kBlackAndWhite)
+                     : data.subspan(palette_end - colors * 4, colors * 4);
 
   RasterImage2D image;
   image.pixel_width = width;
@@ -590,8 +658,8 @@ std::optional<RasterImage2D> ReadBitmap(std::span<const uint8_t> data,
         const std::size_t bit = column * bits;
         const std::size_t index =
             source[bit / 8] >> (8 - bits - bit % 8) & ((1u << bits) - 1);
-        if (index >= colors) return std::nullopt;
-        color = data.subspan(header_bytes + index * 4, 3);
+        if (index >= palette.size() / 4) return std::nullopt;
+        color = palette.subspan(index * 4, 3);
       } else {
         color = source.subspan(column * bits / 8, 3);
       }

@@ -69,18 +69,6 @@ std::optional<uint32_t> ReadAssemblyNumber(std::span<const uint8_t> data,
   return rest.empty() ? number : std::nullopt;
 }
 
-/// The number that the components of the bucket name, if it is only one.
-std::optional<uint32_t> AssemblyNumberOf(const CachedDrawingView& bucket) {
-  std::optional<uint32_t> found;
-  for (const std::string& component : bucket.components) {
-    std::string_view rest;
-    const auto number = ParseAssemblyNumber(component, &rest);
-    if (!number || (found && *found != *number)) return std::nullopt;
-    found = number;
-  }
-  return found;
-}
-
 /// The identifier in the object of the view, behind its name.
 std::optional<uint32_t> ViewIdOf(std::span<const uint8_t> definition,
                                  const DrawingViewPlacement& placement) {
@@ -128,6 +116,17 @@ bool IsOnSheetWithin(const DrawingViewPlacement& placement,
 
 }  // namespace
 
+std::optional<uint32_t> AssemblyNumberOf(const CachedDrawingView& bucket) {
+  std::optional<uint32_t> found;
+  for (const std::string& component : bucket.components) {
+    std::string_view rest;
+    const auto number = ParseAssemblyNumber(component, &rest);
+    if (!number || (found && *found != *number)) return std::nullopt;
+    found = number;
+  }
+  return found;
+}
+
 std::vector<SectionView> ReadSectionViews(std::span<const uint8_t> definition) {
   // Three planes, the origin, two folders, the cut and its sketch.
   constexpr std::size_t kEntriesOfAssembly = 8u;
@@ -147,9 +146,14 @@ std::vector<SectionView> ReadSectionViews(std::span<const uint8_t> definition) {
     if (const auto assembly = ReadAssemblyNumber(definition, *string)) {
       number = assembly;
       entries = 0;
-    } else if (number && entries++ == kEntriesOfAssembly) {
-      views.push_back({*number, ReadU32(definition, string->begin - 4u)});
-      number.reset();
+    } else if (number && entries++ >= kEntriesOfAssembly) {
+      const uint32_t id = ReadU32(definition, string->begin - 4u);
+      if (entries == kEntriesOfAssembly + 1u) {
+        views.push_back({*number, id, std::nullopt});
+      } else {
+        views.back().next_id = id;
+        number.reset();
+      }
     }
   }
   return views;
@@ -174,11 +178,18 @@ void ResolveSectionBuckets(std::span<const uint8_t> definition,
     std::size_t bucket = 0;
     std::size_t placement = 0;
   };
-  const std::vector<SectionView> views = ReadSectionViews(definition);
+  std::vector<SectionView> views = ReadSectionViews(definition);
   if (views.empty()) return;
   std::vector<std::optional<uint32_t>> ids;
   for (const DrawingViewPlacement& placement : placements)
     ids.push_back(ViewIdOf(definition, placement));
+  const auto is_view = [&](uint32_t id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+  };
+  for (SectionView& view : views) {
+    if (!is_view(view.view_id) && view.next_id && is_view(*view.next_id))
+      view.view_id = *view.next_id;
+  }
   std::vector<Match> matches;
   std::vector<Match> pieces;
   for (std::size_t i = 0; i < buckets.size(); ++i) {
@@ -190,10 +201,11 @@ void ResolveSectionBuckets(std::span<const uint8_t> definition,
             return view.assembly_number == *number && ids[j] == view.view_id;
           });
       if (!shows_assembly || has_bucket(placements[j])) continue;
-      if (HasScaleAndDirection(placements[j], buckets[i]))
-        matches.push_back({i, j});
-      else if (IsOnSheetWithin(placements[j], buckets[i]))
+      // The direction of a view along the z axis is also that of the sheet.
+      if (IsOnSheetWithin(placements[j], buckets[i]))
         pieces.push_back({i, j});
+      else if (HasScaleAndDirection(placements[j], buckets[i]))
+        matches.push_back({i, j});
     }
   }
   const auto is_only_choice = [&](const Match& match) {
