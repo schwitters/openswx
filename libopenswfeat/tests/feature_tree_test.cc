@@ -365,10 +365,10 @@ TEST(ConfigurationStatesTest, UnknownClass) {
 }
 
 // The names of the configurations and the N of their streams.
-Bytes TwoFeatures(bool axis_suppressed) {
+Bytes TwoFeatures(bool shell_suppressed) {
   FeatureWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");
-  in.Feature("moRefAxis_c", 32, "Axis", axis_suppressed);
+  in.Feature("moShell_c", 32, "Shell", shell_suppressed);
   return in.out;
 }
 

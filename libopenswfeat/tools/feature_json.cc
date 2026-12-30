@@ -403,6 +403,17 @@ Json ToJson(const openswfeat::Sketch& sketch) {
   return json;
 }
 
+Json ToJson(const openswfeat::ReferencePlane& plane) {
+  return {{"origin", ToJson(plane.origin)},
+          {"normal", ToJson(plane.normal)},
+          {"x_axis", ToJson(plane.x_axis)}};
+}
+
+Json ToJson(const openswfeat::ReferenceAxis& axis) {
+  return {{"origin", ToJson(axis.origin)},
+          {"direction", ToJson(axis.direction)}};
+}
+
 Json ToJson(const openswfeat::FeatureBodies& bodies) {
   Json changed = Json::array();
   for (const auto& body : bodies.changed)
@@ -438,6 +449,10 @@ Json ToJson(const Feature& feature) {
   if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
   if (feature.replaced_edges)
     json["replaced_edges"] = ToJson(*feature.replaced_edges);
+  if (feature.reference_plane)
+    json["reference_plane"] = ToJson(*feature.reference_plane);
+  if (feature.reference_axis)
+    json["reference_axis"] = ToJson(*feature.reference_axis);
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);

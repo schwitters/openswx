@@ -100,6 +100,20 @@ TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
 }
 
+TEST(FeatureJsonTest, WritesReferenceGeometry) {
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("reference_plane"));
+  EXPECT_FALSE(FeatureJson(feature).contains("reference_axis"));
+  feature.reference_plane = {{1, 2, 3}, {0, 1, 0}, {0, 0, 1}};
+  feature.reference_axis = {{4, 5, 6}, {-1, 0, 0}};
+  const Json json = FeatureJson(feature);
+  EXPECT_EQ(json["reference_plane"]["origin"], Json({1.0, 2.0, 3.0}));
+  EXPECT_EQ(json["reference_plane"]["normal"], Json({0.0, 1.0, 0.0}));
+  EXPECT_EQ(json["reference_plane"]["x_axis"], Json({0.0, 0.0, 1.0}));
+  EXPECT_EQ(json["reference_axis"]["origin"], Json({4.0, 5.0, 6.0}));
+  EXPECT_EQ(json["reference_axis"]["direction"], Json({-1.0, 0.0, 0.0}));
+}
+
 TEST(FeatureJsonTest, WritesBodies) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("bodies"));

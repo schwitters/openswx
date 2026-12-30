@@ -26,6 +26,7 @@
 #include "object_search.h"
 #include "object_stream.h"
 #include "pattern_stream.h"
+#include "reference_geometry_stream.h"
 #include "revolution_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
@@ -444,6 +445,37 @@ void ReadBodies(std::span<const uint8_t> data,
       std::ranges::count_if(result.features, HasUnreadableBodies));
 }
 
+// Reads where the reference planes and axes are. Those that are stored several
+// times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadReferenceGeometry(std::span<const uint8_t> data,
+                           const std::vector<StoredFeature>& stored,
+                           FeatureStream& result) {
+  std::set<std::size_t> unreadable;
+  const auto keep_same = [&](std::size_t index, auto& known, const auto& read) {
+    if (unreadable.contains(index)) return;
+    if (!read || (known && *known != *read)) {
+      known.reset();
+      unreadable.insert(index);
+    } else {
+      known = read;
+    }
+  };
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index, name_text] = stored[i];
+    auto& feature = result.features[index];
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    if (feature.class_name == "moRefPlane_c")
+      keep_same(index, feature.reference_plane,
+                FindPlane(data, name_text, end));
+    if (feature.class_name == "moRefAxis_c")
+      keep_same(index, feature.reference_axis, FindAxis(data, name_text, end));
+  }
+  result.unreadable_reference_geometry = unreadable.size();
+}
+
 // Finds the end of a sketch. Groups of dimensions are stored within it.
 std::size_t FindSketchEnd(std::span<const uint8_t> data,
                           const std::vector<StoredFeature>& stored,
@@ -688,6 +720,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
   ReadBodies(data, stored, result);
+  ReadReferenceGeometry(data, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
   return result;
 }

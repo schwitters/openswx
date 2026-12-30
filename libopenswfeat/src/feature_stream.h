@@ -26,6 +26,8 @@ struct FeatureStream {
   std::size_t unreadable_edges = 0;
   /// Number of the patterns and mirrors of which features cannot be read.
   std::size_t unreadable_patterns = 0;
+  /// Number of the reference planes and axes that cannot be read.
+  std::size_t unreadable_reference_geometry = 0;
   /// Number of the features of which the bodies are not certain.
   std::size_t unreadable_bodies = 0;
   /// Number of the features of which the sketches are not certain.

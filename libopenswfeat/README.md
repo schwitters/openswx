@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference planes and axes, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -81,6 +81,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
+| Reference planes and axes | Read as a point and directions in the part. How they were made and what they refer to is not read |
 | Bodies that a feature changes | Read as the feature that made each body or was the last to change it, with the number of bodies that result. Not read is whether the user selected the bodies or left the choice to SolidWorks. Most fillets, chamfers and shells do not list their bodies. What is not certain is counted as unreadable |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
@@ -384,6 +385,41 @@ the same. In other parts, about 9700 of 9800 numbers were found as the result of
 earlier feature, and none is changed by two features. After saving, the API reports
 the changed bodies as selected ones, even if all bodies were chosen. The choice itself
 was not found.
+
+## Reference planes and axes
+
+Behind the name of a plane or an axis are other fields and then:
+
+| Contents |
+| --- |
+| three f64, size that is shown |
+| u32 up to 5 |
+| 10 zeros, or 6 in older files |
+| an object with the geometry |
+
+The class of the object depends on how the plane or axis was made, such as
+`moDefaultRefPlnData_c` for the first three planes or `moPlaneInterAxisData_c` for the
+line in which two planes meet. All classes begin in the same way. For a plane:
+
+| Contents |
+| --- |
+| three f64 origin, three f64 normal |
+| u8 one and 9 f64 rotation, or u8 zero |
+| three f64 translation, f64 scale |
+
+As for [threads](#cosmetic-threads), a point p of the part becomes p·R + t. The columns of
+the rotation are the axes of the plane, the third one is its normal, and the origin
+becomes zero. For an axis:
+
+| Contents |
+| --- |
+| three f64 start, three f64 end |
+| f64 distance from the origin back to the start, f64 distance to the end |
+| three f64 direction, three f64 origin |
+
+A plane or axis is only read if these fields agree with each other. This is so for all
+but 3 axes of about 15200 planes and 6300 axes. The axes of revolutions that refer to a
+reference axis have the same line.
 
 ## Patterns and mirrors
 

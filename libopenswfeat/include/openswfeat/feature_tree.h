@@ -20,6 +20,7 @@
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/pattern.h"
+#include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/sketch.h"
 #include "openswfeat/thread.h"
@@ -100,6 +101,11 @@ struct Feature {
   /// revolutions and hole wizard holes as LimitationCode::kUnreadableBodies,
   /// and for all features if only some of the changed bodies are missing.
   std::optional<FeatureBodies> bodies;
+  /// Where a reference plane or axis is. Absent for other features, and for a
+  /// plane or axis if it cannot be read for certain. The latter is reported as
+  /// LimitationCode::kUnreadableReferenceGeometry.
+  std::optional<ReferencePlane> reference_plane;
+  std::optional<ReferenceAxis> reference_axis;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -165,6 +171,8 @@ enum class LimitationCode {
   kUnreadableEdges,
   /// What some patterns and mirrors of a configuration repeat cannot be read.
   kUnreadablePatterns,
+  /// Some reference planes and axes of a configuration cannot be read.
+  kUnreadableReferenceGeometry,
   /// Which bodies some features of a configuration change is not certain.
   kUnreadableBodies,
   /// Which sketches some features of a configuration start from is not certain.

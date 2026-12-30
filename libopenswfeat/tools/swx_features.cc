@@ -178,14 +178,28 @@ void PrintWall(const Feature& feature, const openswfeat::ThinWall& wall) {
             << OptionalText(wall.cap_thickness) << "\n";
 }
 
+template <typename Vector>
+std::string VectorText(const Vector& vector) {
+  return NumberText(vector.x) + " " + NumberText(vector.y) + " " +
+         NumberText(vector.z);
+}
+
+void PrintReferenceGeometry(const Feature& feature) {
+  if (const auto& plane = feature.reference_plane)
+    std::cout << "reference plane\t" << feature.id.value << "\t"
+              << VectorText(plane->origin) << "\t" << VectorText(plane->normal)
+              << "\t" << VectorText(plane->x_axis) << "\n";
+  if (const auto& axis = feature.reference_axis)
+    std::cout << "reference axis\t" << feature.id.value << "\t"
+              << VectorText(axis->origin) << "\t" << VectorText(axis->direction)
+              << "\n";
+}
+
 void PrintAxis(const Feature& feature, const openswfeat::RevolutionAxis& axis) {
   const auto& [origin, direction, source] = axis;
   std::cout << "axis\t" << feature.id.value << "\t"
             << (source ? std::to_string(source->value) : "-") << "\t"
-            << NumberText(origin.x) << " " << NumberText(origin.y) << " "
-            << NumberText(origin.z) << "\t" << NumberText(direction.x) << " "
-            << NumberText(direction.y) << " " << NumberText(direction.z)
-            << "\n";
+            << VectorText(origin) << "\t" << VectorText(direction) << "\n";
 }
 
 void PrintExtrusion(const Feature& feature) {
@@ -508,6 +522,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kUnreadableBodies ||
+         code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnknownFeatureSketches ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
@@ -536,6 +551,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintRevolution(feature);
     PrintEdges(feature);
     PrintBodies(feature);
+    PrintReferenceGeometry(feature);
     PrintRepeatedFeatures(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);
