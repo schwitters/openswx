@@ -445,13 +445,15 @@ void ReadBodies(std::span<const uint8_t> data,
       std::ranges::count_if(result.features, HasUnreadableBodies));
 }
 
-// Reads where the reference planes and axes are. Those that are stored several
-// times must agree.
+// Reads where the reference geometry is. What is stored several times must
+// agree.
 //
 // @param stored The features in the order of the stream.
 void ReadReferenceGeometry(std::span<const uint8_t> data,
+                           const StreamClasses& classes,
                            const std::vector<StoredFeature>& stored,
                            FeatureStream& result) {
+  const ReferenceGeometryReader reader(data, classes);
   std::set<std::size_t> unreadable;
   const auto keep_same = [&](std::size_t index, auto& known, const auto& read) {
     if (unreadable.contains(index)) return;
@@ -469,9 +471,15 @@ void ReadReferenceGeometry(std::span<const uint8_t> data,
         i + 1 < stored.size() ? stored[i + 1].begin : data.size();
     if (feature.class_name == "moRefPlane_c")
       keep_same(index, feature.reference_plane,
-                FindPlane(data, name_text, end));
+                reader.FindPlane(name_text, end));
     if (feature.class_name == "moRefAxis_c")
-      keep_same(index, feature.reference_axis, FindAxis(data, name_text, end));
+      keep_same(index, feature.reference_axis, reader.FindAxis(name_text, end));
+    if (feature.class_name == "moRefPoint_c")
+      keep_same(index, feature.reference_point,
+                reader.FindPoint(name_text, end));
+    if (feature.class_name == "moCoordSys_c")
+      keep_same(index, feature.coordinate_system,
+                reader.FindCoordinateSystem(name_text, end));
   }
   result.unreadable_reference_geometry = unreadable.size();
 }
@@ -720,7 +728,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
   ReadBodies(data, stored, result);
-  ReadReferenceGeometry(data, stored, result);
+  ReadReferenceGeometry(data, stream_classes, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
   return result;
 }

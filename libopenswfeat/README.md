@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference planes and axes, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -81,7 +81,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
-| Reference planes and axes | Read as a point and directions in the part. How they were made and what they refer to is not read |
+| Reference planes, axes, points and coordinate systems | Read as points and directions in the part. How planes, axes and points were made is read if it was seen in SolidWorks 2025. What they refer to is not read. Some coordinate systems are not certain, see [below](#points-and-coordinate-systems) |
 | Bodies that a feature changes | Read as the feature that made each body or was the last to change it, with the number of bodies that result. Not read is whether the user selected the bodies or left the choice to SolidWorks. Most fillets, chamfers and shells do not list their bodies. What is not certain is counted as unreadable |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
@@ -420,6 +420,43 @@ becomes zero. For an axis:
 A plane or axis is only read if these fields agree with each other. This is so for all
 but 3 axes of about 15200 planes and 6300 axes. The axes of revolutions that refer to a
 reference axis have the same line.
+
+The class also shows how the user made the plane, axis or point. Only classes that
+were created with SolidWorks 2025 are used, for example `moFaceRefPlnData_c` for an
+offset. For others, such as `moFixedRefPlnData_c`, it is unknown. It is also unknown if
+the stream does not show for certain which class an object has.
+
+## Points and coordinate systems
+
+They have their position in place of the size. Behind it are the same u32 and zeros.
+Then follows the object with the geometry of a point, or the object for the origin of
+a coordinate system, which ends with the origin. A coordinate system goes on with:
+
+| Contents |
+| --- |
+| u16 and u16 for two axes: 1 is x, 2 is y, 3 is z |
+| two objects with a direction, each can be missing |
+| three u8 for reversed axes |
+| three f64 origin, u32 one if it is moved by numbers |
+| u32 one if it is turned by numbers, three f64 angles |
+
+The axes are not stored here but calculated by SolidWorks:
+
+| Given | Axes |
+| --- | --- |
+| Angles | Turned around x, then around the new y, then around the new z |
+| x and y | y is kept, x is made perpendicular to it |
+| y and z | z is kept, y is made perpendicular to it |
+| x and z | x is kept, z is made perpendicular to it |
+| Only x or only z | It is kept, y is the y axis of the part, made perpendicular to it |
+
+The third axis follows from the other two. Older files calculate it before an axis is
+reversed, which makes the axes left-handed. All of this agrees with the API for 43
+coordinate systems. For older files it agrees with the axes in `Contents/DisplayLists`.
+
+A coordinate system is reported as unreadable if its only direction is parallel to the
+y axis of the part, or if z is stored in front of x. The latter only occurs in older
+files, and its meaning is not known.
 
 ## Patterns and mirrors
 

@@ -5,9 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
+#include <string_view>
+#include <utility>
 
+#include "coordinate_system_stream.h"
 #include "face_reader.h"
 #include "object_stream.h"
+#include "vector.h"
 
 // Behind the name of a plane or an axis are other fields and then:
 //
@@ -28,34 +33,24 @@
 //   direction, f64 distance to the end, three f64 direction, three f64 origin
 //
 // The distances are those from the origin.
+//
+// Points have their position in place of the size. The fields in front of it
+// are the same for all of these features, see SkipFeatureEnd.
 
 namespace openswfeat::internal {
 namespace {
 
-using Vector = std::array<double, 3>;
-
-constexpr double kMaxCoordinate = 1e4;  // metres
-constexpr double kMaxDeviation = 1e-9;
-
-Vector ReadVector(Cursor& in) { return {in.F64(), in.F64(), in.F64()}; }
-
-double Dot(const Vector& a, const Vector& b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Skips the last fields that all features have:
+//
+//   u32 one, 6 zeros, u32, 44 zeros
+bool SkipFeatureEnd(Cursor& in) {
+  constexpr std::size_t kZeros = 6, kUnknown = 4, kMoreZeros = 44;
+  if (in.U32() != 1) return false;
+  in.Zeros(kZeros);
+  in.Skip(kUnknown);
+  in.Zeros(kMoreZeros);
+  return in.ok();
 }
-
-// The comparisons in these functions fail for values that are not numbers.
-bool IsNear(double a, double b) { return std::abs(a - b) <= kMaxDeviation; }
-
-bool IsNear(const Vector& a, const Vector& b) {
-  return IsNear(a[0], b[0]) && IsNear(a[1], b[1]) && IsNear(a[2], b[2]);
-}
-
-bool IsPoint(const Vector& point) {
-  return std::ranges::all_of(
-      point, [](double value) { return std::abs(value) <= kMaxCoordinate; });
-}
-
-bool IsUnit(const Vector& vector) { return IsNear(Dot(vector, vector), 1.0); }
 
 std::optional<ReferencePlane> ReadPlane(Cursor in) {
   const Vector origin = ReadVector(in), normal = ReadVector(in);
@@ -75,7 +70,8 @@ std::optional<ReferencePlane> ReadPlane(Cursor in) {
     return std::nullopt;
   return ReferencePlane{{origin[0], origin[1], origin[2]},
                         {normal[0], normal[1], normal[2]},
-                        {x[0], x[1], x[2]}};
+                        {x[0], x[1], x[2]},
+                        PlaneConstruction::kUnknown};
 }
 
 std::optional<ReferenceAxis> ReadAxis(Cursor in) {
@@ -94,11 +90,12 @@ std::optional<ReferenceAxis> ReadAxis(Cursor in) {
       IsNear(start, end))
     return std::nullopt;
   return ReferenceAxis{{origin[0], origin[1], origin[2]},
-                       {direction[0], direction[1], direction[2]}};
+                       {direction[0], direction[1], direction[2]},
+                       AxisConstruction::kUnknown};
 }
 
-// Goes behind the tag of the object with the geometry.
-bool SkipToGeometry(Cursor& in, std::span<const uint8_t> data) {
+// Goes to the object with the geometry.
+bool SkipToObject(Cursor& in) {
   constexpr uint32_t kMaxKind = 5;
   constexpr std::size_t kZeros = 6, kMoreZeros = 4;
   if (in.U32() > kMaxKind) return false;
@@ -106,21 +103,107 @@ bool SkipToGeometry(Cursor& in, std::span<const uint8_t> data) {
   Cursor newer = in;
   newer.Zeros(kMoreZeros);
   if (newer.ok()) in = newer;
-  return in.ok() && SkipClass(in, data) && in.ok();
+  return in.ok();
 }
 
-template <typename Geometry>
-std::optional<Geometry> Find(std::span<const uint8_t> data, std::size_t begin,
-                             std::size_t end,
-                             std::optional<Geometry> (*read)(Cursor)) {
-  data = data.first(std::min(end, data.size()));
-  std::optional<Geometry> result;
-  for (std::size_t at = begin; at < data.size(); ++at) {
-    Cursor in(data, at);
-    if (!SkipToGeometry(in, data)) continue;
-    const auto geometry = read(in);
+template <typename Construction>
+using ConstructionClass = std::pair<std::string_view, Construction>;
+
+constexpr auto kPlaneClasses =
+    std::to_array<ConstructionClass<PlaneConstruction>>({
+        {"moDefaultRefPlnData_c", PlaneConstruction::kStandard},
+        {"moFaceRefPlnData_c", PlaneConstruction::kOffset},
+        {"moRefAtAngleData_c", PlaneConstruction::kAngle},
+        {"moConstraintCoincLineAtAnglePlaneRefplaneData_c",
+         PlaneConstruction::kAngle},
+        {"moRefThreePtsData_c", PlaneConstruction::kThreePoints},
+        {"moLinePtRefPlnData_c", PlaneConstruction::kLineAndPoint},
+        {"moFacePtRefPlnData_c", PlaneConstruction::kParallelThroughPoint},
+        {"moPerLinePtRefPlnData_c", PlaneConstruction::kPerpendicularToCurve},
+        {"moConstraintCoincPlaneRefplaneData_c",
+         PlaneConstruction::kCoincident},
+        {"moConstraintMidPlaneRefplaneData_c", PlaneConstruction::kMidPlane},
+        {"moConstraintCoincLinePerpPlaneRefplaneData_c",
+         PlaneConstruction::kPerpendicularThroughLine},
+        {"moConstraintCoincLineParallelPlaneRefplaneData_c",
+         PlaneConstruction::kParallelThroughLine},
+        {"moConstraintPrllPlnTanOneCylinderRefplaneData_c",
+         PlaneConstruction::kTangentAndParallel},
+        {"moConstraintPerpPlnTanOneCylinderRefplaneData_c",
+         PlaneConstruction::kTangentAndPerpendicular},
+        {"moConstraintTanCylAtAnglePlaneRefplaneData_c",
+         PlaneConstruction::kTangentAtAngle},
+    });
+
+constexpr auto kAxisClasses =
+    std::to_array<ConstructionClass<AxisConstruction>>({
+        {"moLineAxisData_c", AxisConstruction::kLine},
+        {"moPlaneInterAxisData_c", AxisConstruction::kTwoPlanes},
+        {"moTwoPtsAxisData_c", AxisConstruction::kTwoPoints},
+        {"moSurfaceAxisData_c", AxisConstruction::kRoundFace},
+        {"moPlanePtAxisData_c", AxisConstruction::kPointAndPlane},
+    });
+
+constexpr auto kPointClasses =
+    std::to_array<ConstructionClass<PointConstruction>>({
+        {"moCenterEdgeRefPointData_c", PointConstruction::kCenterOfEdge},
+        {"moFaceCenterRefPointData_c", PointConstruction::kCenterOfFace},
+        {"moFaceVertexProjectionPointData_c", PointConstruction::kProjection},
+        {"moFaceEdgePointData_c", PointConstruction::kIntersection},
+        {"moAlongCurveRefPointData_c", PointConstruction::kAlongCurve},
+    });
+
+// The names of other classes for planes, axes and points end like this too.
+bool CanHaveGeometry(std::string_view class_name) {
+  return class_name.ends_with("Data_c");
+}
+
+// @param at Where an object with geometry begins.
+// @return Its class, or nothing if several are possible.
+std::optional<std::string_view> FindClass(std::span<const uint8_t> data,
+                                          const StreamClasses& classes,
+                                          std::size_t at) {
+  Cursor in(data, at);
+  if (Cursor declared = in; declared.U16() == kNewClass) {
+    declared.Skip(2);
+    return declared.Characters(declared.U16());
+  }
+  const auto number = ReadClassTag(in);
+  const auto& ranges = classes.numbers.ranges;
+  if (!number || ranges.empty()) return std::nullopt;
+  std::set<std::string_view> names;
+  for (std::size_t i = 0; i < ranges.size(); ++i) {
+    const auto& declaration = classes.declarations[i];
+    if (declaration.begin < at && *number >= ranges[i].low &&
+        *number <= ranges[i].high && CanHaveGeometry(declaration.name))
+      names.insert(declaration.name);
+  }
+  if (*number < classes.numbers.FirstNumber())
+    for (const auto& declaration : classes.earlier_declarations)
+      if (CanHaveGeometry(declaration.name)) names.insert(declaration.name);
+  if (names.size() != 1) return std::nullopt;
+  return *names.begin();
+}
+
+template <typename Construction, std::size_t kSize>
+Construction FindConstruction(
+    std::span<const uint8_t> data, const StreamClasses& classes, std::size_t at,
+    const std::array<ConstructionClass<Construction>, kSize>& constructions) {
+  const auto name = FindClass(data, classes, at);
+  if (!name) return Construction::kUnknown;
+  const auto known = std::ranges::find(constructions, *name,
+                                       &ConstructionClass<Construction>::first);
+  return known == constructions.end() ? Construction::kUnknown : known->second;
+}
+
+// Calls `read` with each position. Its results must agree.
+template <typename Read>
+auto Find(std::size_t begin, std::size_t end, const Read& read) {
+  decltype(read(begin)) result;
+  for (std::size_t at = begin; at < end; ++at) {
+    const auto geometry = read(at);
     if (!geometry) continue;
-    if (result && *result != *geometry) return std::nullopt;
+    if (result && *result != *geometry) return decltype(result){};
     result = geometry;
   }
   return result;
@@ -128,14 +211,145 @@ std::optional<Geometry> Find(std::span<const uint8_t> data, std::size_t begin,
 
 }  // namespace
 
-std::optional<ReferencePlane> FindPlane(std::span<const uint8_t> data,
-                                        std::size_t begin, std::size_t end) {
-  return Find(data, begin, end, ReadPlane);
+std::optional<ReferencePlane> ReferenceGeometryReader::FindPlane(
+    std::size_t begin, std::size_t end) const {
+  const auto data = data_.first(std::min(end, data_.size()));
+  return Find(begin, data.size(),
+              [&](std::size_t at) -> std::optional<ReferencePlane> {
+                Cursor in(data, at);
+                if (!SkipToObject(in)) return std::nullopt;
+                const std::size_t object = in.at();
+                if (!SkipClass(in, data)) return std::nullopt;
+                auto plane = ReadPlane(in);
+                if (plane)
+                  plane->construction =
+                      FindConstruction(data, classes_, object, kPlaneClasses);
+                return plane;
+              });
 }
 
-std::optional<ReferenceAxis> FindAxis(std::span<const uint8_t> data,
-                                      std::size_t begin, std::size_t end) {
-  return Find(data, begin, end, ReadAxis);
+std::optional<ReferenceAxis> ReferenceGeometryReader::FindAxis(
+    std::size_t begin, std::size_t end) const {
+  const auto data = data_.first(std::min(end, data_.size()));
+  return Find(begin, data.size(),
+              [&](std::size_t at) -> std::optional<ReferenceAxis> {
+                Cursor in(data, at);
+                if (!SkipToObject(in)) return std::nullopt;
+                const std::size_t object = in.at();
+                if (!SkipClass(in, data)) return std::nullopt;
+                auto axis = ReadAxis(in);
+                if (axis)
+                  axis->construction =
+                      FindConstruction(data, classes_, object, kAxisClasses);
+                return axis;
+              });
+}
+
+std::optional<ReferencePoint> ReferenceGeometryReader::FindPoint(
+    std::size_t begin, std::size_t end) const {
+  const auto data = data_.first(std::min(end, data_.size()));
+  return Find(begin, data.size(),
+              [&](std::size_t at) -> std::optional<ReferencePoint> {
+                Cursor in(data, at);
+                if (!SkipFeatureEnd(in)) return std::nullopt;
+                const Vector position = ReadVector(in);
+                if (!IsPoint(position) || !SkipToObject(in))
+                  return std::nullopt;
+                const std::size_t object = in.at();
+                if (!SkipClass(in, data)) return std::nullopt;
+                return ReferencePoint{
+                    ToPoint(position),
+                    FindConstruction(data, classes_, object, kPointClasses)};
+              });
+}
+
+std::optional<CoordinateSystem> ReferenceGeometryReader::FindCoordinateSystem(
+    std::size_t begin, std::size_t end) const {
+  const auto data = data_.first(std::min(end, data_.size()));
+  return Find(begin, data.size(),
+              [&](std::size_t at) -> std::optional<CoordinateSystem> {
+                Cursor in(data, at);
+                if (!SkipFeatureEnd(in)) return std::nullopt;
+                const Vector origin = ReadVector(in);
+                if (!IsPoint(origin) || !SkipToObject(in)) return std::nullopt;
+                return ReadCoordinateSystem(data, in.at(), origin);
+              });
 }
 
 }  // namespace openswfeat::internal
+
+namespace openswfeat {
+
+const char* ToString(PlaneConstruction construction) noexcept {
+  switch (construction) {
+    case PlaneConstruction::kUnknown:
+      return "unknown";
+    case PlaneConstruction::kStandard:
+      return "standard";
+    case PlaneConstruction::kOffset:
+      return "offset";
+    case PlaneConstruction::kAngle:
+      return "angle";
+    case PlaneConstruction::kThreePoints:
+      return "three points";
+    case PlaneConstruction::kLineAndPoint:
+      return "line and point";
+    case PlaneConstruction::kParallelThroughPoint:
+      return "parallel through point";
+    case PlaneConstruction::kPerpendicularToCurve:
+      return "perpendicular to curve";
+    case PlaneConstruction::kCoincident:
+      return "coincident";
+    case PlaneConstruction::kMidPlane:
+      return "mid plane";
+    case PlaneConstruction::kPerpendicularThroughLine:
+      return "perpendicular through line";
+    case PlaneConstruction::kParallelThroughLine:
+      return "parallel through line";
+    case PlaneConstruction::kTangentAndParallel:
+      return "tangent and parallel";
+    case PlaneConstruction::kTangentAndPerpendicular:
+      return "tangent and perpendicular";
+    case PlaneConstruction::kTangentAtAngle:
+      return "tangent at angle";
+  }
+  return "unknown";
+}
+
+const char* ToString(AxisConstruction construction) noexcept {
+  switch (construction) {
+    case AxisConstruction::kUnknown:
+      return "unknown";
+    case AxisConstruction::kLine:
+      return "line";
+    case AxisConstruction::kTwoPlanes:
+      return "two planes";
+    case AxisConstruction::kTwoPoints:
+      return "two points";
+    case AxisConstruction::kRoundFace:
+      return "round face";
+    case AxisConstruction::kPointAndPlane:
+      return "point and plane";
+  }
+  return "unknown";
+}
+
+const char* ToString(PointConstruction construction) noexcept {
+  switch (construction) {
+    case PointConstruction::kUnknown:
+      return "unknown";
+    case PointConstruction::kCenterOfEdge:
+      return "center of edge";
+    case PointConstruction::kCenterOfFace:
+      return "center of face";
+    case PointConstruction::kProjection:
+      return "projection";
+    case PointConstruction::kIntersection:
+      return "intersection";
+    case PointConstruction::kAlongCurve:
+      return "along curve";
+  }
+  return "unknown";
+}
+
+}  // namespace openswfeat

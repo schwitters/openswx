@@ -19,6 +19,7 @@ add_library(openswfeat STATIC
   src/class_numbers.cc
   src/configuration_states.cc
   src/contour_stream.cc
+  src/coordinate_system_stream.cc
   src/dimension_stream.cc
   src/edge_stream.cc
   src/extrusion_stream.cc

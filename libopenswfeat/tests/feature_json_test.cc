@@ -104,7 +104,15 @@ TEST(FeatureJsonTest, WritesReferenceGeometry) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("reference_plane"));
   EXPECT_FALSE(FeatureJson(feature).contains("reference_axis"));
-  feature.reference_plane = {{1, 2, 3}, {0, 1, 0}, {0, 0, 1}};
+  EXPECT_FALSE(FeatureJson(feature).contains("reference_point"));
+  EXPECT_FALSE(FeatureJson(feature).contains("coordinate_system"));
+  feature.reference_plane = {{1, 2, 3},
+                             {0, 1, 0},
+                             {0, 0, 1},
+                             openswfeat::PlaneConstruction::kMidPlane};
+  feature.reference_point = {{7, 8, 9},
+                             openswfeat::PointConstruction::kAlongCurve};
+  feature.coordinate_system = {{1, 1, 2}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
   feature.reference_axis = {{4, 5, 6}, {-1, 0, 0}};
   const Json json = FeatureJson(feature);
   EXPECT_EQ(json["reference_plane"]["origin"], Json({1.0, 2.0, 3.0}));
@@ -112,6 +120,14 @@ TEST(FeatureJsonTest, WritesReferenceGeometry) {
   EXPECT_EQ(json["reference_plane"]["x_axis"], Json({0.0, 0.0, 1.0}));
   EXPECT_EQ(json["reference_axis"]["origin"], Json({4.0, 5.0, 6.0}));
   EXPECT_EQ(json["reference_axis"]["direction"], Json({-1.0, 0.0, 0.0}));
+  EXPECT_EQ(json["reference_axis"]["construction"], "unknown");
+  EXPECT_EQ(json["reference_plane"]["construction"], "mid plane");
+  EXPECT_EQ(json["reference_point"]["position"], Json({7.0, 8.0, 9.0}));
+  EXPECT_EQ(json["reference_point"]["construction"], "along curve");
+  EXPECT_EQ(json["coordinate_system"]["origin"], Json({1.0, 1.0, 2.0}));
+  EXPECT_EQ(json["coordinate_system"]["x_axis"], Json({0.0, 1.0, 0.0}));
+  EXPECT_EQ(json["coordinate_system"]["y_axis"], Json({0.0, 0.0, 1.0}));
+  EXPECT_EQ(json["coordinate_system"]["z_axis"], Json({1.0, 0.0, 0.0}));
 }
 
 TEST(FeatureJsonTest, WritesBodies) {

@@ -188,11 +188,22 @@ void PrintReferenceGeometry(const Feature& feature) {
   if (const auto& plane = feature.reference_plane)
     std::cout << "reference plane\t" << feature.id.value << "\t"
               << VectorText(plane->origin) << "\t" << VectorText(plane->normal)
-              << "\t" << VectorText(plane->x_axis) << "\n";
+              << "\t" << VectorText(plane->x_axis) << "\t"
+              << ToString(plane->construction) << "\n";
   if (const auto& axis = feature.reference_axis)
     std::cout << "reference axis\t" << feature.id.value << "\t"
               << VectorText(axis->origin) << "\t" << VectorText(axis->direction)
-              << "\n";
+              << "\t" << ToString(axis->construction) << "\n";
+  if (const auto& point = feature.reference_point)
+    std::cout << "reference point\t" << feature.id.value << "\t"
+              << VectorText(point->position) << "\t"
+              << ToString(point->construction) << "\n";
+  if (const auto& system = feature.coordinate_system)
+    std::cout << "coordinate system\t" << feature.id.value << "\t"
+              << VectorText(system->origin) << "\t"
+              << VectorText(system->x_axis) << "\t"
+              << VectorText(system->y_axis) << "\t"
+              << VectorText(system->z_axis) << "\n";
 }
 
 void PrintAxis(const Feature& feature, const openswfeat::RevolutionAxis& axis) {

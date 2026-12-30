@@ -406,12 +406,26 @@ Json ToJson(const openswfeat::Sketch& sketch) {
 Json ToJson(const openswfeat::ReferencePlane& plane) {
   return {{"origin", ToJson(plane.origin)},
           {"normal", ToJson(plane.normal)},
-          {"x_axis", ToJson(plane.x_axis)}};
+          {"x_axis", ToJson(plane.x_axis)},
+          {"construction", ToString(plane.construction)}};
 }
 
 Json ToJson(const openswfeat::ReferenceAxis& axis) {
   return {{"origin", ToJson(axis.origin)},
-          {"direction", ToJson(axis.direction)}};
+          {"direction", ToJson(axis.direction)},
+          {"construction", ToString(axis.construction)}};
+}
+
+Json ToJson(const openswfeat::ReferencePoint& point) {
+  return {{"position", ToJson(point.position)},
+          {"construction", ToString(point.construction)}};
+}
+
+Json ToJson(const openswfeat::CoordinateSystem& system) {
+  return {{"origin", ToJson(system.origin)},
+          {"x_axis", ToJson(system.x_axis)},
+          {"y_axis", ToJson(system.y_axis)},
+          {"z_axis", ToJson(system.z_axis)}};
 }
 
 Json ToJson(const openswfeat::FeatureBodies& bodies) {
@@ -453,6 +467,10 @@ Json ToJson(const Feature& feature) {
     json["reference_plane"] = ToJson(*feature.reference_plane);
   if (feature.reference_axis)
     json["reference_axis"] = ToJson(*feature.reference_axis);
+  if (feature.reference_point)
+    json["reference_point"] = ToJson(*feature.reference_point);
+  if (feature.coordinate_system)
+    json["coordinate_system"] = ToJson(*feature.coordinate_system);
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
