@@ -652,5 +652,45 @@ TEST(NurbsPatch, EnclosesTheVolumeDensityCloserThanItsFactors) {
     EXPECT_FALSE(internal::EncloseVolumeDensity(s, part, origin, checks).ok());
   }
 }
+TEST(NurbsPatch, IntegratesTheVolumeDensityOfRationalSurfaces) {
+  // A quarter of a cylinder as one rational arc, whose weights differ a lot.
+  constexpr double kRadius = 2, kHeight = 3;
+  NurbsSurfaceGeometry s;
+  s.u.degree = 2;
+  s.u.control_count = 3;
+  s.u.knots = {0, 1};
+  s.u.multiplicities = {3, 3};
+  s.v.degree = 1;
+  s.v.control_count = 2;
+  s.v.knots = {0, 1};
+  s.v.multiplicities = {2, 2};
+  s.controls.dimension = 4;
+  s.controls.rational = true;
+  const double corners[3][2] = {{1, 0}, {1, 1}, {0, 1}};
+  for (unsigned i = 0; i < 3; ++i)
+    for (unsigned j = 0; j < 2; ++j) {
+      const double w = i == 1 ? std::sqrt(.5) : 1;
+      s.controls.values.insert(
+          s.controls.values.end(),
+          {w * kRadius * corners[i][0], w * kRadius * corners[i][1],
+           w * j * kHeight, w});
+    }
+  // The density is the radius times the area.
+  const double complete = kRadius * kRadius * std::numbers::pi / 2 * kHeight;
+  for (const auto& [part, share] :
+       {std::pair{std::array{0., 1., 0., 1.}, 1.},
+        std::pair{std::array{0., .5, .25, .75}, .25}}) {
+    uint64_t checks = 100000;
+    const auto sum = internal::IntegrateVolumeDensity(s, part, {}, checks);
+    ASSERT_TRUE(sum.ok()) << sum.error().message;
+    EXPECT_LE(sum.value().low, share * complete);
+    EXPECT_GE(sum.value().high, share * complete);
+    EXPECT_LT(sum.value().high - sum.value().low, .03 * share * complete);
+    checks = 100;
+    const auto stopped = internal::IntegrateVolumeDensity(s, part, {}, checks);
+    ASSERT_FALSE(stopped.ok());
+    EXPECT_EQ(stopped.error().code, ErrorCode::kResourceLimit);
+  }
+}
 }  // namespace
 }  // namespace openswstep

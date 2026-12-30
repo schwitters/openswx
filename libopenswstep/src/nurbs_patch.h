@@ -53,6 +53,12 @@ RestrictNurbsSurface(const openparasolid::NurbsSurfaceGeometry& surface,
 EncloseVolumeDensity(const openparasolid::NurbsSurfaceGeometry& surface,
                      const std::array<double, 4>& rectangle,
                      openparasolid::Vector3 origin, uint64_t& checks);
+// Bounds of the integral of the same density over the parameter rectangle,
+// which are much closer than those from a grid.
+[[nodiscard]] openparasolid::Result<sweep_bounds::Interval>
+IntegrateVolumeDensity(const openparasolid::NurbsSurfaceGeometry& surface,
+                       const std::array<double, 4>& rectangle,
+                       openparasolid::Vector3 origin, uint64_t& checks);
 // Bounds of the position relative to the origin and of both derivatives.
 struct SurfaceBounds {
   sweep_bounds::Vector position, u, v;

@@ -229,8 +229,8 @@ TEST(NurbsRegion, SeparatesTheTurnsOfThreads) {
                kTolerance, checks, false, coils)
         .ok();
   };
-  EXPECT_FALSE(certify(.69e-3, false));
-  EXPECT_TRUE(certify(.69e-3, true));
+  EXPECT_FALSE(certify(.2e-3, false));
+  EXPECT_TRUE(certify(.2e-3, true));
   // All turns lie on each other.
   EXPECT_FALSE(certify(0, true));
 }
@@ -622,6 +622,94 @@ TEST(NurbsBand, RejectsSectionsThatCrossThemselves) {
           << band.error().message;
     }
   }
+}
+// A spring of round wire: a rational circle in a plane through Z that moves
+// along a helix. U runs around the wire.
+constexpr double kWire = .75e-3, kCoil = 6e-3;
+NurbsSurfaceGeometry Spring(double pitch, unsigned turns) {
+  constexpr unsigned kAround = 8;  // spans of a turn
+  const double corners[8][2] = {{1, 0},  {1, 1},   {0, 1},  {-1, 1},
+                                {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+  NurbsSurfaceGeometry s;
+  s.u.degree = 2;
+  s.u.control_count = 9;
+  s.u.knots = {0, .25, .5, .75, 1};
+  s.u.multiplicities = {3, 2, 2, 2, 3};
+  s.u.closed = s.u.periodic = true;
+  s.v.degree = 3;
+  s.controls.dimension = 4;
+  s.controls.rational = true;
+  const unsigned spans = kAround * turns;
+  const double g = 2 * kPi / kAround, turn = 4. / 3 * std::tan(g / 4);
+  for (unsigned i = 0; i < s.u.control_count; ++i)
+    for (unsigned j = 0; j <= spans; ++j) {
+      const double w = i % 2 ? std::sqrt(.5) : 1, c = std::cos(j * g),
+                   d = std::sin(j * g), r = kCoil + kWire * corners[i % 8][0],
+                   up = kWire * corners[i % 8][1] + pitch * j / kAround;
+      for (const int side : {-1, 0, 1}) {
+        if ((!j && side < 0) || (j == spans && side > 0)) continue;
+        s.controls.values.insert(
+            s.controls.values.end(),
+            {w * r * (c - side * turn * d), w * r * (d + side * turn * c),
+             w * (up + side * pitch / kAround / 3), w});
+      }
+    }
+  for (unsigned j = 0; j <= spans; ++j) {
+    s.v.knots.push_back(j);
+    s.v.multiplicities.push_back(j % spans ? 3 : 4);
+  }
+  s.v.control_count = 3 * spans + 1;
+  return s;
+}
+// The complete spring between the circles at its ends.
+Result<internal::NurbsRegion> ValidateSpring(double pitch, unsigned turns,
+                                             uint64_t checks) {
+  const auto spring = Spring(pitch, turns);
+  std::array<GeometryPayload, 2> rings;
+  for (unsigned end = 0; end < 2; ++end) {
+    NurbsCurveGeometry ring;
+    ring.axis = spring.u;
+    ring.axis.closed = ring.axis.periodic = false;
+    ring.controls.dimension = 4;
+    ring.controls.rational = true;
+    for (std::size_t i = 0; i < spring.u.control_count; ++i) {
+      const auto at = spring.controls.values.begin() +
+                      static_cast<std::ptrdiff_t>(
+                          4 * (i * spring.v.control_count +
+                               (end ? spring.v.control_count - 1 : 0)));
+      ring.controls.values.insert(ring.controls.values.end(), at, at + 4);
+    }
+    rings[end] = ring;
+  }
+  const std::vector<std::vector<internal::PlanarCurve>> loops{
+      {{&rings[0], 0, 1}}, {{&rings[1], 1, 0}}};
+  return internal::ValidateNurbsBand(loops, spring, true, {}, kTolerance,
+                                     checks);
+}
+TEST(NurbsBand, AcceptsSpringsWithManyTurnsOrLittleSpace) {
+  constexpr uint64_t kBudget = 200000000;  // the default of an export
+  for (const auto& [pitch, turns] :
+       {std::pair{3.5e-3, 18u}, std::pair{2.1 * kWire, 3u}}) {
+    SCOPED_TRACE(turns);
+    const auto spring = ValidateSpring(pitch, turns, kBudget);
+    ASSERT_TRUE(spring.ok()) << spring.error().message;
+    // The planes of both ends contain the origin, so that the wire alone gives
+    // six times the volume.
+    const double expected = 6 * kPi * kWire * kWire * 2 * kPi * kCoil * turns;
+    const auto& volume = spring.value().patch.volume6;
+    const auto middle = std::abs(std::midpoint(volume.low, volume.high)),
+               error = (volume.high - volume.low) / 2;
+    EXPECT_NEAR(static_cast<double>(middle), expected,
+                static_cast<double>(error) + 1e-4 * expected);
+    // The bounds must decide the orientation of a closed shell.
+    EXPECT_LT(error, expected / 2);
+  }
+}
+TEST(NurbsBand, RejectsSpringsWhoseTurnsOverlap) {
+  const auto spring = ValidateSpring(1.9 * kWire, 2, 1000000000);
+  ASSERT_FALSE(spring.ok());
+  EXPECT_NE(spring.error().message.find("certified"), std::string::npos)
+      << spring.error().message;
 }
 // A strip in an oblique plane, 5 mm wide and 20 mm long. The spans along V get
 // short around one place, where two of them meet with the derivative of a

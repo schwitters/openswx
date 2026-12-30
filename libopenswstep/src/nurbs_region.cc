@@ -192,18 +192,62 @@ class Flux {
     }
     return true;
   }
+  // Adds an edge that follows a line along V, with much closer bounds than
+  // those of its pieces. The surface and the origin are those of Prepare().
+  // @return Whether it is such an edge.
+  Result<bool> AddLine(std::span<const Cubic> pieces,
+                       const NurbsSurfaceGeometry& surface, Vector3 origin,
+                       uint64_t& checks) {
+    using Return = Result<bool>;
+    // The deviation from the line, as a part of a cell.
+    constexpr double kNarrow = 1. / 256;
+    if (pieces.empty()) return Return::Ok(false);
+    std::array<I, 2> box{b::Exact(pieces[0][0][0]), b::Exact(pieces[0][0][1])};
+    long double path = 0;  // bound of the total variation of v
+    for (const auto& c : pieces)
+      for (unsigned i = 0; i < 4; ++i) {
+        for (unsigned k = 0; k < 2; ++k)
+          box[k] = Hull(box[k], b::Exact(c[i][k]));
+        if (i)
+          path += std::abs(static_cast<long double>(c[i][1]) - c[i - 1][1]);
+      }
+    const double cell_u = (lines_[0].back() - lines_[0].front()) / cells_[0];
+    const auto width = box[0].high - box[0].low;
+    if (!(width <= kNarrow * cell_u)) return Return::Ok(false);
+    const double from = pieces.front()[0][1], to = pieces.back()[3][1],
+                 left = lines_[0].front(),
+                 at = static_cast<double>(
+                     std::midpoint(box[0].low, box[0].high));
+    // Moving the edge to the line changes F by the density times the distance.
+    long double density = 0;
+    const auto rows = Cells(1, box[1]), columns = Cells(0, box[0]);
+    for (unsigned j = rows[0]; j <= rows[1]; ++j)
+      for (unsigned i = columns[0]; i <= columns[1]; ++i)
+        density = std::max({density, std::abs(density_[j][i].low),
+                            std::abs(density_[j][i].high)});
+    const auto error = density * width * path * (1 + 1e-12L);
+    sum_ = b::Add(sum_, b::Enclose(-error, error));
+    if (from == to || at <= left) return Return::Ok(true);
+    const auto flux = IntegrateVolumeDensity(
+        surface, {left, at, std::min(from, to), std::max(from, to)}, origin,
+        checks);
+    if (!flux.ok()) return Return::Err(flux.error());
+    sum_ = from < to ? b::Add(sum_, flux.value()) : b::Sub(sum_, flux.value());
+    return Return::Ok(true);
+  }
   I sum() const { return sum_; }
 
  private:
+  // The first and the last cell that an interval reaches.
+  std::array<unsigned, 2> Cells(unsigned k, const I& range) const {
+    std::array<unsigned, 2> out{0, cells_[k] - 1};
+    while (out[0] < out[1] && lines_[k][out[0] + 1] < range.low) ++out[0];
+    while (out[1] > out[0] && lines_[k][out[1]] > range.high) --out[1];
+    return out;
+  }
   // Bounds of F over a box.
   I Potential(const std::array<I, 2>& box) const {
-    const auto cells = [&](unsigned k) {
-      std::array<unsigned, 2> out{0, cells_[k] - 1};
-      while (out[0] < out[1] && lines_[k][out[0] + 1] < box[k].low) ++out[0];
-      while (out[1] > out[0] && lines_[k][out[1]] > box[k].high) --out[1];
-      return out;
-    };
-    const auto u = cells(0), v = cells(1);
+    const auto u = Cells(0, box[0]), v = Cells(1, box[1]);
     I out{b::kInfinity, -b::kInfinity};
     for (unsigned j = v[0]; j <= v[1]; ++j)
       for (unsigned i = u[0]; i <= u[1]; ++i) {
@@ -404,7 +448,9 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
   auto integral = std::move(flux).value();
   for (const auto& loop : curves) {
     std::vector<Cubic> pieces;
+    std::vector<std::size_t> edges;  // where each edge begins
     for (const auto& c : loop) {
+      edges.push_back(pieces.size());
       const auto& v = c.uv.controls.values;
       const std::size_t spans = c.uv.axis.knots.size() - 1;
       for (std::size_t i = 0; i < spans; ++i) {
@@ -417,12 +463,23 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
         pieces.push_back(piece);
       }
     }
+    edges.push_back(pieces.size());
+    for (std::size_t e = 0; e + 1 < edges.size(); ++e) {
+      const auto edge = std::span<const Cubic>(pieces).subspan(
+          edges[e], edges[e + 1] - edges[e]);
+      // The bounds of the first attempt suffice for most bodies.
+      const auto line =
+          refinement ? integral.AddLine(edge, surface, volume_origin, checks)
+                     : Result<bool>::Ok(false);
+      if (!line.ok()) return Return::Err(line.error());
+      if (line.value()) continue;
+      for (const auto& piece : edge)
+        if (!integral.Add(piece, checks)) return Return::Err(Limit());
+    }
     for (std::size_t i = 0; i < pieces.size(); ++i) {
-      // Straight connections close the gaps between the edges.
+      // Straight connections close the gaps between the pieces.
       const auto &a = pieces[i][3], &c = pieces[(i + 1) % pieces.size()][0];
-      if (!integral.Add(pieces[i], checks) ||
-          !integral.Add({a, a, c, c}, checks))
-        return Return::Err(Limit());
+      if (!integral.Add({a, a, c, c}, checks)) return Return::Err(Limit());
     }
   }
   if (!b::Valid(integral.sum()))

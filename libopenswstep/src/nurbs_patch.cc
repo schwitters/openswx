@@ -39,6 +39,41 @@ double Length(Vector3 a) { return std::hypot(a.x, a.y, a.z); }
 I Hull(I a, I c) { return {std::min(a.low, c.low), std::max(a.high, c.high)}; }
 
 // --- Parameter rectangles -------------------------------------------------
+// The controls [first, last) of an axis that affect an interval, with their
+// knots. Cuts of long splines take much less time if they only have these.
+struct AxisPart {
+  std::size_t first = 0, last = 0;
+  SplineAxis axis;
+};
+AxisPart AffectedPart(const SplineAxis& axis, double low, double high) {
+  AxisPart out{0, axis.control_count, axis};
+  std::vector<double> knots;
+  for (std::size_t i = 0; i < axis.knots.size(); ++i)
+    knots.insert(knots.end(), axis.multiplicities[i], axis.knots[i]);
+  const std::size_t order = std::size_t{axis.degree} + 1;
+  if (knots.size() != axis.control_count + order) return out;
+  // Control i affects the interval between the knots i and i + order.
+  const auto before = static_cast<std::size_t>(
+      std::ranges::lower_bound(knots, low) - knots.begin());
+  const auto behind = static_cast<std::size_t>(
+      std::ranges::upper_bound(knots, high) - knots.begin());
+  const std::size_t first = before > order ? before - order : 0,
+                    last = std::min<std::size_t>(behind, axis.control_count);
+  if (last < first + order) return out;
+  out.first = first;
+  out.last = last;
+  out.axis.control_count = static_cast<uint32_t>(last - first);
+  out.axis.knots.clear();
+  out.axis.multiplicities.clear();
+  for (std::size_t i = first; i < last + order; ++i) {
+    if (out.axis.knots.empty() || out.axis.knots.back() != knots[i]) {
+      out.axis.knots.push_back(knots[i]);
+      out.axis.multiplicities.push_back(0);
+    }
+    ++out.axis.multiplicities.back();
+  }
+  return out;
+}
 // Reuses the certified curve restriction for each row or column of the net.
 Result<NurbsSurfaceGeometry> RestrictAxis(const NurbsSurfaceGeometry& s,
                                           bool along_u, double low, double high,
@@ -49,7 +84,8 @@ Result<NurbsSurfaceGeometry> RestrictAxis(const NurbsSurfaceGeometry& s,
                     count = axis.control_count,
                     lines = along_u ? s.v.control_count : s.u.control_count;
   NurbsCurveGeometry line;
-  line.axis = axis;
+  const auto affected = AffectedPart(axis, low, high);
+  line.axis = affected.axis;
   line.axis.periodic = line.axis.closed = false;
   line.controls.rational = s.controls.rational;
   line.controls.dimension = s.controls.dimension;
@@ -57,7 +93,7 @@ Result<NurbsSurfaceGeometry> RestrictAxis(const NurbsSurfaceGeometry& s,
   parts.reserve(lines);
   for (std::size_t j = 0; j < lines; ++j) {
     line.controls.values.clear();
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = affected.first; i < affected.last; ++i) {
       const auto at = dimension * (along_u ? i * lines + j : j * count + i);
       line.controls.values.insert(line.controls.values.end(),
                                   s.controls.values.begin() + at,
@@ -475,6 +511,8 @@ struct Jet {
   // Vectors whose convex hull contains all derivatives. They are empty if only
   // the boxes above are known.
   std::vector<V> us, vs;
+  // The same for the positions.
+  std::vector<V> ps;
 };
 // Homogeneous coordinates of one Bezier patch relative to the origin.
 struct Homogeneous {
@@ -547,8 +585,9 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
                     uint64_t& checks) {
   using Return = Result<Jet>;
   const I none{b::kInfinity, -b::kInfinity};
-  Jet out{{none, none, none}, {none, none, none}, {none, none, none}, {}, {}};
-  bool known = true;
+  Jet out{
+      {none, none, none}, {none, none, none}, {none, none, none}, {}, {}, {}};
+  bool known = true, placed = true;
   for (std::size_t i = 0; i + 1 < s.u.knots.size(); ++i) {
     const auto strip =
         RestrictAxis(s, true, s.u.knots[i], s.u.knots[i + 1], checks);
@@ -564,9 +603,10 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
                      b::Sub(b::Exact(s.u.knots[i + 1]), b::Exact(s.u.knots[i])),
                  dv =
                      b::Sub(b::Exact(s.v.knots[j + 1]), b::Exact(s.v.knots[j]));
-      std::array<std::vector<I>, 3> us, vs;
+      std::array<std::vector<I>, 3> ps, us, vs;
       for (unsigned k = 0; k < 3; ++k) {
         out.p[k] = Hull(out.p[k], Ratio(h[k], w));
+        ps[k] = Quotients(h[k], w);
         const auto hu = DerivativeU(h[k]), hv = DerivativeV(h[k]);
         if (!s.controls.rational) {
           out.u[k] = Hull(out.u[k], b::Div(Range(hu), du));
@@ -592,6 +632,9 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
           to.push_back({b::Div(from[0][n], width), b::Div(from[1][n], width),
                         b::Div(from[2][n], width)});
       };
+      placed = placed && !ps[0].empty();
+      for (std::size_t n = 0; n < ps[0].size(); ++n)
+        out.ps.push_back({ps[0][n], ps[1][n], ps[2][n]});
       append(out.us, us, du);
       append(out.vs, vs, dv);
     }
@@ -600,6 +643,7 @@ Result<Jet> Enclose(const NurbsSurfaceGeometry& s, Vector3 origin,
     out.us.clear();
     out.vs.clear();
   }
+  if (!placed) out.ps.clear();
   return Return::Ok(out);
 }
 struct Cell {
@@ -634,19 +678,37 @@ struct Grid {
     return cells[std::size_t{i % nu} * nv + j];
   }
 };
-bool Separated(const Cell& x, const Cell& y) {
+bool Separated(const Cell& x, const Cell& y, uint64_t& checks) {
   const auto gap = Sub(y.center, x.center);
   // The part of a tangent across the other one separates oblique strips.
   const auto across = [](Vector3 a, Vector3 c) {
     const double square = Dot(c, c);
     return square > 0 ? Sub(a, Scale(c, Dot(a, c) / square)) : a;
   };
+  const auto boxes = [&](Vector3 axis) {
+    const auto p = b::Dot(x.jet.p, b::Vec(axis)),
+               q = b::Dot(y.jet.p, b::Vec(axis));
+    return p.high < q.low || q.high < p.low;
+  };
   for (const Vector3 axis :
        {Vector3{1, 0, 0}, Vector3{0, 1, 0}, Vector3{0, 0, 1}, gap, x.du, x.dv,
         y.du, y.dv, across(x.du, x.dv), across(x.dv, x.du), across(y.du, y.dv),
-        across(y.dv, y.du)}) {
-    const auto p = b::Dot(x.jet.p, b::Vec(axis)),
-               q = b::Dot(y.jet.p, b::Vec(axis));
+        across(y.dv, y.du)})
+    if (boxes(axis)) return true;
+  // The boxes of long cells oblique to the axes are much larger than the cells,
+  // such as those on opposite sides of a wire. Their control points are not.
+  if (x.jet.ps.empty() || y.jet.ps.empty()) return false;
+  constexpr uint64_t kAxes = 3;
+  if (!b::Spend(checks, kAxes * (x.jet.ps.size() + y.jet.ps.size()) / 4))
+    return false;
+  const auto range = [](const std::vector<V>& points, Vector3 axis) {
+    I out{b::kInfinity, -b::kInfinity};
+    for (const auto& point : points)
+      out = Hull(out, b::Dot(point, b::Vec(axis)));
+    return out;
+  };
+  for (const Vector3 axis : {gap, across(gap, x.dv), across(gap, x.du)}) {
+    const auto p = range(x.jet.ps, axis), q = range(y.jet.ps, axis);
     if (p.high < q.low || q.high < p.low) return true;
   }
   return false;
@@ -787,7 +849,7 @@ Result<bool> IsSimple(const Grid& grid, bool closed_u, uint64_t& checks) {
       const auto ja = static_cast<unsigned>(a % nv),
                  jc = static_cast<unsigned>(c % nv);
       const auto j0 = std::min(ja, jc), j1 = std::max(ja, jc);
-      if ((i1 > i0 + 1 || j1 > j0 + 1) && Separated(cells[a], cells[c]))
+      if ((i1 > i0 + 1 || j1 > j0 + 1) && Separated(cells[a], cells[c], checks))
         continue;
       if (!b::Spend(checks, 16 * std::uint64_t{i1 - i0 + 1} * (j1 - j0 + 1)))
         return Return::Err(Limit());
@@ -822,9 +884,10 @@ Result<bool> Injective(const NurbsSurfaceGeometry& s, const Rectangle& r,
                                                                 {4, 128},
                                                                 {8, 256},
                                                                 {8, 512}}};
-  // A turn needs several cells that see less than half of it.
-  constexpr std::array<std::array<unsigned, 2>, 4> kClosedGrids{
-      {{8, 8}, {16, 16}, {16, 64}, {16, 128}}};
+  // A turn needs several cells that see less than half of it. The last grid is
+  // for springs with many turns.
+  constexpr std::array<std::array<unsigned, 2>, 5> kClosedGrids{
+      {{8, 8}, {16, 16}, {16, 64}, {16, 128}, {8, 256}}};
   constexpr std::size_t kCoilGrids = 2;
   auto grids = closed_u ? std::span<const std::array<unsigned, 2>>(kClosedGrids)
                         : std::span<const std::array<unsigned, 2>>(kOpenGrids);
@@ -1030,14 +1093,28 @@ Result<I> Flux(const NurbsSurfaceGeometry& s, Vector3 origin,
       };
       std::vector<Part> pending{{std::move(density), w, 1, 0}};
       while (!pending.empty()) {
-        if (!b::Spend(checks, 64)) return Return::Err(Limit());
+        if (!b::Spend(checks, 256)) return Return::Err(Limit());
         auto part = std::move(pending.back());
         pending.pop_back();
         const auto range = Range(part.w);
         if (range.low <= 0)
           return Return::Err(Failure("Spline patch weights must be positive"));
-        const auto low = range.low / range.high;
-        if (low * low * low < .98L && part.depth < 12) {
+        // A bilinear polynomial L that is 1 / w^3 at the corners replaces this
+        // factor. It differs from it by (1 - L w^3) / w^3.
+        Tensor linear(1, 1);
+        for (unsigned k = 0; k < 2; ++k)
+          for (unsigned l = 0; l < 2; ++l) {
+            const auto& corner = part.w.At(k * p, l * q);
+            const auto middle = std::midpoint(corner.low, corner.high);
+            linear.At(k, l) = b::Exact(1 / (middle * middle * middle));
+          }
+        const auto close =
+            Range(Product(linear, Product(Product(part.w, part.w), part.w)));
+        const auto rest =
+            std::max(std::abs(1 - close.low), std::abs(close.high - 1));
+        constexpr long double kRest = .01L;
+        constexpr unsigned kMaxDepth = 12;
+        if (!(rest <= kRest) && part.depth < kMaxDepth) {
           // Halve the direction in which the weights vary more.
           long double du = 0, dv = 0;
           for (unsigned k = 0; k <= p; ++k)
@@ -1058,23 +1135,18 @@ Result<I> Flux(const NurbsSurfaceGeometry& s, Vector3 origin,
           continue;
         }
         // The integral of a Bernstein polynomial is its mean coefficient.
-        I mean{};
         long double magnitude = 0;
-        for (const auto x : part.density.c) {
-          mean = b::Add(mean, x);
+        for (const auto x : part.density.c)
           magnitude += std::max(std::abs(x.low), std::abs(x.high));
-        }
-        const auto count =
-            b::Exact(static_cast<long double>(part.density.c.size()));
-        const auto cube = b::Mul(range, b::Mul(range, range));
-        const auto inverse = b::Div(b::Exact(1), cube);
-        const auto center = std::midpoint(inverse.low, inverse.high),
-                   radius = (inverse.high - inverse.low) / 2 * (1 + 1e-12L);
-        const auto error = magnitude * radius * (1 + 1e-12L);
+        magnitude /= static_cast<long double>(part.density.c.size());
+        const auto error = magnitude * rest /
+                           (range.low * range.low * range.low) * (1 + 1e-12L);
+        const auto product = Product(part.density, linear);
+        I mean{};
+        for (const auto x : product.c) mean = b::Add(mean, x);
+        const auto count = b::Exact(static_cast<long double>(product.c.size()));
         const auto integral =
-            b::Mul(b::Div(b::Add(b::Mul(mean, b::Exact(center)),
-                                 b::Enclose(-error, error)),
-                          count),
+            b::Mul(b::Add(b::Div(mean, count), b::Enclose(-error, error)),
                    b::Exact(part.area));
         if (!b::Valid(integral))
           return Return::Err(Failure("Spline patch volume is unrepresentable"));
@@ -1128,6 +1200,13 @@ Result<sweep_bounds::Interval> EncloseVolumeDensity(
     }
   }
   return Return::Ok(out);
+}
+Result<sweep_bounds::Interval> IntegrateVolumeDensity(
+    const NurbsSurfaceGeometry& surface, const std::array<double, 4>& r,
+    Vector3 origin, uint64_t& checks) {
+  const auto part = RestrictNurbsSurface(surface, r, checks);
+  if (!part.ok()) return Result<I>::Err(part.error());
+  return Flux(part.value(), origin, checks);
 }
 Result<SurfaceBounds> EncloseNurbsSurface(const NurbsSurfaceGeometry& surface,
                                           const std::array<double, 4>& r,
