@@ -215,12 +215,81 @@ TEST(ReplacedEdgesTest, AllFacesTellTheirClassesTogether) {
   EXPECT_EQ(replaced->unreadable, 1);
 }
 
+TEST(ReplacedEdgesTest, AStepCanHaveItsDocumentInside) {
+  for (const auto document :
+       {StoredDocument::kNew, StoredDocument::kNewWithKnownPath,
+        StoredDocument::kOlder, StoredDocument::kOldest}) {
+    auto first = kTop;
+    first.front().document = document;
+    const auto stream = Read(
+        {{"Fillet_c",
+          {{.faces = {first, kLeft, kRight}}, {.faces = {kRight, first}}}}});
+    ASSERT_TRUE(stream && stream->features.size() == 3);
+    const auto& replaced = stream->features[2].replaced_edges;
+    ASSERT_TRUE(replaced);
+    EXPECT_EQ(Sides(*replaced),
+              (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide},
+                                                  {kRightSide, kTopSide}}));
+  }
+}
+
+TEST(ReplacedEdgesTest, AStepCanReferToAnObject) {
+  auto first = kTop;
+  first.front().object = 0x113;
+  const auto stream = Read({{"Fillet_c", {{.faces = {first, kLeft}}}}});
+  ASSERT_TRUE(stream && stream->features.size() == 3);
+  const auto& replaced = stream->features[2].replaced_edges;
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(Sides(*replaced),
+            (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide}}));
+}
+
+// The faces of the body do not have the additional number.
+TEST(ReplacedEdgesTest, CopiedFacesHaveOneMoreNumber) {
+  for (const uint32_t number : {0, 1}) {
+    auto copied = kTop;
+    copied.insert(copied.begin(), {"moDerivedSurfIdRep_c", 32, {number}});
+    const auto stream =
+        Read({{"Fillet_c", {{.faces = {copied, kLeft, copied, kRight}}}}});
+    ASSERT_TRUE(stream && stream->features.size() == 3);
+    const auto& replaced = stream->features[2].replaced_edges;
+    ASSERT_TRUE(replaced);
+    ASSERT_EQ(replaced->edges.size(), number == 0 ? 1 : 0);
+    if (number != 0) continue;
+    const auto& face = replaced->edges[0].first_face;
+    ASSERT_EQ(face.size(), 2);
+    EXPECT_EQ(face[0].kind, 55);
+    EXPECT_TRUE(face[0].numbers.empty());
+    EXPECT_EQ(face[1].numbers, (std::vector<uint32_t>{1, 0, 0}));
+  }
+}
+
+// Such entries do not prevent that the other faces are read.
+TEST(ReplacedEdgesTest, EntriesOfOtherKindsAreNoFaces) {
+  const StoredFace edge_entry{{"moSegmLeftTrimEdgeIdRep_c", 32, {1, 0}}};
+  auto unknown = kTop;
+  unknown.insert(unknown.begin(), {"moSurfaceIdRep_c", 32, {}});
+  for (const auto& other : {edge_entry, unknown}) {
+    const auto stream = Read({{"Fillet_c",
+                               {{.faces = {kTop, kLeft, other, kRight}},
+                                {.faces = {other, kLeft}}}}});
+    ASSERT_TRUE(stream && stream->features.size() == 3);
+    const auto& replaced = stream->features[2].replaced_edges;
+    ASSERT_TRUE(replaced);
+    EXPECT_EQ(Sides(*replaced),
+              (std::vector<std::pair<Side, Side>>{{kTopSide, kLeftSide}}));
+    EXPECT_EQ(replaced->unreadable, 1);
+  }
+}
+
 TEST(ReplacedEdgesTest, SurvivesTruncation) {
   auto in = Start();
   in.Feature("Fillet_c", 40, "Fillet");
   const std::size_t begin = in.out.size();
   in.EdgeCount(1);
-  in.Edge({.faces = {kTop, kLeft}});
+  auto first = kTop;
+  first.front().document = StoredDocument::kNew;
+  in.Edge({.faces = {first, kLeft}});
   for (std::size_t size = begin; size < in.out.size() - 12; ++size) {
     const auto stream =
         internal::ReadFeatureStream(std::span(in.out).first(size));

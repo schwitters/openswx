@@ -201,7 +201,7 @@ references have the same fields:
 A reference to a plane or a point of a sketch continues with the u32 number of this
 feature and its u32 time. One to a face or a vertex of a body has a list instead. It
 begins with the bytes `7d c3 94 25 ad 49 b2 54`, which are repeated, and a u16 zero.
-Then each face has these fields: tag, u16, tag, u16, u32 number of the feature, u32
+Then each face has these fields: tag, u16, tag, document, u32 number of the feature, u32
 time and further numbers. The first face is the selected one, and its neighbours
 follow. Of a vertex, all of them are faces that meet there.
 
@@ -222,10 +222,23 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moDerivedSurfIdRep_c` | 55 | 0, step | | `moSideFace3IntSurfIdRep_c` | 82 | 3 |
 | `moIndirectSurfIdRep_c` | 56 | 0, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
 | `moLPatternSurfIdRep_c` | 57 | 2, step | | `moCirPatternSurfIdRep2_c` | 124 | 2, step |
-| `moMirPatternSurfIdRep_c` | 59 | 0, step | | | | |
+| `moMirPatternSurfIdRep_c` | 59 | 0, step | | `moSurfaceIdRep_c` | not known | 0, step |
 
-Classes with "step" have the next step, with the same fields, between the time and
-their own numbers. The class of the second tag is always `moSurfaceIdRep_c`.
+Classes with "step" have the next step, with the same fields, between the time and their
+own numbers. The class of the second tag is always `moFR_c`. `moDerivedSurfIdRep_c` has
+one more number here, which is zero. The lists of sheet metal parts also have edges,
+`moSegmLeftTrimEdgeIdRep_c` and `moSegmRightTrimEdgeIdRep_c`, with two numbers.
+
+The document is mostly the u16 number of an object that is stored earlier. The first
+step of a document has the object itself, a `moExtObject_c`:
+
+| Contents |
+| --- |
+| Path and name, each a `moCStringHandle_c` with a text |
+| u16; u8; u32 time; up to three texts |
+| u8 zero; a u8 that older files lack; 16 bytes |
+| Name of the configuration as text |
+| 12 bytes, or 16 if the second u8 is 8 |
 
 The number of a class does not always tell which one it is. But it means the same one
 in the whole stream, and classes that are declared later have greater numbers. All

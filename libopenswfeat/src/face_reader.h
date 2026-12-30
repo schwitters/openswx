@@ -7,11 +7,14 @@
 //
 // A face has these fields for each step of its history:
 //
-//   tag, u16 zero, tag, u16, u32 feature number, u32 time, numbers
+//   tag, u16, tag, document, u32 feature number, u32 time, numbers
 //
-// The first tag is the class of the step, which tells how the numbers continue.
-// A pattern, a mirror, a shell or the like first has the next step as an object
-// of the same form, and then its own numbers.
+// The u16 is zero or the number of an object. The document is the one that the
+// feature belongs to. It is mostly the number of an object, but the first step
+// with it has the object itself. The first tag is the class of the step, which
+// tells how the numbers continue. A pattern, a mirror, a shell or the like
+// first has the next step as an object of the same form, and then its own
+// numbers.
 
 #include <array>
 #include <cstddef>

@@ -106,12 +106,17 @@ class FeatureWriter : public ObjectWriter {
   }
 };
 
+/// How a step stores the document of its feature.
+enum class StoredDocument { kNumber, kNew, kNewWithKnownPath, kOlder, kOldest };
+
 /// A step of a face in a reference.
 struct StoredStep {
   /// Its number, if the class is declared in another stream.
   std::variant<std::string, uint32_t> class_name;
   uint32_t feature = 0;
   std::vector<uint32_t> numbers;
+  StoredDocument document = StoredDocument::kNumber;
+  uint16_t object = 0;
 };
 
 struct StoredReferenceFields {
@@ -151,14 +156,43 @@ class ExtrusionWriter : public FeatureWriter {
         Object(*name);
       else
         Tag(std::get<uint32_t>(step.class_name));
-      AppendU16(out, 0);
+      AppendU16(out, step.object);
       AppendU16(out, 0x8102);
-      AppendU16(out, 7);
+      Document(step.document);
       AppendU32(out, step.feature);
       AppendU32(out, 0x6b33861f);
     }
     for (auto step = steps.rbegin(); step != steps.rend(); ++step)
       for (const uint32_t number : step->numbers) AppendU32(out, number);
+  }
+
+  void Document(StoredDocument document) {
+    if (document == StoredDocument::kNumber) {
+      AppendU16(out, 7);
+      return;
+    }
+    AppendU16(out, 0x8110);
+    if (document == StoredDocument::kNewWithKnownPath) {
+      AppendU16(out, 8);
+    } else {
+      AppendU16(out, 0x8111);
+      AppendText(out, "C:\\parts\\part.sldprt");
+    }
+    AppendU16(out, 0x8111);
+    AppendText(out, "part");
+    AppendU16(out, 2);
+    AppendZeros(out, 1);
+    AppendU32(out, 0x5f000000);
+    const bool is_oldest = document == StoredDocument::kOldest;
+    if (!is_oldest)
+      for (int i = 0; i < 3; ++i) AppendText(out, "");
+    const bool is_new = document == StoredDocument::kNew ||
+                        document == StoredDocument::kNewWithKnownPath;
+    AppendZeros(out, 1);
+    if (!is_oldest) out.push_back(is_new ? 8 : 0);
+    AppendZeros(out, 16);
+    AppendText(out, "Default");
+    AppendZeros(out, is_new ? 16 : 12);
   }
 
   void Reference(const StoredReferenceFields& reference) {

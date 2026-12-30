@@ -13,6 +13,9 @@ namespace {
 
 constexpr std::size_t kNumberSize = 4;
 constexpr std::size_t kMaxSteps = 32;
+// SolidWorks did not exist earlier.
+constexpr std::chrono::sys_seconds kFirstTime =
+    std::chrono::sys_days{std::chrono::year{1993} / 1 / 1};
 
 // The classes of the steps with the kinds that the attribute FACE_ID_2001 of a
 // face has for them. Only those that were found with both.
@@ -23,7 +26,14 @@ struct StepClass {
   bool has_next;
 };
 constexpr uint32_t kSketchSideKind = 83;
-constexpr std::array<StepClass, 25> kStepClasses{
+// Lists of sheet metal parts also have edges. They are no faces, but have the
+// same fields.
+constexpr uint32_t kEdgeKind = 0;
+// The kind of these steps is not known. A face with one cannot be read.
+constexpr uint32_t kUnknownKind = 0xffffffff;
+// Has a number that the attribute does not have. It is always zero.
+constexpr uint32_t kDerivedKind = 55;
+constexpr std::array<StepClass, 28> kStepClasses{
     {{"moBendEndSurfIdRep_c", 39, 2, false},
      {"moEndFaceSurfIdRep_c", 40, 2, false},
      {"moRadiateSurfIdRep_c", 44, 2, false},
@@ -33,7 +43,7 @@ constexpr std::array<StepClass, 25> kStepClasses{
      {"moWzdHoleSurfIdRep_c", 49, 2, false},
      {"moCirPatternSurfIdRep_c", 52, 1, true},
      {"moCurvePatternSurfIdRep_c", 54, 2, true},
-     {"moDerivedSurfIdRep_c", 55, 0, true},
+     {"moDerivedSurfIdRep_c", kDerivedKind, 1, true},
      {"moIndirectSurfIdRep_c", 56, 0, true},
      {"moLPatternSurfIdRep_c", 57, 2, true},
      {"moMirPatternSurfIdRep_c", 59, 0, true},
@@ -48,18 +58,26 @@ constexpr std::array<StepClass, 25> kStepClasses{
      {"moEndFace3IntSurfIdRep_c", 81, 3, false},
      {"moSideFace3IntSurfIdRep_c", 82, 3, false},
      {"moFromSktEnt3IntSurfIdRep_c", kSketchSideKind, 3, false},
-     {"moCirPatternSurfIdRep2_c", 124, 2, true}}};
+     {"moCirPatternSurfIdRep2_c", 124, 2, true},
+     {"moSegmLeftTrimEdgeIdRep_c", kEdgeKind, 2, false},
+     {"moSegmRightTrimEdgeIdRep_c", kEdgeKind, 2, false},
+     {"moSurfaceIdRep_c", kUnknownKind, 0, true}}};
 
 const StepClass* FindStepClass(std::string_view name) {
   const auto found = std::ranges::find(kStepClasses, name, &StepClass::name);
   return found == kStepClasses.end() ? nullptr : &*found;
 }
 
-// Whether a class can be that of a step. The step contains an object of the
-// class moSurfaceIdRep_c, but is never one itself.
+bool HasKnownKind(const StepClass* step_class) {
+  return step_class != nullptr && step_class->kind != kEdgeKind &&
+         step_class->kind != kUnknownKind;
+}
+
+// Whether a class can be that of a step.
 bool CanBeStep(std::string_view name) {
-  return (name.ends_with("IdRep_c") || name.ends_with("IdRep2_c")) &&
-         !name.ends_with("EdgeIdRep_c") && name != "moSurfaceIdRep_c";
+  return FindStepClass(name) != nullptr ||
+         ((name.ends_with("IdRep_c") || name.ends_with("IdRep2_c")) &&
+          !name.ends_with("EdgeIdRep_c"));
 }
 
 // Whether a text begins here.
@@ -67,19 +85,52 @@ bool IsText(Cursor in) {
   return in.U8() == 0xff && in.U8() == 0xfe && in.U8() == 0xff;
 }
 
-// Reads what follows the class of a step, up to its time. Some steps have texts
-// in front of the time. They are not read.
+// Skips the path or the name of a document.
+void SkipTextObject(Cursor& in, std::span<const uint8_t> data) {
+  if (SkipOtherEntry(in)) return;
+  if (!SkipClass(in, data)) in.Fail();
+  static_cast<void>(in.Text());
+}
+
+// Skips the document that a step belongs to. It is mostly stored earlier.
+// Otherwise this is a moExtObject_c:
+//
+//   tag, path, name, u16, u8, u32 time, up to three texts, u8 zero, u8 that is
+//   missing in older files, 16 bytes, name of the configuration, 12 bytes, and
+//   4 more if the second u8 is 8
+//
+// The path and the name are a moCStringHandle_c each.
+void SkipDocument(Cursor& in, std::span<const uint8_t> data) {
+  constexpr std::size_t kTypeAndTime = 7, kMaxTexts = 3, kFields = 17,
+                        kBehindName = 12;
+  constexpr uint8_t kHasMore = 8;
+  if (SkipOtherEntry(in)) return;
+  if (!SkipClass(in, data)) in.Fail();
+  SkipTextObject(in, data);
+  SkipTextObject(in, data);
+  in.Skip(kTypeAndTime);
+  for (std::size_t i = 0; i < kMaxTexts && IsText(in); ++i)
+    static_cast<void>(in.Text());
+  Cursor fields = in;
+  in.Skip(kFields);
+  bool has_more = false;
+  if (!IsText(in)) {
+    fields.Skip(1);
+    has_more = fields.U8() == kHasMore;
+    in.Skip(1);
+  }
+  static_cast<void>(in.Text());
+  in.Skip(kBehindName + (has_more ? 4 : 0));
+}
+
+// Reads what follows the class of a step, up to its time.
 std::optional<FaceStep> ReadStep(Cursor& in, std::span<const uint8_t> data) {
-  constexpr std::size_t kTextOffset = 3;
-  in.Zeros(2);
-  if (!SkipClass(in, data)) return std::nullopt;
-  in.Skip(2);
+  if (!SkipOtherEntry(in) || !SkipClass(in, data)) return std::nullopt;
+  SkipDocument(in, data);
   FaceStep step;
   step.feature_id = FeatureId{in.U32()};
   step.time = std::chrono::sys_seconds{std::chrono::seconds{in.U32()}};
-  Cursor text = in;
-  text.Skip(kTextOffset);
-  if (!in.ok() || IsText(text)) return std::nullopt;
+  if (!in.ok()) return std::nullopt;
   return step;
 }
 
@@ -99,7 +150,7 @@ uint32_t FaceCount(std::span<const uint8_t> data, std::size_t at) {
 
 std::optional<uint32_t> FindStepKind(std::string_view class_name) {
   const auto* step_class = FindStepClass(class_name);
-  if (step_class == nullptr) return std::nullopt;
+  if (!HasKnownKind(step_class)) return std::nullopt;
   return step_class->kind;
 }
 
@@ -244,7 +295,7 @@ std::vector<FaceStep> FaceReader::Read(Cursor& in) const {
     RemoveUnfit(candidates, in.at(), numbers);
     if (candidates.size() != 1) return {};
     const auto* step_class = FindStepClass(declared_[candidates.front()].name);
-    if (step_class == nullptr) return {};
+    if (!HasKnownKind(step_class)) return {};
     step->kind = step_class->kind;
     steps.push_back(*std::move(step));
     step_classes.push_back(step_class);
@@ -253,6 +304,11 @@ std::vector<FaceStep> FaceReader::Read(Cursor& in) const {
   for (std::size_t i = steps.size(); i-- > 0;)
     for (std::size_t n = 0; n < step_classes[i]->numbers; ++n)
       steps[i].numbers.push_back(in.U32());
+  for (auto& step : steps) {
+    if (step.kind != kDerivedKind) continue;
+    if (step.numbers != std::vector<uint32_t>{0}) return {};
+    step.numbers.clear();
+  }
   if (!in.ok()) return {};
   return steps;
 }
@@ -297,8 +353,12 @@ FaceReader::Candidates FaceReader::FindClasses(uint32_t number,
 bool FaceReader::IsStep(std::size_t at) const {
   Cursor in(data_, at);
   if (!SkipClass(in, data_)) return false;
-  in.Zeros(2);
-  return SkipClass(in, data_) && in.ok();
+  Cursor object = in;
+  const bool has_object = object.U16() != 0;
+  // Large numbers behind a step look similar, but have other bytes here.
+  if (has_object && object.U16() == kNewClass) return false;
+  const auto step = ReadStep(in, data_);
+  return step && step->time >= kFirstTime;
 }
 
 // Removes the classes that do not fit to what follows the time of the step.
