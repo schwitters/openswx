@@ -130,6 +130,31 @@ TEST(FeatureJsonTest, WritesReferenceGeometry) {
   EXPECT_EQ(json["coordinate_system"]["z_axis"], Json({1.0, 0.0, 0.0}));
 }
 
+TEST(FeatureJsonTest, WritesParents) {
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("parents"));
+  const openswfeat::FaceStep step{.feature_id = FeatureId{7}};
+  feature.parents = {
+      {.type = openswfeat::ParentType::kFace,
+       .feature_id = FeatureId{7},
+       .face = {step}},
+      {.type = openswfeat::ParentType::kEdge,
+       .edge = openswfeat::Edge{{step}, {step}}},
+      {.type = openswfeat::ParentType::kVertex, .point = {{1, 2, 3}}},
+      {}};
+  const Json json = FeatureJson(feature)["parents"];
+  ASSERT_EQ(json.size(), 4);
+  EXPECT_EQ(json[0]["type"], "face");
+  EXPECT_EQ(json[0]["feature"], 7);
+  EXPECT_EQ(json[0]["face"].size(), 1);
+  EXPECT_TRUE(json[0]["edge"].is_null());
+  EXPECT_EQ(json[1]["type"], "edge");
+  EXPECT_EQ(json[1]["edge"]["faces"].size(), 2);
+  EXPECT_TRUE(json[1]["feature"].is_null());
+  EXPECT_EQ(json[2]["point"], Json({1.0, 2.0, 3.0}));
+  EXPECT_EQ(json[3]["type"], "unknown");
+}
+
 TEST(FeatureJsonTest, WritesBodies) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("bodies"));

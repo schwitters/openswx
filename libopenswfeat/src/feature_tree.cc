@@ -111,6 +111,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_reference_geometry > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableReferenceGeometry, configuration.index});
+  if (stream->unreadable_parents > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableParents, configuration.index});
   if (stream->unreadable_bodies > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableBodies, configuration.index});
@@ -257,6 +260,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable patterns";
     case LimitationCode::kUnreadableReferenceGeometry:
       return "unreadable reference geometry";
+    case LimitationCode::kUnreadableParents:
+      return "unreadable parents of reference geometry";
     case LimitationCode::kUnreadableBodies:
       return "unreadable bodies";
     case LimitationCode::kUnknownFeatureSketches:

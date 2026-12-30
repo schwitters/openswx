@@ -31,7 +31,8 @@ namespace openswfeat::internal {
 namespace {
 
 // Files with an older version have other fields.
-constexpr uint16_t kMinVersion = 10000;
+constexpr uint32_t kMinVersion = 10000;
+constexpr uint32_t kMaxVersion = 0xffff;
 
 // The position is that of the first tag. Also works if its class is not known.
 std::optional<uint32_t> ReadFeatureOfFace(std::span<const uint8_t> data,
@@ -50,11 +51,11 @@ std::optional<uint32_t> ReadFeatureOfFace(std::span<const uint8_t> data,
 std::optional<uint32_t> ReadFeature(std::span<const uint8_t> data,
                                     std::size_t at) {
   Cursor in(data, at);
-  const uint16_t version = in.U16();
-  in.Zeros(2);
-  const uint32_t number = in.U32();
+  const uint32_t version = in.U32();
+  // Older files begin with the number.
+  const uint32_t number = version < kMinVersion ? version : in.U32();
   in.Skip(4);
-  if (!in.ok() || version < kMinVersion) return std::nullopt;
+  if (!in.ok() || version > kMaxVersion) return std::nullopt;
   return number;
 }
 
@@ -143,6 +144,9 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
     reference.fields_end = begin + ends[i];
     reference.is_on_body = !faces.empty();
     if (reference.is_on_body) {
+      reference.faces_mark =
+          reference.fields_end +
+          static_cast<std::size_t>(faces.begin() - fields.begin());
       const auto first =
           static_cast<std::size_t>(faces.end() - fields.begin()) + kFacesOffset;
       reference.feature_number = ReadFeatureOfFace(fields, first);

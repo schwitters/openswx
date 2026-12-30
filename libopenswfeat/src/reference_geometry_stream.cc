@@ -169,18 +169,12 @@ std::optional<std::string_view> FindClass(std::span<const uint8_t> data,
     return declared.Characters(declared.U16());
   }
   const auto number = ReadClassTag(in);
-  const auto& ranges = classes.numbers.ranges;
-  if (!number || ranges.empty()) return std::nullopt;
-  std::set<std::string_view> names;
-  for (std::size_t i = 0; i < ranges.size(); ++i) {
-    const auto& declaration = classes.declarations[i];
-    if (declaration.begin < at && *number >= ranges[i].low &&
-        *number <= ranges[i].high && CanHaveGeometry(declaration.name))
-      names.insert(declaration.name);
-  }
-  if (*number < classes.numbers.FirstNumber())
-    for (const auto& declaration : classes.earlier_declarations)
-      if (CanHaveGeometry(declaration.name)) names.insert(declaration.name);
+  if (!number || *number == 0) return std::nullopt;
+  KnownObject object;
+  object.begin = at;
+  object.class_number = *number;
+  auto names = PossibleClasses(classes, object);
+  std::erase_if(names, [](auto name) { return !CanHaveGeometry(name); });
   if (names.size() != 1) return std::nullopt;
   return *names.begin();
 }

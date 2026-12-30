@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -81,7 +81,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
-| Reference planes, axes, points and coordinate systems | Read as points and directions in the part. How planes, axes and points were made is read if it was seen in SolidWorks 2025. What they refer to is not read. Some coordinate systems are not certain, see [below](#points-and-coordinate-systems) |
+| Reference planes, axes, points and coordinate systems | Read as points and directions in the part. How planes, axes and points were made is read if it was seen in SolidWorks 2025. What they refer to is read, see [Parents](#parents-of-reference-geometry). Some coordinate systems are not certain, see [below](#points-and-coordinate-systems) |
 | Bodies that a feature changes | Read as the feature that made each body or was the last to change it, with the number of bodies that result. Not read is whether the user selected the bodies or left the choice to SolidWorks. Most fillets, chamfers and shells do not list their bodies. What is not certain is counted as unreadable |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
@@ -243,7 +243,7 @@ references have the same fields:
 | 4 | u32, 2 |
 | 39 | Not known |
 | 36 | 16 bytes 0xff and 20 zeros |
-| 4 | u16 version, u16 zero. Not in all files |
+| 4 | u16 version, u16 zero. Missing in older files |
 
 A reference to a plane or a point of a sketch continues with the u32 number of this
 feature and its u32 time. One to a face or a vertex of a body has a list instead. It
@@ -457,6 +457,32 @@ coordinate systems. For older files it agrees with the axes in `Contents/Display
 A coordinate system is reported as unreadable if its only direction is parallel to the
 y axis of the part, or if z is stored in front of x. The latter only occurs in older
 files, and its meaning is not known.
+
+## Parents of reference geometry
+
+Behind the geometry are the references to what the user selected. They have the same
+fields as [those of extrusions](#extrusions). Two objects tell which part
+of a body is meant: the second tag of the reference, and the one 20 bytes in front of
+the list of faces, with a u32 behind it:
+
+| Part | Second tag | In front of the list | u32 |
+| --- | --- | --- | --- |
+| Face | `moCompFace_c` | `moFaceRef_c` | 1 |
+| Edge | `moCompEdge_c` | `moEdgeRef_c` | 1 |
+| Vertex | `moCompVertex_c` | `moVertexRef_c` | `ffffffff` |
+
+The type is only read if they agree. An edge is between the first two faces of its
+list. Planes and axes have the second tags `moCompRefPlane_c` and `moCompRefAxis_c`, and
+points and curves of sketches `moCompSketchEntHandle_c`. Which point or curve it is, is
+not read. If a point series was made on a curve, only its first point has the reference.
+
+The references are in the order of the stream. This can be the order of selection and
+not the one that the API returns. A coordinate system has that for its origin first, if
+there is one, and then those for x, y and z.
+
+All references of the parts that were compared with the API agree. In other files, the
+number of references fits the construction for all but 8 of more than 7000 planes and
+axes. These 8 are reported as unreadable. All axes between two planes lie in both of these planes.
 
 ## Patterns and mirrors
 

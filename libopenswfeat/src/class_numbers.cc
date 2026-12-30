@@ -351,4 +351,22 @@ ResolvedClasses ResolveClassNumbers(
   return {};
 }
 
+std::set<std::string_view> PossibleClasses(const StreamClasses& classes,
+                                           const KnownObject& object) {
+  const auto& declarations = classes.declarations;
+  if (object.class_number == 0) return {declarations[object.declaration].name};
+  const auto& ranges = classes.numbers.ranges;
+  std::set<std::string_view> names;
+  if (ranges.empty()) return names;
+  const uint32_t number = object.class_number;
+  for (std::size_t i = 0; i < ranges.size(); ++i)
+    if (declarations[i].begin < object.begin && number >= ranges[i].low &&
+        number <= ranges[i].high)
+      names.insert(declarations[i].name);
+  if (number < classes.numbers.FirstNumber())
+    for (const auto& declaration : classes.earlier_declarations)
+      names.insert(declaration.name);
+  return names;
+}
+
 }  // namespace openswfeat::internal

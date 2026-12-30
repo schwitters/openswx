@@ -133,9 +133,15 @@ struct StoredReferenceFields {
   /// A face or a vertex, and not a plane or a sketch.
   bool is_on_body = true;
   std::optional<std::array<double, 3>> point;
+  /// Zero leaves it out, as in older files.
   uint16_t version = 18000;
   /// Replaces the face with `feature`. Each step has the next one inside.
   std::vector<StoredStep> face = {};
+  /// Replaces the neighbour behind the face.
+  std::vector<StoredStep> other_face = {};
+  /// Class and number in front of the list of faces.
+  std::string list_class = {};
+  uint32_t list_number = 0;
 };
 
 /// The fields of the drafts in front of the start of an extrusion.
@@ -245,10 +251,14 @@ class ExtrusionWriter : public FeatureWriter {
     AppendZeros(out, 39);
     out.insert(out.end(), 16, 0xff);
     AppendZeros(out, 20);
-    AppendU16(out, reference.version);
-    AppendU16(out, 0);
+    if (reference.version != 0) {
+      AppendU16(out, reference.version);
+      AppendU16(out, 0);
+    }
     if (reference.is_on_body) {
-      AppendZeros(out, 20);
+      if (!reference.list_class.empty()) Object(reference.list_class);
+      AppendU32(out, reference.list_number);
+      AppendZeros(out, 16);
       for (int i = 0; i < 2; ++i)
         out.insert(out.end(), {0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54});
       AppendU16(out, 0);
@@ -257,7 +267,10 @@ class ExtrusionWriter : public FeatureWriter {
       else
         Face(reference.face);
       // A neighbour, which must not be taken.
-      face(reference.feature + 1);
+      if (reference.other_face.empty())
+        face(reference.feature + 1);
+      else
+        Face(reference.other_face);
     } else {
       AppendU32(out, reference.feature);
       AppendU32(out, 0x6b33861f);

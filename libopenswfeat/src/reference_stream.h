@@ -26,6 +26,8 @@ struct StoredReference {
   std::optional<uint32_t> feature_number;
   /// It refers to a part of a body, and not to a feature such as a plane.
   bool is_on_body = false;
+  /// Where kFacesMark is, for a reference to a part of a body.
+  std::optional<std::size_t> faces_mark;
   /// Where the selected point is. Absent if it cannot be read for certain.
   /// Other references than those to points can have a meaningless one.
   std::optional<Point> point;

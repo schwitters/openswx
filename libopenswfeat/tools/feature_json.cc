@@ -28,6 +28,7 @@ Json ToJson(const openswfeat::LimitReference& reference);
 Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
+Json ToJson(const openswfeat::ParentReference& parent);
 Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
@@ -219,6 +220,17 @@ Json ToJson(const openswfeat::Edge& edge) {
   return {{"faces",
            {{{"face", ListToJson(edge.first_face)}},
             {{"face", ListToJson(edge.second_face)}}}}};
+}
+
+// Has the same members for all types.
+Json ToJson(const openswfeat::ParentReference& parent) {
+  return {
+      {"type", ToString(parent.type)},
+      {"feature",
+       parent.feature_id ? Json(parent.feature_id->value) : Json(nullptr)},
+      {"face", parent.face.empty() ? Json(nullptr) : ListToJson(parent.face)},
+      {"edge", OptionalToJson(parent.edge)},
+      {"point", OptionalToJson(parent.point)}};
 }
 
 Json ToJson(const openswfeat::ReplacedEdges& replaced) {
@@ -471,6 +483,7 @@ Json ToJson(const Feature& feature) {
     json["reference_point"] = ToJson(*feature.reference_point);
   if (feature.coordinate_system)
     json["coordinate_system"] = ToJson(*feature.coordinate_system);
+  if (!feature.parents.empty()) json["parents"] = ListToJson(feature.parents);
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
@@ -529,12 +542,23 @@ void AddNodes(const std::optional<openswfeat::LimitReference>& reference,
     AddNodes(reference->face, faces, json);
 }
 
+void AddNodes(const openswfeat::Edge& edge, const std::vector<PartFace>& faces,
+              Json& json) {
+  AddNodes(edge.first_face, faces, json["faces"][0]);
+  AddNodes(edge.second_face, faces, json["faces"][1]);
+}
+
 void AddNodes(const openswfeat::ReplacedEdges& replaced,
               const std::vector<PartFace>& faces, Json& json) {
-  for (std::size_t i = 0; i < replaced.edges.size(); ++i) {
-    Json& written = json["edges"][i]["faces"];
-    AddNodes(replaced.edges[i].first_face, faces, written[0]);
-    AddNodes(replaced.edges[i].second_face, faces, written[1]);
+  for (std::size_t i = 0; i < replaced.edges.size(); ++i)
+    AddNodes(replaced.edges[i], faces, json["edges"][i]);
+}
+
+void AddNodes(const std::vector<openswfeat::ParentReference>& parents,
+              const std::vector<PartFace>& faces, Json& json) {
+  for (std::size_t i = 0; i < parents.size(); ++i) {
+    if (!parents[i].face.empty()) AddNodes(parents[i].face, faces, json[i]);
+    if (parents[i].edge) AddNodes(*parents[i].edge, faces, json[i]["edge"]);
   }
 }
 
@@ -543,6 +567,8 @@ void AddNodes(const std::vector<Feature>& features,
   for (std::size_t i = 0; i < features.size(); ++i) {
     if (const auto& replaced = features[i].replaced_edges)
       AddNodes(*replaced, faces, json[i]["replaced_edges"]);
+    if (!features[i].parents.empty())
+      AddNodes(features[i].parents, faces, json[i]["parents"]);
     if (const auto& hole = features[i].hole)
       AddNodes(hole->end_reference, faces, json[i]["hole"]["end_reference"]);
     if (const auto& revolution = features[i].revolution)

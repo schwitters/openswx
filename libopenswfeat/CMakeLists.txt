@@ -30,6 +30,7 @@ add_library(openswfeat STATIC
   src/thread_copies.cc
   src/thread_stream.cc
   src/object_search.cc
+  src/parent_stream.cc
   src/pattern_stream.cc
   src/reference_geometry_stream.cc
   src/reference_stream.cc
@@ -103,6 +104,7 @@ if(BUILD_TESTING)
     tests/hole_test.cc
     tests/thread_test.cc
     tests/options_test.cc
+    tests/parent_test.cc
     tests/pattern_test.cc
     tests/reference_geometry_test.cc
     tests/revolution_test.cc

@@ -28,6 +28,15 @@ namespace openswfeat::internal {
     std::span<const uint8_t> data, const TagFinder& tags,
     const FaceReader& faces, std::size_t begin, std::size_t end);
 
+/// Reads the two faces that an edge is between.
+///
+/// @param mark Position of kFacesMark of the edge.
+/// @return The edge without FaceStep::feature_index. Nothing if one of its
+/// faces cannot be read for certain.
+[[nodiscard]] std::optional<Edge> ReadEdge(std::span<const uint8_t> data,
+                                           const FaceReader& faces,
+                                           std::size_t mark);
+
 /// Reads the edge that a feature refers to first, such as that of a thread.
 ///
 /// @param begin Where the feature begins.

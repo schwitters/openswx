@@ -25,6 +25,7 @@
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
+#include "parent_stream.h"
 #include "pattern_stream.h"
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
@@ -258,6 +259,13 @@ void RemoveUnknownReference(std::span<const Feature> known,
   if (!reference->point) reference.reset();
 }
 
+// Whether the line of a revolution can be in this feature.
+bool CanHaveAxis(const Feature& feature) {
+  const std::string_view name = feature.class_name;
+  return name.empty() || name.ends_with("ProfileFeature_c") ||
+         name == "moRefAxis_c";
+}
+
 void RemoveUnknownReferences(std::vector<Feature>& features,
                              std::size_t index) {
   auto& feature = features[index];
@@ -269,11 +277,12 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
       RemoveUnknownReference(known, *reference);
   if (auto& revolution = feature.revolution) {
     RemoveUnknownReference(known, revolution->end_reference);
-    if (auto& axis = revolution->axis;
-        axis && axis->feature_id &&
-        std::ranges::find(known, *axis->feature_id, &Feature::id) ==
-            known.end())
-      axis->feature_id.reset();
+    if (auto& axis = revolution->axis; axis && axis->feature_id) {
+      const auto source =
+          std::ranges::find(known, *axis->feature_id, &Feature::id);
+      if (source == known.end() || !CanHaveAxis(*source))
+        axis->feature_id.reset();
+    }
   }
   if (feature.hole) RemoveUnknownReference(known, feature.hole->end_reference);
 }
@@ -482,6 +491,87 @@ void ReadReferenceGeometry(std::span<const uint8_t> data,
                 reader.FindCoordinateSystem(name_text, end));
   }
   result.unreadable_reference_geometry = unreadable.size();
+}
+
+// How many parents a plane has. Nothing if this is not known.
+std::optional<std::size_t> CountParents(PlaneConstruction construction) {
+  switch (construction) {
+    case PlaneConstruction::kUnknown:
+      return std::nullopt;
+    case PlaneConstruction::kStandard:
+      return 0;
+    case PlaneConstruction::kOffset:
+    case PlaneConstruction::kCoincident:
+      return 1;
+    case PlaneConstruction::kThreePoints:
+      return 3;
+    case PlaneConstruction::kAngle:
+    case PlaneConstruction::kLineAndPoint:
+    case PlaneConstruction::kParallelThroughPoint:
+    case PlaneConstruction::kPerpendicularToCurve:
+    case PlaneConstruction::kMidPlane:
+    case PlaneConstruction::kPerpendicularThroughLine:
+    case PlaneConstruction::kParallelThroughLine:
+    case PlaneConstruction::kTangentAndParallel:
+    case PlaneConstruction::kTangentAndPerpendicular:
+    case PlaneConstruction::kTangentAtAngle:
+      return 2;
+  }
+  return std::nullopt;
+}
+
+// The same for an axis.
+std::optional<std::size_t> CountParents(AxisConstruction construction) {
+  switch (construction) {
+    case AxisConstruction::kUnknown:
+      return std::nullopt;
+    case AxisConstruction::kLine:
+    case AxisConstruction::kRoundFace:
+      return 1;
+    case AxisConstruction::kTwoPlanes:
+    case AxisConstruction::kTwoPoints:
+    case AxisConstruction::kPointAndPlane:
+      return 2;
+  }
+  return std::nullopt;
+}
+
+// Whether all parents are known, as far as this can be told.
+bool HasAllParents(const Feature& feature) {
+  std::optional<std::size_t> count;
+  if (const auto& plane = feature.reference_plane)
+    count = CountParents(plane->construction);
+  if (const auto& axis = feature.reference_axis)
+    count = CountParents(axis->construction);
+  return (!count || *count == feature.parents.size()) &&
+         std::ranges::all_of(feature.parents, IsComplete);
+}
+
+// Reads what the reference geometry refers to. What is stored several times
+// must agree.
+void ReadParents(std::span<const uint8_t> data, const StreamClasses& classes,
+                 const FaceReader& faces,
+                 const std::vector<StoredFeature>& stored,
+                 FeatureStream& result) {
+  const ParentReader reader(data, classes, faces);
+  std::set<std::size_t> read, unreadable;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index, name_text] = stored[i];
+    auto& feature = result.features[index];
+    if (!HasParents(feature.class_name)) continue;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    auto parents =
+        reader.Read(std::span(result.features).first(index), name_text, end);
+    const bool is_new = read.insert(index).second;
+    if (!is_new && feature.parents != parents) {
+      parents.clear();
+      unreadable.insert(index);
+    }
+    feature.parents = std::move(parents);
+    if (!HasAllParents(feature)) unreadable.insert(index);
+  }
+  result.unreadable_parents = unreadable.size();
 }
 
 // Finds the end of a sketch. Groups of dimensions are stored within it.
@@ -729,6 +819,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadThreads(data, faces, stored, result);
   ReadBodies(data, stored, result);
   ReadReferenceGeometry(data, stream_classes, stored, result);
+  ReadParents(data, stream_classes, faces, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
   return result;
 }

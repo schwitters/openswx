@@ -294,6 +294,24 @@ std::string FaceText(const std::vector<openswfeat::FaceStep>& face) {
   return text;
 }
 
+void PrintParents(const Feature& feature) {
+  for (const auto& parent : feature.parents) {
+    std::cout << "parent\t" << feature.id.value << "\t" << ToString(parent.type)
+              << "\t";
+    if (parent.feature_id)
+      std::cout << parent.feature_id->value;
+    else
+      std::cout << "-";
+    if (!parent.face.empty()) std::cout << "\t" << FaceText(parent.face);
+    if (parent.edge)
+      std::cout << "\t" << FaceText(parent.edge->first_face) << "\t"
+                << FaceText(parent.edge->second_face);
+    if (const auto& point = parent.point)
+      std::cout << "\t" << VectorText(*point);
+    std::cout << "\n";
+  }
+}
+
 void PrintEdges(const Feature& feature) {
   if (!feature.replaced_edges) return;
   for (const auto& edge : feature.replaced_edges->edges)
@@ -534,6 +552,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
+         code == LimitationCode::kUnreadableParents ||
          code == LimitationCode::kUnknownFeatureSketches ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
@@ -563,6 +582,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintEdges(feature);
     PrintBodies(feature);
     PrintReferenceGeometry(feature);
+    PrintParents(feature);
     PrintRepeatedFeatures(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);

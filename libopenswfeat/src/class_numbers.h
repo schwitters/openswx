@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -112,6 +113,11 @@ struct StreamClasses {
   /// the first class of this stream.
   const std::vector<ClassDeclaration>& earlier_declarations;
 };
+
+/// @return All classes that the object can have by its number, or the one that
+/// it declares. Empty if the numbers are not known.
+[[nodiscard]] std::set<std::string_view> PossibleClasses(
+    const StreamClasses& classes, const KnownObject& object);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_CLASS_NUMBERS_H_

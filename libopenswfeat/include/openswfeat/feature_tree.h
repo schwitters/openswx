@@ -19,6 +19,7 @@
 #include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
+#include "openswfeat/parent_reference.h"
 #include "openswfeat/pattern.h"
 #include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
@@ -108,6 +109,13 @@ struct Feature {
   std::optional<ReferenceAxis> reference_axis;
   std::optional<ReferencePoint> reference_point;
   std::optional<CoordinateSystem> coordinate_system;
+  /// What the reference geometry was made from, in the order of the stream.
+  /// This is not always the order in SolidWorks. Empty for other features, for
+  /// the first three planes and for coordinate systems from numbers. If several
+  /// points were made on a curve at once, only the first one has it. What
+  /// cannot be read for certain is reported as
+  /// LimitationCode::kUnreadableParents.
+  std::vector<ParentReference> parents;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -176,6 +184,8 @@ enum class LimitationCode {
   /// Some reference planes, axes, points and coordinate systems of a
   /// configuration cannot be read.
   kUnreadableReferenceGeometry,
+  /// What some reference geometry of a configuration refers to is not certain.
+  kUnreadableParents,
   /// Which bodies some features of a configuration change is not certain.
   kUnreadableBodies,
   /// Which sketches some features of a configuration start from is not certain.

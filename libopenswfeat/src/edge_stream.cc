@@ -76,9 +76,8 @@ std::size_t CountAt(std::span<const uint8_t> data, const TagFinder& tags,
   return U16At(data, edge->begin - kCountSize);
 }
 
-// Reads the two faces that an edge is between.
-//
-// @param mark That of the edge.
+}  // namespace
+
 std::optional<Edge> ReadEdge(std::span<const uint8_t> data,
                              const FaceReader& faces, std::size_t mark) {
   Cursor in(data, mark + kFacesMark.size() + kFacesOffset);
@@ -89,8 +88,6 @@ std::optional<Edge> ReadEdge(std::span<const uint8_t> data,
   if (edge.second_face.empty()) return std::nullopt;
   return edge;
 }
-
-}  // namespace
 
 bool ReplacesEdges(std::string_view class_name) {
   constexpr std::array<std::string_view, 3> kNames{"Fillet_c", "Chamfer_c",
