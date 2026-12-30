@@ -20,6 +20,8 @@ struct Revolution {
   /// The first direction is the reverse of the default one. Absent if it cannot
   /// be read for certain.
   std::optional<bool> is_reversed;
+  /// Absent if there is none, or if it cannot be read for certain.
+  std::optional<LimitReference> end_reference = std::nullopt;
   bool operator==(const Revolution&) const = default;
 };
 

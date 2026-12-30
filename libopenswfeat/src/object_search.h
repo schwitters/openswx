@@ -51,5 +51,11 @@ struct Tag {
 [[nodiscard]] const ObjectOwner* FindOwner(
     const std::vector<ObjectOwner>& owners, std::size_t at);
 
+/// Where the next feature begins that is not a thread, or the end of the
+/// stream.
+[[nodiscard]] std::size_t FindNextFeature(
+    std::span<const uint8_t> data, const std::vector<ObjectOwner>& owners,
+    std::size_t at);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_OBJECT_SEARCH_H_

@@ -134,7 +134,7 @@ void PrintReferencedFace(const Feature& feature, const char* place,
 
 void PrintReference(
     const Feature& feature, const char* place,
-    const std::optional<openswfeat::ExtrusionReference>& reference) {
+    const std::optional<openswfeat::LimitReference>& reference) {
   if (!reference) return;
   std::cout << "reference\t" << feature.id.value << "\t" << place << "\t";
   if (reference->feature_id)
@@ -194,6 +194,7 @@ void PrintHole(const Feature& feature) {
   if (!feature.hole) return;
   std::cout << "hole\t" << feature.id.value << "\t"
             << ToString(feature.hole->end) << "\n";
+  PrintReference(feature, "end", feature.hole->end_reference);
 }
 
 void PrintRevolution(const Feature& feature) {
@@ -207,6 +208,7 @@ void PrintRevolution(const Feature& feature) {
     std::cout << (*revolution.is_reversed ? "reversed" : "-") << "\n";
   else
     std::cout << "unknown\n";
+  PrintReference(feature, "end", revolution.end_reference);
 }
 
 // Each step as its feature, its kind and its numbers.

@@ -51,8 +51,8 @@ are left out. Only the tool needs `nlohmann_json`, the library does not.
 
 `ReadFaceHistory` in `openswfeat/face_history.h` finds the features of a face. It
 takes a list of `face_ids` from the `libopenparasolid` model of the part.
-`IsSameFace` compares it with the face that an extrusion refers to, and `IsMatedFace`
-with one of the `openswx::MateReference::faces` of an assembly that uses the part.
+`IsSameFace` compares it with the face that the end of a feature refers to, and
+`IsMatedFace` with one of the `openswx::MateReference::faces` of an assembly that uses the part.
 
 ## Scope
 
@@ -74,11 +74,11 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
-| Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
+| Faces, planes and points that the ends of extrusions, revolutions and hole wizard holes and the starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts, and the contours of a sketch that a feature selects |
-| End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
+| End conditions of hole wizard holes | Read |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
 | Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. Copies without a text refer to their original. What is not certain is counted as unreadable |
@@ -465,11 +465,13 @@ A revolved boss or cut has an object `moRevEndSpec_c`:
 | 4 | 8 zeros |
 | 12 | u32, end condition as in `swEndConditions_e` |
 | 16 | u32, end condition of the second direction. Only 0 has been seen, so all others count as unknown |
-| 20 | 8 zeros, two f64 greater than zero and 8 zeros, or the object that the revolution reaches |
+| 20 | 8 zeros, two f64 greater than zero and 8 zeros, or the reference to what the revolution reaches |
 
 It is found in the same way as that of an extrusion. The direction is stored in
 front of the reference `moLineRef_w` to the axis: a u32 that is 1 if the
-direction is reversed, 3 zeros, an object or none, a u16 zero and two u32.
+direction is reversed, 3 zeros, an object or none, a u16 zero and two u32. The reference
+to what the revolution reaches has the same fields as those of
+[extrusions](#extrusions).
 
 ## Holes
 
@@ -480,14 +482,16 @@ of the hole:
 | --- |
 | at least 18 zeros |
 | u32, end condition as in `swEndConditions_e` |
-| the object that the hole reaches: `moSingleFaceRef_w`, `moPointRef_w` or none |
+| the reference to what the hole reaches: `moSingleFaceRef_w`, `moPointRef_w` or none |
 | f64, a length |
 | u32, 1 |
 | two or more names in the language of SolidWorks, such as `Hole Dia.` |
 | u32, type of the hole |
 
-The object is not understood. It is searched backwards from the names, up to the
-last text. If there is more than one candidate, the hole counts as unreadable.
+The reference is searched backwards from the names, up to the last text. If there is
+more than one candidate, the hole counts as unreadable. The reference has the same
+fields as those of [extrusions](#extrusions). It can also be there if the hole does not
+end at it.
 The sketches, threads and alignment groups of a hole are stored inside it.
 
 ## Cosmetic threads

@@ -84,6 +84,28 @@ std::optional<Point> ReadPoint(std::span<const uint8_t> data) {
 
 }  // namespace
 
+bool HasReference(EndCondition condition) {
+  return condition == EndCondition::kUpToVertex ||
+         condition == EndCondition::kUpToSurface ||
+         condition == EndCondition::kOffsetFromSurface;
+}
+
+std::optional<LimitReference> ToLimitReference(const StoredReference& stored,
+                                               bool is_point) {
+  LimitReference result;
+  if (is_point) result.point = stored.point;
+  if (stored.feature_number && !(is_point && stored.is_on_body))
+    result.feature_id = FeatureId{*stored.feature_number};
+  if (!result.feature_id && !result.point) return std::nullopt;
+  if (!is_point) result.face = stored.face;
+  return result;
+}
+
+std::optional<LimitReference> ToReference(const StoredReference& stored,
+                                          EndCondition condition) {
+  return ToLimitReference(stored, condition == EndCondition::kUpToVertex);
+}
+
 std::vector<std::size_t> FindReferenceEnds(std::span<const uint8_t> data) {
   constexpr std::size_t kFieldsSize = 4 + 39, kOnes = 16, kZeros = 20;
   const auto is_one = [](uint8_t byte) { return byte == 0xff; };
@@ -118,6 +140,7 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
     const auto faces = std::ranges::search(
         fields.first(std::min(fields.size(), kMaxFacesOffset)), kFacesMark);
     StoredReference reference;
+    reference.fields_end = begin + ends[i];
     reference.is_on_body = !faces.empty();
     if (reference.is_on_body) {
       const auto first =

@@ -197,6 +197,14 @@ class ExtrusionWriter : public FeatureWriter {
   }
 
   void Reference(const StoredReferenceFields& reference) {
+    AppendU16(out, 0x8103);
+    AppendU16(out, 0x8104);
+    AppendU16(out, 0x8105);
+    ReferenceFields(reference);
+  }
+
+  /// What follows the tags of a reference.
+  void ReferenceFields(const StoredReferenceFields& reference) {
     const auto face = [this](uint32_t feature) {
       AppendU16(out, 0x8101);
       AppendU16(out, 0);
@@ -206,9 +214,6 @@ class ExtrusionWriter : public FeatureWriter {
       AppendU32(out, 0x6b33861f);
       AppendU32(out, 1);
     };
-    AppendU16(out, 0x8103);
-    AppendU16(out, 0x8104);
-    AppendU16(out, 0x8105);
     AppendU32(out, 2);
     AppendZeros(out, 39);
     out.insert(out.end(), 16, 0xff);
@@ -330,11 +335,15 @@ struct StoredRevolution {
   bool is_reversed = false;
   bool has_axis = true;
   bool reaches_object = false;
+  /// What it reaches, if the fields are needed.
+  std::optional<StoredReferenceFields> reference = {};
+  /// In front of the reference.
+  std::size_t gap = 0;
 };
 
-class RevolutionWriter : public FeatureWriter {
+class RevolutionWriter : public ExtrusionWriter {
  public:
-  using FeatureWriter::FeatureWriter;
+  using ExtrusionWriter::ExtrusionWriter;
 
   void Revolution(const StoredRevolution& revolution) {
     AppendU16(out, 1);
@@ -352,6 +361,11 @@ class RevolutionWriter : public FeatureWriter {
     AppendZeros(out, 8);
     AppendU32(out, revolution.end);
     AppendU32(out, revolution.second_end);
+    if (revolution.reference) {
+      AppendZeros(out, revolution.gap);
+      Reference(*revolution.reference);
+      return;
+    }
     if (revolution.reaches_object) {
       Tag(kOtherTag);
       out.insert(out.end(), 20, 0xff);
@@ -374,11 +388,13 @@ struct StoredHole {
   std::size_t zeros = 30;  // in front of the end
   uint32_t type = 230;
   std::vector<std::string> names{"Hole Dia.", "Hole Depth"};
+  /// The fields of the reference, if they are needed.
+  std::optional<StoredReferenceFields> fields = {};
 };
 
-class HoleWriter : public FeatureWriter {
+class HoleWriter : public ExtrusionWriter {
  public:
-  using FeatureWriter::FeatureWriter;
+  using ExtrusionWriter::ExtrusionWriter;
 
   void Hole(const StoredHole& hole) {
     AppendU16(out, 1);
@@ -391,12 +407,12 @@ class HoleWriter : public FeatureWriter {
       case StoredReference::kFace:
         Object("moSingleFaceRef_w");
         Tag(kOtherTag);
-        Reference();
+        HoleReference(hole);
         break;
       case StoredReference::kVertex:
         Object("moPointRef_w");
         Object("moCompVertex_c");
-        Reference();
+        HoleReference(hole);
         break;
     }
     AppendZeros(out, 8);
@@ -408,8 +424,12 @@ class HoleWriter : public FeatureWriter {
 
  private:
   // Ends with zeros, so that it looks like a blind end without a reference.
-  void Reference() {
+  void HoleReference(const StoredHole& hole) {
     Tag(kOtherTag);
+    if (hole.fields) {
+      ReferenceFields(*hole.fields);
+      return;
+    }
     AppendU32(out, 2);
     out.insert(out.end(), 40, 0xff);
     AppendZeros(out, 8);

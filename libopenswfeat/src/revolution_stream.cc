@@ -6,6 +6,7 @@
 
 #include "extrusion_stream.h"
 #include "object_stream.h"
+#include "reference_stream.h"
 
 // A revolution stores its ends in one object:
 //
@@ -21,6 +22,8 @@
 
 namespace openswfeat::internal {
 namespace {
+
+constexpr std::size_t kEndsSize = 20;  // up to the second end condition
 
 struct StoredRevolution {
   Revolution revolution;
@@ -109,13 +112,34 @@ std::optional<bool> FindDirection(
   return result;
 }
 
+// Finds what the revolution reaches. The reference is directly behind the ends.
+//
+// @param at Where the fields of the moRevEndSpec_c begin.
+// @param next Where the next feature begins.
+std::optional<LimitReference> FindEndReference(std::span<const uint8_t> data,
+                                               const FaceReader& faces,
+                                               std::size_t at, std::size_t next,
+                                               EndCondition end) {
+  // The tags of a reference can declare their classes.
+  constexpr std::size_t kMaxTagsSize = 100;
+  if (!HasReference(end)) return {};
+  const auto references = FindReferences(data, faces, at + kEndsSize, next);
+  if (references.empty() ||
+      references.front().fields_end >
+          at + kEndsSize + kMaxTagsSize + kReferenceFieldsSize)
+    return {};
+  return ToReference(references.front(), end);
+}
+
 }  // namespace
 
-RevolutionStream ReadRevolutions(
-    std::span<const uint8_t> data,
-    const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
-    std::size_t feature_count) {
+RevolutionStream ReadRevolutions(std::span<const uint8_t> data,
+                                 const StreamClasses& stream_classes,
+                                 const FaceReader& faces,
+                                 const std::vector<ObjectOwner>& owners,
+                                 std::size_t feature_count) {
+  const auto& declarations = stream_classes.declarations;
+  const auto& classes = stream_classes.numbers;
   RevolutionStream result;
   result.features.resize(feature_count);
   const auto index = FindDeclaration(declarations, "moRevEndSpec_c");
@@ -142,9 +166,17 @@ RevolutionStream ReadRevolutions(
     auto revolution = stored->revolution;
     revolution.is_reversed =
         FindDirection(data, declarations, classes, owner->begin, object.begin);
+    revolution.end_reference = FindEndReference(
+        data, faces, object.end, FindNextFeature(data, owners, object.end),
+        revolution.end);
     auto& known = result.features[owner->feature_index];
-    if (known && *known != revolution)
-      contradictory.insert(owner->feature_index);
+    if (known) {
+      if (known->end_reference != revolution.end_reference) {
+        known->end_reference.reset();
+        revolution.end_reference.reset();
+      }
+      if (*known != revolution) contradictory.insert(owner->feature_index);
+    }
     known = revolution;
   }
   for (const std::size_t feature : contradictory)

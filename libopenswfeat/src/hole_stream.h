@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "class_numbers.h"
+#include "face_reader.h"
 #include "openswfeat/hole.h"
 
 namespace openswfeat::internal {
@@ -21,7 +22,8 @@ namespace openswfeat::internal {
 [[nodiscard]] std::optional<Hole> ReadHole(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, std::size_t begin, std::size_t end);
+    const ResolvedClasses& classes, const FaceReader& faces, std::size_t begin,
+    std::size_t end);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_HOLE_STREAM_H_

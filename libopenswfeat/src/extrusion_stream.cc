@@ -168,16 +168,6 @@ std::optional<bool> ReadOffsetDirection(std::span<const uint8_t> data,
   return is_reversed == 1;
 }
 
-// Where the next feature begins that is not a thread.
-std::size_t FindNextFeature(std::span<const uint8_t> data,
-                            const std::vector<ObjectOwner>& owners,
-                            std::size_t at) {
-  const auto next = std::ranges::find_if(owners, [&](const ObjectOwner& owner) {
-    return owner.begin > at && !owner.is_thread;
-  });
-  return next == owners.end() ? data.size() : next->begin;
-}
-
 // Where a moFromEndSpec_c is stored, with its condition.
 struct StoredStart {
   std::size_t begin = 0;
@@ -238,24 +228,6 @@ std::vector<StoredStart> ReadStarts(
   return stored;
 }
 
-bool HasReference(EndCondition condition) {
-  return condition == EndCondition::kUpToVertex ||
-         condition == EndCondition::kUpToSurface ||
-         condition == EndCondition::kOffsetFromSurface;
-}
-
-// Nothing if neither the feature nor the point is known.
-std::optional<ExtrusionReference> ToReference(const StoredReference& stored,
-                                              bool is_point) {
-  ExtrusionReference result;
-  if (is_point) result.point = stored.point;
-  if (stored.feature_number && !(is_point && stored.is_on_body))
-    result.feature_id = FeatureId{*stored.feature_number};
-  if (!result.feature_id && !result.point) return std::nullopt;
-  if (!is_point) result.face = stored.face;
-  return result;
-}
-
 // Sets the references of one stored extrusion. Those of the ends are between
 // its two objects, and that of the start is behind the second one.
 //
@@ -279,18 +251,18 @@ void ReadReferences(std::span<const uint8_t> data, const FaceReader& faces,
   const std::size_t count = (has_first ? 1U : 0U) + (has_second ? 1U : 0U);
   if (ends.size() == count) {
     if (has_first)
-      extrusion.end_reference =
-          ToReference(ends.front(), extrusion.end == EndCondition::kUpToVertex);
+      extrusion.end_reference = ToReference(ends.front(), extrusion.end);
     if (has_second)
-      extrusion.second_end_reference = ToReference(
-          ends.back(), *extrusion.second_end == EndCondition::kUpToVertex);
+      extrusion.second_end_reference =
+          ToReference(ends.back(), *extrusion.second_end);
   }
 
   const bool starts_at_point = start.condition == StartCondition::kVertex;
   if (!starts_at_point && start.condition != StartCondition::kSurface) return;
   const auto behind = FindReferences(data, faces, start.end, next);
   if (behind.size() == 1)
-    extrusion.start_reference = ToReference(behind.front(), starts_at_point);
+    extrusion.start_reference =
+        ToLimitReference(behind.front(), starts_at_point);
 }
 
 }  // namespace

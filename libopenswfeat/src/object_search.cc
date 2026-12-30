@@ -53,4 +53,13 @@ const ObjectOwner* FindOwner(const std::vector<ObjectOwner>& owners,
   return nullptr;
 }
 
+std::size_t FindNextFeature(std::span<const uint8_t> data,
+                            const std::vector<ObjectOwner>& owners,
+                            std::size_t at) {
+  const auto next = std::ranges::find_if(owners, [&](const ObjectOwner& owner) {
+    return owner.begin > at && !owner.is_thread;
+  });
+  return next == owners.end() ? data.size() : next->begin;
+}
+
 }  // namespace openswfeat::internal

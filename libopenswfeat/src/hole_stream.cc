@@ -9,6 +9,7 @@
 
 #include "extrusion_stream.h"
 #include "object_stream.h"
+#include "reference_stream.h"
 
 // The hole wizard stores the end of a hole in front of the names of its
 // dimensions:
@@ -17,8 +18,9 @@
 //   f64, u32 one, two or more names, u32 type of the hole
 //
 // The object is a moSingleFaceRef_w or a moPointRef_w. The names depend on the
-// language of SolidWorks. The object is not understood, so it is searched
-// backwards from the names. The end is only certain if there is one candidate.
+// language of SolidWorks. The size of the object is not known, so it is
+// searched backwards from the names. The end is only certain if there is one
+// candidate.
 
 namespace openswfeat::internal {
 namespace {
@@ -130,7 +132,8 @@ void FindEnds(std::span<const uint8_t> data,
 
 std::optional<Hole> ReadHole(std::span<const uint8_t> data,
                              const std::vector<ClassDeclaration>& declarations,
-                             const ResolvedClasses& classes, std::size_t begin,
+                             const ResolvedClasses& classes,
+                             const FaceReader& faces, std::size_t begin,
                              std::size_t end) {
   constexpr double kMaxLength = 1000;  // metres
   constexpr std::size_t kMaxReferenceSize = 2000;
@@ -154,7 +157,13 @@ std::optional<Hole> ReadHole(std::span<const uint8_t> data,
         U16At(data, length_at - kTagSize) == 0)
       ends.insert(without_reference);
     if (ends.size() != 1) return {};
-    return Hole{ToEndCondition(U32At(data, *ends.begin()))};
+    Hole hole{ToEndCondition(U32At(data, *ends.begin()))};
+    if (!HasReference(hole.end)) return hole;
+    const auto references =
+        FindReferences(data, faces, *ends.begin() + kEndSize, length_at);
+    if (references.size() == 1)
+      hole.end_reference = ToReference(references.front(), hole.end);
+    return hole;
   }
   return {};
 }

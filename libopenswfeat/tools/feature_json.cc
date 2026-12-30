@@ -24,7 +24,7 @@ constexpr int kFormatVersion = 1;
 Json ToJson(const openswfeat::Point& p);
 Json ToJson(const openswfeat::Tolerance& tolerance);
 Json ToJson(const openswfeat::Dimension& dimension);
-Json ToJson(const openswfeat::ExtrusionReference& reference);
+Json ToJson(const openswfeat::LimitReference& reference);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::SketchPlacement& placement);
@@ -125,7 +125,7 @@ Json ToJson(const openswfeat::Dimension& dimension) {
   return json;
 }
 
-Json ToJson(const openswfeat::ExtrusionReference& reference) {
+Json ToJson(const openswfeat::LimitReference& reference) {
   Json json;
   json["feature"] =
       reference.feature_id ? Json(reference.feature_id->value) : Json(nullptr);
@@ -149,9 +149,8 @@ Json ToJson(const openswfeat::Extrusion& extrusion) {
 }
 
 Json ToJson(const openswfeat::Hole& hole) {
-  Json json;
-  json["end"] = ToString(hole.end);
-  return json;
+  return {{"end", ToString(hole.end)},
+          {"end_reference", OptionalToJson(hole.end_reference)}};
 }
 
 Json ToJson(const openswfeat::ThreadPlacement& placement) {
@@ -179,6 +178,7 @@ Json ToJson(const openswfeat::Thread& thread) {
 
 Json ToJson(const openswfeat::Revolution& revolution) {
   return {{"end", ToString(revolution.end)},
+          {"end_reference", OptionalToJson(revolution.end_reference)},
           {"second_end", NameToJson(revolution.second_end)},
           {"reversed", FlagToJson(revolution.is_reversed)}};
 }
@@ -437,7 +437,7 @@ void AddNodes(const std::vector<openswfeat::FaceStep>& steps,
   json["nodes"] = std::move(nodes);
 }
 
-void AddNodes(const std::optional<openswfeat::ExtrusionReference>& reference,
+void AddNodes(const std::optional<openswfeat::LimitReference>& reference,
               const std::vector<PartFace>& faces, Json& json) {
   if (reference && !reference->face.empty())
     AddNodes(reference->face, faces, json);
@@ -457,6 +457,11 @@ void AddNodes(const std::vector<Feature>& features,
   for (std::size_t i = 0; i < features.size(); ++i) {
     if (const auto& replaced = features[i].replaced_edges)
       AddNodes(*replaced, faces, json[i]["replaced_edges"]);
+    if (const auto& hole = features[i].hole)
+      AddNodes(hole->end_reference, faces, json[i]["hole"]["end_reference"]);
+    if (const auto& revolution = features[i].revolution)
+      AddNodes(revolution->end_reference, faces,
+               json[i]["revolution"]["end_reference"]);
     const auto& extrusion = features[i].extrusion;
     if (!extrusion) continue;
     Json& written = json[i]["extrusion"];

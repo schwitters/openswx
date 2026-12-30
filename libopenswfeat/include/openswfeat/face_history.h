@@ -42,7 +42,7 @@ struct FaceHistory {
                                           std::span<const Feature> features);
 
 /// Whether the steps are those of the same face, such as the ones of an
-/// ExtrusionReference and of a face of the body. If a later feature has split a
+/// LimitReference and of a face of the body. If a later feature has split a
 /// face, all of its parts have the same steps. False without steps.
 [[nodiscard]] bool IsSameFace(std::span<const FaceStep> first,
                               std::span<const FaceStep> second) noexcept;

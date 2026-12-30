@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "class_numbers.h"
+#include "face_reader.h"
 #include "object_search.h"
 #include "openswfeat/revolution.h"
 
@@ -25,9 +26,8 @@ struct RevolutionStream {
 /// @param owners In the order of the stream.
 /// @param feature_count Greater than the index of each feature.
 [[nodiscard]] RevolutionStream ReadRevolutions(
-    std::span<const uint8_t> data,
-    const std::vector<ClassDeclaration>& declarations,
-    const ResolvedClasses& classes, const std::vector<ObjectOwner>& owners,
+    std::span<const uint8_t> data, const StreamClasses& stream_classes,
+    const FaceReader& faces, const std::vector<ObjectOwner>& owners,
     std::size_t feature_count);
 
 }  // namespace openswfeat::internal

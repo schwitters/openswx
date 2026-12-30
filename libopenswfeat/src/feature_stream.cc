@@ -235,15 +235,47 @@ ObjectOwner ToObjectOwner(const Node& node, std::size_t feature_index,
   return owner;
 }
 
+// A feature can only refer to features in front of it. Other numbers were not
+// read correctly.
+void RemoveUnknownReference(std::span<const Feature> known,
+                            std::optional<LimitReference>& reference) {
+  if (!reference || !reference->feature_id) return;
+  for (auto& step : reference->face)
+    if (const auto found =
+            std::ranges::find(known, step.feature_id, &Feature::id);
+        found != known.end())
+      step.feature_index = static_cast<std::size_t>(found - known.begin());
+  if (std::ranges::find(known, *reference->feature_id, &Feature::id) !=
+      known.end())
+    return;
+  reference->feature_id.reset();
+  reference->face.clear();
+  if (!reference->point) reference.reset();
+}
+
+void RemoveUnknownReferences(std::vector<Feature>& features,
+                             std::size_t index) {
+  auto& feature = features[index];
+  const auto known = std::span(features).first(index);
+  if (auto& extrusion = feature.extrusion)
+    for (auto* reference :
+         {&extrusion->end_reference, &extrusion->second_end_reference,
+          &extrusion->start_reference})
+      RemoveUnknownReference(known, *reference);
+  if (feature.revolution)
+    RemoveUnknownReference(known, feature.revolution->end_reference);
+  if (feature.hole) RemoveUnknownReference(known, feature.hole->end_reference);
+}
+
 // Reads the holes of the hole wizard. A feature can be stored several times.
 //
 // @param stored The features in the order of the stream.
 void ReadHoles(std::span<const uint8_t> data,
                const std::vector<ClassDeclaration>& declarations,
-               const ResolvedClasses& classes,
+               const ResolvedClasses& classes, const FaceReader& faces,
                const std::vector<StoredFeature>& stored,
                FeatureStream& result) {
-  std::map<std::size_t, std::set<std::optional<EndCondition>>> ends;
+  std::map<std::size_t, std::vector<std::optional<Hole>>> holes;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index, name_text] = stored[i];
     if (result.features[index].class_name != kHoleClass) continue;
@@ -253,14 +285,22 @@ void ReadHoles(std::span<const uint8_t> data,
           return !CanBePartOfHole(result.features[other.feature_index]);
         });
     const std::size_t end = next == stored.end() ? data.size() : next->begin;
-    const auto hole = ReadHole(data, declarations, classes, begin, end);
-    ends[index].insert(hole ? std::optional(hole->end) : std::nullopt);
+    holes[index].push_back(
+        ReadHole(data, declarations, classes, faces, begin, end));
   }
-  for (const auto& [index, conditions] : ends) {
-    if (conditions.size() == 1 && *conditions.begin())
-      result.features[index].hole = Hole{**conditions.begin()};
-    else
+  for (const auto& [index, read] : holes) {
+    const auto& first = read.front();
+    if (!first || !std::ranges::all_of(read, [&](const auto& hole) {
+          return hole && hole->end == first->end;
+        })) {
       ++result.unreadable_holes;
+      continue;
+    }
+    auto& hole = result.features[index].hole;
+    hole = first;
+    if (std::ranges::count(read, first) != std::ssize(read))
+      hole->end_reference.reset();
+    RemoveUnknownReferences(result.features, index);
   }
 }
 
@@ -362,31 +402,6 @@ void ReadSketches(std::span<const uint8_t> data,
         return feature.sketch && !feature.sketch->constraints;
       }));
   result.sketches_without_geometry = all.size() - with_geometry.size();
-}
-
-// An extrusion can only refer to features in front of it. Other numbers were
-// not read correctly.
-void RemoveUnknownReferences(std::vector<Feature>& features,
-                             std::size_t index) {
-  auto& extrusion = features[index].extrusion;
-  if (!extrusion) return;
-  const auto known = std::span(features).first(index);
-  for (auto* reference :
-       {&extrusion->end_reference, &extrusion->second_end_reference,
-        &extrusion->start_reference}) {
-    if (!*reference || !(*reference)->feature_id) continue;
-    for (auto& step : (*reference)->face)
-      if (const auto found =
-              std::ranges::find(known, step.feature_id, &Feature::id);
-          found != known.end())
-        step.feature_index = static_cast<std::size_t>(found - known.begin());
-    if (std::ranges::find(known, *(*reference)->feature_id, &Feature::id) !=
-        known.end())
-      continue;
-    (*reference)->feature_id.reset();
-    (*reference)->face.clear();
-    if (!(*reference)->point) reference->reset();
-  }
 }
 
 // Sets FaceStep::feature_index of the steps of the edges. A feature can only
@@ -558,16 +573,16 @@ std::optional<FeatureStream> ReadFeatureStream(
       data, stream_classes, faces, extrusion_owners, result.features.size());
   result.unreadable_extrusions = extrusions.without_feature;
   const auto revolutions = ReadRevolutions(
-      data, declarations, classes, revolution_owners, result.features.size());
+      data, stream_classes, faces, revolution_owners, result.features.size());
   result.unreadable_revolutions = revolutions.without_feature;
   for (std::size_t i = 0; i < result.features.size(); ++i) {
     auto& [read, unreadable] = dimensions.features[i];
     result.features[i].extrusion = extrusions.features[i];
-    RemoveUnknownReferences(result.features, i);
     if (!extrusions.features[i] &&
         IsExtrusionClass(result.features[i].class_name))
       ++result.unreadable_extrusions;
     result.features[i].revolution = revolutions.features[i];
+    RemoveUnknownReferences(result.features, i);
     if (!revolutions.features[i] &&
         IsRevolutionClass(result.features[i].class_name))
       ++result.unreadable_revolutions;
@@ -576,7 +591,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   }
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
-  ReadHoles(data, declarations, classes, stored, result);
+  ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;

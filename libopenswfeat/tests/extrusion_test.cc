@@ -181,11 +181,11 @@ TEST(ExtrusionReferenceTest, ReadsFacesOfBothEndsAndOfTheStart) {
                           .start_reference = {{.feature = 32}}});
   ASSERT_TRUE(extrusion);
   EXPECT_EQ(extrusion->end_reference,
-            (ExtrusionReference{FeatureId{32}, std::nullopt}));
+            (LimitReference{FeatureId{32}, std::nullopt}));
   EXPECT_EQ(extrusion->second_end_reference,
-            (ExtrusionReference{FeatureId{40}, std::nullopt}));
+            (LimitReference{FeatureId{40}, std::nullopt}));
   EXPECT_EQ(extrusion->start_reference,
-            (ExtrusionReference{FeatureId{32}, std::nullopt}));
+            (LimitReference{FeatureId{32}, std::nullopt}));
 }
 
 constexpr uint32_t kNoNumber = 0xffffffff;
@@ -300,8 +300,7 @@ TEST(ExtrusionReferenceTest, VertexOnlyHasThePoint) {
        .start = 0,
        .end_references = {{.feature = 40, .point = kStoredPoint}}});
   ASSERT_TRUE(extrusion);
-  EXPECT_EQ(extrusion->end_reference,
-            (ExtrusionReference{std::nullopt, kPoint}));
+  EXPECT_EQ(extrusion->end_reference, (LimitReference{std::nullopt, kPoint}));
 }
 
 TEST(ExtrusionReferenceTest, SketchPointHasTheSketchAndThePoint) {
@@ -312,7 +311,7 @@ TEST(ExtrusionReferenceTest, SketchPointHasTheSketchAndThePoint) {
            {.feature = 40, .is_on_body = false, .point = kStoredPoint}}});
   ASSERT_TRUE(extrusion);
   EXPECT_EQ(extrusion->start_reference,
-            (ExtrusionReference{FeatureId{40}, kPoint}));
+            (LimitReference{FeatureId{40}, kPoint}));
 }
 
 TEST(ExtrusionReferenceTest, AbsentIfNotCertain) {

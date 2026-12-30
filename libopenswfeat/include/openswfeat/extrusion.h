@@ -46,8 +46,8 @@ struct Point {
   bool operator==(const Point&) const = default;
 };
 
-/// The face, plane, vertex or point where an extrusion starts or ends.
-struct ExtrusionReference {
+/// The face, plane, vertex or point where a feature starts or ends.
+struct LimitReference {
   /// The feature that made the face, the plane, or the sketch with the point.
   /// Absent for a vertex of a body, and if it cannot be read for certain.
   std::optional<FeatureId> feature_id;
@@ -57,7 +57,7 @@ struct ExtrusionReference {
   /// if they cannot be read for certain. The finished body does not need to
   /// have the face, because later features can remove or change it.
   std::vector<FaceStep> face = {};
-  bool operator==(const ExtrusionReference&) const = default;
+  bool operator==(const LimitReference&) const = default;
 };
 
 struct Extrusion {
@@ -74,11 +74,11 @@ struct Extrusion {
   /// known.
   std::optional<bool> is_start_offset_reversed = std::nullopt;
   /// Absent if there is none, or if it cannot be read for certain.
-  std::optional<ExtrusionReference> end_reference = std::nullopt;
+  std::optional<LimitReference> end_reference = std::nullopt;
   /// The same for the second direction.
-  std::optional<ExtrusionReference> second_end_reference = std::nullopt;
+  std::optional<LimitReference> second_end_reference = std::nullopt;
   /// The same for the start.
-  std::optional<ExtrusionReference> start_reference = std::nullopt;
+  std::optional<LimitReference> start_reference = std::nullopt;
   bool operator==(const Extrusion&) const = default;
 };
 

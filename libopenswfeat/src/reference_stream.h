@@ -14,8 +14,13 @@
 
 namespace openswfeat::internal {
 
+/// Size of the fields that all references have behind their tags.
+inline constexpr std::size_t kReferenceFieldsSize = 79;
+
 /// What a feature refers to.
 struct StoredReference {
+  /// Where the common fields of all references end.
+  std::size_t fields_end = 0;
   /// Absent if it cannot be read for certain. The number of a face is that of
   /// the feature that made it. A vertex has the number of one of its faces.
   std::optional<uint32_t> feature_number;
@@ -28,6 +33,17 @@ struct StoredReference {
   /// cannot be read for certain.
   std::vector<FaceStep> face;
 };
+
+/// Whether a feature with this end has a reference.
+[[nodiscard]] bool HasReference(EndCondition condition);
+
+/// Nothing if neither the feature nor the point is known.
+[[nodiscard]] std::optional<LimitReference> ToLimitReference(
+    const StoredReference& stored, bool is_point);
+
+/// The same for the reference of an end.
+[[nodiscard]] std::optional<LimitReference> ToReference(
+    const StoredReference& stored, EndCondition condition);
 
 /// Finds the references in a part of the stream, in their order.
 [[nodiscard]] std::vector<StoredReference> FindReferences(

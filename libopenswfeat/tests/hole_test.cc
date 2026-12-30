@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "feature_stream.h"
 #include "stream_writer.h"
@@ -18,6 +19,8 @@ namespace {
 using namespace test;  // NOLINT: the writers are only for tests
 
 const std::string kHole = "moHoleWzd_c";
+const std::vector<StoredStep> kFace{
+    {"moEndFace3IntSurfIdRep_c", 32, {0, 1, 0}}};
 
 HoleWriter Start() {
   HoleWriter in;
@@ -113,10 +116,88 @@ TEST(HoleTest, DoesNotChooseBetweenDifferentEnds) {
   }
 }
 
+// The class of the reference is declared by the first hole.
+TEST(HoleReferenceTest, ReadsFaceAndVertex) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "Block");
+  in.Feature(kHole, 40, "Face");
+  in.Hole({.end = 4,
+           .reference = StoredReference::kFace,
+           .fields = {{.feature = 32, .face = kFace}}});
+  in.Feature(kHole, 50, "Vertex");
+  in.Hole({.end = 3,
+           .reference = StoredReference::kVertex,
+           .fields = {{.feature = 32, .point = {{0.5, 0, -0.25}}}}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 4);
+  const auto& face = stream->features[2].hole;
+  ASSERT_TRUE(face && face->end_reference);
+  EXPECT_EQ(face->end, EndCondition::kUpToSurface);
+  EXPECT_EQ(face->end_reference->feature_id, FeatureId{32});
+  EXPECT_FALSE(face->end_reference->point);
+  ASSERT_EQ(face->end_reference->face.size(), 1);
+  EXPECT_EQ(face->end_reference->face[0].numbers,
+            (std::vector<uint32_t>{0, 1, 0}));
+  EXPECT_EQ(face->end_reference->face[0].feature_index, 1);
+  EXPECT_EQ(stream->features[3].hole,
+            (Hole{EndCondition::kUpToVertex,
+                  LimitReference{std::nullopt, Point{0.5, 0, -0.25}}}));
+}
+
+// A hole keeps the face when its end is changed to another condition.
+TEST(HoleReferenceTest, AbsentIfTheEndHasNone) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "Block");
+  in.Feature(kHole, 40, "Hole");
+  in.Hole({.end = 1,
+           .reference = StoredReference::kFace,
+           .fields = {{.feature = 32}}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->features.at(2).hole, Hole{EndCondition::kThroughAll});
+}
+
+TEST(HoleReferenceTest, AbsentIfTheFeatureIsNotInFront) {
+  auto in = Start();
+  in.Feature(kHole, 40, "Hole");
+  in.Hole({.end = 4,
+           .reference = StoredReference::kFace,
+           .fields = {{.feature = 32}}});
+  in.Feature("moExtrusion_c", 32, "Block");
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->features.at(1).hole, Hole{EndCondition::kUpToSurface});
+}
+
+// The same hole can be stored several times.
+TEST(HoleReferenceTest, AbsentIfStoredWithDifferentOnes) {
+  for (const uint32_t second : {32, 33}) {
+    auto in = Start();
+    in.Feature("moExtrusion_c", 32, "First");
+    in.Feature("moExtrusion_c", 33, "Second");
+    for (const uint32_t feature : {uint32_t{32}, second}) {
+      in.Feature(kHole, 40, "Hole");
+      in.Hole({.end = 4,
+               .reference = StoredReference::kFace,
+               .fields = {{.feature = feature}}});
+    }
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const auto& hole = stream->features.at(3).hole;
+    ASSERT_TRUE(hole);
+    EXPECT_EQ(hole->end, EndCondition::kUpToSurface);
+    EXPECT_EQ(hole->end_reference.has_value(), second == 32);
+    EXPECT_EQ(stream->unreadable_holes, 0);
+  }
+}
+
 TEST(HoleTest, DamagedStreams) {
   auto in = Start();
   in.Feature(kHole, 30, "First");
-  in.Hole({.end = 4, .reference = StoredReference::kFace});
+  in.Hole({.end = 4,
+           .reference = StoredReference::kFace,
+           .fields = {{.feature = 22, .face = kFace}}});
   in.Feature(kHole, 40, "Second");
   in.Hole({.end = 3, .reference = StoredReference::kVertex});
   for (std::size_t size = 0; size < in.out.size(); ++size)

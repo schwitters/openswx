@@ -84,12 +84,15 @@ TEST(FeatureJsonTest, WritesDimensionsAndConditions) {
 TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   Feature feature;
   feature.possible_classes = {"moCut_c", "moExtrusion_c"};
-  feature.revolution.emplace();
+  feature.revolution.emplace().end_reference = {FeatureId{7}, std::nullopt};
+  feature.hole.emplace().end_reference = {FeatureId{8}, std::nullopt};
   feature.sketch.emplace().curves = {{openswfeat::UnreadCurve::kSpline}};
   const Json json = FeatureJson(feature);
   EXPECT_TRUE(json["class"].is_null());
   EXPECT_EQ(json["possible_classes"].size(), 2);
   EXPECT_TRUE(json["revolution"]["reversed"].is_null());
+  EXPECT_EQ(json["revolution"]["end_reference"]["feature"], 7);
+  EXPECT_EQ(json["hole"]["end_reference"]["feature"], 8);
   EXPECT_TRUE(json["sketch"]["placement"].is_null());
   EXPECT_TRUE(json["sketch"]["constraints"].is_null());
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
