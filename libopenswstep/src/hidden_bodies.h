@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include "openparasolid/brep.h"
 #include "openparasolid/model.h"
 
 namespace openswstep::internal {
@@ -37,6 +38,7 @@ std::vector<DisplayedBody> ReadDisplayedBodies(std::span<const uint8_t> data);
 std::vector<bool> FindHiddenBodies(
     const openparasolid::Model& model,
     std::span<const openparasolid::NodeId> bodies,
-    std::span<const uint32_t> faces, std::span<const DisplayedBody> displayed);
+    std::span<const uint32_t> faces, std::span<const DisplayedBody> displayed,
+    const openparasolid::BodyValidationOptions& limits = {});
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_HIDDEN_BODIES_H_

@@ -978,6 +978,9 @@ independent finite read budgets, configured through `ExportOptions.parsing`
 and `ExportOptions.model`. Explicit smaller limits remain enforced; raising
 only the parser budget does not bypass the model budget. These limits do not
 imply that every decoded surface family is exportable.
+`SolidWorksExportOptions()` raises them to 2,000,000 nodes and bodies with
+200,000 faces, because imported parts can be that large. `ExportModel` reads up
+to 4,096 Parasolid streams of a file; each configuration can have several.
 
 Positive entity, output byte and polygon comparison budgets bound serialization
 and polygon checks. The shared polygon budget counts nonadjacent segments within

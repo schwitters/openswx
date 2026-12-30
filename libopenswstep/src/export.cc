@@ -84,8 +84,10 @@ struct StoredTolerances {
   double edge = 0, vertex = 0;
 };
 StoredTolerances ReadTolerances(const openparasolid::Model& model,
-                                openparasolid::NodeId body) {
-  const auto topology = openparasolid::ValidateBodyTopology(model, body);
+                                openparasolid::NodeId body,
+                                const ExportOptions& options) {
+  const auto topology = openparasolid::ValidateBodyTopology(
+      model, body, options.binding.topology);
   StoredTolerances out;
   if (!topology.ok()) return out;
   for (const auto& vertex : topology.value().vertices)
@@ -142,7 +144,7 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
   // two curves of an edge can be off by its tolerance, so that they are up to
   // twice as far from each other, and even more where the faces meet at a small
   // angle.
-  const auto stored = ReadTolerances(model, body);
+  const auto stored = ReadTolerances(model, body, options);
   for (const double factor : {1., 2., 4.}) {
     auto coarse = options;
     coarse.tolerance = factor * stored.edge;

@@ -172,12 +172,14 @@ std::vector<DisplayedBody> ReadDisplayedBodies(std::span<const uint8_t> data) {
 std::vector<bool> FindHiddenBodies(
     const openparasolid::Model& model,
     std::span<const openparasolid::NodeId> bodies,
-    std::span<const uint32_t> faces, std::span<const DisplayedBody> displayed) {
+    std::span<const uint32_t> faces, std::span<const DisplayedBody> displayed,
+    const openparasolid::BodyValidationOptions& limits) {
   const std::vector<bool> unknown(bodies.size());
   if (faces.empty()) return unknown;
   std::vector<DisplayedBody> stored;
   for (const auto body : bodies) {
-    const auto topology = openparasolid::ValidateBodyTopology(model, body);
+    const auto topology =
+        openparasolid::ValidateBodyTopology(model, body, limits);
     if (!topology.ok()) return unknown;
     DisplayedBody keys;
     std::set<uint32_t> seen;  // both sides of a face are listed

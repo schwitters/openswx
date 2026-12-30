@@ -789,6 +789,43 @@ TEST_F(AssemblyTest, LeavesOutHiddenBodies) {
   all(run(body, {}));
   all(run(Both(Box(), Box(5, 2)), first));
 }
+TEST_F(AssemblyTest, ExportsPartsWithManyConfigurations) {
+  const auto run = [&](int configurations) {
+    auto streams = PartStreams(Box());
+    for (int i = 1; i < configurations; ++i)
+      streams.push_back({"Contents/Config-" + std::to_string(i) + "-Partition",
+                         Partition(Box())});
+    Write("part.sldprt", streams);
+    return ExportModel(root / "part.sldprt", {});
+  };
+  const auto document = run(300);
+  ASSERT_TRUE(document.ok()) << document.error().message;
+  EXPECT_EQ(Kinds(document.value()), Issues{});
+  EXPECT_EQ(document.value().statistics.bodies, 1u);
+  // The number is still limited.
+  const auto limited = run(4097);
+  ASSERT_TRUE(limited.ok()) << limited.error().message;
+  EXPECT_EQ(Kinds(limited.value()), Issues{Kind::kUnreadableFile});
+}
+TEST_F(AssemblyTest, ExportsLargeModels) {
+  auto body = Both(Box(), Box(5, 2));
+  AddDisplayKeys(body, 101);
+  // More nodes than the topology checks accept by default. They belong to no
+  // body, as in files with many features.
+  const openparasolid::BodyValidationOptions defaults;
+  for (uint32_t i = 0; i <= defaults.max_model_nodes; ++i)
+    body.Add(29, 1000000 + i,
+             {test::Numbers("position", {0, 0, 0},
+                            openparasolid::FieldType::kVector)});
+  auto streams = PartStreams(body);
+  streams.push_back(
+      {"Contents/DisplayLists", Display({101, 102, 103, 104, 105, 106})});
+  SetActive(streams, "Default");
+  Write("part.sldprt", streams);
+  const auto document = Export("part.sldprt");
+  EXPECT_EQ(Kinds(document), Issues{Kind::kHiddenBodies});
+  EXPECT_EQ(document.statistics.bodies, 1u);
+}
 TEST_F(AssemblyTest, IgnoresFaceColoursThatAreNotDisplayed) {
   auto body = Box();
   AddDisplayKeys(body, 101);

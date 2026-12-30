@@ -490,9 +490,9 @@ class ModelExporter {
     const auto model =
         openparasolid::ModelBuilder::Build(parsed.value(), options_.body.model);
     if (!model.ok()) return fail(model.error().message);
-    const auto hidden =
-        internal::FindHiddenBodies(
-        model.value(), selected, display.faces, display.bodies);
+    const auto hidden = internal::FindHiddenBodies(
+        model.value(), selected, display.faces, display.bodies,
+        options_.body.binding.topology);
     for (std::size_t i = 0; i < selected.size(); ++i) {
       const auto body = selected[i];
       auto shape = internal::ExportShapeWithRetries(
@@ -594,6 +594,8 @@ class ModelExporter {
     }
     openswx::SavedGeometryOptions limits;
     limits.max_decoded_bytes = uint64_t{1} << 30;
+    // Files with many configurations have several payloads for each of them.
+    limits.max_payloads = 4096;
     limits.max_nodes_per_payload = options_.body.parsing.max_nodes;
     limits.max_fields_per_payload = options_.body.parsing.max_total_fields;
     limits.max_values_per_payload = options_.body.parsing.max_values;
@@ -849,6 +851,20 @@ ExportOptions SolidWorksExportOptions() {
   options.parsing.max_total_fields = options.model.max_fields = 20000000;
   options.parsing.max_values = options.model.max_values = 20000000;
   options.model.max_references = 20000000;
+  // Imported parts can have several ten thousand faces.
+  constexpr uint64_t kMaxFaces = 200000, kMaxFins = 2000000;
+  auto& binding = options.binding;
+  binding.max_faces = kMaxFaces;
+  binding.max_fins = binding.max_wire_edges = binding.max_vertices = kMaxFins;
+  binding.face.max_loops = kMaxFaces;
+  binding.face.max_fins = kMaxFins;
+  binding.topology.max_radial_fins = binding.topology.max_vertex_fins =
+      kMaxFins;
+  auto& body = binding.topology.traversal.body;
+  body.max_face_uses = body.max_loops = kMaxFaces;
+  body.max_fins = body.max_wire_edges = kMaxFins;
+  options.binding.topology.max_model_nodes = options.model.max_nodes;
+  options.binding.topology.max_model_references = options.model.max_references;
   return options;
 }
 bool ModelDocument::complete() const {
