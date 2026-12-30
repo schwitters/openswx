@@ -33,6 +33,11 @@ struct SectionView {
   std::optional<uint32_t> next_id;
 };
 
+/// The ID in the object of the view, which follows its name. Returns nothing if
+/// `placement.name_offset` is not that of an object.
+[[nodiscard]] std::optional<uint32_t> FindViewId(
+    std::span<const uint8_t> definition, const DrawingViewPlacement& placement);
+
 /// Reads the pairs from the history of the drawing.
 [[nodiscard]] std::vector<SectionView> ReadSectionViews(
     std::span<const uint8_t> definition);

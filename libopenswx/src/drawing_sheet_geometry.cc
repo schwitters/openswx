@@ -11,6 +11,7 @@
 #include "drawing_section_edges.h"
 #include "drawing_section_hatch.h"
 #include "drawing_section_views.h"
+#include "drawing_sheet_lists.h"
 #include "drawing_view_documents.h"
 #include "openswx/drawing_geometry.h"
 
@@ -1336,6 +1337,44 @@ struct KeywordViews {
   std::map<std::string, std::string> configurations;
 };
 
+// A named object in Definition.
+struct DefinitionObject {
+  std::string name;
+  std::size_t token_offset = 0;
+  uint32_t flags = 0;
+  uint32_t id = 0;
+  uint16_t inner_class = 0;
+};
+
+// A view with broken-out sections has them between the name of its class and
+// its object. The cut model has no ID, and a section has flags.
+std::vector<DefinitionObject>::const_iterator
+FindViewBehindSections(std::span<const uint8_t> definition,
+                       const std::vector<DefinitionObject> &objects,
+                       uint16_t sheet_inner_class) {
+  constexpr std::string_view kPrefix = "mo", kSuffix = "View";
+  for (std::size_t offset = 0u;
+       offset + kClassMarker.size() + 2u <= definition.size(); ++offset) {
+    if (!std::equal(kClassMarker.begin(), kClassMarker.end(),
+                    definition.begin() + static_cast<std::ptrdiff_t>(offset)))
+      continue;
+    const std::size_t begin = offset + kClassMarker.size() + 2u;
+    const std::size_t length = ReadU16Le(definition, begin - 2u);
+    if (length > definition.size() - begin)
+      continue;
+    const auto bytes = definition.subspan(begin, length);
+    const std::string name(bytes.begin(), bytes.end());
+    if (!name.starts_with(kPrefix) || !name.ends_with(kSuffix))
+      continue;
+    return std::find_if(
+        objects.begin(), objects.end(), [&](const DefinitionObject &object) {
+          return object.token_offset >= begin + length && object.flags == 0u &&
+                 object.id != 0u && object.inner_class != sheet_inner_class;
+        });
+  }
+  return objects.end();
+}
+
 // Versions 2800 and 3100 have no KeyWords. The sheet and the views are objects
 // in Definition: a name, two flags, an ID, a count and the token of the first
 // object inside. This object has the same class in all views.
@@ -1347,13 +1386,6 @@ Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
   constexpr uint32_t kNoId = 0xFFFFFFFFu;
   // Each sheet comes with its template.
   constexpr std::size_t kSheetObjects = 2u;
-  struct Object {
-    std::string name;
-    std::size_t token_offset = 0;
-    uint32_t flags = 0;
-    uint32_t id = 0;
-    uint16_t inner_class = 0;
-  };
   const auto error = [](std::string message) {
     return Result<KeywordViews>::Err(std::move(message));
   };
@@ -1366,7 +1398,7 @@ Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
     return error("Definition does not declare moDrSheet");
   const uint16_t object_token = ReadU16Le(definition, sheet_token);
 
-  std::vector<Object> objects;
+  std::vector<DefinitionObject> objects;
   for (std::size_t offset = 0u; offset + 6u <= definition.size(); ++offset) {
     if (ReadU16Le(definition, offset) != object_token)
       continue;
@@ -1384,13 +1416,13 @@ Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
         {std::move(*name), offset, ReadU32Le(definition, end + 4u),
          ReadU32Le(definition, end + 8u), ReadU16Le(definition, end + 14u)});
   }
-  const auto sheet =
-      std::find_if(objects.begin(), objects.end(), [&](const Object &object) {
-        return object.token_offset == sheet_token;
-      });
+  const auto sheet = std::find_if(objects.begin(), objects.end(),
+                                  [&](const DefinitionObject &object) {
+                                    return object.token_offset == sheet_token;
+                                  });
   // The first view of a kind follows the name of its class.
-  const auto view =
-      std::find_if(objects.begin(), objects.end(), [&](const Object &object) {
+  auto view = std::find_if(
+      objects.cbegin(), objects.cend(), [&](const DefinitionObject &object) {
         return object.token_offset >= kViewSuffix.size() &&
                std::equal(kViewSuffix.begin(), kViewSuffix.end(),
                           definition.begin() +
@@ -1399,8 +1431,10 @@ Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
       });
   if (sheet == objects.end())
     return error("Sheet object was not found in Definition");
-  const auto sheet_objects = static_cast<std::size_t>(
-      std::count_if(objects.begin(), objects.end(), [&](const Object &object) {
+  if (view == objects.end())
+    view = FindViewBehindSections(definition, objects, sheet->inner_class);
+  const auto sheet_objects = static_cast<std::size_t>(std::count_if(
+      objects.begin(), objects.end(), [&](const DefinitionObject &object) {
         return object.flags == kSheetFlag &&
                object.inner_class == sheet->inner_class;
       }));
@@ -1414,7 +1448,7 @@ Result<KeywordViews> ReadDefinitionViews(std::span<const uint8_t> definition,
   result.sheet_names = {sheet->name};
   if (view == objects.end())
     return Result<KeywordViews>::Ok(std::move(result));
-  for (const Object &object : objects) {
+  for (const DefinitionObject &object : objects) {
     if (object.inner_class == view->inner_class && object.id != 0u &&
         object.id != kNoId && result.all.insert(object.name).second)
       result.selected.push_back(object.name);
@@ -1499,6 +1533,21 @@ std::optional<KeywordViews> ParseKeywordViews(std::span<const uint8_t> xml,
   }
   if (!found_sheet)
     return std::nullopt;
+  return result;
+}
+
+// Tells for each view, in the order of Definition, whether it is in the range.
+std::vector<bool> FindViewsInRange(std::vector<DrawingViewPlacement> placements,
+                                   std::pair<std::size_t, std::size_t> range) {
+  std::sort(
+      placements.begin(), placements.end(),
+      [](const DrawingViewPlacement &left, const DrawingViewPlacement &right) {
+        return left.name_offset < right.name_offset;
+      });
+  std::vector<bool> result;
+  for (const DrawingViewPlacement &placement : placements)
+    result.push_back(placement.source_offset >= range.first &&
+                     placement.source_offset < range.second);
   return result;
 }
 
@@ -2343,6 +2392,71 @@ bool ArePieces(const DrawingViewPlacement &placement,
   return fit && fit->detail_sides == 4 && AreApart(pieces);
 }
 
+// The component at the top can be "Name-7@View", with the name of the view or
+// that of the one it enlarges. Returns this name, or nothing.
+std::string_view ViewNameOfComponents(const CachedDrawingView &bucket) {
+  if (bucket.components.empty())
+    return {};
+  const std::string_view path = bucket.components.front();
+  const std::string_view top = path.substr(0u, path.find('/'));
+  const std::size_t separator = top.find('@');
+  return separator == std::string_view::npos ? std::string_view()
+                                             : top.substr(separator + 1u);
+}
+
+// Whether several buckets with active edges have this name in the plane of the
+// sheet. A flat model has one bucket only. The pieces can touch or overlap: the
+// lines of a break are jagged, and a broken-out section is a piece of its own.
+bool HasActivePieces(const std::vector<CachedDrawingView> &buckets,
+                     std::string_view name) {
+  std::size_t pieces = 0u;
+  for (const CachedDrawingView &bucket : buckets) {
+    if (bucket.name != name || !IsFlat(bucket))
+      continue;
+    if (bucket.only_suppressed_edges)
+      return false;
+    ++pieces;
+  }
+  return pieces > 1u;
+}
+
+// Gives the pieces of broken views without a name that of their view, if they
+// have active edges and cannot be a detail.
+void NamePiecesByComponents(
+    std::vector<CachedDrawingView> &buckets,
+    const std::vector<DrawingViewPlacement> &placements) {
+  const auto is_view = [&](std::string_view name) {
+    return std::any_of(
+        placements.begin(), placements.end(),
+        [&](const DrawingViewPlacement &item) { return item.name == name; });
+  };
+  std::map<std::string, std::vector<std::size_t>> pieces;
+  for (std::size_t i = 0u; i < buckets.size(); ++i) {
+    const CachedDrawingView &bucket = buckets[i];
+    const std::string name(ViewNameOfComponents(bucket));
+    if (is_view(bucket.name) || !is_view(name) || !IsFlat(bucket) ||
+        bucket.only_suppressed_edges)
+      continue;
+    if (std::all_of(placements.begin(), placements.end(),
+                    [&](const DrawingViewPlacement &item) {
+                      const auto fit = FitOnSheet(item, bucket);
+                      return item.name == name ? fit.has_value()
+                                               : !fit || fit->detail_sides < 2;
+                    }))
+      pieces[name].push_back(i);
+  }
+  for (const auto &[name, own] : pieces) {
+    if (own.size() < 2u ||
+        std::any_of(buckets.begin(), buckets.end(),
+                    [&name = name](const CachedDrawingView &bucket) {
+                      return bucket.name == name;
+                    }))
+      continue;
+    for (const std::size_t i : own)
+      buckets[i].name = name;
+  }
+}
+
 // Finds the views whose edges are in the plane of the sheet. The bucket of a
 // detail view often has the name of another view or none, and a broken view has
 // one bucket for each of its parts.
@@ -2402,9 +2516,10 @@ void ResolveSheetBuckets(std::vector<CachedDrawingView> &buckets,
       if (placement.name == buckets[i].name) {
         // The edges of a flat model can be in one plane as well.
         const bool scaled = std::abs(placement.scale - 1.0) > 1e-7;
+        const bool is_piece = HasActivePieces(buckets, placement.name);
         if (!MatchesViewSignature(placement, buckets[i]) ||
-            (scaled && fit->cut_sides + fit->detail_sides > 0)) {
-          candidates = {{i, j, true, fit->detail_sides == 0}};
+            (scaled && fit->cut_sides + fit->detail_sides > 0) || is_piece) {
+          candidates = {{i, j, true, is_piece || fit->detail_sides == 0}};
           break;
         }
         continue;
@@ -2610,12 +2725,14 @@ struct ViewMatch {
 };
 
 // Finds the views of the buckets without a view name from the scale, the
-// direction and the bounds. `free_views` are those without a bucket.
+// direction and the bounds. `free_views` are those without a bucket. `ranks` is
+// the place of each view in the order of the buckets.
 std::vector<ViewMatch>
 MatchViewSignatures(const std::vector<CachedDrawingView> &buckets,
                     const std::vector<DrawingViewPlacement> &placements,
                     const std::vector<std::size_t> &open_buckets,
-                    const std::vector<std::size_t> &free_views) {
+                    const std::vector<std::size_t> &free_views,
+                    const std::vector<std::size_t> &ranks) {
   std::map<std::size_t, std::set<std::size_t>> candidates;
   std::set<std::pair<std::size_t, std::size_t>> filled;
   for (const std::size_t i : open_buckets) {
@@ -2707,7 +2824,10 @@ MatchViewSignatures(const std::vector<CachedDrawingView> &buckets,
       }
       if (!separate || group.size() != views.size())
         continue;
-      const std::vector<std::size_t> ordered(views.begin(), views.end());
+      std::vector<std::size_t> ordered(views.begin(), views.end());
+      std::sort(
+          ordered.begin(), ordered.end(),
+          [&](std::size_t a, std::size_t b) { return ranks[a] < ranks[b]; });
       for (std::size_t k = 0u; k < group.size(); ++k)
         take(group[k], ordered[k], true);
       return true;
@@ -2770,6 +2890,67 @@ bool CanBeCropped(const DrawingViewPlacement &view,
       });
 }
 
+// The buckets of cropped views can start with edges in the plane of the sheet,
+// before those of the model. Removes the former: they repeat the latter in
+// another scale. Edges of the model in this plane share points with others.
+void KeepModelEdges(CachedDrawingView &bucket) {
+  std::vector<Line3D> &lines = bucket.source_lines;
+  const auto first_of_model =
+      std::find_if(lines.begin(), lines.end(), [](const Line3D &line) {
+        return line.start.z != 0.0 || line.end.z != 0.0;
+      });
+  std::set<std::pair<double, double>> in_plane;
+  for (auto line = lines.begin(); line != first_of_model; ++line) {
+    in_plane.emplace(line->start.x, line->start.y);
+    in_plane.emplace(line->end.x, line->end.y);
+  }
+  const auto is_in_plane = [&](const Vec3 &point) {
+    return point.z == 0.0 && in_plane.contains({point.x, point.y});
+  };
+  const bool is_connected =
+      std::any_of(first_of_model, lines.end(), [&](const Line3D &line) {
+        return is_in_plane(line.start) || is_in_plane(line.end);
+      });
+  if (first_of_model != lines.end() && !is_connected)
+    lines.erase(lines.begin(), first_of_model);
+}
+
+// The buckets of some views with broken-out sections have the default scale
+// instead of that of the view.
+bool HasDefaultScale(const DrawingViewPlacement &view,
+                     const CachedDrawingView &bucket) {
+  CachedDrawingView scaled;
+  scaled.direction = bucket.direction;
+  scaled.scale_denominator = 1.0 / view.scale;
+  scaled.source_lines = bucket.source_lines;
+  return bucket.scale_denominator == 1.0 && !IsFlat(bucket) &&
+         MatchesScaleAndDirection(view, scaled) &&
+         FillsClipBounds(view, scaled);
+}
+
+// The buckets have the order of the IDs, which is that in which the views were
+// created. Returns the place of each view in it, or in the order of Definition
+// if a view has no ID.
+std::vector<std::size_t>
+RankViews(std::span<const uint8_t> definition,
+          const std::vector<DrawingViewPlacement> &placements) {
+  std::vector<std::optional<uint32_t>> ids;
+  for (const DrawingViewPlacement &placement : placements)
+    ids.push_back(internal::FindViewId(definition, placement));
+  const bool all_known = std::all_of(
+      ids.begin(), ids.end(), [](const auto &id) { return id && *id != 0u; });
+  const auto key = [&](std::size_t view) {
+    return std::pair{all_known ? *ids[view] : 0u, placements[view].name_offset};
+  };
+  std::vector<std::size_t> views(placements.size()), ranks(placements.size());
+  std::iota(views.begin(), views.end(), std::size_t{0u});
+  std::sort(views.begin(), views.end(),
+            [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
+  for (std::size_t rank = 0u; rank < views.size(); ++rank)
+    ranks[views[rank]] = rank;
+  return ranks;
+}
+
 // The known views that have to confirm the order of the others.
 enum class OrderedViews {
   kAll,
@@ -2788,6 +2969,7 @@ std::optional<std::vector<ViewMatch>>
 MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
                        const std::vector<DrawingViewPlacement> &placements,
                        const std::vector<std::optional<std::size_t>> &owners,
+                       const std::vector<std::size_t> &ranks,
                        OrderedViews used) {
   const auto is_left_out = [&](const CachedDrawingView &bucket) {
     return (bucket.only_placed && used != OrderedViews::kAll) ||
@@ -2795,10 +2977,8 @@ MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
             internal::AssemblyNumberOf(bucket).has_value());
   };
   std::vector<std::size_t> views(placements.size());
-  std::iota(views.begin(), views.end(), std::size_t{0u});
-  std::sort(views.begin(), views.end(), [&](std::size_t a, std::size_t b) {
-    return placements[a].name_offset < placements[b].name_offset;
-  });
+  for (std::size_t view = 0u; view < ranks.size(); ++view)
+    views[ranks[view]] = view;
   std::erase_if(views, [&](std::size_t view) {
     return std::any_of(buckets.begin(), buckets.end(),
                        [&](const CachedDrawingView &bucket) {
@@ -2831,7 +3011,8 @@ MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
       return !is_left_out(buckets[bucket]) &&
              !buckets[bucket].source_lines.empty() &&
              (MatchesViewSignature(placements[views[view]], buckets[bucket]) ||
-              CanBeCropped(placements[views[view]], buckets[bucket]));
+              CanBeCropped(placements[views[view]], buckets[bucket]) ||
+              HasDefaultScale(placements[views[view]], buckets[bucket]));
     };
     // The earliest and the latest bucket that each view can have.
     std::vector<std::size_t> earliest, latest;
@@ -2863,7 +3044,8 @@ MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
 
 // Returns the names of the views that were assigned only by their order.
 std::vector<std::string>
-ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
+ResolveViewBuckets(std::span<const uint8_t> definition,
+                   std::vector<CachedDrawingView> &buckets,
                    const std::vector<DrawingViewPlacement> &placements,
                    const KeywordViews &keywords) {
   ResolveSheetBuckets(buckets, placements);
@@ -2890,18 +3072,41 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
     const auto section = internal::AssemblyNumberOf(bucket);
     return section && claimed_sections.contains(*section) && IsFlat(bucket);
   };
+  // The cache of a broken view can have both its pieces on the sheet and the
+  // edges of the whole model. Only the latter tell which ones are hidden.
+  const auto is_beside_model = [&](const CachedDrawingView &bucket) {
+    if (!IsFlat(bucket))
+      return false;
+    const auto view = std::find_if(
+        placements.begin(), placements.end(),
+        [name = ViewNameOfComponents(bucket)](const auto &placement) {
+          return placement.name == name;
+        });
+    return view != placements.end() &&
+           std::any_of(
+               buckets.begin(), buckets.end(),
+               [&](const CachedDrawingView &model) {
+                 return (unresolved(model) || model.name == view->name) &&
+                        !IsFlat(model) && MatchesViewSignature(*view, model);
+               });
+  };
+  // These are not drawn, and belong to no other view.
+  std::set<std::size_t> unused_buckets;
   for (std::size_t i = 0u; i < buckets.size(); ++i) {
     if (!unresolved(buckets[i]))
       claimed.insert(buckets[i].name);
-    else if (!is_left_over(buckets[i]))
+    else if (is_left_over(buckets[i]) || is_beside_model(buckets[i]))
+      unused_buckets.insert(i);
+    else
       open_buckets.push_back(i);
   }
   for (std::size_t j = 0u; j < placements.size(); ++j) {
     if (!claimed.contains(placements[j].name))
       free_views.push_back(j);
   }
+  const std::vector<std::size_t> ranks = RankViews(definition, placements);
   std::vector<ViewMatch> matches =
-      MatchViewSignatures(buckets, placements, open_buckets, free_views);
+      MatchViewSignatures(buckets, placements, open_buckets, free_views, ranks);
   const auto alternates =
       MatchAlternatePositions(buckets, placements, unresolved);
   const auto agrees = [&](const std::pair<std::size_t, std::size_t> &item) {
@@ -2932,14 +3137,21 @@ ResolveViewBuckets(std::vector<CachedDrawingView> &buckets,
   for (const OrderedViews used : {OrderedViews::kAll, OrderedViews::kNotPlaced,
                                   OrderedViews::kModelOnly}) {
     if (!between || between->empty())
-      between = MatchBetweenKnownViews(buckets, placements, owners, used);
+      between =
+          MatchBetweenKnownViews(buckets, placements, owners, ranks, used);
   }
-  if (between)
+  if (between) {
+    std::erase_if(*between, [&](const ViewMatch &match) {
+      return unused_buckets.contains(match.bucket);
+    });
     matches.insert(matches.end(), between->begin(), between->end());
+  }
   std::vector<std::string> by_order;
   for (const ViewMatch &match : matches) {
     CachedDrawingView &bucket = buckets[match.bucket];
     const std::string &name = placements[match.view].name;
+    if (CanBeCropped(placements[match.view], bucket))
+      KeepModelEdges(bucket);
     bucket.name = name;
     bucket.geometry.name = name;
     if (const auto document = keywords.documents.find(name);
@@ -3489,6 +3701,19 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     keyword_views = std::move(views).value();
   } else {
     keyword_views = ParseKeywordViews(keywords, sheet_name);
+    // KeyWords lists the sheets as they were created, Definition as they are
+    // shown. The first one can be empty.
+    if (keyword_views && sheet_name.empty() &&
+        keyword_views->sheet_names.size() > 1u) {
+      for (const NamedOffset &item :
+           FindDrawingSheetObjects(definition, keyword_views->sheet_names)) {
+        auto sheet = ReadCachedSheet(keywords, definition, vb_lists, tables,
+                                     item.name, display_lists, sketch_bitmaps,
+                                     printing, section_bodies);
+        if (sheet.ok())
+          return sheet;
+      }
+    }
   }
   if (!keyword_views) {
     return Result<DrawingSheetGeometry>::Err(
@@ -3535,14 +3760,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     placements = std::move(parsed_placements).value();
     internal::ResolveSectionBuckets(definition, placements, buckets);
-    views_by_order = ResolveViewBuckets(buckets, placements, *keyword_views);
+    NamePiecesByComponents(buckets, placements);
+    views_by_order =
+        ResolveViewBuckets(definition, buckets, placements, *keyword_views);
     for (DrawingViewPlacement &placement : placements) {
       auto broken = internal::ReadBrokenView(definition, placement);
       if (broken && PrepareBrokenView(buckets, placements, placement, *broken))
         broken_views.emplace(placement.name, std::move(*broken));
     }
     if (!broken_views.empty()) {
-      const auto more = ResolveViewBuckets(buckets, placements, *keyword_views);
+      const auto more =
+          ResolveViewBuckets(definition, buckets, placements, *keyword_views);
       views_by_order.insert(views_by_order.end(), more.begin(), more.end());
     }
     std::set<std::string> broken_names;
@@ -4973,6 +5201,17 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       sheet.views_without_edges.push_back(name);
   }
 
+  std::vector<std::string> listed_sheets = keyword_views->sheet_names;
+  std::optional<std::vector<uint8_t>> lists_of_sheet;
+  if (listed_sheets.size() > 1u && sheet_object_range) {
+    lists_of_sheet = internal::SelectListsOfSheet(
+        display_lists, listed_sheets, keyword_views->sheet_name,
+        FindViewsInRange(placements, *sheet_object_range));
+    if (lists_of_sheet) {
+      display_lists = *lists_of_sheet;
+      listed_sheets = {keyword_views->sheet_name};
+    }
+  }
   // The cached text on hidden layers.
   std::vector<TextAnnotation> hidden_text;
   if (!display_lists.empty()) {
@@ -4981,7 +5220,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         static_cast<std::ptrdiff_t>(sheet.entities.size());
     auto display_lines = ReadDisplayListLines(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
-        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        sheet.height_m, display_object_ids, listed_sheets,
         keyword_views->sheet_name, hidden_layers);
     if (display_lines.ok()) {
       std::vector<Line2D> parsed_lines = std::move(display_lines).value();
@@ -5000,7 +5239,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     auto display_triangles = ReadDisplayListTriangles(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
-        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        sheet.height_m, display_object_ids, listed_sheets,
         keyword_views->sheet_name, hidden_layers);
     if (display_triangles.ok()) {
       for (FilledTriangle2D &triangle : std::move(display_triangles).value())
@@ -5008,7 +5247,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     auto display_arcs = ReadDisplayListArcs(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
-        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        sheet.height_m, display_object_ids, listed_sheets,
         keyword_views->sheet_name, hidden_layers);
     if (display_arcs.ok()) {
       for (Arc2D &arc : std::move(display_arcs).value()) {
@@ -5017,7 +5256,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     auto display_symbols = ReadDisplayListSymbols(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
-        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        sheet.height_m, display_object_ids, listed_sheets,
         keyword_views->sheet_name, hidden_layers);
     if (display_symbols.ok()) {
       DisplaySymbols symbols = std::move(display_symbols).value();
@@ -5106,15 +5345,15 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     auto parsed_text = ReadDisplayListText(
         display_lists, all_names, keyword_views->selected, sheet.width_m,
-        sheet.height_m, display_object_ids, keyword_views->sheet_names,
+        sheet.height_m, display_object_ids, listed_sheets,
         keyword_views->sheet_name, hidden_layers);
     if (parsed_text.ok())
       display_text = std::move(parsed_text).value();
     if (!hidden_layers.empty()) {
-      auto all_text = ReadDisplayListText(
-          display_lists, all_names, keyword_views->selected, sheet.width_m,
-          sheet.height_m, display_object_ids, keyword_views->sheet_names,
-          keyword_views->sheet_name);
+      auto all_text =
+          ReadDisplayListText(display_lists, all_names, keyword_views->selected,
+                              sheet.width_m, sheet.height_m, display_object_ids,
+                              listed_sheets, keyword_views->sheet_name);
       if (all_text.ok())
         hidden_text = std::move(all_text).value();
       std::erase_if(hidden_text, [&](const TextAnnotation &annotation) {

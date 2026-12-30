@@ -55,6 +55,7 @@ add_library(openswx STATIC
   src/drawing_ole_items.cc
   src/drawing_sheet_format_geometry.cc
   src/drawing_sheet_geometry.cc
+  src/drawing_sheet_lists.cc
   src/drawing_view_geometry.cc
   src/drawing_weldment_table_geometry.cc
   src/drawing_section_hatch.cc
@@ -118,6 +119,7 @@ if(BUILD_TESTING)
     tests/drawing_broken_view_test.cc
     tests/drawing_detail_outline_test.cc
     tests/drawing_free_outline_test.cc
+    tests/drawing_sheet_lists_test.cc
     tests/drawing_section_views_test.cc
     tests/drawing_view_documents_test.cc
     tests/drawing_hidden_line_geometry_test.cc

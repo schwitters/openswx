@@ -69,19 +69,6 @@ std::optional<uint32_t> ReadAssemblyNumber(std::span<const uint8_t> data,
   return rest.empty() ? number : std::nullopt;
 }
 
-/// The identifier in the object of the view, behind its name.
-std::optional<uint32_t> ViewIdOf(std::span<const uint8_t> definition,
-                                 const DrawingViewPlacement& placement) {
-  constexpr std::size_t kIdAfterName = 8u;
-  std::size_t offset = placement.name_offset;
-  auto name = FindString(definition, offset);
-  // In some versions, a tag precedes the name.
-  if (!name) name = FindString(definition, offset + 2u);
-  if (!name || name->end + kIdAfterName + 4u > definition.size())
-    return std::nullopt;
-  return ReadU32(definition, name->end + kIdAfterName);
-}
-
 bool HasScaleAndDirection(const DrawingViewPlacement& placement,
                           const CachedDrawingView& bucket) {
   constexpr double kTolerance = 1e-7;
@@ -125,6 +112,18 @@ std::optional<uint32_t> AssemblyNumberOf(const CachedDrawingView& bucket) {
     found = number;
   }
   return found;
+}
+
+std::optional<uint32_t> FindViewId(std::span<const uint8_t> definition,
+                                   const DrawingViewPlacement& placement) {
+  constexpr std::size_t kIdAfterName = 8u;
+  std::size_t offset = placement.name_offset;
+  auto name = FindString(definition, offset);
+  // In some versions, a tag precedes the name.
+  if (!name) name = FindString(definition, offset + 2u);
+  if (!name || name->end + kIdAfterName + 4u > definition.size())
+    return std::nullopt;
+  return ReadU32(definition, name->end + kIdAfterName);
 }
 
 std::vector<SectionView> ReadSectionViews(std::span<const uint8_t> definition) {
@@ -182,7 +181,7 @@ void ResolveSectionBuckets(std::span<const uint8_t> definition,
   if (views.empty()) return;
   std::vector<std::optional<uint32_t>> ids;
   for (const DrawingViewPlacement& placement : placements)
-    ids.push_back(ViewIdOf(definition, placement));
+    ids.push_back(FindViewId(definition, placement));
   const auto is_view = [&](uint32_t id) {
     return std::find(ids.begin(), ids.end(), id) != ids.end();
   };

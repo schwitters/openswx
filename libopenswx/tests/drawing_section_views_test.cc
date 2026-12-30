@@ -82,6 +82,21 @@ TEST(DrawingSectionViewsTest, ReadsViewsFromHistory) {
   EXPECT_EQ(views[1].view_id, 50u);
 }
 
+TEST(DrawingSectionViewsTest, FindsIdBehindNameOfView) {
+  Bytes data(3u, uint8_t{0});
+  DrawingViewPlacement placement = AppendView(data, "View", 0x12345u, 1, 1);
+  EXPECT_EQ(FindViewId(data, placement), 0x12345u);
+  // In some versions, a tag precedes the name.
+  placement.name_offset -= 2u;
+  EXPECT_EQ(FindViewId(data, placement), 0x12345u);
+
+  placement.name_offset = 0u;
+  EXPECT_EQ(FindViewId(data, placement), std::nullopt);
+  placement.name_offset = 3u;
+  EXPECT_EQ(FindViewId(std::span(data).first(data.size() - 1u), placement),
+            std::nullopt);
+}
+
 TEST(DrawingSectionViewsTest, IgnoresOtherNames) {
   Bytes data;
   AppendSection(data, "Model-SectionAssembly-", 40u);

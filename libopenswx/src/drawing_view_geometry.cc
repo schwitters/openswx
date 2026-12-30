@@ -126,6 +126,24 @@ ReadLegacyPolyline(std::span<const uint8_t> data, std::size_t offset,
   return record;
 }
 
+/// The bytes before a header can look like the header of a record with a few
+/// more points in float64. The real header is among the first of these then.
+std::optional<LegacyPolyline> FindInnerPolyline(std::span<const uint8_t> data,
+                                                const LegacyPolyline &record,
+                                                std::size_t limit) {
+  constexpr std::size_t kPointBytes = 3u * sizeof(double);
+  constexpr std::size_t kHeaderBytes = 12u;
+  constexpr uint32_t kMaximumExtraPoints = 3u;
+  for (uint32_t extra = 1u; extra <= kMaximumExtraPoints; ++extra) {
+    const auto inner = ReadLegacyPolyline(
+        data, record.points + extra * kPointBytes - kHeaderBytes, limit, false);
+    if (inner && inner->end == record.end &&
+        inner->count + extra == record.count)
+      return inner;
+  }
+  return std::nullopt;
+}
+
 std::vector<LegacyPolyline>
 ReadLegacyPolylines(std::span<const uint8_t> data, std::size_t start,
                     std::size_t end, bool float32) {
@@ -140,6 +158,8 @@ ReadLegacyPolylines(std::span<const uint8_t> data, std::size_t start,
         break;
       record = inner;
     }
+    if (record && !float32)
+      record = FindInnerPolyline(data, *record, end).value_or(*record);
     if (record)
       records.push_back(*record);
     offset = record ? record->end : offset + 1u;
