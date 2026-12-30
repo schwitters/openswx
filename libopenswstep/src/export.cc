@@ -102,6 +102,23 @@ StoredTolerances ReadTolerances(const openparasolid::Model& model,
               out.edge = std::max(out.edge, *edge->edge_tolerance);
   return out;
 }
+// Whether the body can be bound only if the ends of two curves may miss their
+// common vertex to opposite sides.
+bool NeedsJoinsAtVertices(const openparasolid::Model& model,
+                          openparasolid::NodeId body,
+                          const ExportOptions& options) {
+  const auto is_bound = [&](bool join_at_vertices) {
+    auto binding = options.binding;
+    binding.face.use_source_edge_tolerances =
+        options.use_source_edge_tolerances;
+    binding.face.join_at_vertices = join_at_vertices;
+    return openparasolid::BindBodyGeometryWithOverrides(
+               model, body, options.fin_intervals, options.wire_intervals,
+               options.tolerance, binding)
+        .ok();
+  };
+  return !is_bound(false) && is_bound(true);
+}
 }  // namespace
 Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
                                          openparasolid::NodeId body,
@@ -138,9 +155,10 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
   // Details of the body can be finer than its worst edges and vertices. These
   // then get their own tolerance. In such bodies, the curves of
   // some other edges are a little farther apart than their tolerance claims.
-  if (std::max(stored.edge, stored.vertex) > options.tolerance)
+  if (std::max(stored.edge, stored.vertex) > options.tolerance) {
     for (const double factor : {1., 2.5}) {
       auto own = requested;
+      own.binding.face.join_at_vertices = true;
       own.tolerance = factor * options.tolerance;
       if (own.max_edge_tolerance <= own.tolerance ||
           (factor > 1 && stored.vertex <= options.tolerance))
@@ -148,6 +166,12 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
       auto next = ExportShape(model, body, own, fallback_tolerance);
       if (next.ok()) return next;
     }
+  } else if (NeedsJoinsAtVertices(model, body, options)) {
+    auto joined = options;
+    joined.binding.face.join_at_vertices = true;
+    auto next = ExportShape(model, body, joined, fallback_tolerance);
+    if (next.ok()) return next;
+  }
   return shape;
 }
 openparasolid::Result<StepDocument> ExportBody(

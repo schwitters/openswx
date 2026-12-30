@@ -2045,6 +2045,11 @@ TEST(ParasolidFaceBinding, ExplicitVertexFreeSingleFinLoopsMustClose) {
   intervals[0].end = start + std::numbers::pi;
   const auto result =
       BindFaceTrimming(model.value(), NodeId{30}, intervals, 1e-12);
+  FaceTraversalOptions options;
+  options.join_at_vertices = true;
+  EXPECT_FALSE(
+      BindFaceTrimming(model.value(), NodeId{30}, intervals, 1e-12, options)
+          .ok());
   ASSERT_FALSE(result.ok());
   EXPECT_EQ(result.error().code, ErrorCode::kInvalidRecord);
   EXPECT_EQ(result.error().message,
@@ -2077,6 +2082,14 @@ TEST(ParasolidFaceBinding, AdjacentFinsMustJoinEvenWhenEachMatchesItsVertex) {
   // At tolerance 0.75 automatic endpoint correspondence remains unambiguous.
   EXPECT_FALSE(BindFaceTrimming(model.value(), NodeId{30}, .75).ok());
   EXPECT_TRUE(BindFaceTrimming(model.value(), NodeId{30}, intervals, 1.5).ok());
+  FaceTraversalOptions options;
+  options.join_at_vertices = true;
+  EXPECT_TRUE(
+      BindFaceTrimming(model.value(), NodeId{30}, intervals, 1, options).ok());
+  // Both curves miss the vertex by more than this tolerance.
+  EXPECT_FALSE(
+      BindFaceTrimming(model.value(), NodeId{30}, intervals, .74, options)
+          .ok());
 }
 TEST(ParasolidFaceBinding,
      ClosingPairUsesCallerToleranceWithoutAccumulatingIt) {
@@ -2093,6 +2106,13 @@ TEST(ParasolidFaceBinding,
   EXPECT_EQ(result.error().message,
             "Face loop does not close within tolerance");
   EXPECT_TRUE(BindFaceTrimming(model.value(), NodeId{30}, intervals, .75).ok());
+  FaceTraversalOptions options;
+  options.join_at_vertices = true;
+  EXPECT_TRUE(
+      BindFaceTrimming(model.value(), NodeId{30}, intervals, .5, options).ok());
+  EXPECT_FALSE(
+      BindFaceTrimming(model.value(), NodeId{30}, intervals, .37, options)
+          .ok());
 }
 TEST(ParasolidFaceBinding,
      RejectsMissingDuplicateWrongDirectionAndSurfaceIntervals) {

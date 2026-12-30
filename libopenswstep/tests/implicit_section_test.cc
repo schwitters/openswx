@@ -563,6 +563,33 @@ TEST(AnalyticPatch, BoundsRegularTorusFlux) {
   EXPECT_LE(patch.value().volume6.low, expected);
   EXPECT_GE(patch.value().volume6.high, expected);
 }
+TEST(AnalyticPatch, BoundsTorusFluxAtTheInsideOfTheTube) {
+  // The angle around the tube jumps between the two circles.
+  constexpr double kPi = std::numbers::pi, a = kPi - .5, b = kPi + .4, u = 1.2;
+  const auto ring = [](double v) {
+    return GeometryPayload{CircleGeometry{
+        {0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)}};
+  };
+  const auto meridian = [](double v) {
+    return GeometryPayload{CircleGeometry{{3 * std::cos(v), 3 * std::sin(v), 0},
+                                          {std::sin(v), -std::cos(v), 0},
+                                          {std::cos(v), std::sin(v), 0},
+                                          1}};
+  };
+  const Loop loop{{ring(a), meridian(u), ring(b), meridian(0)},
+                  {{0, u}, {a, b}, {u, 0}, {b, a}}};
+  const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+  uint64_t checks = 10000000;
+  const auto patch = internal::ValidateAnalyticPatch(loop.Curves(), torus, true,
+                                                     {}, 1e-7, checks);
+  ASSERT_TRUE(patch.ok()) << patch.error().message;
+  const double expected = 2 * u *
+                          (10 * (std::sin(b) - std::sin(a)) + 4.5 * (b - a) +
+                           .75 * (std::sin(2 * b) - std::sin(2 * a)));
+  EXPECT_LE(patch.value().volume6.low, expected);
+  EXPECT_GE(patch.value().volume6.high, expected);
+  EXPECT_LT(patch.value().volume6.high - patch.value().volume6.low, 1);
+}
 TEST(AnalyticPatch, IntegratesAcrossGapsBetweenItsEdges) {
   // One meridian is beside the ends of the circles, within the tolerance.
   constexpr double a = -.4, b = .6, u = 1.2, kTolerance = 1e-6;

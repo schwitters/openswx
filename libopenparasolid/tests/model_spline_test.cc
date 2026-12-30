@@ -125,6 +125,26 @@ TEST(ParasolidModelSpline, AcceptsUnusedRoomBehindTheKnots) {
     EXPECT_EQ(curve.axis.multiplicities, (std::vector<uint16_t>{3, 3}));
   }
 }
+TEST(ParasolidModelSpline, AcceptsUnusedRoomBehindTheControls) {
+  for (const double rest : {0., 1.}) {
+    ModelFixture f;
+    f.Spline(false);
+    auto& controls = Field(f, 2, "vertices");
+    const auto used = controls.values.size();
+    controls.values.insert(controls.values.end(), 6, 0.);
+    controls.values.back() = rest;
+    const auto size = static_cast<uint32_t>(controls.values.size());
+    controls.elements = size;
+    f.report.nodes[2].variable_length = size;
+    const auto result = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(result.ok());
+    ASSERT_EQ(result.value().geometry().size(), rest == 0 ? 1u : 0u) << rest;
+    if (rest != 0) continue;
+    const auto& curve =
+        std::get<NurbsCurveGeometry>(result.value().geometry()[0].payload);
+    EXPECT_EQ(curve.controls.values.size(), used);
+  }
+}
 TEST(ParasolidModelSpline, RecognizesClosedCurvesWithoutTheirMark) {
   // Imported curves can be marked as periodic only.
   for (const double end : {0., 1e-15, 1e-9}) {

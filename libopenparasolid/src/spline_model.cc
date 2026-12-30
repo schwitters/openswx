@@ -29,9 +29,10 @@ bool Doubles(const DecodedField& field, std::size_t count) {
 // Arrays can have more room than their descriptor uses.
 bool UnsetFrom(const DecodedField& field, std::size_t count) {
   for (std::size_t i = count; i < field.values.size(); ++i) {
-    const auto* number = std::get_if<int64_t>(&field.values[i]);
+    const auto* integer = std::get_if<int64_t>(&field.values[i]);
+    const auto* number = std::get_if<double>(&field.values[i]);
     if (!std::holds_alternative<std::monostate>(field.values[i]) &&
-        !(number && *number == 0))
+        !(integer && *integer == 0) && !(number && *number == 0))
       return false;
   }
   return true;
@@ -126,24 +127,26 @@ std::optional<ParseError> ResolveControls(const DecodedNode& node,
   const auto* data =
       Array(context, controls.source, 45, "vertices", FieldType::kDouble);
   if (!data || count > UINT64_MAX / dimension ||
-      data->values.size() != count * dimension ||
-      !Doubles(*data, data->values.size()))
+      data->values.size() < count * dimension ||
+      !Doubles(*data, static_cast<std::size_t>(count * dimension)) ||
+      !UnsetFrom(*data, static_cast<std::size_t>(count * dimension)))
     return Invalid(node,
                    "Spline control array is missing, unset or inconsistent "
                    "with the descriptor");
+  const auto size = static_cast<std::size_t>(count * dimension);
   if (controls.rational) {
-    for (std::size_t i = dimension - 1; i < data->values.size(); i += dimension)
+    for (std::size_t i = dimension - 1; i < size; i += dimension)
       if (*std::get_if<double>(&data->values[i]) <= 0)
         return Invalid(node, "Rational spline weights must be positive");
   }
-  if (data->values.size() > remaining)
+  if (size > remaining)
     return ParseError{ErrorCode::kResourceLimit, node.offset,
                       "Copied spline data exceeds model value limit"};
-  remaining -= data->values.size();
+  remaining -= size;
   controls.dimension = static_cast<uint16_t>(dimension);
-  controls.values.reserve(data->values.size());
-  for (const auto& value : data->values)
-    controls.values.push_back(*std::get_if<double>(&value));
+  controls.values.reserve(size);
+  for (std::size_t i = 0; i < size; ++i)
+    controls.values.push_back(*std::get_if<double>(&data->values[i]));
   return std::nullopt;
 }
 // Imported curves can be marked as periodic without being marked as closed.

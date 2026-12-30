@@ -3212,6 +3212,28 @@ TEST(OpenSwStep, ExportsNarrowFacesNextToInaccurateEdges) {
   ASSERT_TRUE(result.ok()) << result.error().message;
   EXPECT_GE(result.value().uncertainty, kCoarse);
 }
+TEST(OpenSwStep, ExportsCurvesThatMissTheirVertexToOppositeSides) {
+  constexpr double kTolerance = .01;
+  const auto exported = [&](double height) {
+    auto f = test::PlanarFace({{0, 0, 0}, {4, 0, 0}, {2, 3, 0}}, {{0, 1, 2}});
+    // Two lines run above and below the plane of the face.
+    for (auto& node : f.report.nodes) {
+      if (node.index == 4000) node.fields[0].values[2] = height;
+      if (node.index == 4001) node.fields[0].values[2] = -height;
+    }
+    auto options = Options();
+    options.tolerance = kTolerance;
+    options.use_source_edge_tolerances = true;
+    const auto model = ModelBuilder::Build(f.report);
+    EXPECT_FALSE(internal::ExportShape(model.value(), NodeId{1}, options).ok());
+    return internal::ExportShapeWithRetries(model.value(), NodeId{1}, options,
+                                            0);
+  };
+  const auto near = exported(.8 * kTolerance);
+  ASSERT_TRUE(near.ok()) << near.error().message;
+  EXPECT_EQ(near.value().statistics.faces, 1);
+  EXPECT_FALSE(exported(1.2 * kTolerance).ok());
+}
 TEST(OpenSwStep, ExportsEllipsesAndNotchedHolesInPolygons) {
   const auto square = [] {
     return test::PlanarFace({{-8, -8, 0},

@@ -384,6 +384,12 @@ Result<SurfaceCurvature> Curvature(const SecondJet& jet) {
   return Result<SurfaceCurvature>::Ok({projected.value(), vector(second[0]),
                                        vector(second[1]), vector(second[2])});
 }
+// The parameter of a closed axis within its domain from `low` to `high`.
+double WithinPeriod(double parameter, double low, double high) {
+  if (parameter >= low && parameter <= high) return parameter;
+  const double rest = std::fmod(parameter - low, high - low);
+  return std::clamp(rest < 0 ? high + rest : low + rest, low, high);
+}
 }  // namespace
 
 Result<SurfaceCurvature> EvaluateNurbsCurvature(
@@ -392,6 +398,12 @@ Result<SurfaceCurvature> EvaluateNurbsCurvature(
   const auto domain = NurbsSurfaceDomain(surface);
   if (!domain.ok()) return Return::Err(domain.error());
   const auto& r = domain.value();
+  if (!std::isfinite(u) || !std::isfinite(v))
+    return Return::Err(
+        {ErrorCode::kInvalidOptions, 0, "Surface parameters must be finite"});
+  // A closed surface continues at its other end.
+  if (surface.u.closed) u = WithinPeriod(u, r[0], r[1]);
+  if (surface.v.closed) v = WithinPeriod(v, r[2], r[3]);
   const double u_end = std::clamp(u, r[0], r[1]),
                v_end = std::clamp(v, r[2], r[3]);
   if (u == u_end && v == v_end) {
@@ -399,7 +411,7 @@ Result<SurfaceCurvature> EvaluateNurbsCurvature(
     if (!jet.ok()) return Return::Err(jet.error());
     return Curvature(jet.value());
   }
-  // Beyond an end the surface is ruled along the derivative at that end.
+  // Beyond another end the surface is ruled along the derivative at that end.
   const auto evaluated = SurfaceJet<MixedJet>(surface, u_end, v_end);
   if (!evaluated.ok()) return Return::Err(evaluated.error());
   const auto& jet = evaluated.value();

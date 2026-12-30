@@ -761,7 +761,8 @@ Result<I> Integrate(const Surface& s, const std::vector<Segment>& segments,
   };
   for (const auto& segment : segments) {
     if (segment.p.fixed_v) {
-      const auto v = *segment.p.fixed_v;
+      // The box has the height in the turn of the loop, unlike the piece.
+      const auto v = segment.uv.box[1];
       UV uv = segment.uv;
       uv.box[1] = b::Exact(Middle(v));
       uv.box[0] = b::Exact(0);
@@ -1830,13 +1831,8 @@ Result<AnalyticRegion> ValidateRegion(
       return Return::Err(Failure("Analytic ring bands with holes are not "
                                  "supported"));
     const auto shifted = [](RegionLoop loop, int turns) {
-      const auto shift = b::Exact(2 * kPi * turns);
-      for (auto& segment : loop.segments) {
-        segment = Shifted(segment, 0, turns);
-        // Integrate() takes the height of a circle from its piece.
-        if (segment.p.fixed_v) segment.p.fixed_v = b::Add(*segment.p.fixed_v, shift);
-      }
-      loop.box[1] = b::Add(loop.box[1], shift);
+      for (auto& segment : loop.segments) segment = Shifted(segment, 0, turns);
+      loop.box[1] = b::Add(loop.box[1], b::Exact(2 * kPi * turns));
       return loop;
     };
     const auto above = [&](const RegionLoop& loop, const RegionLoop& from) {

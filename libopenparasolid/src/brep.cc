@@ -1036,7 +1036,7 @@ Result<FaceTrimming> BindFaceTrimming(
     }
     std::optional<Vector3> first_position, previous_end;
     double first_tolerance = tolerance, previous_tolerance = tolerance;
-    bool inaccurate_first = false;
+    bool add_first = false;
     for (const auto& use : loop.fins) {
       auto found = parameters.find(use.fin.value);
       if (found == parameters.end())
@@ -1086,10 +1086,12 @@ Result<FaceTrimming> BindFaceTrimming(
         const auto& position = sample.value().curve.position;
         if (fraction == 0) {
           // Both ends can miss an inaccurate vertex to opposite sides.
+          const bool add_tolerances =
+              end_tolerance > fin_tolerance.value() ||
+              (options.join_at_vertices && vertex.value);
           const double join_tolerance =
-              end_tolerance > fin_tolerance.value()
-                  ? previous_tolerance + end_tolerance
-                  : std::max(previous_tolerance, end_tolerance);
+              add_tolerances ? previous_tolerance + end_tolerance
+                             : std::max(previous_tolerance, end_tolerance);
           if (previous_end &&
               Distance(*previous_end, position) > join_tolerance)
             return Result<FaceTrimming>::Err(
@@ -1097,7 +1099,7 @@ Result<FaceTrimming> BindFaceTrimming(
           if (!first_position) {
             first_position = position;
             first_tolerance = end_tolerance;
-            inaccurate_first = end_tolerance > fin_tolerance.value();
+            add_first = add_tolerances;
           }
         } else if (fraction == 1) {
           previous_end = position;
@@ -1117,8 +1119,8 @@ Result<FaceTrimming> BindFaceTrimming(
     }
     if (first_position && previous_end &&
         Distance(*previous_end, *first_position) >
-            (inaccurate_first ? first_tolerance + previous_tolerance
-                              : std::max(first_tolerance, previous_tolerance)))
+            (add_first ? first_tolerance + previous_tolerance
+                       : std::max(first_tolerance, previous_tolerance)))
       return Result<FaceTrimming>::Err(
           Error("Face loop does not close within tolerance"));
     result.loops.push_back(std::move(out));

@@ -281,6 +281,10 @@ struct FaceTraversalOptions {
   /// curve of a tolerant fin may then miss its vertices by their tolerances, if
   /// its ends do not match them otherwise. Zero honors none.
   double max_vertex_tolerance = 0;
+  /// Whether two curves may miss their common vertex to opposite sides, each by
+  /// its tolerance. By default, their ends must also be within the tolerance of
+  /// each other.
+  bool join_at_vertices = false;
 };
 
 /// Reads a FACE's null-terminated loop list and all listed boundaries. Retains

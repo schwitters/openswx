@@ -357,6 +357,41 @@ TEST(ParasolidNurbsContinuation, IsStraightBeyondBothAxes) {
               1e-14);
   }
 }
+TEST(ParasolidNurbsContinuation, GoesOnAtTheOtherEndOfAClosedAxis) {
+  // A square tube along V. Its U axis runs from 2 to 6.
+  NurbsSurfaceGeometry tube;
+  tube.u.degree = tube.v.degree = 1;
+  tube.u.control_count = 5;
+  tube.u.knots = {2, 3, 4, 5, 6};
+  tube.u.multiplicities = {2, 1, 1, 1, 2};
+  tube.u.closed = true;
+  tube.v.control_count = 2;
+  tube.v.knots = {0, 1};
+  tube.v.multiplicities = {2, 2};
+  tube.controls.dimension = 3;
+  for (const auto& [x, y] :
+       {std::pair{0., 0.}, std::pair{1., 0.}, std::pair{1., 1.},
+        std::pair{0., 1.}, std::pair{0., 0.}})
+    for (const double z : {0., 1.})
+      tube.controls.values.insert(tube.controls.values.end(), {x, y, z});
+  const auto at = [&](double u, double v) {
+    const auto value = internal::EvaluateNurbsCurvature(tube, u, v);
+    EXPECT_TRUE(value.ok());
+    return value.ok() ? value.value().first.position : Vector3{};
+  };
+  ExpectVector(at(6.25, .5), {.25, 0, .5});
+  ExpectVector(at(10.25, .5), {.25, 0, .5});
+  ExpectVector(at(1.75, .5), {0, .25, .5});
+  ExpectVector(at(-2.25, .5), {0, .25, .5});
+  ExpectVector(at(6, .5), {0, 0, .5});
+  // The other axis is open.
+  ExpectVector(at(6.25, 3), {.25, 0, 3});
+  tube.u.closed = false;
+  ExpectVector(at(6.25, .5), {0, -.25, .5});
+  EXPECT_FALSE(internal::EvaluateNurbsCurvature(
+                   tube, std::numeric_limits<double>::infinity(), .5)
+                   .ok());
+}
 TEST(ParasolidNurbsContinuation, HasConsistentDerivatives) {
   const auto surface = Bent();
   constexpr double h = 1e-5;

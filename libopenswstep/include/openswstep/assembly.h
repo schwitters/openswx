@@ -43,7 +43,10 @@ struct ModelExportOptions {
   /// it. Faces that are too narrow for it are checked with
   /// `body.tolerance`. The last attempts use `body.tolerance` again, but
   /// `body.max_edge_tolerance` for the edges that need it; faces that are too
-  /// narrow are then checked with `fallback_tolerance`. All of these are
+  /// narrow are then checked with `fallback_tolerance`. In these attempts, two
+  /// curves may miss their common vertex to opposite sides, each by its
+  /// tolerance; a body without greater stored tolerances gets such an attempt
+  /// if nothing else prevents reading its edges. All of these are
   /// skipped without `body.use_source_edge_tolerances`.
   double fallback_tolerance = 1e-7;
   /// Configuration of the exported document. Empty: the configuration that was
