@@ -65,12 +65,17 @@ void Patch(ModelFixture& f, uint32_t id, double height) {
   f.Add(127, n + 3,
         {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
 }
-enum class Kind { kContact, kOblique };
+enum class Kind { kContact, kOblique, kSpun };
 // A blend between the B-surface z = 0 and the plane x = 0. Its edge is either
 // the contact line on the B-surface or an ellipse on an oblique plane. The
-// contact face lies on the B-surface z = `gap`, a copy of the support.
+// contact face lies on the B-surface z = `gap`, a copy of the support. The last
+// kind is a section of a cylinder that is spun from a B-curve.
 Vector3 PointAt(Kind kind, double t) {
   if (kind == Kind::kContact) return {kRadius, 7 * t - 3, 0};
+  if (kind == Kind::kSpun) {
+    const double y = kRadius * std::sin(t);
+    return {kRadius * std::cos(t), y, .8 * (3 - y) / .6};
+  }
   const double angle = std::numbers::pi / 2 * t,
                z = kRadius * (1 - std::cos(angle));
   return {kRadius * (1 - std::sin(angle)), 3 - .75 * z, z};
@@ -84,6 +89,28 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
   Plane(f, 11, {}, {1, 0, 0}, {0, 1, 0});
   Plane(f, 12, {0, 3, 0}, {0, .8, .6}, {1, 0, 0});
   Patch(f, 13, gap);
+  f.Add(68, 14,
+        {Pointer("profile", 1400, 1008),
+         Triple("base", {}),
+         Triple("axis", {0, 0, 1}),
+         Triple("start", {}),
+         Triple("end", {}),
+         {{"start_param", FieldType::kDouble}, {std::monostate{}}},
+         {{"end_param", FieldType::kDouble}, {std::monostate{}}},
+         Triple("x_axis", {1, 0, 0}),
+         {{"scale", FieldType::kDouble}, {std::monostate{}}},
+         Sense()});
+  f.Add(134, 1400, {Pointer("nurbs", 1401, 136), Sense()});
+  f.Add(136, 1401,
+        {Integer("degree", 1, FieldType::kShort), Integer("n_vertices", 2),
+         Integer("vertex_dim", 3, FieldType::kShort), Integer("n_knots", 2),
+         ByteValue("knot_type", 2), Logical("periodic", false),
+         Logical("closed", false), Logical("rational", false),
+         ByteValue("curve_form", 1), Pointer("bspline_vertices", 1402, 45),
+         Pointer("knots", 1302, 128), Pointer("knot_mult", 1303, 127)});
+  f.Add(45, 1402,
+        {Array("vertices", FieldType::kDouble,
+               {kRadius, 0., -10., kRadius, 0., 10.})});
   f.Add(30, 20,
         {Triple("origin", {kRadius, 0, kRadius}),
          Triple("direction", {0, 1, 0}), Sense()});
@@ -100,7 +127,8 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
   f.Add(59, 31,
         {Integer("boundary", 1, FieldType::kShort), Pointer("blend", 30, 56),
          Sense()});
-  const uint64_t first = kind == Kind::kContact ? 10 : 30,
+  const uint32_t support = kind == Kind::kSpun ? 14 : 30;
+  const uint64_t first = kind == Kind::kContact ? 10 : support,
                  second = kind == Kind::kContact ? 31 : 12;
   f.Add(38, 40,
         {{{"surface", FieldType::kPointer, 1006, 2, true},
@@ -164,13 +192,13 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
   const NodeId curve{trimmed ? 44u : 40u};
   BodyGeometryBinding body;
   const NodeId other{kind == Kind::kContact ? 13u : 12u};
-  FaceTrimming blend{NodeId{50}, NodeId{30}, {}, {{}}},
+  FaceTrimming blend{NodeId{50}, NodeId{support}, {}, {{}}},
       face{NodeId{51}, other, {}, {{}}};
   blend.loops[0].fins.push_back(
       {{NodeId{60}, NodeId{70}, NodeId{80}, NodeId{81}, curve, NodeId{0},
         TopologySense::kForward},
        NodeId{50},
-       NodeId{30},
+       NodeId{support},
        curve,
        t.front(),
        t.back(),
@@ -190,7 +218,7 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
       skip ? std::set<uint32_t>{70} : std::set<uint32_t>{});
 }
 TEST(BlendEdge, FollowsContactLinesAndSections) {
-  for (const Kind kind : {Kind::kContact, Kind::kOblique}) {
+  for (const Kind kind : {Kind::kContact, Kind::kOblique, Kind::kSpun}) {
     const auto result = Recover(kind);
     ASSERT_TRUE(result.ok()) << result.error().message;
     ASSERT_EQ(result.value().size(), 1u);
@@ -209,16 +237,19 @@ TEST(BlendEdge, FollowsContactLinesAndSections) {
       if (kind == Kind::kContact) {
         worst = std::max({worst, std::abs(p.x - kRadius), std::abs(p.z)});
       } else {
-        worst = std::max(
-            {worst, std::abs(.8 * (p.y - 3) + .6 * p.z),
-             std::abs(std::hypot(p.x - kRadius, p.z - kRadius) - kRadius)});
+        const double radius = kind == Kind::kSpun
+                                  ? std::hypot(p.x, p.y)
+                                  : std::hypot(p.x - kRadius, p.z - kRadius);
+        worst = std::max({worst, std::abs(.8 * (p.y - 3) + .6 * p.z),
+                          std::abs(radius - kRadius)});
       }
       low = std::min(low, p.y);
       high = std::max(high, p.y);
     }
     EXPECT_LE(worst, kTolerance / 4);
-    EXPECT_NEAR(low, kind == Kind::kContact ? -3 : 1.5, kTolerance);
-    EXPECT_NEAR(high, kind == Kind::kContact ? 4 : 3, kTolerance);
+    const auto from = PointAt(kind, 0).y, to = PointAt(kind, 1).y;
+    EXPECT_NEAR(low, std::min(from, to), kTolerance);
+    EXPECT_NEAR(high, std::max(from, to), kTolerance);
   }
 }
 TEST(BlendEdge, FollowsTrimmedCurves) {

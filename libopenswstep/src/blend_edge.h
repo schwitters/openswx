@@ -8,11 +8,11 @@
 #include "intersection_circle.h"
 
 namespace openswstep::internal {
-// Edges of rolling ball blends and other intersections of a B-surface with an
-// analytic surface. The curve is a cubic spline through points of the source
-// intersection. The distance between the points is only sampled here; the
-// checks of both faces must prove that the curve stays on their surfaces. Other
-// edges and `skipped_edges` are left out of the result.
+// Edges of rolling ball blends and other intersections of a B-surface or a spun
+// B-curve with an analytic surface. The curve is a cubic spline through points
+// of the source intersection. The distance between the points is only sampled
+// here; the checks of both faces must prove that the curve stays on their
+// surfaces. Other edges and `skipped_edges` are left out of the result.
 [[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
 RecoverBlendEdges(const openparasolid::Model& model,
                   const openparasolid::BodyGeometryBinding& body,

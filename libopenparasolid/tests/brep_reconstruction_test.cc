@@ -2784,6 +2784,42 @@ TEST(ParasolidOffsetSurface, RejectsCyclesAndRadiusCollapse) {
   EXPECT_FALSE(EvaluateSurface(model.value(), NodeId{2}, 0, 0).ok());
 }
 
+TEST(ParasolidOffsetSurface, KeepsTheSheetOfATorus) {
+  struct Case {
+    double major, minor, offset;
+    bool ok;
+  };
+  // A ring, a sheet whose tube crosses the axis and an inner sheet, a lemon.
+  for (const auto& c :
+       {Case{5, 1, .5, true}, Case{5, 1, 4.5, false}, Case{2, 3, .5, true},
+        Case{2, 3, -.5, true}, Case{2, 3, -1.5, true}, Case{-2, 3, .5, true},
+        Case{-2, 3, -.5, true}, Case{-2, 3, -1.5, false}}) {
+    SCOPED_TRACE(::testing::Message()
+                 << c.major << ", " << c.minor << ", " << c.offset);
+    ModelFixture f;
+    f.Add(54, 1,
+          {Numbers("center", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           ByteValue("sense", '+', FieldType::kCharacter),
+           Numbers("major_radius", {c.major}),
+           Numbers("minor_radius", {c.minor})});
+    Offset(f, 2, 1, c.offset);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto at = EvaluateSurface(model.value(), NodeId{2}, .4, .2);
+    ASSERT_EQ(at.ok(), c.ok) << (at.ok() ? "" : at.error().message);
+    if (!c.ok) continue;
+    const auto basis = EvaluateSurface(model.value(), NodeId{1}, .4, .2);
+    const auto normal = EvaluateSurfaceNormal(model.value(), NodeId{1}, .4, .2);
+    ASSERT_TRUE(basis.ok() && normal.ok());
+    const auto a = basis.value().position, n = normal.value(),
+               p = at.value().position;
+    EXPECT_NEAR(p.x, a.x + c.offset * n.x, 1e-12);
+    EXPECT_NEAR(p.y, a.y + c.offset * n.y, 1e-12);
+    EXPECT_NEAR(p.z, a.z + c.offset * n.z, 1e-12);
+  }
+}
 TEST(ParasolidOffsetSurface,
      EvaluatesAndInvertsCylinderSphereConeAndRingTorus) {
   for (uint16_t type : {51, 52, 53, 54}) {

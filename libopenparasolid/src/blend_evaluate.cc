@@ -59,6 +59,9 @@ struct Support {
   // larger than a tube reaches the parallel surface on the opposite side.
   SurfaceParameterSeed turn{0, 0};
   std::shared_ptr<const Blend> blend;
+  // The direction of a surface swept from a B-curve, which `base` represents as
+  // a B-surface.
+  std::optional<Vector3> sweep;
   // A cliff edge instead of a surface. Its sense is part of the direction.
   std::optional<GeometryPayload> edge;
 };
@@ -135,6 +138,12 @@ Result<Support> ReadSupport(const Model& model, NodeId id, double range) {
                   : Result<GeometryPayload>::Ok(object->payload);
   if (!base.ok()) return Return::Err(base.error());
   out.base = std::move(base).value();
+  if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&out.base)) {
+    if (auto spline = SweptSpline(model, *swept)) {
+      out.sweep = swept->sweep;
+      out.base = std::move(*spline);
+    }
+  }
   out.parallel = out.base;
   out.sign = *object->sense == '-' ? -1 : 1;
   out.distance = out.sign * range;
@@ -178,9 +187,12 @@ Result<SurfaceParameters> FootOf(const Model& model, const Support& s,
                                           uv.value().v - s.turn.v,
                                           uv.value().residual});
   }
-  return InvertNurbsOffset(std::get<NurbsSurfaceGeometry>(s.base),
-                           s.base_distance + s.distance, center, tolerance,
-                           seed);
+  const auto& surface = std::get<NurbsSurfaceGeometry>(s.base);
+  const auto distance = s.base_distance + s.distance;
+  return s.sweep
+             ? InvertSweptSplineOffset(surface, *s.sweep, distance, center,
+                                       tolerance, seed)
+             : InvertNurbsOffset(surface, distance, center, tolerance, seed);
 }
 // The ball at one spine parameter. `change` is the derivative by it.
 struct Contact {
@@ -268,6 +280,14 @@ struct Ball {
 Result<CurveEvaluation> SpineAt(const Model& model, const Blend& blend,
                                 double u) {
   if (!blend.chart) return EvaluateCurve(model, blend.spine, u, blend.options);
+  const auto& t = blend.chart->parameterization.parameters;
+  if (u < t.front() || u > t.back()) {
+    const auto& curve = std::get<IntersectionCurveGeometry>(
+        Object(model, blend.spine)->payload);
+    if (IntersectionContinues(curve, *blend.chart, u > t.back()))
+      return EvaluateIntersectionBeyond(model, curve, *blend.chart, u,
+                                        blend.options);
+  }
   auto at = EvaluatePreparedIntersection(model, blend.spine, *blend.chart, u,
                                          blend.options);
   if (!at.ok()) return Result<CurveEvaluation>::Err(at.error());
@@ -286,6 +306,18 @@ std::optional<SurfaceParameterSeed> FootSeed(const Blend& blend,
   const auto index = static_cast<std::size_t>(next - parameters.begin());
   const auto& uv = blend.chart->surface_parameters[index][*blend.side[support]];
   return SurfaceParameterSeed{uv.u, uv.v};
+}
+// The surface below any offsets, which share its parameters.
+NodeId BasisOf(const Model& model, NodeId id) {
+  constexpr unsigned kMaxLayers = 64;
+  for (unsigned layer = 0; layer < kMaxLayers; ++layer) {
+    const auto* object = Object(model, id);
+    const auto* offset =
+        object ? std::get_if<OffsetSurfaceGeometry>(&object->payload) : nullptr;
+    if (!offset) break;
+    id = offset->surface;
+  }
+  return id;
 }
 Result<Blend> ReadBlend(const Model& model, NodeId id) {
   using Return = Result<Blend>;
@@ -333,14 +365,10 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
     if (!chart.ok()) return Return::Err(chart.error());
     out.chart = std::move(chart).value();
     for (unsigned i = 0; i < 2; ++i)
-      for (std::size_t side = 0; side < 2; ++side) {
-        const auto target = curve->surfaces[side];
-        const auto* offset =
-            std::get_if<OffsetSurfaceGeometry>(&Object(model, target)->payload);
-        if (target == source->surfaces[i] ||
-            (offset && offset->surface == source->surfaces[i]))
+      for (std::size_t side = 0; side < 2; ++side)
+        if (BasisOf(model, curve->surfaces[side]) ==
+            BasisOf(model, source->surfaces[i]))
           out.side[i] = side;
-      }
   }
   return Return::Ok(std::move(out));
 }
@@ -382,7 +410,9 @@ Result<Ball> At(const Model& model, const Blend& blend, double u) {
   double near = blend.tolerance;
   if (blend.chart) {
     const auto& t = blend.chart->parameterization.parameters;
-    if (u < t.front() || u > t.back()) near = blend.options.chart_tolerance;
+    if ((u < t.front() && blend.chart->terminators[0]) ||
+        (u > t.back() && blend.chart->terminators[1]))
+      near = blend.options.chart_tolerance;
   }
   for (unsigned i = 0; i < 2; ++i) {
     const auto& support = blend.support[i];
@@ -529,15 +559,32 @@ Result<SpineRange> ReadSpine(const Model& model, const Blend& blend,
   }
   return Return::Err(Unsupported("Blend spine is unsupported"));
 }
-// The spine parameter whose normal plane contains the point.
+// The range of the spine with its continuations, if there are any.
+std::optional<std::array<double, 2>> ContinuedRange(const Model& model,
+                                                    const Blend& blend) {
+  if (!blend.chart) return std::nullopt;
+  const auto& curve =
+      std::get<IntersectionCurveGeometry>(Object(model, blend.spine)->payload);
+  const auto& t = blend.chart->parameterization.parameters;
+  const bool before = IntersectionContinues(curve, *blend.chart, false),
+             after = IntersectionContinues(curve, *blend.chart, true);
+  if (!before && !after) return std::nullopt;
+  const auto length = kIntersectionReach * (t.back() - t.front());
+  return std::array{t.front() - (before ? length : 0),
+                    t.back() + (after ? length : 0)};
+}
+// The spine parameter whose normal plane contains the point. With `beyond`,
+// this can be on a continuation of the spine.
 Result<double> SpineParameter(const Model& model, const Blend& blend,
-                              Vector3 point, std::optional<double> seed) {
+                              Vector3 point, double tolerance, bool beyond,
+                              std::optional<double> seed) {
   using Return = Result<double>;
   const auto p = Read(point);
   const auto spine = ReadSpine(model, blend, point);
   if (!spine.ok()) return Return::Err(spine.error());
+  const auto range =
+      beyond ? ContinuedRange(model, blend) : spine.value().range;
   const auto clamp = [&](double u) {
-    const auto& range = spine.value().range;
     return range ? std::clamp(u, (*range)[0], (*range)[1]) : u;
   };
   const auto sample = [&](double u) { return SpineAt(model, blend, u); };
@@ -573,9 +620,14 @@ Result<double> SpineParameter(const Model& model, const Blend& blend,
       const auto secant = (ahead - (*before)[1]) / (u - (*before)[0]);
       if (secant < -.05L * speed && secant > -20 * speed) slope = secant;
     }
+    // Go on for a finer tolerance only as long as rounding allows it.
+    const bool stalled =
+        before && std::abs(ahead) >= std::abs((*before)[1]) / 2;
     before = {u, ahead};
     const double next = clamp(static_cast<double>(u - ahead / slope));
-    if (std::abs(ahead) <= blend.options.solve_tolerance || next == u)
+    if ((std::abs(ahead) <= blend.options.solve_tolerance &&
+         (std::abs(ahead) <= tolerance / 4 || stalled)) ||
+        next == u)
       return Return::Ok(u);
     u = next;
   }
@@ -653,13 +705,14 @@ Result<SurfaceEvaluation> EvaluatePrepared(const Model& model,
   return Return::Ok(out);
 }
 Result<double> SeededSpineParameter(const Model& model, const Blend& blend,
-                                    Vector3 point,
+                                    Vector3 point, double tolerance,
+                                    bool beyond,
                                     std::optional<SurfaceParameterSeed> seed) {
   if (seed) {
-    auto u = SpineParameter(model, blend, point, seed->u);
+    auto u = SpineParameter(model, blend, point, tolerance, beyond, seed->u);
     if (u.ok()) return u;
   }
-  return SpineParameter(model, blend, point, std::nullopt);
+  return SpineParameter(model, blend, point, tolerance, beyond, std::nullopt);
 }
 Result<SurfaceParameters> Checked(double u, long double v, Vector3 point,
                                   const Vector& found, double tolerance) {
@@ -669,11 +722,23 @@ Result<SurfaceParameters> Checked(double u, long double v, Vector3 point,
     return Result<SurfaceParameters>::Err(Invalid("Point is not on the blend"));
   return Result<SurfaceParameters>::Ok({u, static_cast<double>(v), residual});
 }
-Result<SurfaceParameters> InvertPrepared(
+// Files store surfaces that cross a blend beyond the end of its spine. The
+// blend continues there with the intersection that the spine follows.
+template <typename Invert>
+Result<SurfaceParameters> OnContinuedSpine(const Model& model,
+                                           const Blend& blend,
+                                           const Invert& invert) {
+  auto found = invert(false);
+  if (found.ok() || !ContinuedRange(model, blend)) return found;
+  auto beyond = invert(true);
+  return beyond.ok() ? beyond : found;
+}
+Result<SurfaceParameters> InvertOnArc(
     const Model& model, const Blend& blend, double distance, Vector3 point,
-    double tolerance, std::optional<SurfaceParameterSeed> seed) {
+    double tolerance, bool beyond, std::optional<SurfaceParameterSeed> seed) {
   using Return = Result<SurfaceParameters>;
-  const auto u = SeededSpineParameter(model, blend, point, seed);
+  const auto u =
+      SeededSpineParameter(model, blend, point, tolerance, beyond, seed);
   if (!u.ok()) return Return::Err(u.error());
   const auto ball = At(model, blend, u.value());
   if (!ball.ok()) return Return::Err(ball.error());
@@ -687,6 +752,29 @@ Result<SurfaceParameters> InvertPrepared(
   return Checked(u.value(), a.angle > 0 ? angle / a.angle : 0, point,
                  Sum(1, ball.value().center, radius.value(),
                      Sum(std::cos(angle), a.x, std::sin(angle), a.y)),
+                 tolerance);
+}
+Result<SurfaceParameters> InvertPrepared(
+    const Model& model, const Blend& blend, double distance, Vector3 point,
+    double tolerance, std::optional<SurfaceParameterSeed> seed) {
+  return OnContinuedSpine(model, blend, [&](bool beyond) {
+    return InvertOnArc(model, blend, distance, point, tolerance, beyond, seed);
+  });
+}
+Result<SurfaceParameters> InvertOnBoundary(
+    const Model& model, const Blend& blend, unsigned boundary, Vector3 point,
+    double tolerance, bool beyond, std::optional<SurfaceParameterSeed> seed) {
+  using Return = Result<SurfaceParameters>;
+  const auto u =
+      SeededSpineParameter(model, blend, point, tolerance, beyond, seed);
+  if (!u.ok()) return Return::Err(u.error());
+  const auto ball = At(model, blend, u.value());
+  if (!ball.ok()) return Return::Err(ball.error());
+  const auto line = LineOf(blend, ball.value(), boundary);
+  if (!line.ok()) return Return::Err(line.error());
+  const auto& l = line.value();
+  const auto v = Dot(Sum(1, Read(point), -1, l.point), l.direction);
+  return Checked(u.value(), v, point, Sum(1, l.point, v, l.direction),
                  tolerance);
 }
 struct Target {
@@ -741,16 +829,9 @@ Result<SurfaceParameters> InvertBlend(const Model& model, NodeId surface,
   if (!target.value().boundary)
     return InvertPrepared(model, *blend.value(), distance, point, tolerance,
                           seed);
-  const auto u = SeededSpineParameter(model, *blend.value(), point, seed);
-  if (!u.ok()) return Return::Err(u.error());
-  const auto ball = At(model, *blend.value(), u.value());
-  if (!ball.ok()) return Return::Err(ball.error());
-  const auto line =
-      LineOf(*blend.value(), ball.value(), *target.value().boundary);
-  if (!line.ok()) return Return::Err(line.error());
-  const auto& l = line.value();
-  const auto v = Dot(Sum(1, Read(point), -1, l.point), l.direction);
-  return Checked(u.value(), v, point, Sum(1, l.point, v, l.direction),
-                 tolerance);
+  return OnContinuedSpine(model, *blend.value(), [&](bool beyond) {
+    return InvertOnBoundary(model, *blend.value(), *target.value().boundary,
+                            point, tolerance, beyond, seed);
+  });
 }
 }  // namespace openparasolid::internal

@@ -160,6 +160,10 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
       auto own = requested;
       own.binding.face.join_at_vertices = true;
       own.tolerance = factor * options.tolerance;
+      // The stored points of such intersections are less accurate, too.
+      if (auto& intersection = own.binding.intersection)
+        intersection->chart_tolerance =
+            std::max(intersection->chart_tolerance, options.tolerance);
       if (own.max_edge_tolerance <= own.tolerance ||
           (factor > 1 && stored.vertex <= options.tolerance))
         break;

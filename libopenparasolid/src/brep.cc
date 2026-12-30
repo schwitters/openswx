@@ -981,7 +981,8 @@ Result<FinGeometryEvaluation> EvaluateBoundFin(const Model& model,
         {parameter.value().position.x, parameter.value().position.y,
          Distance(surface.value().position, sample.value().position)});
   } else
-    uv = InvertSurface(model, fin.surface, sample.value().position, tolerance);
+    uv = internal::InvertSurfaceBeyond(model, fin.surface,
+                                       sample.value().position, tolerance);
   if (!uv.ok()) return Result<FinGeometryEvaluation>::Err(uv.error());
   if (uv.value().residual > tolerance)
     return Result<FinGeometryEvaluation>::Err(

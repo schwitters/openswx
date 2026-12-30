@@ -140,6 +140,10 @@ struct SplitLoops {
   FaceTrimming face;
   std::vector<std::pair<std::size_t, std::size_t>> touching;
 };
+struct WrittenLoop {
+  const FaceTrimLoop* loop;
+  bool outer;
+};
 struct EdgeUse {
   std::size_t face;
   bool forward;
@@ -256,6 +260,8 @@ class BodyWriter {
                                        bool closed_edges = false) const;
   Result<bool> PreparePinchedRegionFace(FaceData& face);
   Result<bool> PreparePinchedPlanarFace(FaceData& face);
+  bool WindsAroundAxis(const FaceData& face, const FaceTrimLoop& loop) const;
+  std::vector<WrittenLoop> WrittenLoops(const FaceData& face) const;
   Result<bool> PrepareRotationalFace(FaceData& face);
   Result<bool> PrepareTrimmedFace(FaceData& face);
   static FaceData Untrimmed(const FaceData& face);
@@ -3079,17 +3085,73 @@ Id BodyWriter::ParameterCurve(const NurbsCurveGeometry& curve, Id surface) {
   return writer_.Add("PCURVE(''," + Reference(surface) + ',' +
                      Reference(representation) + ')');
 }
+// Whether a loop on a cylinder or cone goes around the axis.
+bool BodyWriter::WindsAroundAxis(const FaceData& face,
+                                 const FaceTrimLoop& loop) const {
+  if (!face.cylinder && !face.cone) return false;
+  const auto origin = face.cylinder ? face.cylinder->origin : face.cone->origin;
+  const auto axis = face.cylinder ? face.cylinder->axis : face.cone->axis;
+  const auto x = face.cylinder ? face.cylinder->x_axis : face.cone->x_axis;
+  const Vector3 y{axis.y * x.z - axis.z * x.y, axis.z * x.x - axis.x * x.z,
+                  axis.x * x.y - axis.y * x.x};
+  constexpr unsigned kSteps = 32;
+  constexpr double kTurn = 2 * std::numbers::pi;
+  double turned = 0;
+  std::optional<double> previous;
+  for (const auto& fin : loop.fins) {
+    const auto curve = Basis(fin.curve);
+    if (!curve.ok()) return false;
+    for (unsigned i = 0; i <= kSteps; ++i) {
+      const auto point = EvaluateCurve(
+          curve.value()->payload,
+          std::lerp(fin.start, fin.end, static_cast<double>(i) / kSteps));
+      if (!point.ok()) return false;
+      const auto d = Difference(point.value().position, origin);
+      const double angle = std::atan2(d.x * y.x + d.y * y.y + d.z * y.z,
+                                      d.x * x.x + d.y * x.y + d.z * x.z);
+      if (previous) turned += std::remainder(angle - *previous, kTurn);
+      previous = angle;
+    }
+  }
+  return std::abs(turned) > kTurn / 2;
+}
+// The loops of a face for the file. Two rings around an axis that meet in a
+// vertex stay one loop, as stored: readers cut such a face open there, while
+// they fail to connect two separate rings that touch.
+std::vector<WrittenLoop> BodyWriter::WrittenLoops(const FaceData& face) const {
+  const auto& parts = face.source->loops;
+  std::set<uint32_t> whole;
+  if (face.unsplit)
+    for (const auto& loop : face.unsplit->loops) {
+      const auto count = std::count_if(
+          parts.begin(), parts.end(),
+          [&](const auto& part) { return part.loop == loop.loop; });
+      if (count > 1 &&
+          std::any_of(parts.begin(), parts.end(), [&](const auto& part) {
+            return part.loop == loop.loop && WindsAroundAxis(face, part);
+          }))
+        whole.insert(loop.loop.value);
+    }
+  std::vector<WrittenLoop> out;
+  for (std::size_t i = 0; i < parts.size(); ++i)
+    if (!whole.contains(parts[i].loop.value))
+      out.push_back({&parts[i], face.outer_loop && i == *face.outer_loop});
+  if (!whole.empty())
+    for (const auto& loop : face.unsplit->loops)
+      if (whole.contains(loop.loop.value)) out.push_back({&loop, false});
+  return out;
+}
 Result<Id> BodyWriter::Face(std::size_t index) {
   const auto& face = faces_[index];
   std::vector<Id> bounds;
-  for (std::size_t i = 0; i < face.source->loops.size(); ++i) {
+  for (const auto& [source, outer] : WrittenLoops(face)) {
     // A certified apex is the cone's singularity, not a regular STEP bound.
     // Keep the exact conical support and its circular FACE_OUTER_BOUND, as in
     // native SolidWorks AP214 output. No face or source edge is removed.
     // The same holds for points on spheres.
-    if (face.source->loops[i].isolated_vertex) continue;
+    if (source->isolated_vertex) continue;
     std::vector<Id> uses;
-    for (const auto& fin : face.source->loops[i].fins) {
+    for (const auto& fin : source->fins) {
       const bool forward = fin.use.sense == TopologySense::kForward;
       const auto edge =
           Edge(fin.use.edge, fin.curve,
@@ -3103,10 +3165,8 @@ Result<Id> BodyWriter::Face(std::size_t index) {
     }
     const auto loop = writer_.Add("EDGE_LOOP(''," + References(uses) + ')');
     bounds.push_back(writer_.Add(
-        std::string(face.outer_loop && i == *face.outer_loop
-                        ? "FACE_OUTER_BOUND"
-                        : "FACE_BOUND") +
-        "(''," + Reference(loop) + ',' + Logical(!reversed_[index]) + ')'));
+        std::string(outer ? "FACE_OUTER_BOUND" : "FACE_BOUND") + "(''," +
+        Reference(loop) + ',' + Logical(!reversed_[index]) + ')'));
   }
   if (face.complete_sphere) {
     // STEP bounds a complete sphere by a vertex loop, here at a pole.
@@ -3372,6 +3432,53 @@ void SnapIntervals(const Model& model, BodyGeometryBinding& body) {
 }
 } // namespace
 namespace {
+// A plane can have a single point as a border next to its other loops, for
+// example where the tip of a cone touches it. The point takes nothing away from
+// the face, and STEP has no such border next to others.
+void DropPointsInPlanes(const Model& model, BodyGeometryBinding& body) {
+  std::map<uint32_t, uint32_t> vertex_of_loop;
+  for (const auto& region : body.topology.boundary.regions)
+    for (const auto& shell : region.shells)
+      for (const auto& face : shell.faces)
+        for (const auto& loop : face.loops)
+          if (loop.isolated_vertex)
+            vertex_of_loop.emplace(loop.loop.value,
+                                   loop.isolated_vertex->vertex.value);
+  if (vertex_of_loop.empty()) return;
+  std::set<uint32_t> dropped;
+  for (auto& face : body.faces) {
+    const auto* node = model.FindNode(face.surface);
+    if (!node || !node->geometry ||
+        !std::holds_alternative<PlaneGeometry>(
+            model.geometry()[*node->geometry].payload) ||
+        std::none_of(face.loops.begin(), face.loops.end(),
+                     [](const auto& loop) { return !loop.fins.empty(); }))
+      continue;
+    std::erase_if(face.loops, [&](const auto& loop) {
+      const auto vertex = vertex_of_loop.find(loop.loop.value);
+      if (!loop.isolated_vertex || !loop.fins.empty() ||
+          vertex == vertex_of_loop.end())
+        return false;
+      dropped.insert(vertex->second);
+      return true;
+    });
+  }
+  if (dropped.empty()) return;
+  // Other faces can still use such a vertex.
+  for (const auto& face : body.faces)
+    for (const auto& loop : face.loops) {
+      if (const auto vertex = vertex_of_loop.find(loop.loop.value);
+          vertex != vertex_of_loop.end())
+        dropped.erase(vertex->second);
+      for (const auto& fin : loop.fins) {
+        dropped.erase(fin.use.start_vertex.value);
+        dropped.erase(fin.use.end_vertex.value);
+      }
+    }
+  std::erase_if(body.vertices, [&](const auto& vertex) {
+    return dropped.contains(vertex.vertex.value);
+  });
+}
 Result<BodyShape> BuildBodyOnce(const Model& model,
                                 const BodyGeometryBinding& source,
                                 const ExportOptions& options,
@@ -3380,6 +3487,7 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
   const double max_edge_tolerance =
       options.use_source_edge_tolerances ? options.max_edge_tolerance : 0;
   SnapIntervals(model, body);
+  DropPointsInPlanes(model, body);
   // Known before the expensive certificates of all edges and faces.
   if (body.topology.boundary.kind == BodyKind::kSolid) {
     const auto material = MaterialRegion(body);

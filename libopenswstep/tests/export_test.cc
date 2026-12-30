@@ -4470,6 +4470,35 @@ TEST(OpenSwStep, ExportsWindowsThatTouchTheBoundaryOfACylinder) {
   }
   EXPECT_FALSE(Export(test::PinchedMantle(1e-3), options).ok());
 }
+TEST(OpenSwStep, KeepsRingsThatTouchInOneLoop) {
+  for (const auto& source : {test::TouchingRings(),
+                             test::RotateAndTranslate(test::TouchingRings())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& text = result.value().text;
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.edges, 6u);
+    EXPECT_EQ(result.value().statistics.vertices, 5u);
+    const auto loop = text.find("=EDGE_LOOP(");
+    ASSERT_NE(loop, std::string::npos);
+    EXPECT_EQ(text.find("=EDGE_LOOP(", loop + 1), std::string::npos);
+    const auto uses = text.substr(loop, text.find(';', loop) - loop);
+    EXPECT_EQ(std::count(uses.begin(), uses.end(), '#'), 6);
+    CheckReferences(result.value());
+  }
+}
+TEST(OpenSwStep, LeavesPointsInPlanesOut) {
+  for (const auto& source : {test::DiskWithPoint(),
+                             test::RotateAndTranslate(test::DiskWithPoint())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 2u);
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_EQ(result.value().statistics.vertices, 3u);
+    CheckReferences(result.value());
+  }
+  EXPECT_FALSE(Export(test::DiskWithPoint(1e-3)).ok());
+}
 // The curves on the planes are up to 20 um beside the straight ones.
 TEST(OpenSwStep, ExportsEdgesWithinTheirOwnToleranceOnRequest) {
   constexpr double kBow = 2e-5;

@@ -44,8 +44,8 @@ Result<State> Sample(const Model& model, const std::array<NodeId, 2>& surfaces,
                      const Parameters& uv, const Plane& plane) {
   State state{};
   for (std::size_t side = 0; side < surfaces.size(); ++side) {
-    const auto sample =
-        EvaluateSurface(model, surfaces[side], uv[2 * side], uv[2 * side + 1]);
+    const auto sample = internal::EvaluateSurfaceBeyond(
+        model, surfaces[side], uv[2 * side], uv[2 * side + 1]);
     if (!sample.ok()) return Result<State>::Err(sample.error());
     state.surfaces[side] = sample.value();
   }
@@ -108,9 +108,22 @@ std::optional<std::array<long double, 4>> NewtonStep(const State& state,
   }
   return step;
 }
-double Interpolate(double a, double b, double fraction, bool periodic) {
-  if (periodic) b = a + std::remainder(b - a, 2 * std::numbers::pi);
-  return std::lerp(a, b, fraction);
+// The copy of `b` that is closest to `a`. Without a period, it is `b` itself.
+double Closest(double a, double b, std::optional<double> period) {
+  return period ? a + std::remainder(b - a, *period) : b;
+}
+// The periods of the axes of a closed B-surface.
+std::array<std::optional<double>, 2> SplinePeriods(
+    const GeometryPayload& surface) {
+  std::array<std::optional<double>, 2> out;
+  const auto* spline = std::get_if<NurbsSurfaceGeometry>(&surface);
+  if (!spline || !(spline->u.closed || spline->v.closed)) return out;
+  const auto domain = internal::NurbsSurfaceDomain(*spline);
+  if (!domain.ok()) return out;
+  const auto& d = domain.value();
+  if (spline->u.closed) out[0] = d[1] - d[0];
+  if (spline->v.closed) out[1] = d[3] - d[2];
+  return out;
 }
 Result<IntersectionCurveDiagnostics> MeasureRegularity(
     const std::array<Vector3, 2>& normals, Vector3 tangent,
@@ -158,7 +171,7 @@ Result<IntersectionCurveEvaluation> Finish(
     const IntersectionEvaluationOptions& options) {
   std::array<Vector3, 2> normals{};
   for (std::size_t side = 0; side < normals.size(); ++side) {
-    const auto normal = EvaluateSurfaceNormal(
+    const auto normal = internal::EvaluateSurfaceNormalBeyond(
         model, intersection.surfaces[side], uv[2 * side], uv[2 * side + 1]);
     if (!normal.ok())
       return Result<IntersectionCurveEvaluation>::Err(normal.error());
@@ -190,9 +203,11 @@ Result<IntersectionCurveEvaluation> Finish(
       {{position, {derivative[0], derivative[1], derivative[2]}},
        diagnostics.value()});
 }
-// The bounds of the parameters of spline surfaces. Others have none.
+// The bounds of the parameters of spline surfaces. Others have none, nor has a
+// curve that is already beyond the domain at one of the two given positions.
 std::array<std::array<double, 2>, 4> Bounds(
-    const Model& model, const std::array<NodeId, 2>& surfaces) {
+    const Model& model, const std::array<NodeId, 2>& surfaces,
+    const Parameters& from, const Parameters& to) {
   constexpr double kInfinity = std::numeric_limits<double>::infinity();
   std::array<std::array<double, 2>, 4> bounds;
   bounds.fill({-kInfinity, kInfinity});
@@ -208,10 +223,15 @@ std::array<std::array<double, 2>, 4> Bounds(
     bounds[2 * side] = {d[0], d[1]};
     bounds[2 * side + 1] = {d[2], d[3]};
   }
+  for (std::size_t i = 0; i < bounds.size(); ++i)
+    if (std::min(from[i], to[i]) < bounds[i][0] ||
+        std::max(from[i], to[i]) > bounds[i][1])
+      bounds[i] = {-kInfinity, kInfinity};
   return bounds;
 }
 Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
-                    Parameters& uv, const Plane& plane, double tolerance) {
+                    Parameters& uv, const Plane& plane, double tolerance,
+                    const Parameters& from, const Parameters& to) {
   auto sampled = Sample(model, surfaces, uv, plane);
   if (!sampled.ok()) return Result<State>::Err(sampled.error());
   State state = sampled.value();
@@ -225,7 +245,7 @@ Result<State> Solve(const Model& model, const std::array<NodeId, 2>& surfaces,
     if (!step)
       return Result<State>::Err(
           Invalid("Intersection Newton system is singular"));
-    if (!bounds) bounds = Bounds(model, surfaces);
+    if (!bounds) bounds = Bounds(model, surfaces, from, to);
     bool accepted = false;
     long double damping = 1;
     for (std::size_t trial = 0; trial < kMaxDampingTrials;
@@ -315,8 +335,8 @@ Result<IntersectionCurveEvaluation> EvaluateTerminal(
   };
   constexpr unsigned kSteps = 32;
   for (unsigned step = 0; step < kSteps; ++step) {
-    const auto at = EvaluateSurface(model, id, static_cast<double>(u),
-                                    static_cast<double>(v));
+    const auto at = internal::EvaluateSurfaceBeyond(
+        model, id, static_cast<double>(u), static_cast<double>(v));
     if (!at.ok()) {
       // The surface can be singular at the terminator itself.
       if (fraction == 1) return finish(end.position, rate);
@@ -449,15 +469,18 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
       span <= 0)
     return Result<IntersectionCurveEvaluation>::Err(
         Invalid("Intersection chord or parameter span is not representable"));
-  const auto at_point = [&](std::size_t knot) {
+  const auto stored = [&](std::size_t knot) {
     Parameters uv{};
     for (std::size_t side = 0; side < 2; ++side) {
       const auto& pair = prepared.surface_parameters[knot][side];
       uv[2 * side] = pair.u;
       uv[2 * side + 1] = pair.v;
     }
-    return Finish(model, intersection, uv, points[knot], normal, length, span,
-                  options);
+    return uv;
+  };
+  const auto at_point = [&](std::size_t knot) {
+    return Finish(model, intersection, stored(knot), points[knot], normal,
+                  length, span, options);
   };
   if (parameter == parameters[index]) return at_point(index);
   if (parameter == parameters[index + 1]) return at_point(index + 1);
@@ -467,7 +490,8 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
                      std::lerp(points[index].y, points[index + 1].y, fraction),
                      std::lerp(points[index].z, points[index + 1].z, fraction)},
                     normal};
-  Parameters uv{};
+  constexpr double kTurn = 2 * std::numbers::pi;
+  Parameters uv{}, following = stored(index + 1);
   for (std::size_t side = 0; side < 2; ++side) {
     const auto* node = model.FindNode(intersection.surfaces[side]);
     const auto& stored_surface = model.geometry()[*node->geometry].payload;
@@ -507,14 +531,18 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
         std::holds_alternative<SphereGeometry>(surface) ||
         std::holds_alternative<TorusGeometry>(surface) ||
         (conic_profile && !spun->start_parameter && !spun->end_parameter);
-    uv[2 * side] = Interpolate(a.u, b.u, fraction, periodic_u);
+    auto periods = SplinePeriods(surface);
+    if (periodic_u) periods[0] = kTurn;
     const auto* torus = std::get_if<TorusGeometry>(&surface);
-    uv[2 * side + 1] = Interpolate(
-        a.v, b.v, fraction,
-        spun || (torus && torus->major_radius > torus->minor_radius));
+    if (spun || (torus && torus->major_radius > torus->minor_radius))
+      periods[1] = kTurn;
+    following[2 * side] = Closest(a.u, b.u, periods[0]);
+    following[2 * side + 1] = Closest(a.v, b.v, periods[1]);
+    uv[2 * side] = std::lerp(a.u, following[2 * side], fraction);
+    uv[2 * side + 1] = std::lerp(a.v, following[2 * side + 1], fraction);
   }
-  const auto solved =
-      Solve(model, intersection.surfaces, uv, plane, options.solve_tolerance);
+  const auto solved = Solve(model, intersection.surfaces, uv, plane,
+                            options.solve_tolerance, stored(index), following);
   if (!solved.ok()) {
     // A stored point meets the surfaces only within the chart tolerance, and
     // there can be no better one at the border of a spline surface. The tangent
@@ -549,6 +577,76 @@ Result<CurveEvaluation> EvaluateIntersectionCurve(
                                                          parameter, options);
   if (!result.ok()) return Result<CurveEvaluation>::Err(result.error());
   return Result<CurveEvaluation>::Ok(result.value().curve);
+}
+
+bool internal::IntersectionContinues(const IntersectionCurveGeometry& curve,
+                                     const IntersectionChartEvaluation& chart,
+                                     bool at_end) {
+  const auto& limit = at_end ? curve.end : curve.start;
+  return limit.type == 'L' && !chart.terminators[at_end ? 1 : 0] &&
+         curve.chart.positions.size() >= 2 &&
+         chart.parameterization.parameters.size() ==
+             curve.chart.positions.size();
+}
+
+Result<CurveEvaluation> internal::EvaluateIntersectionBeyond(
+    const Model& model, const IntersectionCurveGeometry& curve,
+    const IntersectionChartEvaluation& chart, double parameter,
+    const IntersectionEvaluationOptions& options) {
+  using Return = Result<CurveEvaluation>;
+  const auto& parameters = chart.parameterization.parameters;
+  const auto& points = curve.chart.positions;
+  const bool at_end = parameter > parameters.back();
+  const long double range =
+      static_cast<long double>(parameters.back()) - parameters.front();
+  long double rest =
+      at_end ? static_cast<long double>(parameter) - parameters.back()
+             : static_cast<long double>(parameters.front()) - parameter;
+  if (!IntersectionContinues(curve, chart, at_end) || !(rest >= 0) ||
+      rest > kIntersectionReach * range)
+    return Return::Err({ErrorCode::kInvalidOptions, 0,
+                        "Intersection parameter is outside its chart"});
+  const std::size_t last = at_end ? points.size() - 1 : 0,
+                    inner = at_end ? last - 1 : 1;
+  const auto chord = Difference(points[last], points[inner]);
+  const long double length = std::hypot(chord[0], chord[1], chord[2]),
+                    span = std::abs(static_cast<long double>(parameters[last]) -
+                                    parameters[inner]);
+  if (!(length > 0) || !(span > 0))
+    return Return::Err(
+        Invalid("Intersection chord or parameter span is not representable"));
+  // The tangent at the start of a step is the normal of its planes.
+  constexpr long double kSteps = 8;
+  const auto step = std::min(span, range / kSteps);
+  Parameters uv{};
+  for (std::size_t side = 0; side < 2; ++side) {
+    uv[2 * side] = chart.surface_parameters[last][side].u;
+    uv[2 * side + 1] = chart.surface_parameters[last][side].v;
+  }
+  Vector3 position = points[last];
+  auto unit = chord;
+  for (auto& x : unit) x /= at_end ? length : -length;
+  auto at = Finish(model, curve, uv, position, unit, length, span, options);
+  while (at.ok()) {
+    unit = Components(at.value().curve.first_derivative);
+    const auto speed = std::hypot(unit[0], unit[1], unit[2]);
+    for (auto& x : unit) x /= speed;
+    if (rest <= 0) break;
+    const auto part = std::min(rest, step);
+    rest -= part;
+    const auto ahead = (at_end ? part : -part) * length / span;
+    const Plane plane{{static_cast<double>(position.x + ahead * unit[0]),
+                       static_cast<double>(position.y + ahead * unit[1]),
+                       static_cast<double>(position.z + ahead * unit[2])},
+                      unit};
+    const auto solved = Solve(model, curve.surfaces, uv, plane,
+                              options.solve_tolerance, uv, uv);
+    if (!solved.ok()) return Return::Err(solved.error());
+    position = solved.value().surfaces[0].position;
+    at = Finish(model, curve, uv, position, unit, length, span, options);
+  }
+  if (!at.ok()) return Return::Err(at.error());
+  return Return::Ok(at.value().curve);
 }
 
 std::optional<ParseError> internal::ValidateIntersectionOptions(

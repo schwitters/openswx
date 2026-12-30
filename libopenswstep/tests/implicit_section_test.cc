@@ -497,6 +497,43 @@ TEST(AnalyticPatch, AcceptsShortEdgesBetweenLongOnes) {
     EXPECT_GE(patch.value().volume6.high, 8 * b);
   }
 }
+TEST(AnalyticPatch, AcceptsTwoEdges) {
+  // An arc and a flat ellipse over it, which meet at both of its ends.
+  constexpr double kSlope = .5;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  for (const double turn : {.3, 1.2, 2.8}) {
+    SCOPED_TRACE(turn);
+    const double m = turn / 2, c = std::cos(m), s = std::sin(m),
+                 scale = std::hypot(1, kSlope);
+    const Loop loop{
+        {CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2},
+         EllipseGeometry{{0, 0, -2 * kSlope * c},
+                         {-kSlope * c / scale, -kSlope * s / scale, 1 / scale},
+                         {c / scale, s / scale, kSlope / scale},
+                         2 * scale,
+                         2}},
+        {{0, turn}, {m, -m}}};
+    const double expected = 2 * 2 * 4 * kSlope * (2 * s - 2 * m * c);
+    uint64_t checks = 10000000;
+    const auto patch = internal::ValidateAnalyticPatch(loop.Curves(), cylinder,
+                                                       true, {}, 1e-7, checks);
+    ASSERT_TRUE(patch.ok()) << patch.error().message;
+    EXPECT_LE(patch.value().volume6.low, expected);
+    EXPECT_GE(patch.value().volume6.high, expected);
+    checks = 10000000;
+    EXPECT_FALSE(internal::ValidateAnalyticPatch(loop.Curves(), cylinder, false,
+                                                 {}, 1e-7, checks)
+                     .ok());
+  }
+  // The same edge twice encloses nothing.
+  const Loop flat{{CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2},
+                   CircleGeometry{{0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 2}},
+                  {{0, 1}, {1, 0}}};
+  uint64_t checks = 10000000;
+  EXPECT_FALSE(internal::ValidateAnalyticPatch(flat.Curves(), cylinder, true,
+                                               {}, 1e-7, checks)
+                   .ok());
+}
 TEST(AnalyticPatch, RejectsOffSurfaceAndResourceExhaustion) {
   const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
   auto loop = CylinderLoop();

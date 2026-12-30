@@ -1112,7 +1112,19 @@ Result<std::vector<Segment>> Segments(std::span<const PlanarCurve> curves,
       pending.push_back(left);
     }
   }
-  if (segments.size() < 3)
+  // Two short edges can enclose a face. Every segment needs two different
+  // neighbours.
+  constexpr std::size_t kMinSegments = 3;
+  while (segments.size() > 1 && segments.size() < kMinSegments) {
+    std::vector<Segment> parts;
+    for (const auto& segment : segments) {
+      const auto [left, right] = SplitSegment(s, segment);
+      parts.push_back(left);
+      parts.push_back(right);
+    }
+    segments = std::move(parts);
+  }
+  if (segments.size() < kMinSegments)
     return Return::Err(Failure("Analytic trim needs a closed regular loop"));
   return Return::Ok(std::move(segments));
 }

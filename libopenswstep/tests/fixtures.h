@@ -3263,6 +3263,56 @@ inline ModelFixture PinchedMantle(double shift = 0) {
   CircleBasis(f, 4008, {0, 0, 2}, kRadius, '-');
   return f;
 }
+// The mantle of a cylinder between a circle and a ring of two rising ellipses
+// and an arc. Both rings meet in the first vertex, and one loop runs along
+// both.
+inline ModelFixture TouchingRings() {
+  constexpr double kRadius = 2, kSlope = .5, kTop = kRadius * kSlope;
+  const double b = -kRadius / 2, side = std::sqrt(3.) / 2 * kRadius,
+               scale = std::hypot(1, kSlope);
+  auto f = Polyhedron({{kRadius, 0, 0},
+                       {b, side, 0},
+                       {b, -side, 0},
+                       {0, -kRadius, kTop},
+                       {0, kRadius, kTop}},
+                      {{0, 1, 2, 0, 3, 4}});
+  RemoveNode(f, 700);
+  f.Add(51, 700,
+        {Numbers("origin", {0, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+         Numbers("radius", {kRadius}),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  // Edges run to the greater vertex, those from the first one turn either way.
+  CircleBasis(f, 4000, {0, 0, 0}, kRadius);
+  CircleBasis(f, 4001, {0, 0, 0}, kRadius);
+  CircleBasis(f, 4002, {0, 0, 0}, kRadius, '-');
+  CircleBasis(f, 4004, {0, 0, kTop}, kRadius, '-');
+  for (const double y : {-1., 1.}) {
+    const uint32_t id = y < 0 ? 4003 : 4005;
+    RemoveNode(f, id);
+    f.Add(
+        32, id,
+        {Numbers("center", {0, 0, 0}, FieldType::kVector),
+         Numbers("normal", {0, -y * kSlope / scale, 1 / scale},
+                 FieldType::kVector),
+         Numbers("x_axis", {0, y / scale, kSlope / scale}, FieldType::kVector),
+         Numbers("major_radius", {kRadius * scale}),
+         Numbers("minor_radius", {kRadius}),
+         ByteValue("sense", y < 0 ? '-' : '+', FieldType::kCharacter)});
+  }
+  return f;
+}
+// A disk under a sphere with a single point as another border of the disk.
+// `lift` moves the point off the disk.
+inline ModelFixture DiskWithPoint(double lift = 0) {
+  constexpr double kTopToDisk = -8;
+  auto f = PointedDisk(true, kTopToDisk + lift);
+  Set(f, 8003, "face", 300);
+  Set(f, 600, "next", 8003);
+  Set(f, 601, "next", 0);
+  return f;
+}
 // A U-shaped sliver whose arms are 0.5 um wide. The two long lines of each arm
 // end at one vertex between them.
 inline ModelFixture Sliver(double width = 5e-7) {

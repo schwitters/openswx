@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <string>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include "evaluate_internal.h"
+#include "geometry_cache.h"
 
 namespace openparasolid {
 namespace {
@@ -113,12 +115,12 @@ std::optional<IntersectionTerminator> FindTerminator(
                                  : chart.surface_parameters.front();
   for (std::size_t side = 0; side < 2; ++side) {
     parameters_at[side] = branch_uv[side];
-    const auto uv = InvertSurface(
+    const auto uv = internal::InvertSurfaceBeyond(
         model, curve.surfaces[side], out.position, tolerance,
         SurfaceParameterSeed{branch_uv[side].u, branch_uv[side].v});
     if (!uv.ok()) continue;
-    const auto normal = EvaluateSurfaceNormal(model, curve.surfaces[side],
-                                              uv.value().u, uv.value().v);
+    const auto normal = internal::EvaluateSurfaceNormalBeyond(
+        model, curve.surfaces[side], uv.value().u, uv.value().v);
     if (!normal.ok()) continue;
     parameters_at[side] = uv.value();
     normals[side] = normal.value();
@@ -139,9 +141,7 @@ std::optional<IntersectionTerminator> FindTerminator(
                    static_cast<double>(direction[2] / size)};
   return out;
 }
-}  // namespace
-
-Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
+Result<IntersectionChartEvaluation> Compute(
     const Model& model, NodeId curve, double tolerance,
     double normal_refinement_tolerance) {
   if (!std::isfinite(tolerance) || tolerance < 0 ||
@@ -188,9 +188,10 @@ Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
     std::array<Vector3, 2> normals{};
     for (std::size_t side = 0; side < surfaces.size(); ++side) {
       const auto invert = [&](double goal) {
-        return i == 0 ? InvertSurface(model, surfaces[side]->source,
-                                      chart.positions[i], goal)
-                      : InvertSurface(
+        return i == 0 ? internal::InvertSurfaceBeyond(model,
+                                                      surfaces[side]->source,
+                                                      chart.positions[i], goal)
+                      : internal::InvertSurfaceBeyond(
                             model, surfaces[side]->source, chart.positions[i],
                             goal,
                             SurfaceParameterSeed{
@@ -212,9 +213,9 @@ Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
         return Result<IntersectionChartEvaluation>::Err(
             AtPoint(uv.error(), i, side));
       parameters[side] = uv.value();
-      const auto normal =
-          EvaluateSurfaceNormal(model, surfaces[side]->source,
-                                parameters[side].u, parameters[side].v);
+      const auto normal = internal::EvaluateSurfaceNormalBeyond(
+          model, surfaces[side]->source, parameters[side].u,
+          parameters[side].v);
       if (!normal.ok())
         return Result<IntersectionChartEvaluation>::Err(
             AtPoint(normal.error(), i, side));
@@ -236,5 +237,23 @@ Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
     result.terminators[at_end ? 1 : 0] =
         FindTerminator(model, intersection, result, at_end, tolerance);
   return Result<IntersectionChartEvaluation>::Ok(std::move(result));
+}
+}  // namespace
+
+Result<IntersectionChartEvaluation> EvaluateIntersectionChart(
+    const Model& model, NodeId curve, double tolerance,
+    double normal_refinement_tolerance) {
+  // Every point is found on both surfaces, which can be blends of blends.
+  auto* cache = internal::GeometryCacheAccess::Of(model);
+  if (cache)
+    if (const auto known = cache->FindChart(curve.value, tolerance,
+                                            normal_refinement_tolerance))
+      return Result<IntersectionChartEvaluation>::Ok(*known);
+  auto result = Compute(model, curve, tolerance, normal_refinement_tolerance);
+  if (result.ok() && cache)
+    cache->InsertChart(
+        curve.value, tolerance, normal_refinement_tolerance,
+        std::make_shared<const IntersectionChartEvaluation>(result.value()));
+  return result;
 }
 }  // namespace openparasolid

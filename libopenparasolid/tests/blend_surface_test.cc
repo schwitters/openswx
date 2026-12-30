@@ -195,15 +195,13 @@ TEST(ParasolidBlendSurface, ContinuesABSurfaceSupportBeyondItsDomain) {
     CheckAt(model.value(), kBlend, u, .4);
   }
 }
-TEST(ParasolidBlendSurface, FollowsAnIntersectionSpine) {
-  // The spine is the intersection of both parallel surfaces.
-  ModelFixture f;
-  Patch(f, 10);
-  Plane(f, 11, {1, 0, 0}, {0, 1, 0});
-  for (const uint32_t i : {0u, 1u})
-    f.Add(60, 50 + i,
-          {Pointer("surface", 10 + i, 1006), Numbers("offset", {kRadius}),
-           Sense('+')});
+void Offset(ModelFixture& f, uint32_t id, uint32_t basis, double distance) {
+  f.Add(60, id,
+        {Pointer("surface", basis, 1006), Numbers("offset", {distance}),
+         Sense('+')});
+}
+// The spine 1 from y = -3 to 4, the intersection of the surfaces 50 and 51.
+void SpineIntersection(ModelFixture& f) {
   f.Add(38, 1,
         {{{"surface", FieldType::kPointer, 1006, 2, true},
           {uint64_t{50}, uint64_t{51}}},
@@ -230,22 +228,95 @@ TEST(ParasolidBlendSurface, FollowsAnIntersectionSpine) {
           {ByteValue("type", 'L', FieldType::kCharacter),
            Array("positions", FieldType::kIntersectionPoint,
                  {kRadius, id == 3 ? -3. : 4., kRadius})});
+}
+// The plane z = 0 swept along y from a straight B-curve, x = -10 to 10.
+void SweptPatch(ModelFixture& f, uint32_t id) {
+  f.Add(67, id,
+        {Pointer("section", 110, 1008),
+         Triple("sweep", {0, 1, 0}),
+         {{"scale", FieldType::kDouble}, {std::monostate{}}},
+         Sense('+')});
+  f.Add(134, 110, {Pointer("nurbs", 111, 136), Sense('+')});
+  f.Add(136, 111,
+        {Integer("degree", 1, FieldType::kShort), Integer("n_vertices", 2),
+         Integer("vertex_dim", 3, FieldType::kShort), Integer("n_knots", 2),
+         ByteValue("knot_type", 2), Logical("periodic", false),
+         Logical("closed", false), Logical("rational", false),
+         ByteValue("curve_form", 1), Pointer("bspline_vertices", 112, 45),
+         Pointer("knots", 113, 128), Pointer("knot_mult", 114, 127)});
+  f.Add(45, 112,
+        {Array("vertices", FieldType::kDouble, {-10., 0., 0., 10., 0., 0.})});
+  f.Add(128, 113, {Array("knots", FieldType::kDouble, {-10., 10.})});
+  f.Add(127, 114,
+        {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+}
+// Any point of the cylinder must be found again.
+void ExpectOnBlend(const Model& model, double y) {
+  SCOPED_TRACE(y);
+  const double c = std::sqrt(.5);
+  const Vector3 point{kRadius * (1 - c), y, kRadius * (1 - c)};
+  const auto uv = InvertSurface(model, kBlend, point, 1e-8);
+  ASSERT_TRUE(uv.ok()) << uv.error().message;
+  EXPECT_NEAR(uv.value().v, .5, 1e-9);
+  const auto at = EvaluateSurface(model, kBlend, uv.value().u, uv.value().v);
+  ASSERT_TRUE(at.ok()) << at.error().message;
+  Near(at.value().position, point, 1e-8);
+}
+TEST(ParasolidBlendSurface, FollowsAnIntersectionSpine) {
+  // The spine is the intersection of both parallel surfaces.
+  ModelFixture f;
+  Patch(f, 10);
+  Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+  for (const uint32_t i : {0u, 1u}) Offset(f, 50 + i, 10 + i, kRadius);
+  SpineIntersection(f);
   BlendFields b;
   b.spine = 1;
   Blend(f, b);
   const auto model = ModelBuilder::Build(f.report);
   ASSERT_TRUE(model.ok()) << model.error().message;
-  for (const double y : {-2.5, 0., 3.5}) {
-    // Any point of the cylinder must be found again.
-    const double c = std::sqrt(.5);
-    const Vector3 point{kRadius * (1 - c), y, kRadius * (1 - c)};
-    const auto uv = InvertSurface(model.value(), kBlend, point, 1e-8);
-    ASSERT_TRUE(uv.ok()) << uv.error().message;
-    EXPECT_NEAR(uv.value().v, .5, 1e-9);
-    const auto at =
-        EvaluateSurface(model.value(), kBlend, uv.value().u, uv.value().v);
-    ASSERT_TRUE(at.ok()) << at.error().message;
-    Near(at.value().position, point, 1e-8);
+  // The spine continues behind its ends, even where the B-surface has ended,
+  // but not arbitrarily far.
+  for (const double y : {-15., -5., -2.5, 0., 3.5, 4.5, 9., 20.})
+    ExpectOnBlend(model.value(), y);
+  const double c = kRadius * (1 - std::sqrt(.5));
+  for (const double y : {-60., 60.})
+    EXPECT_FALSE(InvertSurface(model.value(), kBlend, {c, y, c}, 1e-8).ok());
+  // A point beside the continued blend is not on it.
+  EXPECT_FALSE(
+      InvertSurface(model.value(), kBlend, {c, 9, c + 1e-3}, 1e-6).ok());
+}
+TEST(ParasolidBlendSurface, FollowsASpineOnOffsetsOfTheSameSurface) {
+  // The support is itself parallel to the B-surface of the spine.
+  ModelFixture f;
+  Patch(f, 9);
+  Offset(f, 10, 9, 0);
+  Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+  Offset(f, 50, 9, kRadius);
+  Offset(f, 51, 11, kRadius);
+  SpineIntersection(f);
+  BlendFields b;
+  b.spine = 1;
+  Blend(f, b);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  for (const double y : {-2.5, 0., 3.5, 6.}) ExpectOnBlend(model.value(), y);
+}
+TEST(ParasolidBlendSurface, RollsOnASweptSpline) {
+  for (const bool offset : {false, true}) {
+    SCOPED_TRACE(offset);
+    ModelFixture f;
+    SweptPatch(f, offset ? 9 : 10);
+    if (offset) Offset(f, 10, 9, 0);
+    Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+    SpineLine(f);
+    Blend(f);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    // The sweep has no ends.
+    for (const double y : {-500., 0., 1., 70.}) {
+      ExpectOnBlend(model.value(), y);
+      CheckAt(model.value(), kBlend, y, .4);
+    }
   }
 }
 TEST(ParasolidBlendSurface, BoundIsOrthogonalToTheOtherSupport) {

@@ -70,6 +70,39 @@ void Spline(ModelFixture& f, std::vector<ScalarValue> controls,
       127, 5,
       {Array("multiplicities", FieldType::kShort, std::move(multiplicities))});
 }
+TEST(ParasolidSweptSurface, HasOffsetsForSplineSections) {
+  ModelFixture f;
+  Spline(f, {0., 0., 0., 1., 2., 0., 2., 2., 0., 3., 0., 0.});
+  Swept(f);
+  constexpr double kDistance = .25;
+  f.Add(60, 21,
+        {Pointer("surface", 20, 1006), Numbers("offset", {kDistance}),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  for (const double u : {2.2, 3.5, 4.9})
+    for (const double v : {-300., .5, 40.}) {
+      SCOPED_TRACE(::testing::Message() << u << ", " << v);
+      const auto basis = EvaluateSurface(model.value(), NodeId{20}, u, v);
+      const auto offset = EvaluateSurface(model.value(), NodeId{21}, u, v);
+      ASSERT_TRUE(basis.ok()) << basis.error().message;
+      ASSERT_TRUE(offset.ok()) << offset.error().message;
+      const auto normal =
+          EvaluateSurfaceNormal(model.value(), NodeId{20}, u, v);
+      ASSERT_TRUE(normal.ok());
+      const auto a = basis.value().position, n = normal.value(),
+                 p = offset.value().position;
+      // The sense of the basis belongs to the direction of the offset.
+      const auto d = kDistance;
+      ExpectVector(p, {a.x + d * n.x, a.y + d * n.y, a.z + d * n.z}, 1e-10);
+      const auto uv = InvertSurface(model.value(), NodeId{21}, p, 1e-9);
+      ASSERT_TRUE(uv.ok()) << uv.error().message;
+      EXPECT_NEAR(uv.value().u, u, 1e-7);
+      EXPECT_NEAR(uv.value().v, v, 1e-7);
+    }
+  EXPECT_FALSE(
+      InvertSurface(model.value(), NodeId{21}, {1.5, 9, 0}, 1e-9).ok());
+}
 TEST(ParasolidSweptSurface, InvertsClampedCubicInSourceKnotUnits) {
   ModelFixture f;
   Swept(f, 1, {1, 0, 0}, true);

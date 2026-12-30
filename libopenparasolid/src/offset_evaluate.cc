@@ -16,6 +16,9 @@ void Shift(Vector3& point, Vector3 axis, double distance) {
   point = {point.x + axis.x * distance, point.y + axis.y * distance,
            point.z + axis.z * distance};
 }
+ParseError UnsupportedBasis() {
+  return Error("Unsupported offset basis", ErrorCode::kUnsupportedFormat);
+}
 }  // namespace
 std::optional<ParseError> ShiftAnalyticSurface(GeometryPayload& payload,
                                                double d) {
@@ -29,8 +32,14 @@ std::optional<ParseError> ShiftAnalyticSurface(GeometryPayload& payload,
     Shift(cone->origin, cone->axis, -d * cone->sin_half_angle);
     cone->radius += d * cone->cos_half_angle;
   } else if (auto* torus = std::get_if<TorusGeometry>(&payload)) {
+    // A ring must stay one. The inner sheet of a torus whose tube crosses the
+    // axis, with a negative radius, exists as long as the tube reaches the
+    // axis.
+    const bool ring = torus->major_radius > torus->minor_radius;
     torus->minor_radius += d;
-    if (torus->major_radius <= torus->minor_radius || torus->minor_radius <= 0)
+    if (torus->minor_radius <= 0 ||
+        (ring ? torus->major_radius <= torus->minor_radius
+              : -torus->major_radius >= torus->minor_radius))
       return Error("Offset crosses ring-torus singularity",
                    ErrorCode::kUnsupportedFormat);
   } else {
@@ -110,7 +119,8 @@ Result<GeometryPayload> ResolveOffsetSurface(
   if (basis_id) *basis_id = id;
   if (remaining &&
       (std::holds_alternative<NurbsSurfaceGeometry>(geometry->payload) ||
-       std::holds_alternative<BlendedEdgeGeometry>(geometry->payload))) {
+       std::holds_alternative<BlendedEdgeGeometry>(geometry->payload) ||
+       std::holds_alternative<SweptSurfaceGeometry>(geometry->payload))) {
     for (std::size_t i = 0; i < count; ++i)
       *remaining += layers[i].reverse ? -layers[i].distance : layers[i].distance;
     if (!std::isfinite(*remaining))
@@ -122,13 +132,7 @@ Result<GeometryPayload> ResolveOffsetSurface(
       !std::holds_alternative<SphereGeometry>(geometry->payload) &&
       !std::holds_alternative<ConeGeometry>(geometry->payload) &&
       !std::holds_alternative<TorusGeometry>(geometry->payload))
-    return Result<GeometryPayload>::Err(
-        Error("Unsupported offset basis", ErrorCode::kUnsupportedFormat));
-  if (const auto* torus = std::get_if<TorusGeometry>(&geometry->payload))
-    if (torus->major_radius <= torus->minor_radius)
-      return Result<GeometryPayload>::Err(
-          Error("Offset basis must be a regular ring torus",
-                ErrorCode::kUnsupportedFormat));
+    return Result<GeometryPayload>::Err(UnsupportedBasis());
   GeometryPayload payload = geometry->payload;
   const double u = parameters ? parameters->u : 0;
   const double v = parameters ? parameters->v : 0;
@@ -156,6 +160,11 @@ Result<SurfaceEvaluation> EvaluateOffsetSurface(const Model& model, NodeId id,
     return EvaluateBlend(model, basis, u, v, distance);
   if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
     return EvaluateNurbsOffset(*nurbs, distance, u, v);
+  if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&payload.value())) {
+    const auto spline = SweptSpline(model, *swept);
+    return spline ? EvaluateNurbsOffset(*spline, distance, u, v)
+                  : Result<SurfaceEvaluation>::Err(UnsupportedBasis());
+  }
   return EvaluateSurface(payload.value(), u, v);
 }
 
@@ -171,6 +180,12 @@ Result<SurfaceParameters> InvertOffsetSurface(
     return InvertBlend(model, basis, point, tolerance, seed, distance);
   if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload.value()))
     return InvertNurbsOffset(*nurbs, distance, point, tolerance, seed);
+  if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&payload.value())) {
+    const auto spline = SweptSpline(model, *swept);
+    return spline ? InvertSweptSplineOffset(*spline, swept->sweep, distance,
+                                            point, tolerance, seed)
+                  : Result<SurfaceParameters>::Err(UnsupportedBasis());
+  }
   auto uv = seed ? InvertSurface(payload.value(), point, tolerance, *seed)
                  : InvertSurface(payload.value(), point, tolerance);
   if (!uv.ok()) return uv;

@@ -1455,6 +1455,8 @@ int main(int argc, char** argv) {
                                                                                         {"pointed-disk-cone-oblique", test::RotateAndTranslate(test::PointedDisk(false))},
                                                                                         {"pointed-disk-sphere", test::PointedDisk(true)},
                                                                                         {"pointed-disk-sphere-oblique", test::RotateAndTranslate(test::PointedDisk(true))},
+                                                                                        {"disk-with-point", test::DiskWithPoint()},
+                                                                                        {"touching-rings", test::TouchingRings()},
                                                                                         {"surface-curve-sector", test::SurfaceCurveSector()},
                                                                                         {"swept-cube", test::SweptCube()},
                                                                                         {"barrel-solid", test::NonringToroidalBand(

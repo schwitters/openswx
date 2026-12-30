@@ -146,9 +146,12 @@ J Control(const SplineControlNet& controls, std::size_t index) {
   return result;
 }
 
+// The V direction comes first, on plain controls, whose derivatives along U are
+// all zero. Without `rational`, every weight is one. Both are left as they are.
 template <typename J>
 Result<J> Interpolate(const AxisEvaluation& axis, std::span<J> work,
-                      ParameterAxis direction) {
+                      ParameterAxis direction, bool rational) {
+  const std::size_t coordinates = rational ? 4 : 3;
   // Descending updates preserve the previous de Boor recursion level.
   for (std::size_t level = 1; level <= axis.degree; ++level) {
     for (std::size_t j = axis.degree; j >= level; --j) {
@@ -165,38 +168,31 @@ Result<J> Interpolate(const AxisEvaluation& axis, std::span<J> work,
           (static_cast<long double>(axis.parameter) - low) / width;
       const J left = work[j - 1];
       const J right = work[j];
-      for (std::size_t c = 0; c < 4; ++c) {
+      for (std::size_t c = 0; c < coordinates; ++c) {
         work[j].value[c] = std::lerp(left.value[c], right.value[c], alpha);
+        if (direction == ParameterAxis::kV) {
+          work[j].dv[c] = std::lerp(left.dv[c], right.dv[c], alpha) +
+                          (right.value[c] - left.value[c]) / width;
+          if constexpr (std::is_base_of_v<SecondJet, J>)
+            work[j].dvv[c] = std::lerp(left.dvv[c], right.dvv[c], alpha) +
+                             2 * ((right.dv[c] - left.dv[c]) / width);
+          continue;
+        }
         work[j].du[c] = std::lerp(left.du[c], right.du[c], alpha);
         work[j].dv[c] = std::lerp(left.dv[c], right.dv[c], alpha);
-        auto& derivative =
-            direction == ParameterAxis::kU ? work[j].du : work[j].dv;
-        derivative[c] += (right.value[c] - left.value[c]) / width;
+        work[j].du[c] += (right.value[c] - left.value[c]) / width;
         if constexpr (std::is_same_v<J, MixedJet>) {
           work[j].duuv[c] = std::lerp(left.duuv[c], right.duuv[c], alpha);
           work[j].duvv[c] = std::lerp(left.duvv[c], right.duvv[c], alpha);
-          const long double duv = (right.duv[c] - left.duv[c]) / width;
-          if (direction == ParameterAxis::kU) {
-            work[j].duuv[c] += 2 * duv;
-            work[j].duvv[c] += (right.dvv[c] - left.dvv[c]) / width;
-          } else {
-            work[j].duvv[c] += 2 * duv;
-            work[j].duuv[c] += (right.duu[c] - left.duu[c]) / width;
-          }
+          work[j].duuv[c] += 2 * ((right.duv[c] - left.duv[c]) / width);
+          work[j].duvv[c] += (right.dvv[c] - left.dvv[c]) / width;
         }
         if constexpr (std::is_base_of_v<SecondJet, J>) {
           work[j].duu[c] = std::lerp(left.duu[c], right.duu[c], alpha);
           work[j].duv[c] = std::lerp(left.duv[c], right.duv[c], alpha);
           work[j].dvv[c] = std::lerp(left.dvv[c], right.dvv[c], alpha);
-          const long double du = (right.du[c] - left.du[c]) / width,
-                            dv = (right.dv[c] - left.dv[c]) / width;
-          if (direction == ParameterAxis::kU) {
-            work[j].duu[c] += 2 * du;
-            work[j].duv[c] += dv;
-          } else {
-            work[j].dvv[c] += 2 * dv;
-            work[j].duv[c] += du;
-          }
+          work[j].duu[c] += 2 * ((right.du[c] - left.du[c]) / width);
+          work[j].duv[c] += (right.dv[c] - left.dv[c]) / width;
         }
       }
     }
@@ -249,8 +245,8 @@ Result<CurveEvaluation> EvaluateNurbsCurve(const NurbsCurveGeometry& curve,
     work.push_back(
         Control<Jet>(curve.controls, axis.value().span - axis.value().degree + j));
   }
-  auto jet =
-      Interpolate<Jet>(axis.value(), work, ParameterAxis::kU);
+  auto jet = Interpolate<Jet>(axis.value(), work, ParameterAxis::kU,
+                              curve.controls.rational);
   if (!jet.ok()) return Result<CurveEvaluation>::Err(jet.error());
   auto projected = Project(jet.value());
   if (!projected.ok()) return Result<CurveEvaluation>::Err(projected.error());
@@ -313,18 +309,17 @@ Result<std::array<double, 4>> NurbsSurfaceDomain(
 }
 
 namespace {
+std::optional<ParseError> ValidateSurface(const NurbsSurfaceGeometry& surface) {
+  for (const auto* axis : {&surface.u, &surface.v}) {
+    if (auto error = ValidateAxis(*axis)) return error;
+  }
+  return ValidateControls(
+      surface.controls,
+      uint64_t{surface.u.control_count} * surface.v.control_count, true);
+}
+// Requires a valid surface.
 template <typename J>
 Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v) {
-  for (const auto* axis : {&surface.u, &surface.v}) {
-    if (auto error = ValidateAxis(*axis)) {
-      return Result<J>::Err(std::move(*error));
-    }
-  }
-  const uint64_t count =
-      uint64_t{surface.u.control_count} * surface.v.control_count;
-  if (auto error = ValidateControls(surface.controls, count, true)) {
-    return Result<J>::Err(std::move(*error));
-  }
   const auto u_axis = PrepareAxis(surface.u, u);
   if (!u_axis.ok()) return Result<J>::Err(u_axis.error());
   const auto v_axis = PrepareAxis(surface.v, v);
@@ -342,16 +337,20 @@ Result<J> SurfaceJet(const NurbsSurfaceGeometry& surface, double u, double v) {
       v_work.push_back(Control<J>(surface.controls,
                                u_index * surface.v.control_count + v_index));
     }
-    auto row = Interpolate<J>(v_axis.value(), v_work, ParameterAxis::kV);
+    auto row = Interpolate<J>(v_axis.value(), v_work, ParameterAxis::kV,
+                              surface.controls.rational);
     if (!row.ok()) return Result<J>::Err(row.error());
     u_work.push_back(std::move(row).value());
   }
-  return Interpolate<J>(u_axis.value(), u_work, ParameterAxis::kU);
+  return Interpolate<J>(u_axis.value(), u_work, ParameterAxis::kU,
+                        surface.controls.rational);
 }
 }  // namespace
 
 Result<SurfaceEvaluation> EvaluateNurbsSurface(
     const NurbsSurfaceGeometry& surface, double u, double v) {
+  if (auto error = ValidateSurface(surface))
+    return Result<SurfaceEvaluation>::Err(std::move(*error));
   const auto jet = SurfaceJet<Jet>(surface, u, v);
   if (!jet.ok()) return Result<SurfaceEvaluation>::Err(jet.error());
   return Project(jet.value());
@@ -459,24 +458,58 @@ Result<SurfaceCurvature> EvaluateNurbsCurvature(
                      vector(out[4]),
                      vector(out[5])});
 }
+namespace {
+// A surface that continues beyond its domain.
+struct Continued {
+  const NurbsSurfaceGeometry& surface() const {
+    return stored ? *stored : *spline;
+  }
+  const NurbsSurfaceGeometry* stored = nullptr;
+  std::optional<NurbsSurfaceGeometry> spline;
+  std::optional<Vector3> sweep;
+};
+std::optional<Continued> SplineOf(const Model& model, NodeId id) {
+  const auto* node = model.FindNode(id);
+  if (!node || !node->geometry) return std::nullopt;
+  const auto& payload = model.geometry()[*node->geometry].payload;
+  if (const auto* nurbs = std::get_if<NurbsSurfaceGeometry>(&payload))
+    return Continued{nurbs, std::nullopt, std::nullopt};
+  if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&payload))
+    if (auto spline = SweptSpline(model, *swept))
+      return Continued{nullptr, std::move(spline), swept->sweep};
+  return std::nullopt;
+}
+}  // namespace
 Result<SurfaceEvaluation> EvaluateSurfaceBeyond(const Model& model,
                                                 NodeId surface, double u,
                                                 double v) {
   using Return = Result<SurfaceEvaluation>;
-  const auto* node = model.FindNode(surface);
-  const auto* nurbs = node && node->geometry
-                          ? std::get_if<NurbsSurfaceGeometry>(
-                                &model.geometry()[*node->geometry].payload)
-                          : nullptr;
-  if (!nurbs || !std::isfinite(u) || !std::isfinite(v))
+  const auto spline = SplineOf(model, surface);
+  if (!spline || !std::isfinite(u) || !std::isfinite(v))
     return EvaluateSurface(model, surface, u, v);
-  const auto domain = NurbsSurfaceDomain(*nurbs);
+  const auto domain = NurbsSurfaceDomain(spline->surface());
   if (!domain.ok()) return Return::Err(domain.error());
   const auto& r = domain.value();
-  if (u >= r[0] && u <= r[1] && v >= r[2] && v <= r[3])
+  if (u >= r[0] && u <= r[1] && (spline->sweep || (v >= r[2] && v <= r[3])))
     return EvaluateSurface(model, surface, u, v);
-  const auto beyond = EvaluateNurbsCurvature(*nurbs, u, v);
+  const auto beyond = EvaluateNurbsCurvature(spline->surface(), u, v);
   if (!beyond.ok()) return Return::Err(beyond.error());
   return Return::Ok(beyond.value().first);
+}
+Result<SurfaceParameters> InvertSurfaceBeyond(
+    const Model& model, NodeId surface, Vector3 point, double tolerance,
+    std::optional<SurfaceParameterSeed> seed) {
+  auto found = seed ? InvertSurface(model, surface, point, tolerance, *seed)
+                    : InvertSurface(model, surface, point, tolerance);
+  if (found.ok() || found.error().code == ErrorCode::kResourceLimit)
+    return found;
+  const auto spline = SplineOf(model, surface);
+  if (!spline) return found;
+  auto beyond =
+      spline->sweep
+          ? InvertSweptSplineOffset(spline->surface(), *spline->sweep, 0, point,
+                                    tolerance, seed)
+          : InvertNurbsOffset(spline->surface(), 0, point, tolerance, seed);
+  return beyond.ok() ? beyond : found;
 }
 }  // namespace openparasolid::internal

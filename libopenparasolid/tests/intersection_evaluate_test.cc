@@ -662,6 +662,96 @@ TEST(ParasolidIntersectionEvaluate, StaysOnTheBorderOfASplineSurface) {
     EXPECT_NEAR(p.z, 2, 1e-12);
   }
 }
+TEST(ParasolidIntersectionEvaluate, FollowsASplineSurfaceBeyondItsEnd) {
+  // The surface ends at the height 2 and continues straight.
+  auto f = RationalCylinder();
+  Definition(f, CirclePoints({1.2, .7, .2}, 1, 2.5));
+  Plane(f, 2.5);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-10);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto& times = chart.value().parameterization.parameters;
+  for (const double fraction : {.1, .3, .8}) {
+    const auto result = EvaluateIntersectionCurve(
+        model.value(), NodeId{1}, std::lerp(times[0], times[2], fraction),
+        {1e-10, 1e-12});
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto p = result.value().position;
+    EXPECT_NEAR(std::hypot(p.x, p.y), 1, 1e-12);
+    EXPECT_NEAR(p.z, 2.5, 1e-12);
+  }
+  // The public inversion keeps to the domain.
+  EXPECT_FALSE(
+      InvertSurface(model.value(), NodeId{51}, {1, 0, 2.5}, 1e-9).ok());
+}
+// A whole cylinder around z of four rational arcs, whose seam is at y = 0.
+void ClosedSplineCylinder(ModelFixture& f, uint32_t id) {
+  std::vector<ScalarValue> controls;
+  for (unsigned i = 0; i < 9; ++i) {
+    const double angle = i * std::numbers::pi / 4;
+    const double weight = i % 2 ? std::sqrt(.5) : 1;
+    const double radius = i % 2 ? std::sqrt(2.) : 1;
+    for (const double z : {-1., 1.})
+      for (const double value :
+           {weight * radius * std::cos(angle),
+            weight * radius * std::sin(angle), weight * z, weight})
+        controls.emplace_back(value);
+  }
+  f.Add(124, id,
+        {Pointer("nurbs", 150, 126),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(126, 150,
+        {Integer("u_degree", 2, FieldType::kShort),
+         Integer("v_degree", 1, FieldType::kShort),
+         Integer("n_u_vertices", 9),
+         Integer("n_v_vertices", 2),
+         Integer("n_u_knots", 5),
+         Integer("n_v_knots", 2),
+         Logical("u_periodic", false),
+         Logical("v_periodic", false),
+         Logical("u_closed", true),
+         Logical("v_closed", false),
+         ByteValue("u_knot_type", 2),
+         ByteValue("v_knot_type", 2),
+         ByteValue("surface_form", 1),
+         Logical("rational", true),
+         Integer("vertex_dim", 4, FieldType::kShort),
+         Pointer("bspline_vertices", 151, 45),
+         Pointer("u_knots", 152, 128),
+         Pointer("v_knots", 153, 128),
+         Pointer("u_knot_mult", 154, 127),
+         Pointer("v_knot_mult", 155, 127)});
+  f.Add(45, 151, {Array("vertices", FieldType::kDouble, std::move(controls))});
+  f.Add(128, 152, {Array("knots", FieldType::kDouble, {0., 1., 2., 3., 4.})});
+  f.Add(128, 153, {Array("knots", FieldType::kDouble, {-1., 1.})});
+  f.Add(127, 154,
+        {Array("multiplicities", FieldType::kShort,
+               {int64_t{3}, int64_t{2}, int64_t{2}, int64_t{2}, int64_t{3}})});
+  f.Add(127, 155,
+        {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+}
+TEST(ParasolidIntersectionEvaluate, CrossesTheSeamOfAClosedSplineSurface) {
+  ModelFixture f;
+  Definition(f, CirclePoints({-.3, -.1, .1, .3}, 1, .5));
+  Plane(f, .5);
+  ClosedSplineCylinder(f, 51);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-10);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto& times = chart.value().parameterization.parameters;
+  for (unsigned i = 1; i < 60; ++i) {
+    const auto result = EvaluateIntersectionCurve(
+        model.value(), NodeId{1},
+        std::lerp(times.front(), times.back(), i / 60.), {1e-10, 1e-11});
+    ASSERT_TRUE(result.ok()) << i << ": " << result.error().message;
+    const auto p = result.value().position;
+    EXPECT_NEAR(std::hypot(p.x, p.y), 1, 1e-10);
+    EXPECT_NEAR(p.z, .5, 1e-10);
+    EXPECT_LE(std::abs(std::atan2(p.y, p.x)), .3);
+  }
+}
 TEST(ParasolidIntersectionEvaluate, FollowsTheTangentNextToAnInaccuratePoint) {
   // The surfaces do not meet: the spline surface ends below the plane. Only the
   // stored points are accepted, within the chart tolerance.

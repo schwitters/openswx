@@ -37,6 +37,11 @@ bool IsAnalytic(const Model& model, NodeId id) {
          As<ConeGeometry>(model, id) || As<SphereGeometry>(model, id) ||
          As<TorusGeometry>(model, id);
 }
+// Whether a B-curve is spun around an axis. Its face becomes a B-surface.
+bool IsSpunSpline(const Model& model, NodeId id) {
+  const auto* spun = As<SpunSurfaceGeometry>(model, id);
+  return spun && As<NurbsCurveGeometry>(model, spun->profile);
+}
 // The curve below its trims, which keep its parameters.
 const GeometryObject* Untrimmed(const Model& model, NodeId id) {
   constexpr unsigned kMaxDepth = 64;
@@ -67,7 +72,8 @@ bool IsBlendEdge(const Model& model, const IntersectionCurveGeometry& c) {
   for (const auto id : c.surfaces) {
     const auto surface = FaceSurface(model, id);
     if (As<BlendedEdgeGeometry>(model, surface) ||
-        As<NurbsSurfaceGeometry>(model, surface))
+        As<NurbsSurfaceGeometry>(model, surface) ||
+        IsSpunSpline(model, surface))
       special = true;
     else if (!IsAnalytic(model, surface))
       return false;

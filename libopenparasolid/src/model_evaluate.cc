@@ -256,9 +256,9 @@ Result<SurfaceEvaluation> EvaluateSurface(const Model& model, NodeId surface,
   if (!sampled.ok()) return Result<SurfaceEvaluation>::Err(sampled.error());
   return internal::EvaluateSpunProfile(*spun, sampled.value(), v);
 }
-Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
-                                      double u, double v) {
-  const auto sample = EvaluateSurface(model, surface, u, v);
+namespace {
+Result<Vector3> NormalAt(const Model& model, NodeId surface, double v,
+                         const Result<SurfaceEvaluation>& sample) {
   if (!sample.ok()) return Result<Vector3>::Err(sample.error());
   const auto geometry = Geometry(model, surface);
   if (!geometry.ok()) return Result<Vector3>::Err(geometry.error());
@@ -281,6 +281,17 @@ Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
          "Surface normal is undefined at a singular parameter boundary"});
   }
   return internal::UnitSurfaceNormal(sample.value(), *sense == '-');
+}
+}  // namespace
+Result<Vector3> EvaluateSurfaceNormal(const Model& model, NodeId surface,
+                                      double u, double v) {
+  return NormalAt(model, surface, v, EvaluateSurface(model, surface, u, v));
+}
+Result<Vector3> internal::EvaluateSurfaceNormalBeyond(const Model& model,
+                                                      NodeId surface, double u,
+                                                      double v) {
+  return NormalAt(model, surface, v,
+                  EvaluateSurfaceBeyond(model, surface, u, v));
 }
 Result<SurfaceParameters> InvertSurface(const Model& model, NodeId surface,
                                         Vector3 point, double tolerance) {

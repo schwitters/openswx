@@ -16,6 +16,19 @@ namespace openparasolid::internal {
 [[nodiscard]] Result<IntersectionCurveEvaluation> EvaluatePreparedIntersection(
     const Model& model, NodeId curve, const IntersectionChartEvaluation& chart,
     double parameter, const IntersectionEvaluationOptions& options);
+// Whether the curve can be continued beyond this end of its chart: it is
+// neither closed nor ends in a terminator.
+[[nodiscard]] bool IntersectionContinues(
+    const IntersectionCurveGeometry& curve,
+    const IntersectionChartEvaluation& chart, bool at_end);
+// Continues the intersection of the two surfaces beyond an end of its chart by
+// up to this multiple of the length of the chart. The parameter goes on at the
+// rate of the last chord.
+inline constexpr double kIntersectionReach = 4;
+[[nodiscard]] Result<CurveEvaluation> EvaluateIntersectionBeyond(
+    const Model& model, const IntersectionCurveGeometry& curve,
+    const IntersectionChartEvaluation& chart, double parameter,
+    const IntersectionEvaluationOptions& options);
 // Validates axis/controls and reads the actual expanded-knot domain.
 [[nodiscard]] Result<std::array<double, 2>> NurbsCurveDomain(
     const NurbsCurveGeometry& curve);
@@ -74,10 +87,18 @@ struct SurfaceCurvature {
 // this to the last digit, unlike with the polynomial of the end piece.
 [[nodiscard]] Result<SurfaceCurvature> EvaluateNurbsCurvature(
     const NurbsSurfaceGeometry& surface, double u, double v);
-// Like EvaluateSurface, but a B-surface continues beyond its domain. Curves in
-// the parameter space of a surface can leave it within the edge tolerance.
+// Like the public functions without this suffix, but a B-surface and a surface
+// swept from a B-curve continue beyond their domain. Curves in the parameter
+// space of a surface can leave it within the edge tolerance, and stored
+// intersections run much farther beyond the used parts of their surfaces.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateSurfaceBeyond(
     const Model& model, NodeId surface, double u, double v);
+[[nodiscard]] Result<Vector3> EvaluateSurfaceNormalBeyond(const Model& model,
+                                                          NodeId surface,
+                                                          double u, double v);
+[[nodiscard]] Result<SurfaceParameters> InvertSurfaceBeyond(
+    const Model& model, NodeId surface, Vector3 point, double tolerance,
+    std::optional<SurfaceParameterSeed> seed = std::nullopt);
 // The point of a B-surface moved along its natural normal, with exact partials.
 // XT allows out-of-range evaluations: spines of blends run beyond the surface.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateNurbsOffset(
@@ -88,6 +109,15 @@ struct SurfaceCurvature {
 [[nodiscard]] Result<SurfaceParameters> InvertNurbsOffset(
     const NurbsSurfaceGeometry& surface, double distance, Vector3 point,
     double tolerance, std::optional<SurfaceParameterSeed> seed);
+// The surface that is swept from a B-curve as a B-surface with the same
+// parameters. It continues along the sweep, so that its extent there does not
+// matter. Empty for other sections.
+[[nodiscard]] std::optional<NurbsSurfaceGeometry> SweptSpline(
+    const Model& model, const SweptSurfaceGeometry& swept);
+// InvertNurbsOffset() for the result of SweptSpline() and its unit direction.
+[[nodiscard]] Result<SurfaceParameters> InvertSweptSplineOffset(
+    const NurbsSurfaceGeometry& surface, Vector3 sweep, double distance,
+    Vector3 point, double tolerance, std::optional<SurfaceParameterSeed> seed);
 // The surface parallel to a blend at a distance along its natural normal has
 // the same spine and another radius. Boundaries of blends have no offsets.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateBlend(const Model& model,

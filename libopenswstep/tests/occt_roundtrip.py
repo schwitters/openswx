@@ -96,6 +96,8 @@ CASES = {
     # The seam from a pole can meet a vertex of the disk.
     "pointed-disk-sphere": (5,6,2,1,"volume",448*math.pi/3),
     "pointed-disk-sphere-oblique": (4,5,2,1,"volume",448*math.pi/3),
+    "disk-with-point": (5,6,2,1,"volume",448*math.pi/3),
+    "touching-rings": (5,6,1,0,"area",4+2*math.pi),
     "surface-curve-sector": (6,9,5,1,"volume",math.pi/2),
     "swept-cube": (8,12,6,1,"volume",1),
     "barrel-solid": (2,3,3,1,"volume",math.pi*(.25*math.sin(.8)-.5*(.8+math.sin(.8)*math.cos(.8))+math.sin(.8)-math.sin(.8)**3/3)),
@@ -504,6 +506,7 @@ SOURCE_TOLERANT_CIRCLE_RADII.update({name: [3,4] for name in (
     "closed-tolerant-torus-profile", "closed-tolerant-torus-translated",
     "closed-tolerant-torus-shifted", "closed-tolerant-torus-shifted-named")})
 IMPORTED_PCURVE_REL_TOL = {
+    "touching-rings": 1e-8,
     "profiled-cylinder": 5e-6,
     "profiled-cylinder-seams": 5e-6,
     "profiled-cylinder-two-cuts": 5e-6,
