@@ -1828,6 +1828,8 @@ Result<AnalyticRegion> ValidateRegion(
   I closure{};
   // Without copies along the tube, spindles are like other bands.
   const bool simple_band = s.spindle && region.size() > 2;
+  // Whether all holes are known to be between the loops around the axis.
+  bool holes_placed = false;
   if (!outer && torus && !apex && !simple_band && region[bands[0]].winding) {
     // The loops run around the axis in opposite directions. The region begins
     // at the lower one and ends where V first reaches the upper one. Only this
@@ -1839,21 +1841,19 @@ Result<AnalyticRegion> ValidateRegion(
       return Return::Err(
           Failure("Analytic ring band loops do not run in opposite "
                   "directions around the axis"));
-    if (region.size() != 2)
-      return Return::Err(Failure("Analytic ring bands with holes are not "
-                                 "supported"));
     const auto shifted = [](RegionLoop loop, int turns) {
       for (auto& segment : loop.segments) segment = Shifted(segment, 0, turns);
       loop.box[1] = b::Add(loop.box[1], b::Exact(2 * kPi * turns));
       return loop;
     };
-    const auto above = [&](const RegionLoop& loop, const RegionLoop& from) {
+    const auto is_above = [&](const RegionLoop& loop, const RegionLoop& from,
+                              bool expected) {
       for (std::size_t i = 0; i < std::min<std::size_t>(from.segments.size(), 4);
            ++i)
         if (const auto odd =
                 CrossesAbove(s, loop, SplitSegment(s, from.segments[i]).first.c,
                              checks))
-          return *odd;
+          return *odd == expected;
       return false;
     };
     const auto next = shifted(region[lower], 1);
@@ -1867,7 +1867,8 @@ Result<AnalyticRegion> ValidateRegion(
       // The region would contain the axis.
       if (s.spindle && turns) continue;
       auto copy = shifted(region[upper], turns);
-      placed = above(copy, region[lower]) && above(next, copy);
+      placed =
+          is_above(copy, region[lower], true) && is_above(next, copy, true);
       if (placed) region[upper] = std::move(copy);
     }
     if (!placed)
@@ -1875,6 +1876,29 @@ Result<AnalyticRegion> ValidateRegion(
           checks < 8 ? Limit()
                      : Failure("Analytic region is not a band between its "
                                "loops around the axis"));
+    // Some copy of every hole along the tube lies between these two loops.
+    const auto &low = region[lower].box[1], &high = region[upper].box[1];
+    for (std::size_t i = 0; i < region.size(); ++i) {
+      if (i == lower || i == upper) continue;
+      const auto& box = region[i].box[1];
+      const auto begin = static_cast<int>(
+                     std::floor((low.low - box.high) / (2 * kPi))),
+                 end = static_cast<int>(
+                     std::ceil((high.high - box.low) / (2 * kPi)));
+      bool inside = false;
+      for (int turns = begin; turns <= end && !inside; ++turns) {
+        auto copy = shifted(region[i], turns);
+        inside = is_above(region[upper], copy, true) &&
+                 is_above(region[lower], copy, false);
+        if (inside) region[i] = std::move(copy);
+      }
+      if (!inside)
+        return Return::Err(
+            checks < 8
+                ? Limit()
+                : Failure("Analytic region holes are nested or outside"));
+    }
+    holes_placed = true;
   } else if (!outer && torus && !apex && !simple_band) {
     // The loops run around the tube in opposite directions, so exactly one of
     // the two pieces of the ring lies to the left of both. Its flux needs the
@@ -1940,9 +1964,10 @@ Result<AnalyticRegion> ValidateRegion(
   const bool below = closed && (region[lower].winding > 0) != natural_sense;
   for (std::size_t i = 0; i < region.size(); ++i) {
     if (!whole && (outer ? i == *outer : i == lower || i == upper)) continue;
-    bool valid = whole    ? true
-                 : outer  ? crosses(*outer, i, true)
-                 : closed ? crosses(lower, i, below)
+    bool valid = whole          ? true
+                 : outer        ? crosses(*outer, i, true)
+                 : holes_placed ? true
+                 : closed       ? crosses(lower, i, below)
                           : crosses(upper, i, true) && crosses(lower, i, false);
     for (std::size_t j = 0; j < region.size() && valid; ++j)
       if (j != i && (whole || (outer ? j != *outer : j != lower && j != upper)))

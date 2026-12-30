@@ -528,7 +528,10 @@ Result<FinParameterInterval> SplineInterval(const Model& model,
                                             const GeometryObject& curve,
                                             const FinUse& use,
                                             double tolerance) {
-  if (!use.start_vertex.value || !use.end_vertex.value)
+  // An edge without vertices runs along the whole of a closed curve.
+  const bool ring = !use.start_vertex.value && !use.end_vertex.value;
+  if ((ring && use.fin_curve.value) ||
+      (!ring && (!use.start_vertex.value || !use.end_vertex.value)))
     return Result<FinParameterInterval>::Err(
         Error("Spline interval requires explicit endpoints or interval", 0,
               ErrorCode::kUnsupportedFormat));
@@ -560,6 +563,16 @@ Result<FinParameterInterval> SplineInterval(const Model& model,
   const auto second = EvaluateCurve(model, curve.source, high);
   if (!first.ok()) return Result<FinParameterInterval>::Err(first.error());
   if (!second.ok()) return Result<FinParameterInterval>::Err(second.error());
+  if (ring) {
+    if (Distance(first.value().position, second.value().position) > tolerance)
+      return Result<FinParameterInterval>::Err(
+          Error("Vertex-free spline edge is not closed within tolerance", 0,
+                ErrorCode::kUnsupportedFormat));
+    const bool along =
+        (*curve.sense == '+') == (use.sense == TopologySense::kForward);
+    return Result<FinParameterInterval>::Ok(
+        {use.fin, along ? low : high, along ? high : low});
+  }
   const auto start = Point(model, use.start_vertex);
   const auto end = Point(model, use.end_vertex);
   if (!start.ok()) return Result<FinParameterInterval>::Err(start.error());

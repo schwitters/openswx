@@ -2401,6 +2401,49 @@ TEST(ParasolidSplineFinIntervals,
                     1e-12);
       }
 }
+TEST(ParasolidSplineFinIntervals, EdgesWithoutVerticesRunAlongClosedCurves) {
+  const auto ring = [](char sense, double gap) {
+    auto f = SplineFace(false);
+    for (const uint32_t fin : {10u, 11u}) Set(f, fin, "vertex", 0);
+    for (const char* side : {"forward", "backward"}) {
+      Set(f, 10, side, 10);
+      Set(f, 11, side, 0);
+    }
+    Set(f, 11, "loop", 0);
+    f.Add(134, 420,
+          {Pointer("nurbs", 421, 136),
+           ByteValue("sense", static_cast<uint8_t>(sense),
+                     FieldType::kCharacter)});
+    f.Add(136, 421,
+          {Integer("degree", 1, FieldType::kShort), Integer("n_vertices", 4),
+           Integer("vertex_dim", 3, FieldType::kShort), Integer("n_knots", 4),
+           ByteValue("knot_type", 2), Logical("periodic", false),
+           Logical("closed", true), Logical("rational", false),
+           ByteValue("curve_form", 1), Pointer("bspline_vertices", 422, 45),
+           Pointer("knots", 423, 128), Pointer("knot_mult", 424, 127)});
+    f.Add(45, 422,
+          {Array("vertices", FieldType::kDouble,
+                 {0., 0., 0., 1., 0., 0., 0., 1., 0., 0., gap, 0.})});
+    f.Add(128, 423, {Array("knots", FieldType::kDouble, {-2., 0., 1., 3.})});
+    f.Add(127, 424,
+          {Array("multiplicities", FieldType::kShort,
+                 {int64_t{2}, int64_t{1}, int64_t{1}, int64_t{2}})});
+    Set(f, 2, "curve", 420);
+    return ModelBuilder::Build(f.report);
+  };
+  for (const char sense : {'+', '-'}) {
+    const auto model = ring(sense, 0);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto result = BindFaceTrimming(model.value(), NodeId{30}, 1e-12);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const auto& fin = result.value().loops[0].fins[0];
+    EXPECT_EQ(fin.start, sense == '+' ? -2 : 3);
+    EXPECT_EQ(fin.end, sense == '+' ? 3 : -2);
+  }
+  const auto open = ring('+', 1e-3);
+  ASSERT_TRUE(open.ok()) << open.error().message;
+  EXPECT_FALSE(BindFaceTrimming(open.value(), NodeId{30}, 1e-12).ok());
+}
 TEST(ParasolidSplineFinIntervals, RecoversCertifiedDirectCurveInteriorEndpoints) {
   for (bool on_surface : {false, true}) {
     auto f = SplineFace(on_surface);
