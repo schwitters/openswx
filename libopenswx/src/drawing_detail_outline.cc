@@ -523,6 +523,7 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
   constexpr double kToleranceM = 1e-6;
   std::vector<std::optional<DetailOutline>> found(placements.size());
   std::vector<std::size_t> counts(placements.size());
+  std::vector<bool> is_too_small(placements.size(), false);
   for (const DetailOutline& outline : outlines) {
     if (!outline.cropped) continue;
     const auto owner = FindOwner(outline, placements);
@@ -539,7 +540,14 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
         bounds.min.x < clip.max.x && bounds.max.x > clip.min.x &&
         bounds.min.y < clip.max.y && bounds.max.y > clip.min.y;
     const auto sides = std::count(is_within.begin(), is_within.end(), true);
-    if (sides < (outline.round ? 4 : 1) || !overlaps) continue;
+    // The estimated size can also be too small on every side.
+    constexpr double kMinimumPart = 0.5;
+    const bool is_larger =
+        sides == 0 && !outline.round && outline.corners.empty() &&
+        clip.max.x - clip.min.x >
+            kMinimumPart * (bounds.max.x - bounds.min.x) &&
+        clip.max.y - clip.min.y > kMinimumPart * (bounds.max.y - bounds.min.y);
+    if ((sides < (outline.round ? 4 : 1) && !is_larger) || !overlaps) continue;
     // A view with a free outline is hardly larger than that. Margins found in
     // the files are up to 14 percent.
     constexpr double kFreeMargin = 0.2;
@@ -552,6 +560,7 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
       continue;
     ++counts[*owner];
     found[*owner] = outline;
+    is_too_small[*owner] = is_larger;
   }
   for (std::size_t index = 0; index < placements.size(); ++index) {
     if (counts[index] != 1u) {
@@ -560,6 +569,7 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
     }
     Rect2& clip = placements[index].clip_bounds;
     const Rect2 bounds = OutlineBounds(*found[index], placements[index]);
+    if (is_too_small[index]) clip = bounds;
     clip = {{std::max(clip.min.x, bounds.min.x),
              std::max(clip.min.y, bounds.min.y)},
             {std::min(clip.max.x, bounds.max.x),

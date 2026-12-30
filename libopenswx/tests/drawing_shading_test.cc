@@ -674,12 +674,13 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfKnownConfiguration) {
 TEST(DrawingShadingTest, ShadesCroppedViewOfNamedAssembly) {
   // The list of the views does not tell the configuration, but the object of
   // the view names the component that it shows.
-  const auto shade = [](std::string_view named, bool stored_twice) {
+  const auto shade = [](std::string_view named,
+                        std::optional<double> second_place) {
     std::vector<Component> components = {
         Component{"part-1@asm", {}, {}, 1.0, {}, "Closed"}};
-    if (stored_twice)
+    if (second_place)
       components.push_back(
-          Component{"part-1@asm", {}, {1, 0, 0}, 1.0, {}, "Open"});
+          Component{"part-1@asm", {}, {*second_place, 0, 0}, 1.0, {}, "Open"});
     Bytes definition = CroppedDefinition();
     Bytes name;
     AppendString(name, named);
@@ -704,11 +705,13 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfNamedAssembly) {
     // Without the model, nothing is on the sheet.
     return sheet.ok() && ColourAt(sheet.value(), 0.5, 0.5).has_value();
   };
-  EXPECT_TRUE(shade("asm-1", false));
-  EXPECT_FALSE(shade("other-1", false));
-  EXPECT_FALSE(shade("asm", false));
+  EXPECT_TRUE(shade("asm-1", std::nullopt));
+  EXPECT_FALSE(shade("other-1", std::nullopt));
+  EXPECT_FALSE(shade("asm", std::nullopt));
   // The cache does not tell which one of the two states the view shows.
-  EXPECT_FALSE(shade("asm-1", true));
+  EXPECT_FALSE(shade("asm-1", 1.0));
+  // The same state twice is no contradiction.
+  EXPECT_TRUE(shade("asm-1", 0.0));
 }
 
 TEST(DrawingShadingTest, ShadesCroppedViewIfAllViewsHaveOneConfiguration) {
@@ -753,6 +756,78 @@ Bytes CacheOfOtherView(std::span<const Component> components) {
   constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
   std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
   return cache;
+}
+
+/// Appends a list of external documents with asm.SLDASM, and the component that
+/// a view with this ID shows of it.
+void AppendDocument(Bytes& data, uint32_t view_id) {
+  constexpr uint8_t kFirstNumber = 100u;
+  const auto declare = [&](std::string_view name) {
+    AppendRaw(data, {0xFF, 0xFF, 1, 0, static_cast<uint8_t>(name.size()), 0});
+    AppendText(data, name);
+  };
+  const auto end_entry = [&] {
+    Append(data, uint32_t{2});
+    AppendString(data, "");
+    data.resize(data.size() + 20u, 0u);
+  };
+  declare("moExtObjectList_c");
+  AppendRaw(data, {2, 0});
+  declare("moExtObject_c");
+  declare("moCStringHandle_c");
+  AppendString(data, "C:\\models\\asm.SLDASM");
+  AppendRaw(data, {kFirstNumber + 2u, 0x80});
+  AppendString(data, "asm");
+  end_entry();
+  // The numbers of the classes in the second entry tell those of the objects.
+  AppendRaw(data, {kFirstNumber, 0x80, kFirstNumber + 2u, 0x80});
+  AppendString(data, "C:\\models\\other.SLDPRT");
+  AppendRaw(data, {kFirstNumber + 2u, 0x80});
+  AppendString(data, "other");
+  end_entry();
+
+  AppendString(data, "asm-1");
+  for (const uint32_t value : {0u, 0x40000000u, view_id - 2u})
+    Append(data, value);
+  data.resize(data.size() + 100u, 0u);
+  AppendRaw(data, {kFirstNumber + 1u, 0});
+  Append(data, uint32_t{2});
+  Append(data, uint32_t{5});
+  AppendString(data, "Default");
+  data.resize(data.size() + 500u, 0u);
+}
+
+TEST(DrawingShadingTest, ShadesCroppedViewOfTheOnlyState) {
+  // Neither the list of the views nor the name of a component tells the state.
+  const auto shade = [](double second_place, bool cropped,
+                        double first_place = 0.0) {
+    const std::array components = {
+        Component{"part-1@asm", {}, {first_place, 0, 0}, 1.0, {}},
+        Component{"part-1@asm", {}, {second_place, 0, 0}, 1.0, {}}};
+    Bytes definition = cropped
+                           ? CroppedDefinition()
+                           : Definition(DrawingDisplayMode::kShaded, kIdentity);
+    constexpr uint32_t kViewId = 50u;
+    constexpr std::size_t kIdOffset = 24u;
+    const uint32_t flags = 0x40000000u;
+    std::memcpy(definition.data() + kIdOffset - 4u, &flags, sizeof(flags));
+    std::memcpy(definition.data() + kIdOffset, &kViewId, sizeof(kViewId));
+    AppendDocument(definition, kViewId);
+    constexpr std::string_view kKeywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\"></View></Sheet></Keywords>";
+    const auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(kKeywords.data()), kKeywords.size()},
+        definition, CacheOfOtherView(components), {}, "List1", Bytes(64u));
+    // Without the model, nothing is on the sheet.
+    return sheet.ok() && ColourAt(sheet.value(), 0.5, 0.5).has_value();
+  };
+  EXPECT_TRUE(shade(0.0, true));
+  EXPECT_FALSE(shade(0.3, true));
+  // The model would fill a view that is not cropped.
+  EXPECT_FALSE(shade(0.0, false));
+  // The model ends within the outline.
+  EXPECT_FALSE(shade(0.4, true, 0.4));
 }
 
 /// Reads a sheet with View1, which is whole, and the cropped View2.

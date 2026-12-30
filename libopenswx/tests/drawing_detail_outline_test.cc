@@ -264,6 +264,24 @@ TEST(DrawingDetailOutlineTest, CropsRectangleBeyondTheModel) {
   EXPECT_FALSE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
 }
 
+TEST(DrawingDetailOutlineTest, CropsToRectangleAroundEstimatedSize) {
+  DetailOutline outline{false, {1, 0}, 0.5, 0.5};
+  outline.cropped = true;
+  outline.offset = 500;
+  std::vector<DrawingViewPlacement> views = {
+      Placement({{0.56, 0.21}, {0.64, 0.29}})};
+  views[0].name_offset = 100;
+  EXPECT_TRUE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+  EXPECT_NEAR(views[0].clip_bounds.min.x, 0.55, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.min.y, 0.20, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.max.x, 0.65, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.max.y, 0.30, 1e-12);
+  // The view is much smaller than the rectangle.
+  views[0].clip_bounds = {{0.58, 0.21}, {0.62, 0.29}};
+  EXPECT_FALSE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+  EXPECT_NEAR(views[0].clip_bounds.min.x, 0.58, 1e-12);
+}
+
 TEST(DrawingDetailOutlineTest, FindsOutlineAroundWholeModel) {
   std::vector<DetailOutline> outlines = {{true, {3, 0}, 0.5, 0.5}};
   outlines[0].offset = 500;

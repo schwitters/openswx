@@ -184,6 +184,9 @@ TEST(ViewDocumentsTest, FindsTheComponentByItsId) {
   EXPECT_EQ(documents.FindFile(Placement("View1", first)), "plate.SLDPRT");
   EXPECT_EQ(documents.FindFile(Placement("View2", second)), "frame.SLDASM");
   EXPECT_EQ(documents.FindFile(Placement("View3", other)), "");
+  // The offset can be that of the tag before the name.
+  EXPECT_EQ(documents.FindFile(Placement("View1", first - 2u)), "plate.SLDPRT");
+  EXPECT_EQ(documents.FindFile(Placement("View1", in.data.size())), "");
 }
 
 TEST(ViewDocumentsTest, NothingIfTheIdHasSeveralFiles) {

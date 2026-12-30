@@ -4332,6 +4332,110 @@ TEST(DrawingViewGeometryTest, MatchesSeveralCroppedViewsInOrder) {
             (std::vector<std::string>{"W", "X"}));
 }
 
+// The model is larger than the rectangle of the cropped view. The view between
+// has no bucket.
+TEST(DrawingViewGeometryTest, MatchesCroppedViewBehindOneWithoutBucket) {
+  const std::string kw = "<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+                         "<View Name=\"V\"/><View Name=\"W\"/>"
+                         "<View Name=\"X\"/></Sheet></Keywords>";
+  auto definition = PlacementFixture("V");
+  for (const auto &[name, x, scale] :
+       {std::tuple{"W", 0.3, 0.5}, std::tuple{"X", 0.5, 0.2}}) {
+    auto view = PlacementFixture(name, {1, 0, 0, 0, 1, 0, 0, 0, 1}, x);
+    SetF64(view, 179u, scale);
+    definition.insert(definition.end(), view.begin(), view.end());
+  }
+  const auto draw = [&](double start) {
+    auto cache = UnnamedBucketFixture();
+    AppendUnnamedBucket(cache, start, 5.0, 5.0);
+    return DrawingGeometryReader::ReadCachedSheet(XmlBytes(kw), definition,
+                                                  cache, {}, "A");
+  };
+  const auto result = draw(0.1);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"W"}));
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"X"}));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.52));
+
+  // No edge starts in the rectangle.
+  const auto outside = draw(4.0);
+  ASSERT_TRUE(outside.ok()) << outside.error();
+  EXPECT_EQ(outside.value().views_without_edges,
+            (std::vector<std::string>{"W", "X"}));
+}
+
+// Both views have the same size. The component names the view of the model.
+TEST(DrawingViewGeometryTest, MatchesModelToViewOfItsComponents) {
+  auto definition = PlacementFixture("V");
+  const auto other = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.4);
+  definition.insert(definition.end(), other.begin(), other.end());
+  const auto draw = [&](std::string_view component) {
+    auto cache = UnnamedBucketFixture();
+    AppendUtf16(cache, component);
+    return DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  };
+  const auto result = draw("sub-1@W/part-1@sub");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"V"}));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.42));
+}
+
+// In old versions, the clip rectangle is 1.2 times as large as the model.
+TEST(DrawingViewGeometryTest, PrefersViewThatModelFillsWithOldMargin) {
+  auto definition = PlacementFixture("V");
+  SetF64(definition, 432u, 0.045);
+  const auto other = PlacementFixture("W", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.4);
+  definition.insert(definition.end(), other.begin(), other.end());
+  auto cache = UnnamedBucketFixture();
+  constexpr double kLow = 0.2 - 0.7 / 1.2, kHigh = 0.2 + 0.7 / 1.2;
+  const std::array<double, 6> model{kLow, kLow, -0.3, kHigh, kHigh, -0.3};
+  for (std::size_t i = 0; i < model.size(); ++i)
+    SetF64(cache, cache.size() - 48u + i * 8u, model[i]);
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_EQ(result.value().views_without_edges,
+            (std::vector<std::string>{"V"}));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.4 + 0.1 * kLow));
+}
+
+// The bucket has the name of the other view, but the direction and the size of
+// the first one.
+TEST(DrawingViewGeometryTest, CorrectsNamesOfRenamedViews) {
+  auto definition = PlacementFixture("V");
+  const auto turned = PlacementFixture("W", {1, 0, 0, 0, 0, 1, 0, -1, 0}, 0.4);
+  definition.insert(definition.end(), turned.begin(), turned.end());
+  const auto draw = [&](double high) {
+    auto cache = UnnamedBucketFixture();
+    const std::array<double, 6> model{-0.5, -0.5, -0.3, high, high, -0.3};
+    for (std::size_t i = 0; i < model.size(); ++i)
+      SetF64(cache, cache.size() - 48u + i * 8u, model[i]);
+    AppendUtf16(cache, "part@W");
+    AppendUnnamedBucket(cache, 0.2, 0.4);
+    // The direction of the second bucket is that of the turned view.
+    constexpr std::size_t kDirectionFromEnd = 98u;
+    SetF64(cache, cache.size() - kDirectionFromEnd + 8u, -1.0);
+    SetF64(cache, cache.size() - kDirectionFromEnd + 16u, 0.0);
+    return DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  };
+  const auto result = draw(0.9);
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.05));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.42));
+
+  // The edges do not fill the first view, so the name counts.
+  const auto smaller = draw(0.8);
+  ASSERT_TRUE(smaller.ok()) << smaller.error();
+  EXPECT_EQ(smaller.value().views_without_edges,
+            (std::vector<std::string>{"V"}));
+}
+
 TEST(DrawingViewGeometryTest, ReportsListedViewWithoutPlacement) {
   auto cache = UnnamedBucketFixture();
   AppendUnnamedBucket(cache, 0.1, 0.2, 5.0);
@@ -4780,6 +4884,43 @@ TEST(DrawingViewGeometryTest, DrawsPartsOfBrokenViewWithMargin) {
                      {{{0.01, kLow}, {kHigh, kHigh}}}));
   EXPECT_TRUE(
       joined({{{kLow, kLow}, {0.01, kHigh}}}, {{{0.03, kLow}, {0.05, kHigh}}}));
+}
+
+// The edges on the sheet fit both turned views, so only the order tells them.
+TEST(DrawingViewGeometryTest, MatchesCroppedViewsOnSheetInOrder) {
+  constexpr double kLow = -0.05 + 0.14 / 12.0, kHigh = 0.09 - 0.14 / 12.0;
+  constexpr std::array<double, 9> kTurned = {1, 0, 0, 0, 0, 1, 0, -1, 0};
+  auto definition = PlacementFixture("V");
+  for (const auto &[name, x] : {std::pair{"W", 0.3}, std::pair{"X", 0.5}}) {
+    const auto view = PlacementFixture(name, kTurned, x);
+    definition.insert(definition.end(), view.begin(), view.end());
+  }
+  auto cache = UnnamedBucketFixture();
+  AppendUtf16(cache, "part@V");
+  AppendFlatBucket(cache, {kLow, kLow}, {kHigh, kHigh});
+  AppendFlatBucket(cache, {kHigh, kLow}, {kLow, kHigh});
+  const auto result = DrawingGeometryReader::ReadCachedSheet(
+      XmlBytes("<Keywords><Sheet Name=\"A\" Type=\"Sheet\">"
+               "<View Name=\"V\"/><View Name=\"W\"/><View Name=\"X\"/>"
+               "</Sheet></Keywords>"),
+      definition, cache, {}, "A");
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().views_matched_by_order,
+            (std::vector<std::string>{"W", "X"}));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.3 + kLow));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.5 + kHigh));
+}
+
+TEST(DrawingViewGeometryTest, DrawsUnnamedPartsOfBrokenViewWithMargin) {
+  constexpr double kLow = -0.05 + 0.14 / 12.0, kHigh = 0.09 - 0.14 / 12.0;
+  const auto result = DrawFlatBuckets(
+      {{{{0.03, kLow}, {kHigh, kHigh}}}, {{{kLow, kLow}, {0.01, kHigh}}}});
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_EQ(result.value().entities.size(), 2u);
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.13));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.1 + kLow));
 }
 
 TEST(DrawingViewGeometryTest, JoinsPartsThatTogetherReachOppositeSides) {

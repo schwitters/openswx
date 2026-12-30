@@ -382,8 +382,10 @@ std::string ViewDocuments::FindFile(
         files.insert(FileOfSection(section));
     return files.size() == 1u ? *files.begin() : std::string();
   }
-  const auto name_end =
-      FindTextEnd(definition_, static_cast<std::size_t>(placement.name_offset));
+  const auto name = static_cast<std::size_t>(placement.name_offset);
+  auto name_end = FindTextEnd(definition_, name);
+  // In some versions, a tag precedes the name.
+  if (!name_end) name_end = FindTextEnd(definition_, name + 2u);
   const auto id = name_end ? ReadId(definition_, *name_end) : std::nullopt;
   if (!id || *id <= kSectionDistances.back()) return {};
   if (auto file = FileOfComponent(*id - kComponentDistance); !file.empty())
