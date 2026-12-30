@@ -1460,6 +1460,10 @@ int main(int argc, char** argv) {
                                                                                         {"pointed-disk-sphere-oblique", test::RotateAndTranslate(test::PointedDisk(true))},
                                                                                         {"disk-with-point", test::DiskWithPoint()},
                                                                                         {"touching-rings", test::TouchingRings()},
+                                                                                        {"touching-rings-closed", test::TouchingRings(true)},
+                                                                                        {"mantle-with-point", test::MantleWithPoint()},
+                                                                                        {"ring-with-window", test::RingWithWindow()},
+                                                                                        {"ring-window-alone", test::RingWithWindow(true)},
                                                                                         {"surface-curve-sector", test::SurfaceCurveSector()},
                                                                                         {"swept-cube", test::SweptCube()},
                                                                                         {"barrel-solid", test::NonringToroidalBand(

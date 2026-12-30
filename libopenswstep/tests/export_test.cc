@@ -4564,6 +4564,46 @@ TEST(OpenSwStep, KeepsRingsThatTouchInOneLoop) {
     CheckReferences(result.value());
   }
 }
+TEST(OpenSwStep, SplitsClosedEdgesAtTheEndOfTheirLoop) {
+  for (const auto& source :
+       {test::TouchingRings(true),
+        test::RotateAndTranslate(test::TouchingRings(true))}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.edges, 4u);
+    EXPECT_EQ(result.value().statistics.vertices, 3u);
+    CheckReferences(result.value());
+  }
+}
+TEST(OpenSwStep, ExportsWholeRingsWithAWindow) {
+  for (const bool window : {false, true})
+    for (const auto& source :
+         {test::RingWithWindow(window),
+          test::RotateAndTranslate(test::RingWithWindow(window))}) {
+      const auto result = Export(source);
+      ASSERT_TRUE(result.ok()) << result.error().message;
+      const auto& text = result.value().text;
+      EXPECT_EQ(result.value().statistics.faces, 1u);
+      EXPECT_EQ(result.value().statistics.edges, 4u);
+      // Nothing encloses the ring.
+      EXPECT_EQ(text.find("=FACE_OUTER_BOUND(") != std::string::npos, window);
+      EXPECT_EQ(text.find("=FACE_BOUND(") != std::string::npos, !window);
+      CheckReferences(result.value());
+    }
+}
+TEST(OpenSwStep, LeavesPointsOnCylindersOut) {
+  for (const auto& source :
+       {test::MantleWithPoint(),
+        test::RotateAndTranslate(test::MantleWithPoint())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.vertices, 5u);
+    CheckReferences(result.value());
+  }
+  EXPECT_FALSE(Export(test::MantleWithPoint(1e-3)).ok());
+}
 TEST(OpenSwStep, LeavesPointsInPlanesOut) {
   for (const auto& source : {test::DiskWithPoint(),
                              test::RotateAndTranslate(test::DiskWithPoint())}) {

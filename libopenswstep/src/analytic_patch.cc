@@ -1727,10 +1727,13 @@ Result<AnalyticRegion> ValidateRegion(
         Failure("Analytic region is enclosed by a single edge of a loop"));
   // The loop around the axis of a sphere can be the border of a cap. Several
   // loops that enclose nothing are holes in a whole sphere. A single one would
-  // be the border of a cap around another axis, which other readers need.
+  // be the border of a cap around another axis, which other readers need. On a
+  // whole ring torus, there is no such ambiguity.
   const bool sphere = s.kind == Surface::Kind::kSphere && !outer,
              cap = sphere && bands.size() == 1,
-             whole = sphere && bands.empty() && region.size() > 1;
+             whole = !outer && bands.empty() &&
+                     (sphere ? region.size() > 1
+                             : torus && !s.spindle && s.offset == 0);
   const bool closed = apex || cap;
   if (!whole &&
       (outer ? apex || !bands.empty() : bands.size() != (closed ? 1 : 2)))
@@ -1830,7 +1833,8 @@ Result<AnalyticRegion> ValidateRegion(
   const bool simple_band = s.spindle && region.size() > 2;
   // Whether all holes are known to be between the loops around the axis.
   bool holes_placed = false;
-  if (!outer && torus && !apex && !simple_band && region[bands[0]].winding) {
+  if (!outer && !whole && torus && !apex && !simple_band &&
+      region[bands[0]].winding) {
     // The loops run around the axis in opposite directions. The region begins
     // at the lower one and ends where V first reaches the upper one. Only this
     // copy of the upper loop gives the flux: the potential is not periodic.
@@ -1899,7 +1903,7 @@ Result<AnalyticRegion> ValidateRegion(
                 : Failure("Analytic region holes are nested or outside"));
     }
     holes_placed = true;
-  } else if (!outer && torus && !apex && !simple_band) {
+  } else if (!outer && !whole && torus && !apex && !simple_band) {
     // The loops run around the tube in opposite directions, so exactly one of
     // the two pieces of the ring lies to the left of both. Its flux needs the
     // cut between the loops because the potential is not periodic in V.
@@ -1928,10 +1932,12 @@ Result<AnalyticRegion> ValidateRegion(
     closure = b::Mul(b::Mul(b::Exact(2 * kPi * s.radius), s.AxialRadius()),
                      b::Add(turn, moved));
   } else if (whole) {
-    // The flux of a whole sphere does not depend on the volume origin. The
-    // loops take away their inside.
+    // The flux of a whole sphere or ring is three times its volume and does
+    // not depend on the volume origin. The loops take away their inside.
     const auto r = b::Exact(s.radius);
-    closure = b::Mul(b::Exact(4 * kPi), b::Mul(r, Square(r)));
+    closure = torus ? b::Mul(b::Mul(b::Exact(6 * kPi * kPi), b::Exact(s.major)),
+                             b::Mul(r, s.AxialRadius()))
+                    : b::Mul(b::Exact(4 * kPi), b::Mul(r, Square(r)));
   } else if (cap) {
     lower = upper = bands[0];
   } else if (apex && torus) {

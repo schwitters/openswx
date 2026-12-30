@@ -1578,6 +1578,8 @@ Result<SplitLoops> BodyWriter::SplitPinchedLoops(const FaceTrimming& source,
         FaceTrimLoop rest{loop.loop, {}, {}};
         for (std::size_t i = 1; i < loop.fins.size(); ++i)
           rest.fins.push_back(loop.fins[(at + i) % loop.fins.size()]);
+        // It can already be there if it closes before this edge.
+        split.loops.resize(first);
         split.loops.push_back({loop.loop, {fin}, {}});
         split.loops.push_back(std::move(rest));
         open.clear();
@@ -1691,10 +1693,11 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
   int apex = 0;
   for (const auto& loop : face.source->loops) {
     if (loop.isolated_vertex && loop.fins.empty() &&
-        (face.sphere || ((face.cone || face.torus) && !apex))) {
+        (face.sphere || face.cylinder ||
+         ((face.cone || face.torus) && !apex))) {
       // The apex of a cone, the pole of a torus whose tube crosses the axis, or
-      // a point of a sphere, usually its pole. The latter has no influence on
-      // the face.
+      // a point of a sphere, usually its pole, or of a cylinder. The latter two
+      // have no influence on the face.
       const auto point = IsolatedPoint(loop);
       if (!point.ok()) return Result<bool>::Err(point.error());
       const auto& p = point.value();
@@ -1702,6 +1705,13 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
       if (face.sphere) {
         const auto d = Difference(p, face.sphere->center);
         distance = std::abs(std::hypot(d.x, d.y, d.z) - face.sphere->radius);
+      } else if (face.cylinder) {
+        const auto d = Difference(p, face.cylinder->origin);
+        const auto& n = face.cylinder->axis;
+        const double along = d.x * n.x + d.y * n.y + d.z * n.z;
+        distance = std::abs(std::hypot(d.x - along * n.x, d.y - along * n.y,
+                                       d.z - along * n.z) -
+                            face.cylinder->radius);
       } else if (face.torus) {
         const auto& torus = *face.torus;
         const auto d = Difference(p, torus.center);
@@ -1728,7 +1738,8 @@ Result<bool> BodyWriter::PrepareAnalyticRegionFace(
       if (!(distance <= tolerance_))
         return Result<bool>::Err(
             Error(face.source->face, ErrorCode::kUnsupportedFormat,
-                  "Isolated vertex is not at an apex or a pole"));
+                  "Isolated vertex is not on the surface, at an apex or a "
+                  "pole"));
       points.push_back(&loop);
       continue;
     }

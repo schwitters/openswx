@@ -347,6 +347,8 @@ class AssemblyTest : public testing::Test {
     std::ofstream out(root / name, std::ios::binary);
     out.write(reinterpret_cast<const char*>(bytes.data()),
               static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    ASSERT_TRUE(out.good()) << "Cannot write " << (root / name);
   }
   ModelDocument Export(const std::string& name = "top.sldasm",
                        const ModelExportOptions& options = {}) {

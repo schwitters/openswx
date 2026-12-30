@@ -2819,6 +2819,29 @@ inline ModelFixture SplitToroidalBand() {
          ByteValue("sense", '+', FieldType::kCharacter)});
   return f;
 }
+// Adds a loop without edges to a face, after its last loop. The vertex follows
+// the last one of the body.
+inline void AddIsolatedVertex(ModelFixture& f, Vector3 position, uint32_t face,
+                              uint32_t last_vertex, uint32_t last_loop) {
+  f.Add(29, 8000,
+        {Numbers("position", {position.x, position.y, position.z},
+                 FieldType::kVector)});
+  f.Add(18, 8001,
+        {Pointer("owner", 1, 1029), Pointer("halfedge", 8002, 17),
+         Pointer("previous", last_vertex, 18), Pointer("next", 0, 18),
+         Pointer("point", 8000, 29)});
+  f.Add(17, 8002,
+        {Pointer("edge", 0, 16), Pointer("vertex", 8001, 18),
+         Pointer("other", 0, 17), Pointer("loop", 8003, 15),
+         Pointer("forward", 8002, 17), Pointer("backward", 8002, 17),
+         Pointer("curve", 0, 1008), Pointer("next_at_vx", 0, 17),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  f.Add(15, 8003,
+        {Pointer("face", face, 14), Pointer("halfedge", 8002, 17),
+         Pointer("next", 0, 15)});
+  Set(f, last_vertex, "next", 8001);
+  Set(f, last_loop, "next", 8003);
+}
 // A disk of three arcs under a cone with its apex or under a sphere. The apex
 // is the origin of the cone. A pole of the sphere is a vertex of the disk. The
 // apex or the top of the sphere is an isolated vertex, which `lift` moves.
@@ -2860,23 +2883,7 @@ inline ModelFixture PointedDisk(bool sphere, double lift = 0) {
            Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
            ByteValue("sense", '+', FieldType::kCharacter)});
   }
-  f.Add(29, 8000,
-        {Numbers("position", {0, 0, top + lift}, FieldType::kVector)});
-  f.Add(18, 8001,
-        {Pointer("owner", 1, 1029), Pointer("halfedge", 8002, 17),
-         Pointer("previous", 202, 18), Pointer("next", 0, 18),
-         Pointer("point", 8000, 29)});
-  f.Add(17, 8002,
-        {Pointer("edge", 0, 16), Pointer("vertex", 8001, 18),
-         Pointer("other", 0, 17), Pointer("loop", 8003, 15),
-         Pointer("forward", 8002, 17), Pointer("backward", 8002, 17),
-         Pointer("curve", 0, 1008), Pointer("next_at_vx", 0, 17),
-         ByteValue("sense", '+', FieldType::kCharacter)});
-  f.Add(15, 8003,
-        {Pointer("face", 301, 14), Pointer("halfedge", 8002, 17),
-         Pointer("next", 0, 15)});
-  Set(f, 202, "next", 8001);
-  Set(f, 601, "next", 8003);
+  AddIsolatedVertex(f, {0, 0, top + lift}, 301, 202, 601);
   return f;
 }
 // Independent synthetic polynomial circle approximation. The 3D master is
@@ -3292,17 +3299,21 @@ inline ModelFixture PinchedMantle(double shift = 0) {
 }
 // The mantle of a cylinder between a circle and a ring of two rising ellipses
 // and an arc. Both rings meet in the first vertex, and one loop runs along
-// both.
-inline ModelFixture TouchingRings() {
+// both. The circle is one `closed` edge at the end of the loop or three arcs.
+inline ModelFixture TouchingRings(bool closed = false) {
   constexpr double kRadius = 2, kSlope = .5, kTop = kRadius * kSlope;
   const double b = -kRadius / 2, side = std::sqrt(3.) / 2 * kRadius,
                scale = std::hypot(1, kSlope);
-  auto f = Polyhedron({{kRadius, 0, 0},
-                       {b, side, 0},
-                       {b, -side, 0},
-                       {0, -kRadius, kTop},
-                       {0, kRadius, kTop}},
-                      {{0, 1, 2, 0, 3, 4}});
+  auto f = closed
+               ? Polyhedron(
+                     {{kRadius, 0, 0}, {0, -kRadius, kTop}, {0, kRadius, kTop}},
+                     {{0, 1, 2, 0}})
+               : Polyhedron({{kRadius, 0, 0},
+                             {b, side, 0},
+                             {b, -side, 0},
+                             {0, -kRadius, kTop},
+                             {0, kRadius, kTop}},
+                            {{0, 1, 2, 0, 3, 4}});
   RemoveNode(f, 700);
   f.Add(51, 700,
         {Numbers("origin", {0, 0, 0}, FieldType::kVector),
@@ -3311,12 +3322,17 @@ inline ModelFixture TouchingRings() {
          Numbers("radius", {kRadius}),
          ByteValue("sense", '+', FieldType::kCharacter)});
   // Edges run to the greater vertex, those from the first one turn either way.
-  CircleBasis(f, 4000, {0, 0, 0}, kRadius);
-  CircleBasis(f, 4001, {0, 0, 0}, kRadius);
-  CircleBasis(f, 4002, {0, 0, 0}, kRadius, '-');
-  CircleBasis(f, 4004, {0, 0, kTop}, kRadius, '-');
+  const uint32_t rising = closed ? 4000 : 4003;
+  if (closed) {
+    CircleBasis(f, 4003, {0, 0, 0}, kRadius);
+  } else {
+    CircleBasis(f, 4000, {0, 0, 0}, kRadius);
+    CircleBasis(f, 4001, {0, 0, 0}, kRadius);
+    CircleBasis(f, 4002, {0, 0, 0}, kRadius, '-');
+  }
+  CircleBasis(f, rising + 1, {0, 0, kTop}, kRadius, '-');
   for (const double y : {-1., 1.}) {
-    const uint32_t id = y < 0 ? 4003 : 4005;
+    const uint32_t id = y < 0 ? rising : rising + 2;
     RemoveNode(f, id);
     f.Add(
         32, id,
@@ -3328,6 +3344,52 @@ inline ModelFixture TouchingRings() {
          Numbers("minor_radius", {kRadius}),
          ByteValue("sense", y < 0 ? '-' : '+', FieldType::kCharacter)});
   }
+  return f;
+}
+// The same mantle with a single point as another border, `lift` off it.
+inline ModelFixture MantleWithPoint(double lift = 0) {
+  auto f = TouchingRings();
+  AddIsolatedVertex(f, {-2 - lift, 0, .1}, 300, 204, 600);
+  return f;
+}
+// A complete ring apart from a window between two circles around the axis and
+// two around the tube, or the window alone.
+inline ModelFixture RingWithWindow(bool window = false) {
+  constexpr double kMajor = 3, kFrom = .2, kTo = .7, kLow = -.3, kHigh = .4;
+  const auto at = [](double u, double v) {
+    const double radius = kMajor + std::cos(v);
+    return Vector3{radius * std::cos(u), radius * std::sin(u), std::sin(v)};
+  };
+  const std::vector<unsigned> around =
+      window ? std::vector<unsigned>{0, 1, 2, 3} : std::vector{0u, 3u, 2u, 1u};
+  auto f = Polyhedron(
+      {at(kFrom, kLow), at(kTo, kLow), at(kTo, kHigh), at(kFrom, kHigh)},
+      {around});
+  RemoveNode(f, 700);
+  f.Add(54, 700,
+        {Numbers("center", {0, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector),
+         Numbers("major_radius", {kMajor}), Numbers("minor_radius", {1}),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  // Edges are numbered in the order of the loop and run to the greater vertex.
+  const auto meridian = [&](uint32_t id, double u) {
+    RemoveNode(f, id);
+    f.Add(
+        31, id,
+        {Numbers("center", {kMajor * std::cos(u), kMajor * std::sin(u), 0},
+                 FieldType::kVector),
+         Numbers("normal", {std::sin(u), -std::cos(u), 0}, FieldType::kVector),
+         Numbers("x_axis", {std::cos(u), std::sin(u), 0}, FieldType::kVector),
+         Numbers("radius", {1}),
+         ByteValue("sense", '+', FieldType::kCharacter)});
+  };
+  meridian(window ? 4003 : 4000, kFrom);
+  meridian(window ? 4001 : 4002, kTo);
+  CircleBasis(f, window ? 4002 : 4001, {0, 0, std::sin(kHigh)},
+              kMajor + std::cos(kHigh), '-');
+  CircleBasis(f, window ? 4000 : 4003, {0, 0, std::sin(kLow)},
+              kMajor + std::cos(kLow));
   return f;
 }
 // A disk under a sphere with a single point as another border of the disk.

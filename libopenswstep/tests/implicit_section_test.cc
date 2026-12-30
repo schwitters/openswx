@@ -721,38 +721,39 @@ TEST(AnalyticRegion, BoundsRingBandsAroundTheAxis) {
                                                 1e-7, checks)
                    .ok());
 }
+// A ring around Z, its circles around the axis and around the tube.
+constexpr TorusGeometry kRing{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
+CircleGeometry Parallel(double v) {
+  return {{0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)};
+}
+CircleGeometry Meridian(double u) {
+  return {{3 * std::cos(u), 3 * std::sin(u), 0},
+          {std::sin(u), -std::cos(u), 0},
+          {std::cos(u), std::sin(u), 0},
+          1};
+}
+// The border of a part of the ring, .5 wide around the axis.
+Loop Window(double u, double v, double height, bool clockwise) {
+  const double w = u + .5, top = v + height;
+  return clockwise
+             ? Loop{{Meridian(u), Parallel(top), Meridian(w), Parallel(v)},
+                    {{v, top}, {u, w}, {top, v}, {w, u}}}
+             : Loop{{Parallel(v), Meridian(w), Parallel(top), Meridian(u)},
+                    {{u, w}, {v, top}, {w, u}, {top, v}}};
+}
+// Twice the flux of (p - origin) below V over a whole turn, for origins on Z.
+double RingFlux(Vector3 origin, double v) {
+  const double c = std::cos(v);
+  return 4 * std::numbers::pi *
+         (10 * std::sin(v) + 4.5 * v + .75 * std::sin(2 * v) +
+          origin.z * (3 * c + c * c / 2));
+}
 TEST(AnalyticRegion, BoundsRingBandsWithWindows) {
   constexpr double kPi = std::numbers::pi, a = -.4, b = .6;
-  const TorusGeometry torus{{0, 0, 0}, {0, 0, 1}, 3, 1, {1, 0, 0}};
   const Vector3 origin{0, 0, .5};
-  const auto parallel = [](double v) {
-    return CircleGeometry{
-        {0, 0, std::sin(v)}, {0, 0, 1}, {1, 0, 0}, 3 + std::cos(v)};
-  };
-  const auto meridian = [](double u) {
-    return CircleGeometry{{3 * std::cos(u), 3 * std::sin(u), 0},
-                          {std::sin(u), -std::cos(u), 0},
-                          {std::cos(u), std::sin(u), 0},
-                          1};
-  };
   const auto ring = [&](double v, bool forward) {
-    return Loop{{parallel(v)},
+    return Loop{{Parallel(v)},
                 {forward ? std::pair{0., 2 * kPi} : std::pair{2 * kPi, 0.}}};
-  };
-  const auto window = [&](double u, double v, double height, bool clockwise) {
-    const double w = u + .5, top = v + height;
-    return clockwise
-               ? Loop{{meridian(u), parallel(top), meridian(w), parallel(v)},
-                      {{v, top}, {u, w}, {top, v}, {w, u}}}
-               : Loop{{parallel(v), meridian(w), parallel(top), meridian(u)},
-                      {{u, w}, {v, top}, {w, u}, {top, v}}};
-  };
-  // Twice the flux of (p - origin) below V over a whole turn.
-  const auto flux = [&](double v) {
-    const double c = std::cos(v);
-    return 4 * kPi *
-           (10 * std::sin(v) + 4.5 * v + .75 * std::sin(2 * v) +
-            origin.z * (3 * c + c * c / 2));
   };
   const auto validate = [&](bool outer, bool natural,
                             const std::vector<Loop>& windows) {
@@ -761,7 +762,7 @@ TEST(AnalyticRegion, BoundsRingBandsWithWindows) {
     for (const auto& w : windows) loops.push_back(w.Curves());
     loops.push_back(y.Curves());
     uint64_t checks = 100000000;
-    return internal::ValidateAnalyticRegion(loops, torus, natural, origin, 1e-7,
+    return internal::ValidateAnalyticRegion(loops, kRing, natural, origin, 1e-7,
                                             checks);
   };
   for (const bool outer : {false, true})
@@ -769,13 +770,16 @@ TEST(AnalyticRegion, BoundsRingBandsWithWindows) {
       for (const double turn : {-2 * kPi, 0., 2 * kPi}) {
         SCOPED_TRACE(::testing::Message() << outer << natural << turn);
         const double v = outer ? -.1 : 2.5, height = outer ? .3 : 1;
-        const std::vector windows{window(.2, v + turn, height, natural),
-                                  window(2, v + turn, height, natural)};
+        const std::vector windows{Window(.2, v + turn, height, natural),
+                                  Window(2, v + turn, height, natural)};
         const auto region = validate(outer, natural, windows);
         ASSERT_TRUE(region.ok()) << region.error().message;
-        const double band = outer ? flux(b) - flux(a)
-                                  : flux(a + 2 * kPi) - flux(b),
-                     expected = band - (flux(v + height) - flux(v)) / (2 * kPi);
+        const double band = outer ? RingFlux(origin, b) - RingFlux(origin, a)
+                                  : RingFlux(origin, a + 2 * kPi) -
+                                        RingFlux(origin, b),
+                     expected = band - (RingFlux(origin, v + height) -
+                                        RingFlux(origin, v)) /
+                                           (2 * kPi);
         const auto& volume = region.value().patch.volume6;
         EXPECT_LE(volume.low, expected);
         EXPECT_GE(volume.high, expected);
@@ -784,14 +788,60 @@ TEST(AnalyticRegion, BoundsRingBandsWithWindows) {
         // border.
         const double other = outer ? 2.5 : -.1;
         EXPECT_FALSE(
-            validate(outer, natural, {window(.2, other, .3, natural)}).ok());
+            validate(outer, natural, {Window(.2, other, .3, natural)}).ok());
         EXPECT_FALSE(validate(outer, natural,
-                              {window(.2, v, height, natural),
-                               window(.3, v + .1, height / 2, natural)})
+                              {Window(.2, v, height, natural),
+                               Window(.3, v + .1, height / 2, natural)})
                          .ok());
         EXPECT_FALSE(
-            validate(outer, natural, {window(.2, .5, .3, natural)}).ok());
+            validate(outer, natural, {Window(.2, .5, .3, natural)}).ok());
       }
+}
+TEST(AnalyticRegion, BoundsWholeRingsWithWindows) {
+  constexpr double kPi = std::numbers::pi;
+  const Vector3 origin{0, 0, .5};
+  const auto validate = [&](bool natural, const std::vector<Loop>& windows) {
+    std::vector<std::vector<internal::PlanarCurve>> loops;
+    for (const auto& w : windows) loops.push_back(w.Curves());
+    uint64_t checks = 100000000;
+    return internal::ValidateAnalyticRegion(loops, kRing, natural, origin, 1e-7,
+                                            checks);
+  };
+  const auto part = [&](double v, double height) {
+    return (RingFlux(origin, v + height) - RingFlux(origin, v)) / (4 * kPi);
+  };
+  const double whole = RingFlux(origin, 2 * kPi) - RingFlux(origin, 0);
+  for (const bool natural : {false, true})
+    // The second window is inside the tube or across its seam.
+    for (const double v : {2.5, -.5, 2 * kPi - .5, kPi - .5}) {
+      SCOPED_TRACE(::testing::Message() << natural << ' ' << v);
+      const auto one = validate(natural, {Window(.2, v, 1, natural)}),
+                 two = validate(natural, {Window(.2, v, 1, natural),
+                                          Window(-.4, .3, .7, natural)});
+      ASSERT_TRUE(one.ok()) << one.error().message;
+      ASSERT_TRUE(two.ok()) << two.error().message;
+      // `part` belongs to half a unit around the axis.
+      const double expected = whole - part(v, 1);
+      const auto &first = one.value().patch.volume6,
+                 &second = two.value().patch.volume6;
+      EXPECT_FALSE(one.value().outer_loop.has_value());
+      EXPECT_LE(first.low, expected);
+      EXPECT_GE(first.high, expected);
+      EXPECT_LT(first.high - first.low, 1);
+      EXPECT_LE(second.low, expected - part(.3, .7));
+      EXPECT_GE(second.high, expected - part(.3, .7));
+      // One window within another, also a turn further, and one across it.
+      EXPECT_FALSE(validate(natural, {Window(.2, v, 1, natural),
+                                      Window(.2, v + 2 * kPi, 1, natural)})
+                       .ok());
+      EXPECT_FALSE(validate(natural, {Window(.2, v, 1, natural),
+                                      Window(.4, v + .3, .3, natural)})
+                       .ok());
+      // The other direction encloses the window itself.
+      const auto patch = validate(natural, {Window(.2, v, 1, !natural)});
+      ASSERT_TRUE(patch.ok()) << patch.error().message;
+      EXPECT_TRUE(patch.value().outer_loop.has_value());
+    }
 }
 TEST(AnalyticRegion, BoundsWindowsInBarrels) {
   // A negative major radius selects the inner sheet of a spindle torus.
