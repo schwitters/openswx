@@ -7,6 +7,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
 
 #include "openparasolid/evaluate.h"
 
@@ -26,18 +27,29 @@ long double Norm(Vec v) { return std::hypot(v[0], v[1], v[2]); }
 Result<SpunTorus> Unsupported(const char* message) {
   return Result<SpunTorus>::Err({ErrorCode::kUnsupportedFormat, 0, message});
 }
-// Whether the arc of a unit circle at the distance `major` from the axis is all
-// of it on the side of its centre. `x` and `y` are the parts of the axes of the
-// circle along the direction to the centre.
-bool EndsAtAxis(long double first, long double last, long double major,
-                long double x, long double y) {
+// The part of a circle on one side of the axis.
+enum class Side { kCentre, kOpposite };
+// The side of the axis that an arc of a unit circle at the distance `major`
+// from the axis covers completely, if it does. `x` and `y` are the parts of the
+// axes of the circle along the direction to the centre.
+std::optional<Side> CoveredSide(long double first, long double last,
+                                long double major, long double x,
+                                long double y) {
   constexpr long double kTurn = 2 * std::numbers::pi_v<long double>,
                         kTolerance = 1e-9L;
-  if (!(major < 1) || !(first < last) || !(last - first < kTurn)) return false;
-  const auto middle =
-      std::remainder(std::midpoint(first, last) - std::atan2(y, x), kTurn);
-  return std::abs(middle) <= kTolerance &&
-         std::abs(major + std::cos((last - first) / 2)) <= kTolerance;
+  if (!(major < 1) || !(first < last) || !(last - first < kTurn))
+    return std::nullopt;
+  const auto from_centre = [&](long double direction) {
+    return std::abs(std::remainder(
+        std::midpoint(first, last) - std::atan2(y, x) - direction, kTurn));
+  };
+  const auto reach = std::cos((last - first) / 2);
+  if (from_centre(0) <= kTolerance && std::abs(major + reach) <= kTolerance)
+    return Side::kCentre;
+  if (from_centre(kTurn / 2) <= kTolerance &&
+      std::abs(major - reach) <= kTolerance)
+    return Side::kOpposite;
+  return std::nullopt;
 }
 }  // namespace
 Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
@@ -47,9 +59,15 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
   if (!std::isfinite(tolerance) || tolerance <= 0)
     return Return::Err({ErrorCode::kInvalidOptions, 0,
                         "Spun torus tolerance must be positive and finite"});
-  const bool bounded = spun.start_parameter && spun.end_parameter;
-  if (!bounded && (spun.start_parameter || spun.end_parameter))
+  if (spun.start_parameter.has_value() != spun.end_parameter.has_value())
     return Unsupported("Bounded spun profiles need parameter-domain mapping");
+  // Bounds a whole turn apart do not restrict the circle.
+  constexpr long double kTurn = 2 * std::numbers::pi_v<long double>,
+                        kTurnTolerance = 1e-9L;
+  const bool bounded =
+      spun.start_parameter &&
+      !(std::abs(static_cast<long double>(*spun.end_parameter) -
+                 *spun.start_parameter - kTurn) <= kTurnTolerance);
   // Reuse the reader's complete circle-frame validation, not sampled
   // membership.
   const auto sample = EvaluateCurve(GeometryPayload{circle}, 0);
@@ -75,14 +93,27 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
   }
   const auto major = Norm(radial);
   if (!std::isfinite(major) || circle.radius <= tolerance ||
-      (bounded ? major <= tolerance : major - circle.radius <= tolerance))
+      (bounded ? major <= tolerance : circle.radius - major > tolerance))
     return Unsupported("Spun circle does not generate a regular ring torus");
   for (auto& value : radial) value /= major;
-  if (bounded &&
-      !EndsAtAxis(*spun.start_parameter, *spun.end_parameter,
-                  major / circle.radius, Dot(Components(circle.x_axis), radial),
-                  Dot(Cross(normal, Components(circle.x_axis)), radial)))
-    return Unsupported("Bounded spun profiles need parameter-domain mapping");
+  // With the inner sheet, `radial` becomes the direction to its outer meridian,
+  // away from the centre of the circle.
+  bool inner = false;
+  if (bounded) {
+    const auto side = CoveredSide(
+        *spun.start_parameter, *spun.end_parameter, major / circle.radius,
+        Dot(Components(circle.x_axis), radial),
+        Dot(Cross(normal, Components(circle.x_axis)), radial));
+    if (!side)
+      return Unsupported("Bounded spun profiles need parameter-domain mapping");
+    if (*side == Side::kOpposite) {
+      // The widest part of a thin inner sheet must not vanish.
+      if (circle.radius - major <= tolerance)
+        return Unsupported("Spun circle does not generate a regular lemon");
+      inner = true;
+      for (auto& value : radial) value = -value;
+    }
+  }
   const auto expected_normal = Cross(unit, radial);
   const auto orientation = Dot(normal, expected_normal);
   Vec difference{};
@@ -109,15 +140,16 @@ Result<SpunTorus> RecognizeSpunTorus(const SpunSurfaceGeometry& spun,
                    static_cast<double>(v[2])};
   };
   const TorusGeometry torus{narrow(projected), narrow(unit),
-                            static_cast<double>(major), circle.radius,
-                            narrow(radial)};
+                            static_cast<double>(inner ? -major : major),
+                            circle.radius, narrow(radial)};
   const auto rounding = [](Vec exact, Vector3 rounded) {
     const auto actual = Components(rounded);
     for (std::size_t i = 0; i < 3; ++i) exact[i] -= actual[i];
     return Norm(exact);
   };
   const auto output_error =
-      rounding(projected, torus.center) + std::abs(major - torus.major_radius) +
+      rounding(projected, torus.center) +
+      std::abs(major - std::abs(torus.major_radius)) +
       (major + circle.radius) *
           (rounding(unit, torus.axis) + rounding(radial, torus.x_axis));
   if (displacement + output_error > tolerance)

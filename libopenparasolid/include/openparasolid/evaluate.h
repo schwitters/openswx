@@ -235,8 +235,9 @@ struct SurfaceParameterSeed {
 /// It also supports circular pole-to-pole meridians centered on the spin axis
 /// (spherical support), with both profile bounds selecting one half-turn and
 /// placing its endpoints at the poles. These bounds select the source polar
-/// branch; horn/spindle rings and incomplete or repeated meridians remain
-/// unsupported. Polar spin angles are nonunique at the poles.
+/// branch. Arcs on one side of the spin axis and complete circles that touch it
+/// are supported, too; other spindle rings and incomplete or repeated
+/// meridians remain unsupported. Polar spin angles are nonunique at the poles.
 /// Elliptic profiles in a plane parallel to the spin axis are inverted too, if
 /// the ring stays regular; that plane may miss the axis by an offset.
 /// It preserves source profile bounds and refines against the source evaluator:
@@ -261,11 +262,11 @@ struct SurfaceParameterSeed {
 /// certificate for A'W-AW' on every span, with at most one million estimated
 /// proof operations. All valid interior multiplicities are supported; original
 /// homogeneous controls/weights and knots remain unchanged (XT 5.2.1.4:
-/// B_CURVE, p. 38; 5.2.2.10: Swept_surf, p. 67). Higher-degree rational, closed,
-/// periodic and uncertified sections remain unsupported.
-/// Finite seeds do not change this unique branch. The final 3D membership
-/// residual uses the caller's unchanged tolerance; no closest-point claim is
-/// made. Other swept profiles remain unsupported.
+/// B_CURVE, p. 38; 5.2.2.10: Swept_surf, p. 67). Higher-degree rational,
+/// closed, periodic and uncertified sections remain unsupported. Finite seeds
+/// do not change this unique branch. The final 3D membership residual uses the
+/// caller's unchanged tolerance; no closest-point claim is made. Other swept
+/// profiles remain unsupported.
 ///
 /// @see @ref xt_surfaces "XT 5.2.2: Surfaces (p. 53)", @ref xt_spun
 /// "XT 5.2.2.11: Spun_surf (p. 68)", @ref xt_swept

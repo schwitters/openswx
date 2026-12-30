@@ -2367,15 +2367,73 @@ TEST(OpenSwStep, RejectsNonmeridionalAndBoundedSpunProfiles) {
   bad = circle;
   bad.center = {3, 1, 0};
   require_unsupported(spun, bad);
-  for (double radius : {3., 4.}) {
-    bad = circle;
-    bad.radius = radius;
-    require_unsupported(spun, bad);
-  }
+  // The circle crosses the axis.
+  bad = circle;
+  bad.radius = 4;
+  require_unsupported(spun, bad);
   auto axis = spun;
   axis.axis.z = 2;
   EXPECT_FALSE(internal::RecognizeSpunTorus(axis, circle, 1e-7).ok());
   EXPECT_FALSE(internal::RecognizeSpunTorus(spun, circle, 0).ok());
+}
+TEST(OpenSwStep, RecognizesSheetsOfSpunCirclesAtTheAxis) {
+  constexpr double kPi = std::numbers::pi, kMajor = .5, kPhase = .7;
+  const double half = std::acos(kMajor);
+  SpunSurfaceGeometry spun;
+  spun.axis = {0, 0, 1};
+  for (const bool reversed : {false, true}) {
+    // The centre is at the angle kPhase of the circle, seen from the axis.
+    const Vector3 normal{0, reversed ? -1. : 1., 0};
+    const auto circle = [&](double major) {
+      return CircleGeometry{
+          {major, 0, 0},
+          normal,
+          {std::cos(kPhase), 0, (reversed ? -1 : 1) * std::sin(kPhase)},
+          1};
+    };
+    // The arc on the other side of the axis than the centre.
+    spun.start_parameter = kPhase + kPi - half;
+    spun.end_parameter = kPhase + kPi + half;
+    const auto lemon = internal::RecognizeSpunTorus(spun, circle(kMajor), 1e-7);
+    ASSERT_TRUE(lemon.ok()) << lemon.error().message;
+    const auto& torus = lemon.value().geometry;
+    EXPECT_TRUE(lemon.value().spindle);
+    EXPECT_DOUBLE_EQ(torus.major_radius, -kMajor);
+    EXPECT_DOUBLE_EQ(torus.minor_radius, 1);
+    EXPECT_DOUBLE_EQ(torus.x_axis.x, -1);
+    // The circle runs against the outer normal on this side.
+    EXPECT_EQ(lemon.value().same_normal, reversed);
+    for (const double part : {.1, .5, .8}) {
+      const auto point = EvaluateCurve(
+          GeometryPayload{circle(kMajor)},
+          std::lerp(*spun.start_parameter, *spun.end_parameter, part));
+      ASSERT_TRUE(point.ok());
+      const auto& p = point.value().position;
+      EXPECT_LT(p.x, 0);
+      EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) + kMajor, p.z), 1, 1e-12);
+    }
+    // Shorter arcs and sheets thinner than the tolerance.
+    *spun.end_parameter -= .1;
+    EXPECT_FALSE(internal::RecognizeSpunTorus(spun, circle(kMajor), 1e-7).ok());
+    const double thin = std::acos(1 - .5e-7);
+    spun.start_parameter = kPhase + kPi - thin;
+    spun.end_parameter = kPhase + kPi + thin;
+    EXPECT_FALSE(
+        internal::RecognizeSpunTorus(spun, circle(1 - .5e-7), 1e-7).ok());
+    // Bounds a whole turn apart are no restriction, also if the circle touches
+    // the axis.
+    spun.start_parameter = -kPi;
+    spun.end_parameter = kPi;
+    for (const double major : {3., 1., 1 - .5e-7}) {
+      const auto ring = internal::RecognizeSpunTorus(spun, circle(major), 1e-7);
+      ASSERT_TRUE(ring.ok()) << ring.error().message;
+      EXPECT_FALSE(ring.value().spindle);
+      EXPECT_DOUBLE_EQ(ring.value().geometry.major_radius, major);
+      EXPECT_EQ(ring.value().same_normal, !reversed);
+    }
+    EXPECT_FALSE(
+        internal::RecognizeSpunTorus(spun, circle(1 - 2e-7), 1e-7).ok());
+  }
 }
 TEST(OpenSwStep, PreservesSplitCircularTorusCutsAndSourceTopology) {
   for (const auto& fixture : {test::SplitToroidalBand(),
@@ -4419,6 +4477,25 @@ TEST(OpenSwStep, ExportsSpindleBandsWithArcsUpToTheAxis) {
   // Other bounded arcs are not mapped.
   EXPECT_FALSE(Export(test::SpunSpindleBand(true, .1)).ok());
 }
+TEST(OpenSwStep, ExportsSpunLemonsAndHorns) {
+  for (const auto& source :
+       {test::SpunBarrelBand(),
+        test::RotateAndTranslate(test::SpunBarrelBand())}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 3u);
+    EXPECT_EQ(result.value().statistics.solids, 1u);
+    EXPECT_NE(result.value().text.find("=DEGENERATE_TOROIDAL_SURFACE("),
+              std::string::npos);
+    EXPECT_NE(result.value().text.find(",0.5,1.,.F.)"), std::string::npos);
+    CheckReferences(result.value());
+  }
+  EXPECT_FALSE(Export(test::SpunBarrelBand(true, .1)).ok());
+  const auto horn = Export(test::SpunHornBand());
+  ASSERT_TRUE(horn.ok()) << horn.error().message;
+  EXPECT_NE(horn.value().text.find("=TOROIDAL_SURFACE("), std::string::npos);
+  CheckReferences(horn.value());
+}
 TEST(OpenSwStep, ExportsHolesThatTouchTheirOuterLoopAtAVertex) {
   for (const auto& source :
        {test::TouchingTube(), test::RotateAndTranslate(test::TouchingTube())}) {
@@ -4543,8 +4620,13 @@ TEST(OpenSwStep, ExportsEdgesWithinTheirOwnToleranceOnRequest) {
   const auto accurate = Export(loft(0, 2.1e-5), options);
   ASSERT_TRUE(accurate.ok()) << accurate.error().message;
   EXPECT_EQ(accurate.value().statistics.length_uncertainty, 1e-6);
-  // The gap is wider than stored, or the stored one than allowed.
-  EXPECT_FALSE(Export(loft(kBow, 1e-5), options).ok());
+  // Both curves can be off by the stored value.
+  const auto apart = Export(loft(kBow, 1e-5), options);
+  ASSERT_TRUE(apart.ok()) << apart.error().message;
+  EXPECT_GE(apart.value().statistics.length_uncertainty, 2.1e-5);
+  EXPECT_LT(apart.value().statistics.length_uncertainty, 2.5e-5);
+  // The gap is much wider than stored, or the stored one than allowed.
+  EXPECT_FALSE(Export(loft(kBow, 4e-6), options).ok());
   EXPECT_FALSE(Export(loft(6e-5, 7e-5), options).ok());
   options.use_source_edge_tolerances = false;
   EXPECT_FALSE(Export(loft(kBow, 2.1e-5), options).ok());

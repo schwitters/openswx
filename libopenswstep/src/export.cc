@@ -155,7 +155,7 @@ Result<BodyShape> ExportShapeWithRetries(const openparasolid::Model& model,
   // Details of the body can be finer than its worst edges and vertices. These
   // then get their own tolerance. In such bodies, the curves of
   // some other edges are a little farther apart than their tolerance claims.
-  if (std::max(stored.edge, stored.vertex) > options.tolerance) {
+  if (std::max(2 * stored.edge, stored.vertex) > options.tolerance) {
     for (const double factor : {1., 2.5}) {
       auto own = requested;
       own.binding.face.join_at_vertices = true;

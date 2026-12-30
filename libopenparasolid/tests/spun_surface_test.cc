@@ -140,6 +140,32 @@ TEST(ParasolidSpunSurface, InvertsArcsOnOneSideOfTheAxis) {
     EXPECT_EQ(inverse.error().code, ErrorCode::kUnsupportedFormat);
   }
 }
+TEST(ParasolidSpunSurface, InvertsCirclesThatTouchTheAxis) {
+  constexpr double kPi = std::numbers::pi;
+  for (const auto& [major, bounded] :
+       {std::pair{1., true}, std::pair{1 - 1e-8, true},
+        std::pair{1 + 1e-8, true}, std::pair{1., false},
+        std::pair{1 - 1e-8, false}}) {
+    ModelFixture f;
+    if (bounded)
+      Spun(f, 1, -kPi, kPi);
+    else
+      Spun(f);
+    Circle(f, {major, 0, 0});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (const double u : {-2.8, -1., 0., 2., 3.})
+      for (const double v : {-2.7, 0., .6}) {
+        const auto at = EvaluateSurface(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(at.ok()) << at.error().message;
+        const auto inverse =
+            InvertSurface(model.value(), NodeId{20}, at.value().position, 1e-9);
+        ASSERT_TRUE(inverse.ok()) << inverse.error().message;
+        EXPECT_NEAR(inverse.value().u, u, 1e-7);
+        EXPECT_NEAR(std::remainder(inverse.value().v - v, 2 * kPi), 0, 1e-7);
+      }
+  }
+}
 TEST(ParasolidSpunSurface, InvertsEllipticRingsAlsoBesideTheAxis) {
   // A tilted ellipse, planes that miss the axis, and an oblique axis.
   const double c = std::cos(.4), s = std::sin(.4);
@@ -380,7 +406,7 @@ TEST(ParasolidSpunSurface, InversionRestrictsProfilesToRegularMeridianRings) {
     ModelFixture f;
     Spun(f);
     if (kind == 0) Line(f);
-    if (kind == 1) Circle(f, {1, 0, 0});
+    if (kind == 1) Circle(f, {.99, 0, 0});
     if (kind == 2) Circle(f, {.5, 0, 0});
     if (kind == 3) Circle(f, {3, 0, 0}, {0, 0, 1});
     const auto model = ModelBuilder::Build(f.report);

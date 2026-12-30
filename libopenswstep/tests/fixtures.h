@@ -3158,6 +3158,33 @@ inline ModelFixture SpunSpindleBand(bool solid = true, double shorter = 0) {
   }
   return f;
 }
+// A band of a horn torus, spun from a complete circle that touches the axis.
+inline ModelFixture SpunHornBand() {
+  auto f = SpunToroidalBand(NonringToroidalBand(1));
+  for (auto& node : f.report.nodes)
+    if (node.index == 9000) node.fields[0].values = {1., 0., 0.};
+  return f;
+}
+// A barrel whose mantle is a spun arc of the inner sheet of a spindle torus,
+// from pole to pole. The arc ends `shorter` before the second one.
+inline ModelFixture SpunBarrelBand(bool solid = true, double shorter = 0) {
+  constexpr double kMajor = -.5;
+  auto f =
+      SpunToroidalBand(NonringToroidalBand(kMajor, solid, false, false, .8));
+  const double half = std::acos(-kMajor);
+  for (auto& node : f.report.nodes) {
+    // The centre is on the other side of the axis than the arc.
+    if (node.index == 9000) node.fields[0].values = {kMajor, 0., 0.};
+    if (node.index != 702) continue;
+    const auto& fields = f.report.schemas[node.schema_index].definition.fields;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      if (fields[i].name == "start_param") node.fields[i].values = {-half};
+      if (fields[i].name == "end_param")
+        node.fields[i].values = {half - shorter};
+    }
+  }
+  return f;
+}
 // A plate with an open tube on it. The circle between them touches the middle
 // of an edge of the plate, and one loop runs along both. `turn` moves the
 // centre around the common vertex, `depth` is the length of the plate.

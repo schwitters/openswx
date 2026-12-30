@@ -547,7 +547,7 @@ TEST(ParasolidIntersectionEvaluate,
 TEST(ParasolidIntersectionEvaluate, SpunChartsRetainExplicitProfileFailures) {
   for (int bad = 0; bad < 3; ++bad) {
     ModelFixture f;
-    SpunRing(f, false, false, false, bad == 0 ? 1 : 3);
+    SpunRing(f, false, false, false, bad == 0 ? .5 : 3);
     for (auto& node : f.report.nodes) {
       const auto& fields =
           f.report.schemas[node.schema_index].definition.fields;

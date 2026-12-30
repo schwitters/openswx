@@ -1442,6 +1442,9 @@ int main(int argc, char** argv) {
                                                                                         {"spun-spline-rational", test::SpunSplineQuarter(test::SpunProfile::kRational)},
                                                                                         {"spindle-spun", test::SpunSpindleBand()},
                                                                                         {"spindle-spun-sheet", test::SpunSpindleBand(false)},
+                                                                                        {"barrel-spun", test::SpunBarrelBand()},
+                                                                                        {"barrel-spun-oblique", test::RotateAndTranslate(test::SpunBarrelBand())},
+                                                                                        {"horn-spun", test::SpunHornBand()},
                                                                                         {"cylinder-spline-mantle", test::SplineMantleCylinder()},
                                                                                         {"spindle-overhang",
                                                                                          test::NonringToroidalBand(

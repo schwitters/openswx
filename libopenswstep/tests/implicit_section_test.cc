@@ -244,10 +244,22 @@ TEST(ImplicitSection, ReconstructsSectionsOfBarrels) {
     // The outer sheet has the radius - kMajor here.
     EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - kMajor, p.z), kMinor, 1e-7);
   }
-  // The sheets of a horn torus meet in a point.
+  // The sheets of a horn torus meet in a point, which this section contains.
+  // The curve stays away from it.
   checks = 10000000;
   const auto horn = Recover(true, checks, 0, false, 1, 1);
-  ASSERT_FALSE(horn.ok());
+  ASSERT_TRUE(horn.ok()) << horn.error().message;
+  const auto& around = std::get<NurbsCurveGeometry>(horn.value().geometry);
+  for (unsigned i = 0; i <= 300; ++i) {
+    const auto value =
+        EvaluateCurve(around, std::lerp(around.axis.knots.front(),
+                                        around.axis.knots.back(), i / 300.));
+    ASSERT_TRUE(value.ok());
+    const auto p = value.value().position;
+    EXPECT_NEAR(.3 * p.x + p.z, 0, 1e-10);
+    EXPECT_GT(std::hypot(p.x, p.y), 1.5);
+    EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - 1, p.z), 1, 1e-7);
+  }
 }
 TEST(ImplicitSection, RejectsUnpairedAndUnboundedRequests) {
   for (unsigned bad = 1; bad <= 9; ++bad) {

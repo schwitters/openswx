@@ -257,7 +257,6 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     out.radius = sphere->radius;
   } else {
     TorusGeometry torus;
-    bool spindle = false;
     if (const auto* t = std::get_if<TorusGeometry>(&source.payload))
       torus = *t;
     else if (const auto* s =
@@ -286,7 +285,6 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
             RecognizeSpunTorus(*s, *circle, tolerance / 32);
         if (!recognized.ok()) return Result<Implicit>::Err(recognized.error());
         torus = recognized.value().geometry;
-        spindle = recognized.value().spindle;
       } else {
         return Result<Implicit>::Err(
             Unsupported("Implicit section spun profile is not a conic"));
@@ -297,10 +295,9 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
     // The sheets of a spindle torus have the same implicit function, which does
     // not depend on the sign of the major radius either. The ends of every
     // piece are solved on the sheet of the surface, and the trace in its tube
-    // is unique. A horn torus has a singular point between its sheets.
-    if (torus.minor_radius <= tolerance ||
-        (!spindle && std::abs(std::abs(torus.major_radius) -
-                              torus.minor_radius) <= tolerance))
+    // is unique. The proof of a piece fails at the singular point of a horn
+    // torus, where the derivative vanishes.
+    if (torus.minor_radius <= tolerance)
       return Result<Implicit>::Err(
           Unsupported("Implicit section needs a regular torus"));
     out.torus = true;

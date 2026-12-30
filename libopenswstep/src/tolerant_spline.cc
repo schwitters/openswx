@@ -817,16 +817,24 @@ Result<std::vector<IntersectionCurveRecovery>> RecoverTolerantSplines(
     const bool failed = recovered.ok() ? !recovered.value() && traced_edges
                                        : recovered.error().code ==
                                              ErrorCode::kUnsupportedFormat;
-    if (failed && stored > tolerance && stored <= max_edge_tolerance) {
-      // The comparison needs some room beyond the stored value.
+    if (failed && stored <= max_edge_tolerance) {
+      // Each curve can be off by the stored value, so that two of them are up
+      // to twice as far apart, and more where the faces meet at a small angle.
+      // The comparison needs some room beyond that.
       constexpr double kRoom = 1.125;
-      auto coarse =
-          Recover(model, NodeId{id}, fins, vertices, tolerance,
-                  std::min(kRoom * stored, max_edge_tolerance),
-                  max_edge_tolerance, true, replace_splines, remaining_checks);
-      if (coarse.ok() ? coarse.value().has_value()
-                      : coarse.error().code == ErrorCode::kResourceLimit)
+      for (const double factor : {1., 2., 4.}) {
+        const double limit =
+            std::min(kRoom * factor * stored, max_edge_tolerance);
+        if (limit <= tolerance) continue;
+        auto coarse = Recover(model, NodeId{id}, fins, vertices, tolerance,
+                              limit, max_edge_tolerance, true, replace_splines,
+                              remaining_checks);
+        if (coarse.ok() ? !coarse.value().has_value()
+                        : coarse.error().code != ErrorCode::kResourceLimit)
+          continue;
         recovered = std::move(coarse);
+        break;
+      }
     }
     if (!recovered.ok())
       return Return::Err({recovered.error().code, recovered.error().offset,

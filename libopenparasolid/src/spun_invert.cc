@@ -99,9 +99,15 @@ Result<SurfaceParameterSeed> SphericalStart(const SpunSurfaceGeometry& spun,
 int ArcSide(const SpunSurfaceGeometry& spun, long double major,
             long double radius, long double x, long double y) {
   constexpr long double kTurn = 2 * std::numbers::pi_v<long double>;
+  // A circle that touches the axis can cross it by the inaccuracy of its
+  // radius. The refinement measures the error of this choice.
+  constexpr long double kTouching = 1e-6L;
+  const bool touching = std::abs(major - radius) <= kTouching * radius;
+  if (!spun.start_parameter && !spun.end_parameter) return touching ? 1 : 0;
   if (!spun.start_parameter || !spun.end_parameter) return 0;
   const long double first = *spun.start_parameter, last = *spun.end_parameter;
   if (!(first < last)) return 0;
+  if (touching && last - first >= kTurn - kTouching) return 1;
   const auto distance = [&](long double u) {
     return major + radius * (x * std::cos(u) + y * std::sin(u));
   };
