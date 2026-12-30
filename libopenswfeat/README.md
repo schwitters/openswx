@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges and the repeated features of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -76,6 +76,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends and starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
+| Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Some patterns have no list of features where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
@@ -262,6 +263,25 @@ in front of them.
 The references to the selected edges follow. They have the same fields behind those
 that all references begin with, or only the number of an edge of the list. References
 of dimensions look the same as those of edges. This is why only the list is used.
+
+## Patterns and mirrors
+
+The classes `moLPattern_c`, `moCirPattern_c`, `moMirrorPattern_c`, `moSketchPattern_c`,
+`moCurvePattern_c` and `moAPattern_c` have a list of the features that they repeat:
+
+| Size | Contents |
+| --- | --- |
+| 2 | Tag |
+| 2 | u16 number of features |
+| 2 each | Number of the feature in the stream |
+| 2 | The same tag again |
+| 6 | u16 zero, u32 one |
+
+These numbers count the classes and objects of the stream and are not the object
+numbers of the features. How the features are found is described in
+`src/pattern_stream.cc`. The result was compared with the steps of the faces, which
+name the copied feature as well. A pattern can repeat another pattern. Its faces then
+have the steps of both.
 
 ## Sketches
 

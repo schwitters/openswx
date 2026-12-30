@@ -174,6 +174,16 @@ TEST(FeatureJsonTest, FindsTheFacesOfEdges) {
   EXPECT_EQ(sides[1]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesRepeatedFeatures) {
+  Feature feature;
+  feature.repeated_features = {{{FeatureId{30}, 0}, {FeatureId{32}, 2}}, 1};
+  const Json written =
+      PartToJson("a", TreeWith(feature), NoDocument(),
+                 {})["configurations"][0]["features"][0]["repeated_features"];
+  EXPECT_EQ(written["features"], Json::array({30, 32}));
+  EXPECT_EQ(written["unreadable"], 1);
+}
+
 TEST(FeatureJsonTest, WritesConfigurationsWithoutFeatures) {
   openswfeat::FeatureTree tree;
   tree.configurations.emplace_back().states = {

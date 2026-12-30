@@ -18,6 +18,7 @@
 #include "openswfeat/extrusion.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/hole.h"
+#include "openswfeat/pattern.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/sketch.h"
 #include "openswx/container.h"
@@ -76,6 +77,11 @@ struct Feature {
   /// Face fillets, full round fillets and chamfers of a vertex are always
   /// absent, as they do not start from edges.
   std::optional<ReplacedEdges> replaced_edges;
+  /// What a pattern or a mirror repeats. Absent for other features, and for a
+  /// pattern if it cannot be read for certain. The latter is reported as
+  /// LimitationCode::kUnreadablePatterns, also if only some features are
+  /// missing.
+  std::optional<RepeatedFeatures> repeated_features;
   /// Geometry of a plane sketch. Absent for other features, and for a sketch if
   /// it is not stored or cannot be read for certain. The latter two are
   /// reported as LimitationCode::kSketchesWithoutGeometry and
@@ -137,6 +143,8 @@ enum class LimitationCode {
   kUnreadableRevolutions,
   /// Some edges of fillets and chamfers of a configuration cannot be read.
   kUnreadableEdges,
+  /// What some patterns and mirrors of a configuration repeat cannot be read.
+  kUnreadablePatterns,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
   /// Some plane sketches of a configuration cannot be read.

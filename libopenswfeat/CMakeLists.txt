@@ -23,6 +23,7 @@ add_library(openswfeat STATIC
   src/face_reader.cc
   src/hole_stream.cc
   src/object_search.cc
+  src/pattern_stream.cc
   src/reference_stream.cc
   src/revolution_stream.cc
   src/sketch_curve_stream.cc
@@ -88,6 +89,7 @@ if(BUILD_TESTING)
     tests/feature_tree_test.cc
     tests/hole_test.cc
     tests/options_test.cc
+    tests/pattern_test.cc
     tests/revolution_test.cc
     tests/sketch_curve_test.cc
     tests/sketch_relation_test.cc

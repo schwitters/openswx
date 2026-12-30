@@ -20,6 +20,7 @@
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
+#include "pattern_stream.h"
 #include "revolution_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
@@ -382,6 +383,55 @@ void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
   result.unreadable_edges = unreadable.size();
 }
 
+// Reads what patterns and mirrors repeat. Those that are stored several times
+// must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadPatterns(std::span<const uint8_t> data,
+                  const std::vector<ClassDeclaration>& declarations,
+                  const ResolvedClasses& classes,
+                  const std::vector<StoredFeature>& stored,
+                  FeatureStream& result) {
+  if (std::ranges::none_of(result.features, [](const Feature& feature) {
+        return RepeatsFeatures(feature.class_name);
+      }))
+    return;
+  std::vector<FeaturePlace> places;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index] = stored[i];
+    places.push_back(ToFeaturePlace(
+        result.features[index], index, begin,
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size()));
+  }
+  const FeatureNumbers numbers(data, declarations, classes, places);
+  std::set<std::size_t> read, unreadable;
+  for (const auto& place : places) {
+    auto& feature = result.features[place.feature_index];
+    if (!RepeatsFeatures(feature.class_name)) continue;
+    std::optional<RepeatedFeatures> repeated;
+    if (const auto list = ReadRepeatedNumbers(
+            data.subspan(place.begin, place.end - place.begin))) {
+      repeated.emplace();
+      std::set<std::size_t> found;
+      for (const uint32_t number : *list) {
+        const auto index = numbers.Find(number, place.begin);
+        // Each feature is only repeated once.
+        if (index && *index < place.feature_index &&
+            found.insert(*index).second)
+          repeated->features.push_back({result.features[*index].id, *index});
+        else
+          ++repeated->unreadable;
+      }
+    }
+    const bool is_new = read.insert(place.feature_index).second;
+    if (!is_new && feature.repeated_features != repeated) repeated.reset();
+    if (!repeated || repeated->unreadable > 0)
+      unreadable.insert(place.feature_index);
+    feature.repeated_features = std::move(repeated);
+  }
+  result.unreadable_patterns = unreadable.size();
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -443,6 +493,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].unreadable_dimensions = std::move(unreadable);
   }
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
+  ReadPatterns(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;
