@@ -19,6 +19,7 @@
 #include "openswx/saved_geometry.h"
 #include "part_colour.h"
 #include "step_writer.h"
+#include "threads.h"
 
 namespace openswstep {
 namespace {
@@ -107,12 +108,14 @@ struct Occurrence {
 struct Shapes {
   std::string representation;
   std::vector<Id> items;
+  std::vector<internal::ThreadFace> thread_faces;
 };
 struct Product {
   std::string name, configuration;
   bool assembly = false;
   std::vector<Shapes> shapes;
   std::vector<Occurrence> occurrences;
+  std::vector<openswfeat::Thread> threads;
 };
 bool IsRigid(const std::array<double, 16>& t) {
   for (const double value : t)
@@ -204,9 +207,8 @@ class ModelExporter {
     Fill(source, document, container);
     return Add(std::move(source));
   }
-  static void Fill(Source& source,
-                   openswx::Result<openswx::SwxDocument>& document,
-                   openswx::Result<openswx::ContainerInspection>& container) {
+  void Fill(Source& source, openswx::Result<openswx::SwxDocument>& document,
+            openswx::Result<openswx::ContainerInspection>& container) const {
     if (!document.ok() || !container.ok()) {
       source.error = document.ok() ? container.error() : document.error();
       return;
@@ -222,12 +224,13 @@ class ModelExporter {
     source.container = std::move(container).value();
     if (source.type == openswx::DocumentType::kPart)
       source.appearance = internal::ReadPartAppearance(*source.container);
-    KeepNeededStreams(*source.container);
+    KeepNeededStreams(*source.container, options_.include_threads);
   }
   // An assembly can have thousands of files. Keep only the bodies, the streams
   // that select them, and virtual components.
-  static void KeepNeededStreams(openswx::ContainerInspection& container) {
-    std::erase_if(container.streams, [](const openswx::StreamInfo& stream) {
+  static void KeepNeededStreams(openswx::ContainerInspection& container,
+                                bool with_features) {
+    std::erase_if(container.streams, [&](const openswx::StreamInfo& stream) {
       std::string_view name = stream.name;
       if (name.starts_with("VirtualComp/") ||
           name.starts_with("_MO_VERSION_") ||
@@ -236,6 +239,7 @@ class ModelExporter {
           name.starts_with("swXmlContents/Features"))
         return false;
       if (name.starts_with("Attachments/Config-")) return false;
+      if (with_features && name.starts_with("Contents/")) return false;
       if (name.starts_with("Contents/")) name.remove_prefix(9);
       return !(name.starts_with("CMgrHdr") ||
                (name.starts_with("Config-") &&
@@ -586,7 +590,7 @@ class ModelExporter {
         return std::nullopt;
       }
       source.container = std::move(container).value();
-      KeepNeededStreams(*source.container);
+      KeepNeededStreams(*source.container, options_.include_threads);
     }
     openswx::SavedGeometryOptions limits;
     limits.max_decoded_bytes = uint64_t{1} << 30;
@@ -622,6 +626,9 @@ class ModelExporter {
       for (auto& body : bodies)
         if (body.shape)
           internal::DropUnusedColours(source.appearance, *body.shape);
+    internal::PartThreads threads;
+    if (options_.include_threads)
+      threads = internal::ReadThreads(*source.container, configuration);
     // Another configuration of the part reads the file again.
     if (!source.is_virtual) source.container.reset();
     if (bodies.empty()) {
@@ -668,19 +675,48 @@ class ModelExporter {
     product.configuration = configuration;
     const auto colour =
         source.appearance.ColourOf(static_cast<uint32_t>(stored.index));
-    for (const auto& shape : shapes) {
+    std::set<std::pair<std::size_t, std::size_t>> placed_threads;
+    for (auto& shape : shapes) {
+      auto thread_faces = internal::FindThreadFaces(threads.threads, shape);
+      internal::NameThreadFaces(threads.threads, thread_faces, shape);
       auto kind = std::find_if(
           product.shapes.begin(), product.shapes.end(), [&](const auto& value) {
             return value.representation == shape.representation;
           });
       if (kind == product.shapes.end())
-        kind = product.shapes.insert(kind, {shape.representation, {}});
+        kind = product.shapes.insert(kind, {shape.representation, {}, {}});
+      const auto offset = writer_.count();
       const auto items = writer_.Append(shape, colour);
       kind->items.insert(kind->items.end(), items.begin(), items.end());
+      for (auto& face : thread_faces) {
+        face.face += offset;
+        placed_threads.insert({face.thread, face.placement});
+        kind->thread_faces.push_back(face);
+      }
     }
+    ReportThreads(threads, placed_threads.size(), report);
+    product.threads = std::move(threads.threads);
     result_.statistics.bodies += shapes.size();
     products_.push_back(std::move(product));
     return products_.size() - 1;
+  }
+
+  // Reports the threads that are missing in the exported part.
+  template <typename ReportFunction>
+  static void ReportThreads(const internal::PartThreads& threads,
+                            std::size_t placed, const ReportFunction& report) {
+    std::size_t placements = 0;
+    for (const auto& thread : threads.threads)
+      placements += thread.placements.size();
+    if (threads.is_incomplete)
+      report(Kind::kMissingThreads, "Some cosmetic threads cannot be read",
+             false);
+    if (placed < placements)
+      report(Kind::kMissingThreads,
+             std::to_string(placements - placed) + " of " +
+                 std::to_string(placements) +
+                 " cosmetic threads have no matching cylindrical face",
+             false);
   }
 
   Id Origin(const std::array<double, 16>& t) {
@@ -737,6 +773,8 @@ class ModelExporter {
         w.Add("SHAPE_REPRESENTATION_RELATIONSHIP('',''," +
               Reference(out.representation) + ',' + Reference(representation) +
               ')');
+        internal::WriteThreads(product.threads, bodies.thread_faces,
+                               {shape, representation, context}, w);
       }
       for (std::size_t k = 0; k < product.occurrences.size(); ++k) {
         const auto& occurrence = product.occurrences[k];
@@ -867,6 +905,8 @@ const char* ToString(ModelExportIssueKind kind) noexcept {
       return "unsupported_assembly_feature";
     case Kind::kHiddenBodies:
       return "hidden_bodies";
+    case Kind::kMissingThreads:
+      return "missing_threads";
   }
   return "unknown";
 }

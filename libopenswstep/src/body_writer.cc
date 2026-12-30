@@ -277,6 +277,7 @@ class BodyWriter {
   Result<BodyShape> Wires();
   Result<BodyShape> Faces();
   Result<Id> Face(std::size_t index);
+  void AddCylinder(Id id, const FaceData& face, bool is_hole);
 
   const Model& model_;
   const BodyGeometryBinding& body_;
@@ -285,6 +286,7 @@ class BodyWriter {
   ExportStatistics statistics_;
   std::vector<std::pair<Id, std::optional<Colour>>> written_faces_;
   std::vector<std::optional<uint32_t>> written_keys_;
+  std::vector<CylinderFace> written_cylinders_;
   std::map<uint32_t, Vector3> points_;
   std::map<uint32_t, Id> vertices_;
   std::set<uint32_t> singular_vertices_;
@@ -3132,7 +3134,37 @@ Result<Id> BodyWriter::Face(std::size_t index) {
   const auto* node = model_.FindNode(face.source->face);
   written_faces_.emplace_back(result, node ? node->colour : std::nullopt);
   written_keys_.push_back(node ? node->display_key : std::nullopt);
+  if (solid_ && face.cylinder) AddCylinder(result, face, !same_sense);
   return Result<Id>::Ok(result);
+}
+void BodyWriter::AddCylinder(Id id, const FaceData& face, bool is_hole) {
+  const auto& cylinder = *face.cylinder;
+  CylinderFace result{id,
+                      cylinder.origin,
+                      cylinder.axis,
+                      cylinder.radius,
+                      std::numeric_limits<double>::infinity(),
+                      -std::numeric_limits<double>::infinity(),
+                      is_hole};
+  const auto include = [&](Vector3 point) {
+    const double height = (point.x - cylinder.origin.x) * cylinder.axis.x +
+                          (point.y - cylinder.origin.y) * cylinder.axis.y +
+                          (point.z - cylinder.origin.z) * cylinder.axis.z;
+    result.low = std::min(result.low, height);
+    result.high = std::max(result.high, height);
+  };
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins) {
+      // A closed edge can be without vertices.
+      const auto curve = Basis(fin.curve);
+      if (!curve.ok()) continue;
+      for (const double parameter :
+           {fin.start, std::midpoint(fin.start, fin.end), fin.end}) {
+        const auto point = EvaluateCurve(curve.value()->payload, parameter);
+        if (point.ok()) include(point.value().position);
+      }
+    }
+  if (result.low < result.high) written_cylinders_.push_back(result);
 }
 Result<BodyShape> BodyWriter::Faces() {
   if (!body_.wires.empty())
@@ -3280,6 +3312,7 @@ Result<BodyShape> BodyWriter::Build() {
   auto value = std::move(shape).value();
   value.faces = std::move(written_faces_);
   value.face_keys = std::move(written_keys_);
+  value.cylinders = std::move(written_cylinders_);
   return Result<BodyShape>::Ok(std::move(value));
 }
 }  // namespace

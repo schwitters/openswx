@@ -96,6 +96,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_holes > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableHoles, configuration.index});
+  if (stream->unreadable_threads > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableThreads, configuration.index});
   if (stream->unreadable_revolutions > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableRevolutions, configuration.index});
@@ -204,6 +207,24 @@ const char* ToString(SketchRole role) noexcept {
   return "invalid";
 }
 
+const char* ToString(ThreadSide side) noexcept {
+  return side == ThreadSide::kInternal ? "internal" : "external";
+}
+
+const char* ToString(ThreadEnd end) noexcept {
+  switch (end) {
+    case ThreadEnd::kBlind:
+      return "blind";
+    case ThreadEnd::kUpToNext:
+      return "up to next";
+    case ThreadEnd::kThrough:
+      return "through";
+    case ThreadEnd::kTwoDiameters:
+      return "two diameters";
+  }
+  return "";
+}
+
 const char* ToString(LimitationCode code) noexcept {
   switch (code) {
     case LimitationCode::kNoStates:
@@ -218,6 +239,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable extrusions";
     case LimitationCode::kUnreadableHoles:
       return "unreadable holes";
+    case LimitationCode::kUnreadableThreads:
+      return "unreadable threads";
     case LimitationCode::kUnreadableRevolutions:
       return "unreadable revolutions";
     case LimitationCode::kUnreadableEdges:

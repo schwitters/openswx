@@ -148,6 +148,7 @@ Id StepWriter::Context() {
       options_.length_unit == LengthUnit::kMillimetre ? ".MILLI." : "$";
   const auto length = Add(std::string("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(") +
                           prefix + ",.METRE.))");
+  length_unit_ = length;
   const auto angle =
       Add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
   const auto solid_angle =

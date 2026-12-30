@@ -22,6 +22,8 @@ void PrintUsage() {
          "  --hidden-bodies         Export hidden bodies of parts, too\n"
          "  --incomplete-parts      Export parts without their unsupported\n"
          "                          bodies instead of leaving them out\n"
+         "  --threads               Name the faces of cosmetic threads and\n"
+         "                          export their data\n"
          "  --schema <ap214|ap242>  Application protocol of the STEP file\n"
          "                          (default: ap214)\n"
          "Exit status: 0 complete, 1 error, 2 wrong usage, 3 something is\n"
@@ -53,6 +55,8 @@ int main(int argc, char* argv[]) {
       options.include_hidden = false;
     } else if (argument == "--hidden-bodies") {
       options.include_hidden_bodies = true;
+    } else if (argument == "--threads") {
+      options.include_threads = true;
     } else if (argument == "--incomplete-parts") {
       options.allow_incomplete_parts = true;
     } else if (argument == "--help" || argument == "-h") {

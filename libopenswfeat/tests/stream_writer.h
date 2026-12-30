@@ -381,6 +381,54 @@ class HoleWriter : public FeatureWriter {
   }
 };
 
+/// Writes the stream "Contents/CMgrHdr2".
+inline Bytes ConfigurationList(
+    const std::vector<std::pair<std::string, uint32_t>>& configurations) {
+  ObjectWriter in(1);
+  in.Object("dmConfigMgrHeader_c");
+  AppendU16(in.out, configurations.size());
+  for (const auto& [name, index] : configurations) {
+    in.Object("dmConfigHeader_c");
+    AppendU32(in.out, 0);
+    AppendText(in.out, name);
+    AppendU32(in.out, index);
+    AppendU32(in.out, 0);
+    AppendText(in.out, name);
+    AppendU32(in.out, 0xffffffff);
+    AppendU32(in.out, 0);
+    AppendText(in.out, "");
+    AppendText(in.out, "");
+    AppendZeros(in.out, 16);
+  }
+  return in.out;
+}
+
+struct StoredTransform {
+  std::optional<std::array<double, 9>> rotation;
+  std::array<double, 3> translation{};
+  double scale = 1;
+};
+
+/// The fields between the last two texts of a thread.
+enum class StoredThreadText { kNone, kPoint, kPointAndNumber, kOldVersion };
+
+struct StoredThread {
+  uint8_t end = 0;
+  double depth = 0.0005;
+  double length = 0.01;
+  uint32_t internal = 1;
+  std::array<double, 3> start{};
+  std::array<double, 3> direction{0, 0, 1};
+  double radius = 0.0025;
+  std::vector<StoredTransform> copies = {};
+  /// Standard, type and size.
+  std::array<std::string, 3> selected = {};
+  std::array<uint32_t, 3> choices{0xfffffffe, 0xfffffffe, 0xfffffffe};
+  std::string callout = {};
+  StoredThreadText text = StoredThreadText::kPointAndNumber;
+  double pitch = 0;
+};
+
 struct StoredTolerance {
   uint32_t type = 0;
   double upper = 0;
@@ -440,12 +488,14 @@ class DimensionWriter : public FeatureWriter {
     End({}, number);
   }
 
- private:
+ protected:
   void AppendF64(double value) {
     const auto bits = std::bit_cast<uint64_t>(value);
     AppendU32(out, static_cast<uint32_t>(bits));
     AppendU32(out, static_cast<uint32_t>(bits >> 32));
   }
+
+ private:
   void Begin(const std::string& dimension_class,
              const std::string& parameter_class, std::string_view name) {
     Object(dimension_class);
@@ -498,6 +548,53 @@ inline Bytes SharedDimensions(const std::vector<SharedDimension>& dimensions,
   AppendZeros(in.out, 8);
   return in.out;
 }
+
+class ThreadWriter : public DimensionWriter {
+ public:
+  using DimensionWriter::DimensionWriter;
+
+  void Thread(const StoredThread& thread) {
+    AppendU32(out, 1);
+    AppendU32(out, 0);
+    AppendU32(out, 0);
+    out.push_back(thread.end);
+    for (const double value : {thread.depth, thread.length, 0.006})
+      AppendF64(value);
+    AppendU32(out, thread.internal);
+    AppendF64(0.02);
+    for (int i = 0; i < 4; ++i) Point(thread.start);
+    Point(thread.direction);
+    AppendF64(thread.radius);
+    AppendZeros(out, 52);
+    AppendU32(out, static_cast<uint32_t>(thread.copies.size()));
+    for (const auto& copy : thread.copies) {
+      out.push_back(copy.rotation ? 1 : 0);
+      if (copy.rotation)
+        for (const double value : *copy.rotation) AppendF64(value);
+      Point(copy.translation);
+      AppendF64(copy.scale);
+      out.push_back(0);
+    }
+    AppendZeros(out, 12);
+    for (std::size_t i = 0; i < thread.selected.size(); ++i) {
+      AppendText(out, thread.selected[i]);
+      AppendU32(out, thread.choices[i]);
+    }
+    if (thread.text != StoredThreadText::kOldVersion) AppendText(out, "");
+    if (thread.text == StoredThreadText::kPoint ||
+        thread.text == StoredThreadText::kPointAndNumber) {
+      AppendF64(thread.pitch);
+      Point({0.1, 0.2, 0.3});
+    }
+    if (thread.text == StoredThreadText::kPointAndNumber) AppendU32(out, 0);
+    AppendText(out, thread.callout);
+  }
+
+ private:
+  void Point(const std::array<double, 3>& point) {
+    for (const double value : point) AppendF64(value);
+  }
+};
 
 struct StoredHead {
   bool is_construction = false;

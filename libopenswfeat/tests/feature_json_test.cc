@@ -33,6 +33,27 @@ Json FeatureJson(Feature feature) {
                     {})["configurations"][0]["features"][0];
 }
 
+TEST(FeatureJsonTest, WritesThreads) {
+  Feature feature;
+  auto& thread = feature.thread.emplace();
+  thread.side = openswfeat::ThreadSide::kExternal;
+  thread.end = openswfeat::ThreadEnd::kThrough;
+  thread.major_diameter = 0.006;
+  thread.length = 0.01;
+  thread.placements = {{{1, 2, 3}, {0, 0, 1}}};
+  thread.callout = "M6 left";
+  const Json json = FeatureJson(feature)["thread"];
+  EXPECT_EQ(json["side"], "external");
+  EXPECT_EQ(json["end"], "through");
+  EXPECT_EQ(json["major_diameter"], 0.006);
+  EXPECT_EQ(json["length"], 0.01);
+  EXPECT_TRUE(json["pitch"].is_null());
+  EXPECT_EQ(json["designation"], "M6");
+  EXPECT_EQ(json["callout"], "M6 left");
+  EXPECT_EQ(json["placements"].size(), 1);
+  EXPECT_FALSE(FeatureJson(Feature{}).contains("thread"));
+}
+
 TEST(FeatureJsonTest, WritesDimensionsAndConditions) {
   Feature feature;
   feature.id = FeatureId{32};

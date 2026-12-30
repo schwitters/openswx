@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 
 // Prints the feature tree of SolidWorks parts as tab-separated text or JSON.
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -162,6 +163,30 @@ void PrintExtrusion(const Feature& feature) {
   PrintReference(feature, "end", extrusion.end_reference);
   PrintReference(feature, "second end", extrusion.second_end_reference);
   PrintReference(feature, "start", extrusion.start_reference);
+}
+
+// Text of the user on one line.
+std::string LineText(std::string text) {
+  constexpr unsigned char kFirstPrintable = 0x20;
+  std::ranges::replace_if(
+      text,
+      [](char c) { return static_cast<unsigned char>(c) < kFirstPrintable; },
+      ' ');
+  return text;
+}
+
+void PrintThread(const Feature& feature) {
+  if (!feature.thread) return;
+  const auto& thread = *feature.thread;
+  std::cout << "thread\t" << feature.id.value << "\t" << ToString(thread.side)
+            << "\t" << ToString(thread.end) << "\t"
+            << NumberText(thread.major_diameter) << "\t"
+            << NumberText(thread.minor_diameter) << "\t"
+            << NumberText(thread.length) << "\t"
+            << (thread.pitch ? NumberText(*thread.pitch) : "-") << "\t"
+            << thread.placements.size() << "\t" << ThreadDesignation(thread)
+            << "\t" << thread.standard << "\t" << thread.type << "\t"
+            << thread.size << "\t" << LineText(thread.callout) << "\n";
 }
 
 void PrintHole(const Feature& feature) {
@@ -405,6 +430,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
   return code == LimitationCode::kDimensionsWithoutFeature ||
          code == LimitationCode::kUnreadableExtrusions ||
          code == LimitationCode::kUnreadableHoles ||
+         code == LimitationCode::kUnreadableThreads ||
          code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kUnreadablePatterns ||
@@ -432,6 +458,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     if (!options.dimensions) continue;
     PrintExtrusion(feature);
     PrintHole(feature);
+    PrintThread(feature);
     PrintRevolution(feature);
     PrintEdges(feature);
     PrintRepeatedFeatures(feature);

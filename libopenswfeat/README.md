@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features and the sketches of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -81,10 +81,12 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
+| Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. What is not certain is counted as unreadable |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
-checked for contradictions.
+checked for contradictions. Cosmetic threads were not compared with the API, but
+with their dimensions and with the cylinders of the bodies.
 
 ## Stored data
 
@@ -455,6 +457,36 @@ of the hole:
 The object is not understood. It is searched backwards from the names, up to the
 last text. If there is more than one candidate, the hole counts as unreadable.
 The sketches, threads and alignment groups of a hole are stored inside it.
+
+## Cosmetic threads
+
+A cosmetic thread, also one inside a hole, refers to an edge and then has a
+`moCThreadData_c`:
+
+| Contents |
+| --- |
+| u32 1, u32 zero or one, u32 zero |
+| u8, end as in `swCosmeticEndConditions_e` |
+| f64, depth of the profile; f64, length; f64, a default length |
+| u32, 1 if it is internal |
+| f64, length of the cylinder |
+| two points on the cylinder and twice the centre of the edge |
+| direction from the edge along the axis; f64, radius of the edge |
+| 48 bytes, u32, u32 number of copies and their transforms |
+| further objects |
+| standard, type and size as text, each with a u32 for the choice or `fffffffe` |
+| an empty text; f64 pitch or zero; a point; u32 zero; the callout |
+
+A transform has u8 one and nine f64 of a rotation, or u8 zero without one, then a
+translation, f64 scale and u8 zero. A point p becomes p·R + t. Copies come from holes
+with several places. Some files lack the fields between the last two texts, or
+only the u32. Older ones have the callout instead of the empty text.
+
+The radius is that of the cylinder in the body. It is the core of an internal and
+the outside of an external thread; the profile leads to the other diameter. The
+drawn one of both is also the dimension D2. If they contradict each other, the
+thread counts as unreadable. `ThreadDesignation` returns the size, or the start of
+the callout if it is a metric size with the same diameter.
 
 ## Faces
 

@@ -28,14 +28,14 @@ add_subdirectory(libopenparasolid)
 # ── libopenswx — platform-independent SolidWorks file parser ─────────────────
 add_subdirectory(libopenswx)
 
+# ── libopenswfeat — feature tree of parts, built on libopenswx ────────────────
+add_subdirectory(libopenswfeat)
+
 # ── libopenswstep — exact STEP export from SolidWorks/Parasolid ──────────────
 add_subdirectory(libopenswstep)
 
 # ── libopenbom — configurable BOM transformer built on libopenswx ─────────────
 add_subdirectory(libopenbom)
-
-# ── libopenswfeat — feature tree of parts, built on libopenswx ────────────────
-add_subdirectory(libopenswfeat)
 
 # ── asmbox — Linux HTTP server (references libopenswx) ───────────────────────
 add_subdirectory(asmbox)

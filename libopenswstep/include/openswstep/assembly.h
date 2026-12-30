@@ -59,6 +59,11 @@ struct ModelExportOptions {
   /// Exports a part without the bodies that cannot be exported. By default,
   /// such a part is left out completely.
   bool allow_incomplete_parts = false;
+  /// Exports the cosmetic threads of parts. Each cylindrical face with a thread
+  /// gets a name like "THREAD:M8;D=8;CORE=6.8;DEPTH=16;SIDE=INTERNAL", with
+  /// lengths in millimetres, and becomes a shape aspect of the part with the
+  /// same data as properties. The geometry stays the same.
+  bool include_threads = false;
   /// Further folders with component files, searched without subfolders.
   std::vector<std::filesystem::path> search_directories;
   /// Replaces the search for component files. The default looks in the folder
@@ -90,7 +95,10 @@ enum class ModelExportIssueKind {
   kUnsupportedAssemblyFeature,
   /// Hidden or outdated bodies of a part, which SolidWorks does not show, were
   /// left out. The document is still complete.
-  kHiddenBodies
+  kHiddenBodies,
+  /// Cosmetic threads could not be read or their faces were not found. Only
+  /// reported with ModelExportOptions::include_threads.
+  kMissingThreads
 };
 
 /// @brief One missing or doubtful document or component.

@@ -295,27 +295,6 @@ TEST(ConfigurationStatesTest, UnknownClass) {
 }
 
 // The names of the configurations and the N of their streams.
-Bytes ConfigurationList(
-    const std::vector<std::pair<std::string, uint32_t>>& configurations) {
-  ObjectWriter in(1);
-  in.Object("dmConfigMgrHeader_c");
-  AppendU16(in.out, configurations.size());
-  for (const auto& [name, index] : configurations) {
-    in.Object("dmConfigHeader_c");
-    AppendU32(in.out, 0);
-    AppendText(in.out, name);
-    AppendU32(in.out, index);
-    AppendU32(in.out, 0);
-    AppendText(in.out, name);
-    AppendU32(in.out, 0xffffffff);
-    AppendU32(in.out, 0);
-    AppendText(in.out, "");
-    AppendText(in.out, "");
-    AppendZeros(in.out, 16);
-  }
-  return in.out;
-}
-
 Bytes TwoFeatures(bool axis_suppressed) {
   FeatureWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");

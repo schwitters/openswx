@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../../libopenparasolid/src/base_catalog.h"
+#include "../../libopenswfeat/tests/stream_writer.h"
 #include "../../libopenswx/tests/modern_file_builder.h"
 #include "../src/assembly_bodies.h"
 #include "fixtures.h"
@@ -377,6 +378,134 @@ TEST_F(AssemblyTest, ExportsPart) {
   ASSERT_TRUE(written.ok());
   EXPECT_EQ(written.value(), document.text.size());
   EXPECT_FALSE(WriteStepFile(ModelDocument{}, root / "empty.step").ok());
+}
+// A part with cosmetic threads. The first one can be suppressed.
+Streams ThreadedPart(const test::ModelFixture& body,
+                     const std::vector<openswfeat::test::StoredThread>& threads,
+                     bool is_suppressed = false) {
+  openswfeat::test::ThreadWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  uint32_t id = 30;
+  for (const auto& thread : threads) {
+    in.Feature("moCosmeticThread_c", id, "Thread", is_suppressed && id == 30);
+    in.Thread(thread);
+    ++id;
+  }
+  auto streams = PartStreams(body);
+  streams.push_back({"Contents/CMgrHdr2",
+                     openswfeat::test::ConfigurationList({{"Default", 0}})});
+  streams.push_back({"Contents/Config-0-ResolvedFeatures", in.out});
+  return streams;
+}
+ModelExportOptions WithThreads() {
+  ModelExportOptions options;
+  options.include_threads = true;
+  return options;
+}
+// On the outside of test::Cylinder().
+const openswfeat::test::StoredThread kOuterThread{.depth = .5,
+                                                  .length = 1.5,
+                                                  .internal = 0,
+                                                  .radius = 3,
+                                                  .callout = "M6000x250 it's"};
+// In the hole of test::CubeWithCircularBore().
+const openswfeat::test::StoredThread kInnerThread{.depth = .05,
+                                                  .length = .5,
+                                                  .start = {.5, .5, 1},
+                                                  .direction = {0, 0, -1},
+                                                  .radius = .25,
+                                                  .callout = "G1/4"};
+
+TEST_F(AssemblyTest, ExportsThreads) {
+  Write("bolt.sldprt", ThreadedPart(test::Cylinder(), {kOuterThread}));
+  const auto plain = Export("bolt.sldprt");
+  EXPECT_EQ(plain.text.find("THREAD"), std::string::npos);
+  EXPECT_EQ(plain.text.find("SHAPE_ASPECT"), std::string::npos);
+  const auto document = Export("bolt.sldprt", WithThreads());
+  EXPECT_EQ(Kinds(document), Issues{});
+  const auto& text = document.text;
+  EXPECT_EQ(Count(text, "=ADVANCED_FACE("), 3u);
+  EXPECT_EQ(Count(text,
+                  "=ADVANCED_FACE('THREAD:M6000x250;D=6000;CORE=5000;"
+                  "DEPTH=1500;SIDE=EXTERNAL',"),
+            1u);
+  EXPECT_EQ(Count(text, "=SHAPE_ASPECT('M6000x250','thread',"), 1u);
+  EXPECT_EQ(Count(text, "=PROPERTY_DEFINITION('thread','',"), 1u);
+  EXPECT_EQ(Count(text, "=GEOMETRIC_ITEM_SPECIFIC_USAGE("), 1u);
+  EXPECT_EQ(Count(text, "('designation','M6000x250')"), 1u);
+  EXPECT_EQ(Count(text, "('callout','M6000x250 it''s')"), 1u);
+  // The usage refers to the named face.
+  const auto face = text.find("=ADVANCED_FACE('THREAD");
+  const auto line = text.rfind('\n', face) + 1;
+  EXPECT_EQ(Count(text, ',' + text.substr(line, face - line) + ");\n"), 1u);
+}
+TEST_F(AssemblyTest, FindsThreadsInHoles) {
+  auto thread = kInnerThread;
+  thread.copies = {{.translation = {.25, 0, 0}}};
+  Write("nut.sldprt", ThreadedPart(test::CubeWithCircularBore(), {thread}));
+  const auto document = Export("nut.sldprt", WithThreads());
+  // The copy has no face.
+  EXPECT_EQ(Kinds(document), Issues{Kind::kMissingThreads});
+  EXPECT_TRUE(document.complete());
+  EXPECT_EQ(
+      Count(document.text, "('THREAD:;D=600;CORE=500;DEPTH=500;SIDE=INTERNAL'"),
+      1u);
+}
+TEST_F(AssemblyTest, DoesNotPutThreadsOnOtherFaces) {
+  auto above = kInnerThread, aside = kInnerThread, narrow = kInnerThread,
+       across = kInnerThread, outside = kInnerThread;
+  above.direction = {0, 0, 1};
+  aside.start = {.501, .5, 1};
+  narrow.radius = .2499;
+  across.direction = {0, 1, 0};
+  outside.internal = 0;
+  for (const auto& thread : {above, aside, narrow, across, outside}) {
+    Write("nut.sldprt", ThreadedPart(test::CubeWithCircularBore(), {thread}));
+    const auto document = Export("nut.sldprt", WithThreads());
+    EXPECT_EQ(Kinds(document), Issues{Kind::kMissingThreads});
+    EXPECT_EQ(document.text.find("THREAD"), std::string::npos);
+    EXPECT_EQ(document.text.find("SHAPE_ASPECT"), std::string::npos);
+  }
+}
+TEST_F(AssemblyTest, LeavesOutSuppressedThreads) {
+  Write("nut.sldprt",
+        ThreadedPart(test::CubeWithCircularBore(), {kInnerThread}, true));
+  const auto document = Export("nut.sldprt", WithThreads());
+  EXPECT_EQ(Kinds(document), Issues{});
+  EXPECT_EQ(document.text.find("THREAD"), std::string::npos);
+}
+TEST_F(AssemblyTest, DoesNotNameFacesWithDifferentThreads) {
+  auto other = kInnerThread;
+  other.depth = .04;
+  Write("nut.sldprt",
+        ThreadedPart(test::CubeWithCircularBore(), {kInnerThread, other}));
+  const auto document = Export("nut.sldprt", WithThreads());
+  EXPECT_EQ(document.text.find("THREAD"), std::string::npos);
+  EXPECT_EQ(Count(document.text, "=SHAPE_ASPECT("), 2u);
+}
+TEST_F(AssemblyTest, ReportsUnreadableThreads) {
+  auto damaged = kInnerThread;
+  damaged.end = 9;
+  Write("nut.sldprt", ThreadedPart(test::CubeWithCircularBore(), {damaged}));
+  EXPECT_EQ(Kinds(Export("nut.sldprt", WithThreads())),
+            Issues{Kind::kMissingThreads});
+  EXPECT_EQ(Kinds(Export("nut.sldprt")), Issues{});
+  // Without the features
+  Write("nut.sldprt", PartStreams(test::CubeWithCircularBore()));
+  EXPECT_EQ(Kinds(Export("nut.sldprt", WithThreads())),
+            Issues{Kind::kMissingThreads});
+}
+TEST_F(AssemblyTest, ExportsThreadsOfComponents) {
+  Write("bolt.sldprt", ThreadedPart(test::Cylinder(), {kOuterThread}));
+  Write("nut.sldprt",
+        ThreadedPart(test::CubeWithCircularBore(), {kInnerThread}));
+  Write("top.sldasm", AssemblyStreams({{"bolt-1", "C:\\bolt.sldprt"},
+                                       {"bolt-2", "C:\\bolt.sldprt"},
+                                       {"nut-1", "C:\\nut.sldprt"}}));
+  const auto document = Export("top.sldasm", WithThreads());
+  EXPECT_EQ(Kinds(document), Issues{});
+  EXPECT_EQ(Count(document.text, "=ADVANCED_FACE('THREAD:"), 2u);
+  EXPECT_EQ(Count(document.text, "=GEOMETRIC_ITEM_SPECIFIC_USAGE("), 2u);
 }
 // The stream "Contents/Config-N" of a part up to the units.
 Bytes PartHeader(uint32_t colour, bool complete = true) {

@@ -3,9 +3,9 @@
 An MIT-licensed C++20 static library that creates ISO 10303-21 STEP documents
 from selected SolidWorks/Parasolid bodies, as AP214 (`AUTOMOTIVE_DESIGN`) or
 optionally AP242.
-It uses `libopenswx` for container inspection and extraction, and
-`libopenparasolid` for sequential decoding, the model graph and complete body
-geometry binding. It has no CAD-kernel dependency. The core builds with
+It uses `libopenswx` for container inspection and extraction, `libopenswfeat`
+for cosmetic threads, and `libopenparasolid` for sequential decoding, the model
+graph and complete body geometry binding. It has no CAD-kernel dependency. The core builds with
 `-fno-exceptions` under GCC/Clang and returns `openparasolid::Result<T>`.
 
 ## Supported geometry
@@ -802,13 +802,15 @@ if (document.ok() && document.value().complete())
 
 ```sh
 swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
-         [--hidden-bodies] [--incomplete-parts] [--schema ap214|ap242] \
-         INPUT OUTPUT.step
+         [--hidden-bodies] [--incomplete-parts] [--threads] \
+         [--schema ap214|ap242] INPUT OUTPUT.step
 ```
 
 - **Schema:** AP214 by default. `--schema ap242`, or `ExportOptions::schema`,
   declares the first edition of AP242 instead. Both files have the same
   geometry, colours and structure. Dimensions and tolerances are not written.
+- **Cosmetic threads:** only with `--threads` or
+  `ModelExportOptions::include_threads`. See [below](#cosmetic-threads).
 - **Structure:** each part is written once for each used configuration, and each
   subassembly remains a product with placed components. Names can contain any
   Unicode character.
@@ -857,6 +859,43 @@ to date. `swx2step` prints the same list and returns 0 for a complete document,
 
 Not supported are mirrored or scaled placements (none in 91 sample assemblies),
 wire bodies and mates.
+
+### Cosmetic threads
+
+With `include_threads`, the cylindrical faces of cosmetic threads get a name:
+
+```
+THREAD:M8;D=8;CORE=6.8;PITCH=1.25;DEPTH=16;SIDE=INTERNAL
+```
+
+| Part | Contents |
+| --- | --- |
+| `THREAD` | Designation. Empty if the file only has a free text |
+| `D`, `CORE` | Major and minor diameter |
+| `PITCH` | Pitch. Often absent, because the file does not have it |
+| `DEPTH` | Length of the thread from its start |
+| `SIDE` | `INTERNAL` or `EXTERNAL` |
+
+All lengths are in millimetres, whatever the unit of the document is. The same data
+is stored for other readers as a `SHAPE_ASPECT` with the description `thread`:
+
+| Entity | Contents |
+| --- | --- |
+| `GEOMETRIC_ITEM_SPECIFIC_USAGE` | Connects the aspect with the `ADVANCED_FACE` |
+| `PROPERTY_DEFINITION` and its `REPRESENTATION` | The data of the thread |
+| `DESCRIPTIVE_REPRESENTATION_ITEM` | `designation`, `side`, `standard` and `callout`. The last two only if the file has them |
+| `MEASURE_REPRESENTATION_ITEM` | `major diameter`, `minor diameter`, `depth` and `pitch` in the unit of the document |
+
+A thread on several faces, for example the halves of a cylinder, has one aspect
+for each face, because AP242 allows no more. A face with threads that differ has
+an aspect for each of them, but no name.
+
+A face belongs to a thread if its axis, diameter and side of the material agree
+and it lies within the length of the thread. The geometry is not changed: a
+tapped hole keeps the diameter of its core. The export reports `missing_threads`
+if a thread cannot be read or has no such face, for example because the hole was
+changed later. The document still counts as complete. Threads of sheet bodies
+and of features of an assembly are not exported.
 
 ### Explicit intersection settings
 

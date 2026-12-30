@@ -12,7 +12,7 @@ The repository contains five components:
 openswx/
 ├── libopenparasolid/  C++20 library + binary Parasolid inspector
 ├── libopenswx/   Pure C++20 library — parses SolidWorks files
-├── libopenswstep/ C++20 library — exact STEP export using libopenswx/libopenparasolid
+├── libopenswstep/ C++20 library — exact STEP export using libopenswx/libopenparasolid/libopenswfeat
 ├── libopenbom/   Pure C++20 library — builds hierarchical BOMs (built on libopenswx)
 ├── libopenswfeat/ C++20 library — reads the feature tree of parts (built on libopenswx)
 └── asmbox/       HTTP server + CLI tool — built on top of both libraries
@@ -94,7 +94,7 @@ Key types:
 
 A C++20 static library that reads the feature tree of parts: name, class, order,
 rollback and the suppression in each configuration, and also dimensions, end
-conditions and plane sketches. `ReadFeatureTree` and the
+conditions, plane sketches and cosmetic threads. `ReadFeatureTree` and the
 command-line tool `swx_features` leave open what a file does not show
 unambiguously. See the [scope and the stored data](libopenswfeat/README.md).
 

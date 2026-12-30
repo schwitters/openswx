@@ -13,16 +13,26 @@ if(NOT TARGET openparasolid)
   add_subdirectory(../libopenparasolid ${CMAKE_CURRENT_BINARY_DIR}/openparasolid-build)
 endif()
 
+if(NOT TARGET openswfeat)
+  # Only the library is needed, without its tool and tests.
+  set(OPENSWSTEP_BUILD_TESTING ${BUILD_TESTING})
+  set(BUILD_TESTING OFF)
+  set(OPENSWFEAT_BUILD_TOOLS OFF)
+  add_subdirectory(../libopenswfeat ${CMAKE_CURRENT_BINARY_DIR}/openswfeat-build)
+  unset(OPENSWFEAT_BUILD_TOOLS)
+  set(BUILD_TESTING ${OPENSWSTEP_BUILD_TESTING})
+endif()
+
 set(OPENSWSTEP_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated_include)
 configure_file(include/openswstep/version.h.in
   ${OPENSWSTEP_GENERATED_INCLUDE_DIR}/openswstep/version.h @ONLY)
-add_library(openswstep STATIC src/analytic_patch.cc src/assembly.cc src/assembly_bodies.cc src/bernstein.cc src/implicit_section.cc src/export.cc src/intersection_circle.cc src/step_writer.cc src/hidden_bodies.cc src/part_colour.cc src/planar_boundary.cc src/convex_boundary.cc src/simple_boundary.cc src/spline_intersection.cc src/spline_sweep.cc src/variable_sweep.cc src/swept_intersection.cc src/rational_graph.cc src/strip_pcurve.cc src/rational_integral.cc src/curved_hole.cc src/conic_boundary.cc src/torus_boundary.cc src/torus_meridian.cc src/spun_torus.cc src/spun_ellipse.cc src/spun_sphere.cc src/tolerant_circle.cc src/tolerant_cylinder.cc src/tolerant_spline.cc src/sphere_boundary.cc src/cylinder_patch.cc src/cylinder_band.cc src/cone_patch.cc src/annular_boundary.cc src/nurbs_patch.cc src/nurbs_wire.cc src/surface_curve.cc src/blend_edge.cc src/blend_surface.cc src/nurbs_region.cc src/body_writer.cc src/source.cc)
+add_library(openswstep STATIC src/analytic_patch.cc src/assembly.cc src/assembly_bodies.cc src/bernstein.cc src/implicit_section.cc src/export.cc src/intersection_circle.cc src/step_writer.cc src/hidden_bodies.cc src/part_colour.cc src/planar_boundary.cc src/convex_boundary.cc src/simple_boundary.cc src/spline_intersection.cc src/spline_sweep.cc src/variable_sweep.cc src/swept_intersection.cc src/rational_graph.cc src/strip_pcurve.cc src/rational_integral.cc src/curved_hole.cc src/conic_boundary.cc src/torus_boundary.cc src/torus_meridian.cc src/spun_torus.cc src/spun_ellipse.cc src/spun_sphere.cc src/tolerant_circle.cc src/tolerant_cylinder.cc src/tolerant_spline.cc src/sphere_boundary.cc src/cylinder_patch.cc src/cylinder_band.cc src/cone_patch.cc src/annular_boundary.cc src/nurbs_patch.cc src/nurbs_wire.cc src/surface_curve.cc src/blend_edge.cc src/blend_surface.cc src/nurbs_region.cc src/body_writer.cc src/source.cc src/threads.cc)
 target_compile_features(openswstep PUBLIC cxx_std_20)
 target_include_directories(openswstep PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${OPENSWSTEP_GENERATED_INCLUDE_DIR}>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(openswstep PUBLIC openswx openparasolid)
+target_link_libraries(openswstep PUBLIC openswx openparasolid PRIVATE openswfeat)
 target_compile_options(openswstep PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow -fno-exceptions>
   $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive- /utf-8>)
@@ -41,6 +51,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(libopenswstep_tests tests/assembly_test.cc tests/bernstein_test.cc tests/export_test.cc tests/implicit_section_test.cc tests/nurbs_patch_test.cc tests/surface_curve_test.cc tests/blend_edge_test.cc tests/blend_surface_test.cc tests/nurbs_region_test.cc tests/spline_boundary_test.cc tests/spline_intersection_test.cc tests/tolerant_cylinder_test.cc tests/swept_intersection_test.cc tests/rational_strip_test.cc)
   target_link_libraries(libopenswstep_tests PRIVATE openswstep GTest::gtest_main ZLIB::ZLIB)
+  target_include_directories(libopenswstep_tests PRIVATE ../libopenswx/tests)
   include(GoogleTest)
   gtest_discover_tests(libopenswstep_tests)
   set(OPENSWSTEP_OCCT_PYTHON "" CACHE FILEPATH "Optional Python interpreter with OCP for independent STEP round-trip tests")

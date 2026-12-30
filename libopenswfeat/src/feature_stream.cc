@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "class_numbers.h"
 #include "dimension_stream.h"
@@ -26,6 +28,7 @@
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
+#include "thread_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
 // from front to back. The features are found by the object that holds the name:
@@ -258,6 +261,49 @@ void ReadHoles(std::span<const uint8_t> data,
     else
       ++result.unreadable_holes;
   }
+}
+
+// Whether the diameter that SolidWorks draws is that of the dimension D2. Both
+// can contradict each other if the hole or shaft was changed later.
+bool AgreesWithDimensions(const Thread& thread,
+                          const std::vector<Dimension>& dimensions) {
+  constexpr double kTolerance = 1e-6;
+  constexpr std::string_view kDiameter = "D2";
+  const auto found = std::ranges::find(dimensions, kDiameter, &Dimension::name);
+  if (found == dimensions.end()) return true;
+  const auto* length = std::get_if<Length>(&found->value);
+  if (length == nullptr) return true;
+  const double drawn = thread.side == ThreadSide::kInternal
+                           ? thread.major_diameter
+                           : thread.minor_diameter;
+  return std::abs(length->metres - drawn) <= kTolerance;
+}
+
+// Reads the cosmetic threads. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadThreads(std::span<const uint8_t> data,
+                 const std::vector<StoredFeature>& stored,
+                 FeatureStream& result) {
+  std::set<std::size_t> read, unreadable;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    const bool is_certain = IsThreadClass(feature.class_name);
+    if (!is_certain &&
+        std::ranges::none_of(feature.possible_classes, IsThreadClass))
+      continue;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    auto thread = ReadThread(data, stored[i].begin, end);
+    if (thread && !AgreesWithDimensions(*thread, feature.dimensions))
+      thread.reset();
+    const bool is_new = read.insert(index).second;
+    if (!is_new && feature.thread != thread) thread.reset();
+    if (!thread && is_certain) unreadable.insert(index);
+    if (is_new || !thread) feature.thread = std::move(thread);
+  }
+  result.unreadable_threads = unreadable.size();
 }
 
 // Finds the end of a sketch. Groups of dimensions are stored within it.
@@ -522,6 +568,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
+  ReadThreads(data, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;
 }

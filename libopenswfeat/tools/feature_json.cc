@@ -31,6 +31,7 @@ Json ToJson(const openswfeat::SketchPlacement& placement);
 Json ToJson(const Feature& feature);
 Json ToJson(const openswfeat::ObjectState& state);
 Json ToJson(const openswfeat::UsedSketch& sketch);
+Json ToJson(const openswfeat::ThreadPlacement& placement);
 
 template <typename T>
 Json ListToJson(const std::vector<T>& values) {
@@ -151,6 +152,26 @@ Json ToJson(const openswfeat::Hole& hole) {
   Json json;
   json["end"] = ToString(hole.end);
   return json;
+}
+
+Json ToJson(const openswfeat::ThreadPlacement& placement) {
+  return {{"start", ToJson(placement.start)},
+          {"direction", ToJson(placement.direction)}};
+}
+
+Json ToJson(const openswfeat::Thread& thread) {
+  return {{"side", ToString(thread.side)},
+          {"end", ToString(thread.end)},
+          {"major_diameter", thread.major_diameter},
+          {"minor_diameter", thread.minor_diameter},
+          {"length", thread.length},
+          {"pitch", thread.pitch ? Json(*thread.pitch) : Json(nullptr)},
+          {"designation", ThreadDesignation(thread)},
+          {"standard", thread.standard},
+          {"type", thread.type},
+          {"size", thread.size},
+          {"callout", thread.callout},
+          {"placements", ListToJson(thread.placements)}};
 }
 
 Json ToJson(const openswfeat::Revolution& revolution) {
@@ -358,6 +379,7 @@ Json ToJson(const Feature& feature) {
   // Only what the feature has, as most features have none of these.
   if (feature.extrusion) json["extrusion"] = ToJson(*feature.extrusion);
   if (feature.hole) json["hole"] = ToJson(*feature.hole);
+  if (feature.thread) json["thread"] = ToJson(*feature.thread);
   if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
   if (feature.replaced_edges)
     json["replaced_edges"] = ToJson(*feature.replaced_edges);

@@ -19,6 +19,17 @@ using openparasolid::ParseError;
 using openparasolid::Result;
 using openparasolid::Vector3;
 
+// A cylindrical face of a solid, in the units of the model.
+struct CylinderFace {
+  Id face = 0;
+  Vector3 origin;
+  Vector3 axis;
+  double radius = 0;
+  // Extent along the axis from the origin.
+  double low = 0;
+  double high = 0;
+  bool is_hole = false;  // the material is outside
+};
 // The entities of one body, numbered from one, without units and product data.
 struct BodyShape {
   std::string entities;
@@ -33,6 +44,7 @@ struct BodyShape {
   std::vector<std::pair<Id, std::optional<Colour>>> faces;
   // The display key of each of these faces, if it is known.
   std::vector<std::optional<uint32_t>> face_keys;
+  std::vector<CylinderFace> cylinders = {};
 };
 [[nodiscard]] Result<bool> ValidateOptions(const ExportOptions& options);
 // Binds and converts one body of the model.
@@ -85,6 +97,9 @@ class StepWriter {
   Id Application();
   // Adds the length, angle and tolerance context of representations.
   Id Context();
+  // The unit of the last context.
+  [[nodiscard]] Id length_unit() const { return length_unit_; }
+  [[nodiscard]] uint64_t count() const { return count_; }
   // Adds the colours of all bodies appended so far.
   void Styles(Id context);
   // Adds product data for one body and returns the complete document.
@@ -99,6 +114,7 @@ class StepWriter {
   const ExportOptions& options_;
   std::string entities_;
   uint64_t count_ = 0;
+  Id length_unit_ = 0;
   double uncertainty_;
   std::vector<std::pair<Id, Colour>> colours_;  // solids, surfaces and faces
   std::optional<ParseError> error_;

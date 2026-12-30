@@ -21,6 +21,7 @@
 #include "openswfeat/pattern.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/sketch.h"
+#include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
@@ -68,6 +69,10 @@ struct Feature {
   /// for a hole if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadableHoles.
   std::optional<Hole> hole;
+  /// The thread, if the feature is a cosmetic thread. Absent for other
+  /// features, and for a thread if it cannot be read for certain. The latter is
+  /// reported as LimitationCode::kUnreadableThreads.
+  std::optional<Thread> thread;
   /// How far a revolved boss or cut reaches. Absent for other features, and for
   /// a revolution if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadableRevolutions.
@@ -143,6 +148,8 @@ enum class LimitationCode {
   kUnreadableExtrusions,
   /// Some holes of a configuration cannot be read.
   kUnreadableHoles,
+  /// Some cosmetic threads of a configuration cannot be read.
+  kUnreadableThreads,
   /// Some revolutions of a configuration cannot be read, or their feature is
   /// not
   /// known.
