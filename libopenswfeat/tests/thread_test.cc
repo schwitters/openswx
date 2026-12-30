@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "feature_stream.h"
@@ -206,6 +207,133 @@ TEST(ThreadTest, MustAgreeWithTheDimension) {
     ASSERT_EQ(stream->features.at(1).dimensions.size(), 1);
     EXPECT_EQ(stream->features[1].thread.has_value(), diameter == 0.006);
   }
+}
+
+const std::string kEndFace = "moEndFace3IntSurfIdRep_c";
+const std::string kSideFace = "moFromSktEnt3IntSurfIdRep_c";
+const std::string kWizardFace = "moWzdHoleSurfIdRep_c";
+using StoredFace = std::vector<StoredStep>;
+
+struct EdgeOfThread {
+  StoredFace hole;
+  StoredFace block;
+  StoredThread thread = {};
+};
+
+// Adds a block 30, a cut 31, a hole 32 and a pattern 33 in front.
+std::vector<Feature> ReadWithEdges(const std::vector<EdgeOfThread>& threads) {
+  EdgeWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moOriginProfileFeature_c", 30, "Block");
+  in.Feature("moOriginProfileFeature_c", 31, "Cut");
+  in.Feature("moOriginProfileFeature_c", 32, "Hole");
+  in.Feature("moOriginProfileFeature_c", 33, "Pattern");
+  uint32_t id = 40;
+  for (const auto& [hole, block, thread] : threads) {
+    in.Feature(kThread, id, "Thread" + std::to_string(id));
+    ++id;
+    if (!hole.empty()) in.Edge({.faces = {hole, block}});
+    ThreadWriter data;
+    data.Thread(thread);
+    in.out.insert(in.out.end(), data.out.begin(), data.out.end());
+  }
+  const auto stream = internal::ReadFeatureStream(in.out);
+  if (!stream || stream->features.size() != threads.size() + 5) return {};
+  EXPECT_EQ(stream->unreadable_threads, 0);
+  return stream->features;
+}
+
+const StoredFace kTop{{kEndFace, 30, {1, 0, 0}}};
+const StoredFace kSide{{kSideFace, 30, {1, 0xffffffff, 0}}};
+const StoredFace kOtherSide{{kSideFace, 30, {2, 0xffffffff, 0}}};
+const StoredFace kCutFace{{kSideFace, 31, {1, 0xffffffff, 0}}};
+const StoredFace kOtherCutFace{{kSideFace, 31, {2, 0xffffffff, 0}}};
+const StoredThread kNamed{.callout = "M6 Tapped Hole", .pitch = 0.001};
+
+StoredFace Wizard(uint32_t number) { return {{kWizardFace, 32, {2, number}}}; }
+
+StoredFace Repeat(StoredFace face) {
+  face.insert(face.begin(), {"moCirPatternSurfIdRep2_c", 33, {1, 0}});
+  return face;
+}
+
+TEST(ThreadCopyTest, HasTheOriginalInTheSameHole) {
+  const auto features = ReadWithEdges({{Wizard(0), kTop, kNamed},
+                                       {Wizard(1), kTop},
+                                       {Repeat(Wizard(0)), kTop}});
+  ASSERT_EQ(features.size(), 8);
+  EXPECT_FALSE(features[5].thread->original);
+  for (const std::size_t i : {6, 7}) {
+    const auto& copy = *features[i].thread;
+    EXPECT_EQ(copy.original, (ThreadOriginal{FeatureId{40}, 5, "M6", 0.001}));
+    EXPECT_EQ(ThreadDesignation(copy), "M6");
+    EXPECT_EQ(ThreadPitch(copy), 0.001);
+    EXPECT_FALSE(copy.pitch);
+    EXPECT_EQ(copy.callout, "");
+  }
+}
+
+TEST(ThreadCopyTest, CanBeInFrontOfTheOriginal) {
+  const auto features =
+      ReadWithEdges({{Wizard(1), kTop}, {Wizard(0), kTop, kNamed}});
+  ASSERT_EQ(features.size(), 7);
+  ASSERT_TRUE(features[5].thread->original);
+  EXPECT_EQ(features[5].thread->original->index, 6);
+}
+
+// Without a hole wizard, the repeated face has to be the same one.
+TEST(ThreadCopyTest, OfACutNeedsAPattern) {
+  const auto features = ReadWithEdges({{kCutFace, kSide, kNamed},
+                                       {Repeat(kCutFace), kSide},
+                                       {Repeat(kCutFace), kOtherSide},
+                                       {kOtherCutFace, kSide},
+                                       {kCutFace, kOtherSide},
+                                       {Repeat(kOtherCutFace), kSide},
+                                       {Repeat(kOtherCutFace), Repeat(kSide)}});
+  ASSERT_EQ(features.size(), 12);
+  std::vector<bool> has_original;
+  for (std::size_t i = 5; i < features.size(); ++i)
+    has_original.push_back(features[i].thread->original.has_value());
+  EXPECT_EQ(has_original,
+            (std::vector<bool>{false, true, true, false, false, false, false}));
+}
+
+TEST(ThreadCopyTest, NeedsTheSameHoleAndSize) {
+  auto large = kNamed;
+  large.radius = 0.003;
+  auto external = kNamed;
+  external.internal = 0;
+  auto unnamed = kNamed;
+  unnamed.callout = "free text";
+  const StoredFace other_hole{{kWizardFace, 31, {2, 0}}};
+  for (const auto& [hole, thread] : {std::pair{Wizard(0), large},
+                                     {Wizard(0), external},
+                                     {Wizard(0), unnamed},
+                                     {other_hole, kNamed},
+                                     {StoredFace{}, kNamed}}) {
+    const auto features =
+        ReadWithEdges({{hole, kTop, thread}, {Wizard(1), kTop}});
+    ASSERT_EQ(features.size(), 7);
+    EXPECT_FALSE(features[6].thread->original);
+    EXPECT_EQ(ThreadDesignation(*features[6].thread), "");
+    EXPECT_FALSE(ThreadPitch(*features[6].thread));
+  }
+}
+
+TEST(ThreadCopyTest, IsUncertainIfTheOriginalsDisagree) {
+  auto fine = kNamed;
+  fine.callout = "M6x0.75";
+  const auto features = ReadWithEdges(
+      {{Wizard(0), kTop, kNamed}, {Wizard(1), kTop, fine}, {Wizard(2), kTop}});
+  ASSERT_EQ(features.size(), 8);
+  EXPECT_FALSE(features[7].thread->original);
+}
+
+TEST(ThreadCopyTest, KeepsItsOwnText) {
+  const auto features = ReadWithEdges(
+      {{Wizard(0), kTop, kNamed}, {Wizard(1), kTop, {.callout = "free text"}}});
+  ASSERT_EQ(features.size(), 7);
+  EXPECT_FALSE(features[6].thread->original);
 }
 
 TEST(ThreadTest, DamagedStreams) {

@@ -109,7 +109,8 @@ std::string ThreadFaceName(const Thread& thread) {
   std::string result = "THREAD:" + designation;
   result += ";D=" + MillimetreText(thread.major_diameter);
   result += ";CORE=" + MillimetreText(thread.minor_diameter);
-  if (thread.pitch) result += ";PITCH=" + MillimetreText(*thread.pitch);
+  if (const auto pitch = openswfeat::ThreadPitch(thread))
+    result += ";PITCH=" + MillimetreText(*pitch);
   result += ";DEPTH=" + MillimetreText(thread.length);
   return result + ";SIDE=" + SideText(thread);
 }
@@ -158,7 +159,8 @@ void WriteThreads(std::span<const Thread> threads,
         length_item("major diameter", thread.major_diameter),
         length_item("minor diameter", thread.minor_diameter),
         length_item("depth", thread.length)};
-    if (thread.pitch) items.push_back(length_item("pitch", *thread.pitch));
+    if (const auto pitch = openswfeat::ThreadPitch(thread))
+      items.push_back(length_item("pitch", *pitch));
     if (!thread.standard.empty())
       items.push_back(text_item("standard", thread.standard));
     if (!thread.callout.empty())

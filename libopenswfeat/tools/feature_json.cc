@@ -160,17 +160,20 @@ Json ToJson(const openswfeat::ThreadPlacement& placement) {
 }
 
 Json ToJson(const openswfeat::Thread& thread) {
+  const auto pitch = ThreadPitch(thread);
   return {{"side", ToString(thread.side)},
           {"end", ToString(thread.end)},
           {"major_diameter", thread.major_diameter},
           {"minor_diameter", thread.minor_diameter},
           {"length", thread.length},
-          {"pitch", thread.pitch ? Json(*thread.pitch) : Json(nullptr)},
+          {"pitch", pitch ? Json(*pitch) : Json(nullptr)},
           {"designation", ThreadDesignation(thread)},
           {"standard", thread.standard},
           {"type", thread.type},
           {"size", thread.size},
           {"callout", thread.callout},
+          {"original",
+           thread.original ? Json(thread.original->id.value) : Json(nullptr)},
           {"placements", ListToJson(thread.placements)}};
 }
 

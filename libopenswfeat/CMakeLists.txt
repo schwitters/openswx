@@ -22,6 +22,7 @@ add_library(openswfeat STATIC
   src/extrusion_stream.cc
   src/face_reader.cc
   src/hole_stream.cc
+  src/thread_copies.cc
   src/thread_stream.cc
   src/object_search.cc
   src/pattern_stream.cc

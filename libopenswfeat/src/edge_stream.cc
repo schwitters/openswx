@@ -75,6 +75,20 @@ std::size_t CountAt(std::span<const uint8_t> data, const TagFinder& tags,
   return U16At(data, edge->begin - kCountSize);
 }
 
+// Reads the two faces that an edge is between.
+//
+// @param mark That of the edge.
+std::optional<Edge> ReadEdge(std::span<const uint8_t> data,
+                             const FaceReader& faces, std::size_t mark) {
+  Cursor in(data, mark + kFacesMark.size() + kFacesOffset);
+  Edge edge;
+  edge.first_face = faces.Read(in);
+  if (edge.first_face.empty()) return std::nullopt;
+  edge.second_face = faces.Read(in);
+  if (edge.second_face.empty()) return std::nullopt;
+  return edge;
+}
+
 }  // namespace
 
 bool ReplacesEdges(std::string_view class_name) {
@@ -97,16 +111,23 @@ std::optional<ReplacedEdges> ReadReplacedEdges(std::span<const uint8_t> data,
   marks.resize(count);
   ReplacedEdges result;
   for (const std::size_t mark : marks) {
-    Cursor in(data, begin + mark + kFacesMark.size() + kFacesOffset);
-    Edge edge;
-    edge.first_face = faces.Read(in);
-    if (!edge.first_face.empty()) edge.second_face = faces.Read(in);
-    if (edge.second_face.empty())
-      ++result.unreadable;
+    if (auto edge = ReadEdge(data, faces, begin + mark))
+      result.edges.push_back(std::move(*edge));
     else
-      result.edges.push_back(std::move(edge));
+      ++result.unreadable;
   }
   return result;
+}
+
+std::optional<Edge> ReadFirstEdge(std::span<const uint8_t> data,
+                                  const FaceReader& faces, std::size_t begin,
+                                  std::size_t end) {
+  data = data.first(std::min(end, data.size()));
+  begin = std::min(begin, data.size());
+  const auto found = std::ranges::search(data.subspan(begin), kFacesMark);
+  const auto mark = static_cast<std::size_t>(found.begin() - data.begin());
+  if (found.empty() || !IsEdge(data, mark)) return std::nullopt;
+  return ReadEdge(data, faces, mark);
 }
 
 }  // namespace openswfeat::internal

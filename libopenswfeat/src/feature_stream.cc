@@ -28,6 +28,7 @@
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
+#include "thread_copies.h"
 #include "thread_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
@@ -282,10 +283,11 @@ bool AgreesWithDimensions(const Thread& thread,
 // Reads the cosmetic threads. Those that are stored several times must agree.
 //
 // @param stored The features in the order of the stream.
-void ReadThreads(std::span<const uint8_t> data,
+void ReadThreads(std::span<const uint8_t> data, const FaceReader& faces,
                  const std::vector<StoredFeature>& stored,
                  FeatureStream& result) {
   std::set<std::size_t> read, unreadable;
+  std::map<std::size_t, Edge> edges;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const std::size_t index = stored[i].feature_index;
     auto& feature = result.features[index];
@@ -302,7 +304,14 @@ void ReadThreads(std::span<const uint8_t> data,
     if (!is_new && feature.thread != thread) thread.reset();
     if (!thread && is_certain) unreadable.insert(index);
     if (is_new || !thread) feature.thread = std::move(thread);
+    auto edge = ReadFirstEdge(data, faces, stored[i].begin, end);
+    if (is_new && edge)
+      edges.emplace(index, *std::move(edge));
+    else if (const auto known = edges.find(index);
+             known != edges.end() && edge != known->second)
+      edges.erase(known);
   }
+  FindThreadOriginals(edges, result.features);
   result.unreadable_threads = unreadable.size();
 }
 
@@ -568,7 +577,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadHoles(data, declarations, classes, stored, result);
-  ReadThreads(data, stored, result);
+  ReadThreads(data, faces, stored, result);
   ReadSketches(data, declarations, classes, named.parameters, stored, result);
   return result;
 }

@@ -258,6 +258,7 @@ std::string ThreadDesignation(const Thread& thread) {
   constexpr double kMillimetres = 1000;
   constexpr double kTolerance = 0.01;
   const std::string_view callout = thread.callout;
+  if (callout.empty() && thread.original) return thread.original->designation;
   if (!callout.starts_with('M')) return {};
   // Some countries write a comma in numbers.
   std::string word(callout.substr(0, callout.find_first_of(" \t\r\n")));
@@ -275,6 +276,11 @@ std::string ThreadDesignation(const Thread& thread) {
   const auto second = std::from_chars(number.ptr + 1, end, pitch);
   if (second.ec != std::errc{} || second.ptr != end || !(pitch > 0)) return {};
   return word;
+}
+
+std::optional<double> ThreadPitch(const Thread& thread) noexcept {
+  if (thread.pitch || !thread.original) return thread.pitch;
+  return thread.original->pitch;
 }
 
 }  // namespace openswfeat

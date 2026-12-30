@@ -81,7 +81,7 @@ with one of the `openswx::MateReference::faces` of an assembly that uses the par
 | End conditions of hole wizard holes | Read, but not the face or vertex that they refer to |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
 | End conditions of simple holes | Not read |
-| Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. What is not certain is counted as unreadable |
+| Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. Copies without a text refer to their original. What is not certain is counted as unreadable |
 | Assemblies and drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
@@ -221,7 +221,7 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moCurvePatternSurfIdRep_c` | 54 | 2, step | | `moEndFace3IntSurfIdRep_c` | 81 | 3 |
 | `moDerivedSurfIdRep_c` | 55 | 0, step | | `moSideFace3IntSurfIdRep_c` | 82 | 3 |
 | `moIndirectSurfIdRep_c` | 56 | 0, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
-| `moLPatternSurfIdRep_c` | 57 | 2, step | | | | |
+| `moLPatternSurfIdRep_c` | 57 | 2, step | | `moCirPatternSurfIdRep2_c` | 124 | 2, step |
 | `moMirPatternSurfIdRep_c` | 59 | 0, step | | | | |
 
 Classes with "step" have the next step, with the same fields, between the time and
@@ -492,6 +492,14 @@ the outside of an external thread; the profile leads to the other diameter. The
 drawn one of both is also the dimension D2. If they contradict each other, the
 thread counts as unreadable. `ThreadDesignation` returns the size, or the start of
 the callout if it is a metric size with the same diameter.
+
+The faces of the edge tell where a thread without a text comes from, in the same way as
+those of [replaced edges](#edges-of-fillets-and-chamfers). Threads of the same hole
+wizard hole belong together. In other holes, the steps behind that of a pattern or
+mirror have to be those of a thread with a text. If side and diameters agree as well,
+this thread is the `original` of the copy, and `ThreadDesignation` and `ThreadPitch`
+return its values. If several with different designations are possible, there is no
+original.
 
 ## Faces
 

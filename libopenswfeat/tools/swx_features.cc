@@ -178,12 +178,13 @@ std::string LineText(std::string text) {
 void PrintThread(const Feature& feature) {
   if (!feature.thread) return;
   const auto& thread = *feature.thread;
+  const auto pitch = ThreadPitch(thread);
   std::cout << "thread\t" << feature.id.value << "\t" << ToString(thread.side)
             << "\t" << ToString(thread.end) << "\t"
             << NumberText(thread.major_diameter) << "\t"
             << NumberText(thread.minor_diameter) << "\t"
             << NumberText(thread.length) << "\t"
-            << (thread.pitch ? NumberText(*thread.pitch) : "-") << "\t"
+            << (pitch ? NumberText(*pitch) : "-") << "\t"
             << thread.placements.size() << "\t" << ThreadDesignation(thread)
             << "\t" << thread.standard << "\t" << thread.type << "\t"
             << thread.size << "\t" << LineText(thread.callout) << "\n";

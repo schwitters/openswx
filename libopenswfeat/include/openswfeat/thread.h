@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "openswfeat/extrusion.h"
+#include "openswfeat/feature_id.h"
 #include "openswfeat/sketch.h"
 
 namespace openswfeat {
@@ -36,6 +37,17 @@ struct ThreadPlacement {
   bool operator==(const ThreadPlacement&) const = default;
 };
 
+/// The thread that another one is a copy of.
+struct ThreadOriginal {
+  FeatureId id;
+  /// Position in ConfigurationFeatures::features.
+  std::size_t index = 0;
+  /// Its ThreadDesignation, which is never empty.
+  std::string designation;
+  std::optional<double> pitch;
+  bool operator==(const ThreadOriginal&) const = default;
+};
+
 /// A cosmetic thread. All lengths are in metres. The cylinder that it lies on
 /// has the major diameter if the thread is external, and otherwise the minor
 /// one, which is the diameter of the drilled hole.
@@ -59,14 +71,22 @@ struct Thread {
   /// The text for drawings. Can be empty. It is any text of the user or the
   /// hole wizard, such as "M6 Tapped Hole".
   std::string callout;
+  /// Holes and patterns store copies as threads of their own without any text.
+  /// This is the first thread with a designation in the hole that the copy
+  /// comes from. Absent if the thread has a text, and if it is not certain.
+  std::optional<ThreadOriginal> original;
   bool operator==(const Thread&) const = default;
 };
 
 /// Returns a designation such as "M12x1.5".
 ///
 /// @return Thread::size, or the size of a metric thread at the start of the
-/// callout, if it is that of the major diameter. Otherwise empty.
+/// callout, if it is that of the major diameter. For a copy without a text that
+/// of the original. Otherwise empty.
 [[nodiscard]] std::string ThreadDesignation(const Thread& thread);
+
+/// Returns the pitch in metres, for a copy without a text that of the original.
+[[nodiscard]] std::optional<double> ThreadPitch(const Thread& thread) noexcept;
 
 [[nodiscard]] const char* ToString(ThreadSide side) noexcept;
 [[nodiscard]] const char* ToString(ThreadEnd end) noexcept;

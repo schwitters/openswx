@@ -23,7 +23,7 @@ struct StepClass {
   bool has_next;
 };
 constexpr uint32_t kSketchSideKind = 83;
-constexpr std::array<StepClass, 24> kStepClasses{
+constexpr std::array<StepClass, 25> kStepClasses{
     {{"moBendEndSurfIdRep_c", 39, 2, false},
      {"moEndFaceSurfIdRep_c", 40, 2, false},
      {"moRadiateSurfIdRep_c", 44, 2, false},
@@ -47,7 +47,8 @@ constexpr std::array<StepClass, 24> kStepClasses{
      {"moThinOffsetSurfIdRep_c", 78, 1, false},
      {"moEndFace3IntSurfIdRep_c", 81, 3, false},
      {"moSideFace3IntSurfIdRep_c", 82, 3, false},
-     {"moFromSktEnt3IntSurfIdRep_c", kSketchSideKind, 3, false}}};
+     {"moFromSktEnt3IntSurfIdRep_c", kSketchSideKind, 3, false},
+     {"moCirPatternSurfIdRep2_c", 124, 2, true}}};
 
 const StepClass* FindStepClass(std::string_view name) {
   const auto found = std::ranges::find(kStepClasses, name, &StepClass::name);
@@ -57,8 +58,8 @@ const StepClass* FindStepClass(std::string_view name) {
 // Whether a class can be that of a step. The step contains an object of the
 // class moSurfaceIdRep_c, but is never one itself.
 bool CanBeStep(std::string_view name) {
-  return name.ends_with("IdRep_c") && !name.ends_with("EdgeIdRep_c") &&
-         name != "moSurfaceIdRep_c";
+  return (name.ends_with("IdRep_c") || name.ends_with("IdRep2_c")) &&
+         !name.ends_with("EdgeIdRep_c") && name != "moSurfaceIdRep_c";
 }
 
 // Whether a text begins here.
