@@ -243,7 +243,8 @@ enum class LimitationCode {
   /// cannot be read.
   kUnreadableSketchConstraints,
   /// SolidWorks has not stored the geometry of some plane sketches of a
-  /// configuration, such as the bend lines of a flat pattern.
+  /// configuration, such as the bend lines of a flat pattern. Those that are
+  /// stored with the equations are read.
   kSketchesWithoutGeometry,
 };
 

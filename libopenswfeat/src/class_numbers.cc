@@ -351,6 +351,16 @@ ResolvedClasses ResolveClassNumbers(
   return {};
 }
 
+ResolvedClasses ResolveConfigurationClasses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const std::vector<KnownObject>& objects) {
+  constexpr int64_t kFirstNumber = 2;
+  if (declarations.empty() || declarations.front().begin != 0) return {};
+  return ClassNumbers(data, declarations, objects)
+      .Resolve({kFirstNumber, kFirstNumber});
+}
+
 std::set<std::string_view> PossibleClasses(const StreamClasses& classes,
                                            const KnownObject& object) {
   const auto& declarations = classes.declarations;

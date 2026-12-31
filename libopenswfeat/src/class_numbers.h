@@ -105,6 +105,15 @@ struct ResolvedClasses {
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects);
 
+/// The same for the stream `Contents/Config-N` of a part, which starts with its
+/// first class. The number of that one does not depend on the file.
+///
+/// @return Nothing if the stream does not start with a class.
+[[nodiscard]] ResolvedClasses ResolveConfigurationClasses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const std::vector<KnownObject>& objects);
+
 /// The classes that a stream uses. Refers to objects of the caller.
 struct StreamClasses {
   const std::vector<ClassDeclaration>& declarations;

@@ -60,5 +60,16 @@ struct StoredSketch {
                                       std::size_t begin, std::size_t end,
                                       SketchKind sketch);
 
+struct FoundPlacement {
+  SketchPlacement placement;
+  /// Of its fields.
+  std::size_t end = 0;
+};
+
+/// Finds the placement of the plane sketch that is stored from `begin` to
+/// `end`. It is there even if the geometry is stored elsewhere.
+[[nodiscard]] std::optional<FoundPlacement> FindPlacement(
+    std::span<const uint8_t> data, std::size_t begin, std::size_t end);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_SKETCH_STREAM_H_

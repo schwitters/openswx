@@ -431,10 +431,7 @@ std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
                          {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}};
 }
 
-struct FoundPlacement {
-  SketchPlacement placement;
-  std::size_t end = 0;  // of its fields
-};
+}  // namespace
 
 // Placements of other objects can be there too. That of the sketch is followed
 // by certain fields, of which there are two forms.
@@ -479,8 +476,6 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
   }
   return ended ? ended : continued;
 }
-
-}  // namespace
 
 StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
                         std::size_t end, SketchKind sketch) {

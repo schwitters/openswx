@@ -614,18 +614,23 @@ class EquationResolver {
   std::span<const Feature> features_;
 };
 
+// @return Nothing if there are equations that cannot be read.
+std::optional<StoredEquations> FindEquations(std::span<const uint8_t> data) {
+  const auto manager = std::ranges::search(
+      data, kManagerClass, {}, {},
+      [](char c) -> uint8_t { return static_cast<uint8_t>(c); });
+  if (manager.empty()) return StoredEquations{};
+  return ReadManager(data,
+                     static_cast<std::size_t>(manager.end() - data.begin()));
+}
+
 }  // namespace
 
 std::optional<EquationStream> ReadEquations(std::span<const uint8_t> data,
                                             std::span<const Feature> features) {
-  const auto manager = std::ranges::search(
-      data, kManagerClass, {}, {},
-      [](char c) -> uint8_t { return static_cast<uint8_t>(c); });
-  EquationStream result;
-  if (manager.empty()) return result;
-  const auto stored =
-      ReadManager(data, static_cast<std::size_t>(manager.end() - data.begin()));
+  const auto stored = FindEquations(data);
   if (!stored) return std::nullopt;
+  EquationStream result;
   result.equations.linked_file = stored->linked_file;
   const OperandDimensions dimensions(data, *stored);
   const EquationResolver resolver(*stored, dimensions, features);
@@ -645,6 +650,30 @@ std::optional<EquationStream> ReadEquations(std::span<const uint8_t> data,
                     StoredTarget(equation, SplitText(equation.text)));
     for (const auto& reference : resolved.references)
       add_dimension(reference, reference.name);
+  }
+  return result;
+}
+
+std::vector<EquationSketch> FindEquationSketches(
+    std::span<const uint8_t> data, std::span<const Feature> features) {
+  std::vector<EquationSketch> result;
+  const auto stored = FindEquations(data);
+  if (!stored) return result;
+  const auto add = [&](const StoredOperand& operand, std::string_view name) {
+    const auto parts = SplitDimension(name);
+    const auto* feature =
+        parts ? FindFeature(features, parts->second) : nullptr;
+    if (feature != nullptr)
+      result.push_back({feature->id, operand.begin, operand.end});
+  };
+  for (const auto& equation : stored->equations) {
+    // The text has the present name of the target.
+    const auto target = SplitText(equation.text).target;
+    bool is_target = equation.target == EquationSymbolKind::kDimension;
+    for (const auto& operand : equation.dimensions) {
+      add(operand, is_target ? target : std::string_view(operand.name));
+      is_target = false;
+    }
   }
   return result;
 }

@@ -205,8 +205,11 @@ Numbers without a unit are in the units of the document, which are `length_unit`
 JSON. Whether angles are in degrees or radians is not read.
 
 SolidWorks stores a dimension with the first equation that uses it, and not with its
-feature. The dimensions of the features include these. A sketch moves there as a whole, so
-its geometry is not read and counts as missing.
+feature. The dimensions of the features include these. A sketch moves there as a whole, with
+its curves, dimensions and relations. Only its placement and the selected contours stay with
+the feature. Such sketches are read as well. They also show that a feature is a sketch if
+its class is not certain. In a suppressed sketch, the dimension can have a new value while
+the curves still have the old one.
 
 This was compared with the API of SolidWorks 2025 for the synthetic parts in
 `verification/equations-001` of the test data.

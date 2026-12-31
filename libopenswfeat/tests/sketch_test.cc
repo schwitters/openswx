@@ -5,9 +5,12 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "feature_stream.h"
 #include "stream_writer.h"
@@ -214,6 +217,146 @@ TEST(SketchTest, CountsSketchesWithoutGeometry) {
   EXPECT_FALSE(stream->features[1].sketch);
   EXPECT_EQ(stream->sketches_without_geometry, 1);
   EXPECT_EQ(stream->unreadable_sketches, 0);
+}
+
+// A stream "Contents/Config-N" with equations for a dimension of a sketch. The
+// first one has the sketch, and so has the second one if it is not empty.
+Bytes EquationsWithSketches(const std::vector<std::string>& targets) {
+  constexpr uint32_t kFirstNumber = 2, kDistance = 1, kHorizontal = 4;
+  constexpr double kWidth = 4;
+  SketchWriter in(kFirstNumber);
+  in.out.clear();  // the stream starts with its first class
+  in.Object("moPart_c");
+  in.Object("moRelMgr_c");
+  AppendU16(in.out, targets.size());
+  for (const auto& target : targets) {
+    in.Object("moRelation_c");
+    AppendText(in.out, '"' + target + "\" = 4000");
+    in.out.insert(in.out.end(), {0, 2, 0, 0, 0, 0});
+    in.Object("moRelEquationSide_c");
+    AppendU16(in.out, 1);
+    in.Object("moRelDimension_c");
+    AppendZeros(in.out, 4);
+    in.Object("moDimRefWrapper_c");
+    const auto width = std::bit_cast<uint64_t>(kWidth);
+    AppendU32(in.out, static_cast<uint32_t>(width));
+    AppendU32(in.out, static_cast<uint32_t>(width >> 32));
+    in.Object("moSkDimHandleValG2_c");
+    AppendZeros(in.out, 40);
+    in.Count(2);
+    in.Point(0, 0);
+    in.Point(kWidth, 0);
+    in.Count(1);
+    in.Line(0, 1);
+    in.Dimension(1, "D1", kWidth,
+                 {kDistance, {{"sgPointHandle", 0}, {"sgPointHandle", 1}}});
+    in.Relation(1, {kHorizontal, {{"sgLineHandle", 0}}});
+    // This is not where SolidWorks has the placement.
+    in.Placement(0, kTopRotation, {7, 8, 9});
+    AppendText(in.out, '"' + target + '"');
+    AppendZeros(in.out, 16);
+    AppendText(in.out, " = 4000");
+    AppendZeros(in.out, 18);
+    AppendText(in.out, "");
+    AppendZeros(in.out, 12);
+  }
+  AppendU16(in.out, 0);
+  AppendText(in.out, "");
+  AppendZeros(in.out, 18);
+  return in.out;
+}
+
+// The stream of the features only has the placement.
+SketchWriter WithoutGeometry() {
+  auto in = Start();
+  in.Placement(2, kTopRotation, {0, 0, -5});
+  return in;
+}
+
+TEST(SketchTest, ReadsSketchesOfEquations) {
+  const auto stream = internal::ReadFeatureStream(
+      WithoutGeometry().out, EquationsWithSketches({"D1@Sketch1"}));
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->sketches_without_geometry, 0);
+  EXPECT_EQ(stream->unreadable_sketches, 0);
+  EXPECT_EQ(stream->unreadable_constraints, 0);
+  ASSERT_TRUE(stream->features.at(1).sketch);
+  const auto& sketch = *stream->features[1].sketch;
+  EXPECT_EQ(sketch.curves.size(), 1);
+  ASSERT_TRUE(sketch.placement);
+  EXPECT_EQ(sketch.placement->origin, (Point{0, 5, 0}));
+  ASSERT_TRUE(sketch.constraints);
+  ASSERT_EQ(sketch.constraints->dimensions.size(), 1);
+  const auto& width = sketch.constraints->dimensions[0];
+  EXPECT_EQ(width.dimension.value, DimensionValue(Length{4}));
+  EXPECT_EQ(width.references, (std::vector<SketchReference>{
+                                  SketchPoint{0, 0}, SketchPoint{4, 0}}));
+  ASSERT_EQ(sketch.constraints->relations.size(), 1);
+  EXPECT_EQ(sketch.constraints->relations[0].references,
+            std::vector<SketchReference>{CurveReference{0}});
+}
+
+TEST(SketchTest, SketchesOfEquationsNeedAPlacementOfTheFeature) {
+  const auto stream = internal::ReadFeatureStream(
+      Start().out, EquationsWithSketches({"D1@Sketch1"}));
+  ASSERT_TRUE(stream);
+  ASSERT_TRUE(stream->features.at(1).sketch);
+  EXPECT_FALSE(stream->features[1].sketch->placement);
+}
+
+// The number of the class could also be that of an extrusion.
+TEST(SketchTest, SketchesOfEquationsShowTheClass) {
+  SketchWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  for (int i = 0; i < 5; ++i) AppendU16(in.out, 0x8000 | kOtherTag);
+  in.Feature("moExtrusion_c", 32, "Boss1");
+  in.Feature(kSketchClass, 40, "Other");
+  in.Tag(kStart + 3 + 3);
+  in.Tag(kNameTag);
+  AppendText(in.out, "Sketch1");
+  AppendZeros(in.out, 8);
+  AppendU32(in.out, 50);
+  AppendZeros(in.out, 40);
+  auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 4);
+  EXPECT_EQ(stream->features[3].possible_classes.size(), 2);
+
+  stream = internal::ReadFeatureStream(in.out,
+                                       EquationsWithSketches({"D1@Sketch1"}));
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->features.at(3).class_name, kSketchClass);
+  EXPECT_TRUE(stream->features[3].possible_classes.empty());
+  EXPECT_TRUE(stream->features[3].sketch);
+}
+
+TEST(SketchTest, DoesNotUseSketchesOfOtherFeatures) {
+  const auto stream = internal::ReadFeatureStream(
+      WithoutGeometry().out, EquationsWithSketches({"D1@Sketch2"}));
+  ASSERT_TRUE(stream);
+  EXPECT_FALSE(stream->features.at(1).sketch);
+  EXPECT_EQ(stream->sketches_without_geometry, 1);
+}
+
+TEST(SketchTest, DoesNotChooseBetweenSketchesOfEquations) {
+  const auto stream = internal::ReadFeatureStream(
+      WithoutGeometry().out,
+      EquationsWithSketches({"D1@Sketch1", "D1@Sketch1"}));
+  ASSERT_TRUE(stream);
+  EXPECT_FALSE(stream->features.at(1).sketch);
+  EXPECT_EQ(stream->sketches_without_geometry, 0);
+  EXPECT_EQ(stream->unreadable_sketches, 1);
+}
+
+// A truncated list of equations cannot tell where the sketches are.
+TEST(SketchTest, IgnoresSketchesOfUnreadableEquations) {
+  auto equations = EquationsWithSketches({"D1@Sketch1"});
+  equations.resize(equations.size() - 30);
+  const auto stream =
+      internal::ReadFeatureStream(WithoutGeometry().out, equations);
+  ASSERT_TRUE(stream);
+  EXPECT_FALSE(stream->features.at(1).sketch);
+  EXPECT_EQ(stream->sketches_without_geometry, 1);
 }
 
 TEST(SketchTest, SketchesThatAreStoredTwiceMustAgree) {

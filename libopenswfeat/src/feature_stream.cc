@@ -19,6 +19,7 @@
 #include "contour_stream.h"
 #include "dimension_stream.h"
 #include "edge_stream.h"
+#include "equation_stream.h"
 #include "extrusion_stream.h"
 #include "face_reader.h"
 #include "feature_numbers.h"
@@ -599,6 +600,90 @@ std::size_t FindSketchEnd(std::span<const uint8_t> data,
   return data.size();
 }
 
+void SetPlacement(const std::optional<FoundPlacement>& found,
+                  StoredSketch& sketch) {
+  sketch.sketch->placement.reset();
+  sketch.layout.placement_end.reset();
+  if (!found) return;
+  sketch.sketch->placement = found->placement;
+  sketch.layout.placement_end = found->end;
+}
+
+// Reads the sketches that SolidWorks stores with the equations.
+class EquationSketchReader {
+ public:
+  EquationSketchReader(std::span<const uint8_t> configuration_data,
+                       const std::vector<Node>& nodes)
+      : data_(configuration_data) {
+    if (data_.empty()) return;
+    std::vector<Feature> features;
+    for (const auto& node : nodes) features.push_back(node.feature);
+    places_ = FindEquationSketches(data_, features);
+    if (places_.empty()) return;
+    declarations_ = FindDeclarations(data_);
+    const TagFinder tags(data_, declarations_);
+    NamedObjects named;
+    for (std::size_t at = 0; at + kTagSize < data_.size(); ++at)
+      if (HasTextAt(data_, at + kTagSize))
+        if (auto parameter = ReadParameter(data_, tags, at))
+          named.parameters.push_back(std::move(*parameter));
+    const auto objects = CollectObjects(named, declarations_);
+    classes_ = ResolveConfigurationClasses(data_, declarations_, objects);
+    parameters_ = std::move(named.parameters);
+  }
+
+  /// @return The sketch without its placement and selection, which are stored
+  /// with the feature.
+  [[nodiscard]] StoredSketch Read(FeatureId feature, SketchKind kind) const {
+    StoredSketch result;
+    for (const auto& place : places_) {
+      if (place.feature_id != feature) continue;
+      auto found = ReadSketch(data_, place.begin, place.end, kind);
+      if (!found.has_geometry) continue;
+      // Two sketches for the same feature. Neither of them is certain.
+      if (result.has_geometry)
+        return {.has_geometry = true, .sketch = {}, .layout = {}};
+      result = std::move(found);
+    }
+    if (result.sketch)
+      result.sketch->constraints = ReadSketchConstraints(
+          data_, declarations_, classes_, parameters_, result.layout);
+    return result;
+  }
+
+ private:
+  std::span<const uint8_t> data_;
+  std::vector<EquationSketch> places_;
+  std::vector<ClassDeclaration> declarations_;
+  ResolvedClasses classes_;
+  std::vector<Parameter> parameters_;
+};
+
+// A feature is a sketch if an equation has its geometry, and so are all others
+// of the same class.
+void SetSketchClasses(const EquationSketchReader& of_equations,
+                      std::vector<Node>& nodes) {
+  std::map<uint32_t, std::string_view> known;
+  for (const auto& node : nodes) {
+    const auto& possible = node.feature.possible_classes;
+    const bool is_plane = std::ranges::count(possible, kSketchClass) > 0;
+    const bool is_spatial =
+        std::ranges::count(possible, kSpatialSketchClass) > 0;
+    // It has to be clear which kind of sketch it is.
+    if (is_plane == is_spatial) continue;
+    const auto kind = is_plane ? SketchKind::kPlane : SketchKind::kSpatial;
+    if (of_equations.Read(node.feature.id, kind).has_geometry)
+      known[node.object.class_number] =
+          is_plane ? kSketchClass : kSpatialSketchClass;
+  }
+  for (auto& node : nodes) {
+    const auto found = known.find(node.object.class_number);
+    if (found == known.end() || !node.feature.class_name.empty()) continue;
+    node.feature.class_name = found->second;
+    node.feature.possible_classes.clear();
+  }
+}
+
 // Reads the plane sketches. Those that are stored several times must agree.
 //
 // @param stored The features in the order of the stream.
@@ -606,6 +691,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const FaceReader& faces,
                   const std::vector<Parameter>& parameters,
                   const std::vector<StoredFeature>& stored,
+                  const EquationSketchReader& of_equations,
                   FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable;
   for (std::size_t i = 0; i < stored.size(); ++i) {
@@ -615,14 +701,19 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
     if (feature.class_name != kSketchClass && !is_spatial) continue;
     all.insert(index);
     const std::size_t end = FindSketchEnd(data, stored, i, result);
-    auto found =
-        ReadSketch(data, begin, end,
-                   is_spatial ? SketchKind::kSpatial : SketchKind::kPlane);
-    if (!found.has_geometry) continue;
+    const auto kind = is_spatial ? SketchKind::kSpatial : SketchKind::kPlane;
+    auto found = ReadSketch(data, begin, end, kind);
     if (found.sketch) {
       found.sketch->constraints =
           ReadSketchConstraints(data, classes.declarations, classes.numbers,
                                 parameters, found.layout);
+    } else if (!found.has_geometry) {
+      found = of_equations.Read(feature.id, kind);
+      if (found.sketch && !is_spatial)
+        SetPlacement(FindPlacement(data, begin, end), found);
+    }
+    if (!found.has_geometry) continue;
+    if (found.sketch) {
       found.sketch->selection = ReadContourSelection(
           data.first(end), classes, faces, found.layout, feature.id);
     }
@@ -1179,6 +1270,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   const auto objects = CollectObjects(named, declarations);
   const auto classes = ResolveClassNumbers(data, declarations, objects);
   for (auto& node : nodes) SetClass(node, declarations, classes.by_number);
+  const EquationSketchReader of_equations(configuration_data, nodes);
+  SetSketchClasses(of_equations, nodes);
 
   FeatureStream result;
   std::vector<DimensionOwner> owners;
@@ -1237,7 +1330,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadBodies(data, stored, result);
   ReadReferenceGeometry(data, stream_classes, stored, result);
   ReadParents(data, stream_classes, faces, stored, result);
-  ReadSketches(data, stream_classes, faces, named.parameters, stored, result);
+  ReadSketches(data, stream_classes, faces, named.parameters, stored,
+               of_equations, result);
   CompleteHoles(data, stream_classes, faces, specifications, stored, result);
   return result;
 }
