@@ -1515,7 +1515,8 @@ TEST(ParasolidIntersectionEvaluate,
 }
 // Two equal cylinders around Y and Z cross in (cos a, sin a, sin a) and in a
 // second ellipse. Both curves pass (1, 0, 0), where the surfaces are tangent.
-ModelFixture CrossingCylinders(bool at_end, Vector3 branch) {
+// The angles of the cylinders start at the point (x, 0, 0).
+ModelFixture CrossingCylinders(bool at_end, Vector3 branch, double x = 1) {
   ModelFixture f;
   std::vector<Vector3> points;
   for (double angle : {.5, .3, .15, .05})
@@ -1529,7 +1530,7 @@ ModelFixture CrossingCylinders(bool at_end, Vector3 branch) {
           {Numbers("origin", {0, 0, 0}, FieldType::kVector),
            Numbers("axis", {0, around_z ? 0. : 1., around_z ? 1. : 0.},
                    FieldType::kVector),
-           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("x_axis", {x, 0, 0}, FieldType::kVector),
            Numbers("radius", {1}),
            ByteValue("sense", '+', FieldType::kCharacter)});
   }
@@ -1591,6 +1592,33 @@ TEST(ParasolidIntersectionEvaluate, ReachesASingularPointBeyondTheChart) {
     EXPECT_FALSE(EvaluateIntersectionCurve(model.value(), NodeId{1},
                                            to + (to - from) * .1, options)
                      .ok());
+  }
+}
+TEST(ParasolidIntersectionEvaluate, ReachesASingularPointInAnotherTurn) {
+  const Vector3 branch{std::cos(.05), std::sin(.05), std::sin(.05)};
+  const auto model =
+      ModelBuilder::Build(CrossingCylinders(true, branch, -1).report);
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  const auto chart = EvaluateIntersectionChart(model.value(), NodeId{1}, 1e-9);
+  ASSERT_TRUE(chart.ok()) << chart.error().message;
+  const auto& limit = chart.value().terminators[1];
+  ASSERT_TRUE(limit);
+  ASSERT_EQ(limit->surface, 0);
+  // The chart ends near -pi and the singular point is at +pi.
+  const double last = chart.value().surface_parameters.back()[0].u;
+  ASSERT_GT(std::abs(limit->surface_parameters.u - last), 6);
+  const double from = chart.value().parameterization.parameters.back();
+  for (const double s : {.2, .5, .8}) {
+    SCOPED_TRACE(s);
+    const auto at = EvaluateIntersectionCurve(
+        model.value(), NodeId{1}, std::lerp(from, limit->parameter, s),
+        {1e-9, 1e-12});
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    const auto p = at.value().position;
+    EXPECT_GT(p.x, .99);
+    EXPECT_GT(p.y, 0);
+    EXPECT_LT(p.y, branch.y);
+    EXPECT_NEAR(p.y, p.z, 1e-11);
   }
 }
 TEST(ParasolidIntersectionEvaluate, KeepsChartsPerPairOfTolerances) {

@@ -125,6 +125,53 @@ std::array<std::optional<double>, 2> SplinePeriods(
   if (spline->v.closed) out[1] = d[3] - d[2];
   return out;
 }
+// The periods of the parameters of a surface near the given ones.
+Result<std::array<std::optional<double>, 2>> ParameterPeriods(
+    const Model& model, NodeId id, SurfaceParameterSeed near) {
+  using Return = Result<std::array<std::optional<double>, 2>>;
+  constexpr double kTurn = 2 * std::numbers::pi;
+  const auto* node = model.FindNode(id);
+  const auto& stored_surface = model.geometry()[*node->geometry].payload;
+  std::optional<GeometryPayload> resolved_offset;
+  if (std::holds_alternative<OffsetSurfaceGeometry>(stored_surface)) {
+    double distance = 0;
+    auto resolved =
+        internal::ResolveOffsetSurface(model, node->id, near, &distance);
+    if (!resolved.ok()) return Return::Err(resolved.error());
+    resolved_offset = std::move(resolved).value();
+  }
+  // Offsets inherit the analytic basis's parameter units. Resolve only for
+  // interpolation; Newton samples and normals still use the source model.
+  const auto& surface = resolved_offset ? *resolved_offset : stored_surface;
+  const auto* spun = std::get_if<SpunSurfaceGeometry>(&surface);
+  bool periodic_section = false, conic_profile = false;
+  if (spun) {
+    const auto* profile = model.FindNode(spun->profile);
+    conic_profile = profile->node_type == 31 || profile->node_type == 32;
+  }
+  if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&surface)) {
+    // Chart preparation has already resolved and validated the section.
+    // Only conic profile parameters are angular; sweep displacement and
+    // line parameters retain their original linear units.
+    const auto* section = model.FindNode(swept->section);
+    periodic_section = section->node_type == 31 || section->node_type == 32;
+  }
+  // Bounded profile coordinates must stay in the transmitted interval.
+  // Preferred chart seeds retain their source period; only an unbounded
+  // conic profile may use the shortest angular interpolation.
+  const bool periodic_u =
+      periodic_section || std::holds_alternative<CylinderGeometry>(surface) ||
+      std::holds_alternative<ConeGeometry>(surface) ||
+      std::holds_alternative<SphereGeometry>(surface) ||
+      std::holds_alternative<TorusGeometry>(surface) ||
+      (conic_profile && !spun->start_parameter && !spun->end_parameter);
+  auto periods = SplinePeriods(surface);
+  if (periodic_u) periods[0] = kTurn;
+  const auto* torus = std::get_if<TorusGeometry>(&surface);
+  if (spun || (torus && torus->major_radius > torus->minor_radius))
+    periods[1] = kTurn;
+  return Return::Ok(periods);
+}
 Result<IntersectionCurveDiagnostics> MeasureRegularity(
     const std::array<Vector3, 2>& normals, Vector3 tangent,
     const Vector& chord_normal, const IntersectionEvaluationOptions& options) {
@@ -308,8 +355,15 @@ Result<IntersectionCurveEvaluation> EvaluateTerminal(
   const Vector3 chord{std::lerp(branch.x, end.position.x, f),
                       std::lerp(branch.y, end.position.y, f),
                       std::lerp(branch.z, end.position.z, f)};
-  long double u = std::lerp(start.u, end.surface_parameters.u, f),
-              v = std::lerp(start.v, end.surface_parameters.v, f), s = 0;
+  // The terminator can have the same angle in another turn.
+  const auto periods = ParameterPeriods(model, id, {start.u, start.v});
+  if (!periods.ok()) return Return::Err(periods.error());
+  const auto last_u =
+      Closest(start.u, end.surface_parameters.u, periods.value()[0]);
+  const auto last_v =
+      Closest(start.v, end.surface_parameters.v, periods.value()[1]);
+  long double u = std::lerp(start.u, last_u, f),
+              v = std::lerp(start.v, last_v, f), s = 0;
   const auto cross = [](const Vector& a, const Vector& b) {
     return Vector{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
                   a[0] * b[1] - a[1] * b[0]};
@@ -490,52 +544,15 @@ Result<IntersectionCurveEvaluation> internal::EvaluatePreparedIntersection(
                      std::lerp(points[index].y, points[index + 1].y, fraction),
                      std::lerp(points[index].z, points[index + 1].z, fraction)},
                     normal};
-  constexpr double kTurn = 2 * std::numbers::pi;
   Parameters uv{}, following = stored(index + 1);
   for (std::size_t side = 0; side < 2; ++side) {
-    const auto* node = model.FindNode(intersection.surfaces[side]);
-    const auto& stored_surface = model.geometry()[*node->geometry].payload;
     const auto& a = prepared.surface_parameters[index][side];
     const auto& b = prepared.surface_parameters[index + 1][side];
-    std::optional<GeometryPayload> resolved_offset;
-    if (std::holds_alternative<OffsetSurfaceGeometry>(stored_surface)) {
-      double distance = 0;
-      auto resolved = internal::ResolveOffsetSurface(
-          model, node->id, SurfaceParameterSeed{a.u, a.v}, &distance);
-      if (!resolved.ok())
-        return Result<IntersectionCurveEvaluation>::Err(resolved.error());
-      resolved_offset = std::move(resolved).value();
-    }
-    // Offsets inherit the analytic basis's parameter units. Resolve only for
-    // interpolation; Newton samples and normals still use the source model.
-    const auto& surface = resolved_offset ? *resolved_offset : stored_surface;
-    const auto* spun = std::get_if<SpunSurfaceGeometry>(&surface);
-    bool periodic_section = false, conic_profile = false;
-    if (spun) {
-      const auto* profile = model.FindNode(spun->profile);
-      conic_profile = profile->node_type == 31 || profile->node_type == 32;
-    }
-    if (const auto* swept = std::get_if<SweptSurfaceGeometry>(&surface)) {
-      // Chart preparation has already resolved and validated the section.
-      // Only conic profile parameters are angular; sweep displacement and
-      // line parameters retain their original linear units.
-      const auto* section = model.FindNode(swept->section);
-      periodic_section = section->node_type == 31 || section->node_type == 32;
-    }
-    // Bounded profile coordinates must stay in the transmitted interval.
-    // Preferred chart seeds retain their source period; only an unbounded
-    // conic profile may use the shortest angular interpolation.
-    const bool periodic_u =
-        periodic_section || std::holds_alternative<CylinderGeometry>(surface) ||
-        std::holds_alternative<ConeGeometry>(surface) ||
-        std::holds_alternative<SphereGeometry>(surface) ||
-        std::holds_alternative<TorusGeometry>(surface) ||
-        (conic_profile && !spun->start_parameter && !spun->end_parameter);
-    auto periods = SplinePeriods(surface);
-    if (periodic_u) periods[0] = kTurn;
-    const auto* torus = std::get_if<TorusGeometry>(&surface);
-    if (spun || (torus && torus->major_radius > torus->minor_radius))
-      periods[1] = kTurn;
+    const auto known =
+        ParameterPeriods(model, intersection.surfaces[side], {a.u, a.v});
+    if (!known.ok())
+      return Result<IntersectionCurveEvaluation>::Err(known.error());
+    const auto& periods = known.value();
     following[2 * side] = Closest(a.u, b.u, periods[0]);
     following[2 * side + 1] = Closest(a.v, b.v, periods[1]);
     uv[2 * side] = std::lerp(a.u, following[2 * side], fraction);

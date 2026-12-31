@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "../src/evaluate_internal.h"
 #include "model_test_helpers.h"
 #include "openparasolid/evaluate.h"
 
@@ -483,6 +484,30 @@ TEST(ParasolidSpunSurface, SupportsRationalAndNonrationalNurbsProfiles) {
     }
     EXPECT_FALSE(EvaluateSurface(model.value(), NodeId{20}, 1.5, 0).ok());
   }
+}
+TEST(ParasolidSpunSurface, IgnoresRoundingErrorsBesideNurbsProfiles) {
+  constexpr double kRounding = 1e-11, kTooFar = 1e-8;
+  const auto check = [](std::optional<double> start, std::optional<double> end,
+                        double low, double high) {
+    ModelFixture f;
+    Spun(f, 1, start, end);
+    f.Spline();
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok());
+    for (const auto& [at, out] : {std::pair{low, -1.}, std::pair{high, 1.}}) {
+      const auto expected = EvaluateSurface(model.value(), NodeId{20}, at, .5);
+      ASSERT_TRUE(expected.ok());
+      const auto near = internal::EvaluateSurfaceBeyond(
+          model.value(), NodeId{20}, at + out * kRounding, .5);
+      ASSERT_TRUE(near.ok()) << near.error().message;
+      ExpectVector(near.value().position, expected.value().position, 0);
+      EXPECT_FALSE(internal::EvaluateSurfaceBeyond(model.value(), NodeId{20},
+                                                   at + out * kTooFar, .5)
+                       .ok());
+    }
+  };
+  check({}, {}, 0, 1);
+  check(.25, .75, .25, .75);
 }
 TEST(ParasolidSpunSurface, CircleProfileCanGenerateATorus) {
   ModelFixture f;
