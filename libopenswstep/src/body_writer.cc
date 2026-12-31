@@ -1919,7 +1919,7 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
       auto region = ValidateNurbsRegion(
           loops, surface, face.natural_sense, volume_origin_, tolerance_,
           polygon_checks_remaining_, refinement_, proven_);
-      if (!region.ok() && loops.size() == 2 &&
+      if (!region.ok() && loops.size() >= 2 &&
           region.error().code != ErrorCode::kResourceLimit) {
         auto band = ValidateNurbsBand(
             loops, surface, face.natural_sense, volume_origin_, tolerance_,

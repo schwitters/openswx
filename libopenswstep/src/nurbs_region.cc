@@ -289,8 +289,8 @@ Curve Straight(const std::array<double, 2>& a, const std::array<double, 2>& c) {
       line.uv.controls.values.push_back(std::lerp(a[k], c[k], t));
   return line;
 }
-// With `band`, the surface is one turn of a closed one, and the two loops run
-// from one of its U sides to the other.
+// With `band`, the surface is one turn of a closed one, and the first two loops
+// run from one of its U sides to the other.
 Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
                              NurbsSurfaceGeometry surface, bool natural_sense,
                              Vector3 volume_origin, double tolerance, bool band,
@@ -340,7 +340,7 @@ Result<NurbsRegion> Validate(std::span<const std::vector<PlanarCurve>> loops,
     first.push_back(there);
     first.insert(first.end(), second.begin(), second.end());
     first.push_back(back);
-    curves.pop_back();
+    curves.erase(curves.begin() + 1);
   }
   // Edges that meet in a collapsed side have different parameters there. The
   // side itself connects them.
@@ -885,7 +885,8 @@ Result<NurbsRegion> ValidateNurbsBand(
   auto surface = std::move(prepared).value();
   surface.u.periodic = surface.v.periodic = false;
   surface.u.closed = surface.v.closed = false;
-  if (loops.size() != 2 || loops[0].empty() || loops[1].empty())
+  if (loops.size() < 2 ||
+      std::ranges::any_of(loops, [](const auto& loop) { return loop.empty(); }))
     return Return::Err(Failure("Spline bands need two loops"));
   const bool transposed = !ClosedU(surface, tolerance / 1024);
   const auto closed = transposed ? Transposed(surface) : surface;
@@ -896,29 +897,42 @@ Result<NurbsRegion> ValidateNurbsBand(
   const double begin = closed.u.knots.front(),
                period = closed.u.knots.back() - begin;
   const TurnsOfSurface turns_of{payload, begin, period, tolerance};
-  std::array<std::vector<Track>, 2> tracks;
-  std::array<double, 2> winding{};
-  for (unsigned l = 0; l < 2; ++l) {
-    auto followed = turns_of.Follow(loops[l], checks);
+  // The two loops around the surface, and those of windows between them.
+  std::vector<std::vector<Track>> tracks, windows;
+  double winding = 0;  // of the first loop, then the sum of both
+  for (const auto& loop : loops) {
+    auto followed = turns_of.Follow(loop, checks);
     if (!followed.ok()) return Return::Err(followed.error());
-    tracks[l] = std::move(followed).value();
-    winding[l] = (tracks[l].back().samples.back()[1] -
-                  tracks[l].front().samples.front()[1]) /
-                 period;
+    auto& track = followed.value();
+    const double turn =
+        (track.back().samples.back()[1] - track.front().samples.front()[1]) /
+        period;
+    constexpr double kClose = 1e-3;
+    if (std::abs(turn) < kClose) {
+      windows.push_back(std::move(track));
+      continue;
+    }
+    winding += turn;
+    if (tracks.size() == 2 || !(std::abs(std::abs(turn) - 1) < kClose) ||
+        (tracks.size() == 1 && !(std::abs(winding) < kClose)))
+      return Return::Err(
+          Failure("Spline band loops must wind once in opposite directions"));
+    tracks.push_back(std::move(track));
   }
-  if (!(std::abs(std::abs(winding[0]) - 1) < 1e-3) ||
-      !(std::abs(winding[0] + winding[1]) < 1e-3))
+  if (tracks.size() != 2)
     return Return::Err(
         Failure("Spline band loops must wind once in opposite directions"));
-  // Cut where every loop crosses once, away from the ends of its edges.
+  // Cut where both loops cross once, away from the ends of their edges, and
+  // beside all windows.
   const auto level = [&](double u, double cut) {
     return std::floor((u - cut) / period);
   };
-  constexpr unsigned kCuts = 16;
+  constexpr unsigned kPlainCuts = 16, kWindowCuts = 128;
+  const unsigned cuts = windows.empty() ? kPlainCuts : kWindowCuts;
   std::optional<double> cut;
   double best = 0;
-  for (unsigned i = 0; i < kCuts; ++i) {
-    double at = begin + period * (i + .5) / kCuts;
+  for (unsigned i = 0; i < cuts; ++i) {
+    double at = begin + period * (i + .5) / cuts;
     // A cut just beside a knot would leave a span of almost no length.
     const auto& knots = closed.u.knots;
     for (std::size_t k = 1; k + 1 < knots.size(); ++k)
@@ -938,6 +952,14 @@ Result<NurbsRegion> ValidateNurbsBand(
       }
       if (crossings != 1) clear = 0;
     }
+    for (const auto& window : windows)
+      for (const auto& track : window)
+        for (std::size_t k = 0; k < track.samples.size(); ++k) {
+          const double u = track.samples[k][1];
+          clear = std::min(clear, std::abs(std::remainder(u - at, period)));
+          if (k && level(track.samples[k - 1][1], at) != level(u, at))
+            clear = 0;
+        }
     if (clear > best) {
       best = clear;
       cut = at;
@@ -946,7 +968,7 @@ Result<NurbsRegion> ValidateNurbsBand(
   if (!cut || best < 1e-3 * period)
     return Return::Err(
         Failure("Spline band has no parameter line that crosses "
-                "each loop once"));
+                "each loop once and no window"));
   std::vector<std::vector<PlanarCurve>> parts;
   for (const auto& loop : tracks) {
     std::vector<PlanarCurve> before, after;
@@ -983,6 +1005,10 @@ Result<NurbsRegion> ValidateNurbsBand(
     }
     after.insert(after.end(), before.begin(), before.end());
     parts.push_back(std::move(after));
+  }
+  for (const auto& window : windows) {
+    auto& part = parts.emplace_back();
+    for (const auto& track : window) part.push_back(track.curve);
   }
   const double low = *cut + (*cut + period <= begin + 3 * period ? 0 : -period);
   auto turn = RestrictNurbsSurface(

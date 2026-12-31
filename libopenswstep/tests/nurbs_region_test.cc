@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -623,6 +624,57 @@ TEST(NurbsSeam, MovesAwayFromTheFace) {
   EXPECT_FALSE(move(rings[0], Cylinder()));
   // No room for a seam.
   EXPECT_FALSE(move(Window(0, 3.13, kLow, kHigh), Cylinder()));
+}
+TEST(NurbsBand, SubtractsWindows) {
+  // The rings leave .005 to .014 free all around.
+  constexpr double kHalf = .3, kLow = .008, kHigh = .012;
+  const auto rings = Rings(.7);
+  const auto first = Window(0, kHalf, kLow, kHigh),
+             second = Window(2.5, kHalf, kLow, kHigh);
+  const double expected =
+      2 * kRadius * kRadius * (2 * kPi * .015 - 2 * 2 * kHalf * (kHigh - kLow));
+  for (const bool swapped : {false, true})
+    for (const bool ahead : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << swapped << ahead);
+      // Windows run against the direction of an outer loop.
+      std::vector loops{rings[0].Curves(swapped), rings[1].Curves(swapped),
+                        first.Curves(!swapped), second.Curves(!swapped)};
+      if (ahead) std::rotate(loops.begin(), loops.begin() + 2, loops.end());
+      uint64_t checks = 1000000000;
+      const auto band = internal::ValidateNurbsBand(
+          loops, swapped ? SwapParameters(Cylinder()) : Cylinder(), true, {},
+          kTolerance, checks);
+      ASSERT_TRUE(band.ok()) << band.error().message;
+      EXPECT_FALSE(band.value().outer_loop);
+      const double sign = swapped ? -1 : 1;
+      const auto& volume = band.value().patch.volume6;
+      EXPECT_LE(volume.low, sign * expected);
+      EXPECT_GE(volume.high, sign * expected);
+      EXPECT_LT(volume.high - volume.low, expected);
+    }
+}
+TEST(NurbsBand, RejectsWindowsInOtherPlaces) {
+  const auto rings = Rings(.7);
+  const auto validate = [&](const std::vector<Loop>& windows,
+                            bool reversed = true) {
+    std::vector loops{rings[0].Curves(), rings[1].Curves()};
+    for (const auto& window : windows) loops.push_back(window.Curves(reversed));
+    uint64_t checks = 1000000000;
+    return internal::ValidateNurbsBand(loops, Cylinder(), true, {}, kTolerance,
+                                       checks);
+  };
+  const auto window = Window(1, .3, .008, .012);
+  ASSERT_TRUE(validate({window}).ok());
+  // Against its direction, twice, across a ring and beyond both.
+  EXPECT_FALSE(validate({window}, false).ok());
+  EXPECT_FALSE(validate({window, window}).ok());
+  EXPECT_FALSE(validate({Window(1, .3, .003, .012)}).ok());
+  EXPECT_FALSE(validate({Window(1, .3, .001, .003)}).ok());
+  // No straight cut passes windows that overlap all around.
+  const auto around =
+      validate({Window(0, 1.7, .006, .009), Window(kPi, 1.7, .010, .013)});
+  ASSERT_FALSE(around.ok());
+  EXPECT_NE(around.error().message.find("no window"), std::string::npos);
 }
 TEST(NurbsBand, RejectsOtherLoopsAndSurfaces) {
   const auto rings = Rings();
