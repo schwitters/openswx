@@ -15,15 +15,16 @@
 #include <vector>
 
 #include "../../libopenparasolid/src/base_catalog.h"
+#include "../../libopenswfeat/tests/changed_body_table.h"
 #include "../../libopenswfeat/tests/stream_writer.h"
 #include "../../libopenswx/tests/modern_file_builder.h"
-#include "../src/assembly_bodies.h"
 #include "fixtures.h"
 
 namespace openswstep {
 namespace {
 using openparasolid::FieldType;
 using openparasolid::Vector3;
+using openswfeat::test::ChangedBodyTable;
 using openswx::test::AppendAll;
 using openswx::test::AppendU16;
 using openswx::test::AppendU32;
@@ -203,139 +204,6 @@ Streams AssemblyStreams(const std::vector<Child>& children,
     streams.push_back({"Contents/Config-" + std::to_string(i), Text("data")});
   return streams;
 }
-
-// Versions of SolidWorks that write different fields.
-enum class TableVersion { kOld, kMiddle, kNew };
-
-// The table of changed bodies as an MFC archive.
-class Table {
- public:
-  explicit Table(std::size_t entries, TableVersion version = TableVersion::kNew)
-      : version_(version) {
-    Tag("moAttachment_c");
-    AppendU32(bytes, 0);
-    Tag("suObArray");
-    AppendU16(bytes, entries);
-  }
-  void Entry(const std::vector<std::string>& component,
-             const std::string& stream) {
-    Tag("moComponentAttachment_c");
-    const bool is_old = version_ == TableVersion::kOld;
-    Tag("moChainComponent_c");
-    AppendU16(bytes, is_old ? 2 : 0);
-    Tag("moReferenceChain_c");
-    AppendU16(bytes, is_old ? 2 : 0);
-    Tag("moExtFeatureList_c");
-    AppendU32(bytes, component.size());
-    for (const auto& name : component) {
-      if (features_.contains(name)) {
-        AppendU16(bytes, features_[name]);  // reference to an earlier object
-        continue;
-      }
-      features_[name] = Tag("moExtFeature_c");
-      Document();
-      if (!is_old) bytes.push_back(0);
-      String(is_old ? "Default" : "");
-      AppendU32(bytes, is_old ? 0 : 0xffffffff);
-      bytes.insert(bytes.end(), 5, 0);
-      Handle(name);
-      AppendU16(bytes, 0);
-      AppendU32(bytes, is_old ? 0x203 : 0xffffffff);
-    }
-    AppendU32(bytes, 7);
-    String("");
-    AppendU32(bytes, 0xffffffff);
-    AppendU32(bytes, 7);
-    Tag("suObList");
-    AppendU16(bytes, stream.empty() ? 0 : 1);
-    if (!stream.empty()) {
-      Tag("moExtObject_c");
-      Document();
-      bytes.insert(bytes.end(), is_old ? 17 : 18, 0);
-      String("Default");
-      bytes.insert(bytes.end(), version_ == TableVersion::kNew ? 16 : 12, 0);
-    }
-    String(stream.empty() ? "__NullBody__" : "");
-    AppendU32(bytes, 34);
-    if (stream.empty())
-      AppendU16(bytes, 0);
-    else
-      Position();
-    if (is_old && !stream.empty()) {
-      Tag("suObArray");
-      AppendU16(bytes, 1);
-      Position();
-    } else {
-      AppendU16(bytes, 0);
-    }
-    bytes.insert(bytes.end(), 12, 0);
-    // Old files have no stream and no pairs without a body.
-    const bool has_pairs = !is_old || !stream.empty();
-    String(stream.empty() && has_pairs ? "Config-0_unused" : stream);
-    const uint32_t bodies = stream.empty() ? 0 : 1;
-    AppendU32(bytes, has_pairs ? bodies + 1 : 0);
-    if (has_pairs) {
-      AppendU32(bytes, 0xffffffff);
-      AppendU32(bytes, 2);
-      bytes.insert(bytes.end(), 8 * bodies, 1);
-    }
-    AppendU32(bytes, 0);
-    AppendU32(bytes, 0xffffffff);
-    AppendU32(bytes, 3);
-    const bool has_more = version_ == TableVersion::kMiddle;
-    AppendU32(bytes, has_more ? 1 : 0);
-    if (has_more) bytes.insert(bytes.end(), 8, 1);
-    AppendU32(bytes, bodies);
-    if (bodies) {
-      AppendU32(bytes, 6);
-      Tag("suObArray");
-      AppendU16(bytes, 1);
-      Position();
-    }
-    AppendU32(bytes, bodies);
-    if (bodies) {
-      AppendU32(bytes, 1);
-      bytes.insert(bytes.end(), 8, 1);
-    }
-    AppendU32(bytes, 0);
-  }
-  Bytes bytes;
-
- private:
-  uint32_t Tag(const std::string& name) {
-    if (classes_.contains(name)) {
-      AppendU16(bytes, 0x8000 | classes_[name]);
-    } else {
-      AppendU16(bytes, 0xffff);
-      AppendU16(bytes, 1);
-      AppendU16(bytes, name.size());
-      AppendAll(bytes, Text(name));
-      classes_[name] = next_++;
-    }
-    return next_++;
-  }
-  void String(const std::string& text) {
-    AppendAll(bytes, {0xff, 0xfe, 0xff, static_cast<uint8_t>(text.size())});
-    for (const char ch : text) AppendU16(bytes, static_cast<uint8_t>(ch));
-  }
-  void Handle(const std::string& text) {
-    Tag("moCStringHandle_c");
-    String(text);
-  }
-  void Document() {
-    Handle("C:\\path");
-    Handle("name");
-    bytes.insert(bytes.end(), 7, 0);
-    for (int i = 0; i < 3; ++i) String("");
-  }
-  void Position() {
-    Tag("moReplaceBodyPosition_c");
-    bytes.insert(bytes.end(), 12, 0xff);
-  }
-  TableVersion version_;
-  uint32_t next_ = 1;
-  std::map<std::string, uint32_t> classes_, features_;
-};
 
 std::size_t Count(const std::string& text, std::string_view part) {
   std::size_t count = 0;
@@ -1294,7 +1162,7 @@ TEST_F(AssemblyTest, UsesBodiesChangedByTheAssembly) {
   auto streams = AssemblyStreams({{"box-1", "box.sldprt"},
                                   {"sub-1", "sub.sldasm"},
                                   {"sub-2", "sub.sldasm"}});
-  Table table(3);
+  ChangedBodyTable table(3);
   table.Entry({"box-1"}, "");
   table.Entry({"sub-1", "box-1"}, "");
   table.Entry({"sub-1", "box-2"}, "Config-0_caBodyPartition_1");
@@ -1321,12 +1189,12 @@ TEST_F(AssemblyTest, UsesBodiesChangedByTheAssembly) {
   EXPECT_EQ(unchanged.text.find(",5."), std::string::npos);
 
   // An unknown component, and a body that cannot be read.
-  Table unknown(1);
+  ChangedBodyTable unknown(1);
   unknown.Entry({"other-1"}, "Config-0_caBodyPartition_1");
   streams[1].second = unknown.bytes;
   Write("top.sldasm", streams);
   EXPECT_EQ(Kinds(Export()), Issues{Kind::kUnsupportedAssemblyFeature});
-  Table missing(1);
+  ChangedBodyTable missing(1);
   missing.Entry({"box-1"}, "Config-0_caBodyPartition_2");
   streams[1].second = missing.bytes;
   Write("top.sldasm", streams);
@@ -1336,7 +1204,7 @@ TEST_F(AssemblyTest, ReplacesOnlyTheChangedBodyOfAPart) {
   Write("two.sldprt", PartStreams(Both(Box(), Box(3))));
   ASSERT_EQ(Export("two.sldprt").statistics.bodies, 2u);
   auto streams = AssemblyStreams({{"two-1", "two.sldprt"}});
-  Table table(1);
+  ChangedBodyTable table(1);
   table.Entry({"two-1"}, "Config-0_caBody_1");
   streams.push_back({"Contents/Config-0-Attachment", table.bytes});
   streams.push_back({"Attachments/Config-0_caBody_1", Partition(Box(3, 5))});
@@ -1354,38 +1222,6 @@ TEST_F(AssemblyTest, ReplacesOnlyTheChangedBodyOfAPart) {
   const auto unknown = Export();
   EXPECT_EQ(Kinds(unknown), Issues{Kind::kUnsupportedAssemblyFeature});
   EXPECT_EQ(unknown.statistics.bodies, 2u);
-}
-class ChangedBodiesTest : public testing::TestWithParam<TableVersion> {};
-INSTANTIATE_TEST_SUITE_P(Versions, ChangedBodiesTest,
-                         testing::Values(TableVersion::kOld,
-                                         TableVersion::kMiddle,
-                                         TableVersion::kNew));
-
-TEST_P(ChangedBodiesTest, ReadsTheCompleteStreamOnly) {
-  Table table(3, GetParam());
-  table.Entry({"a-1"}, "first");
-  table.Entry({"b-1", "a-1"}, "");
-  table.Entry({"b-1", "c-1"}, "second");
-  const auto bodies = internal::ReadChangedBodies(table.bytes);
-  ASSERT_TRUE(bodies);
-  ASSERT_EQ(bodies->size(), 2u);
-  EXPECT_EQ((*bodies)[0].component, std::vector<std::string>{"a-1"});
-  EXPECT_EQ((*bodies)[0].stream, "first");
-  EXPECT_EQ((*bodies)[1].component, (std::vector<std::string>{"b-1", "c-1"}));
-  EXPECT_EQ((*bodies)[1].stream, "second");
-  for (std::size_t size = 0; size < table.bytes.size(); ++size)
-    EXPECT_FALSE(
-        internal::ReadChangedBodies(std::span(table.bytes).first(size)));
-  auto longer = table.bytes;
-  longer.push_back(0);
-  EXPECT_FALSE(internal::ReadChangedBodies(longer));
-  // Damaged data must neither crash nor read outside of the stream.
-  for (std::size_t i = 0; i < table.bytes.size(); ++i)
-    for (const uint8_t value : {0x00, 0x01, 0x7f, 0x80, 0xff}) {
-      auto damaged = table.bytes;
-      damaged[i] = value;
-      (void)internal::ReadChangedBodies(damaged);
-    }
 }
 }  // namespace
 }  // namespace openswstep

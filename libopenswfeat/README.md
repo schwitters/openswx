@@ -90,7 +90,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
 | Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
 | Patterns and mirrors of components in assemblies | Read: the components that they repeat, also through another pattern, what they generate with its seed, position and placement, and the directions, axis or plane like those of features. For mirrors, also how each component is turned and what of it is mirrored. Not read are the component of a reference to something in a component, how far each instance of a linear pattern turns, for which only the placements tell it, and the options of patterns along sketches, curves and other patterns. In older files, it is not known what of a component a mirror shows. What is missing is reported |
-| Components that features of an assembly change | Read for cuts, holes and what repeats them: their scope, with the path to each component, whether it is all components, and whether the parts get the feature, too. Not read is whether the user or SolidWorks has selected the components. What is not certain is absent and reported. See [Features of assemblies](#features-of-assemblies) |
+| Components that features of an assembly change | Read for cuts, holes and what repeats them: their scope, with the path to each component, whether it is all components, and whether the parts get the feature, too. Also which of them it has really changed, with the number of bodies. Not read is whether the user or SolidWorks has selected the components. What is not certain is absent and reported. See [Features of assemblies](#features-of-assemblies) |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
@@ -772,6 +772,27 @@ the flag zero has a face of it. In a pattern, one has, so the flag is not used t
 pattern can also have an empty list. It says nothing and is left out.
 
 Of 133 cuts and holes in 20 assemblies, 131 can be read. The others are reported.
+
+`Contents/Config-N-Attachment` has the bodies that these features have really changed, with
+the component and the stream of the changed body. Behind them is a list of the states of
+the body:
+
+| Contents |
+| --- |
+| u32, number of states |
+| for each: u32 number of the feature that made it, u32 number of the body |
+
+The first state is that of the part and has `ffffffff` instead of a feature. A body with
+only this state is not changed. `src/changed_bodies.cc` reads the table.
+
+A feature that propagates to the parts is not in the table, because their files have the
+change then. The table can be empty for a configuration that was not active when the file
+was saved. The changes are absent in both cases, and reported in the second one. A feature
+without a component in its scope changes nothing, whatever the table has.
+
+In 5 assemblies made for this purpose, the table agrees with the number of faces of each
+part in SolidWorks 2025. In 20 other ones, all 166 changes are in the scope of their
+features, which has 752 more components.
 
 ## Sheet metal
 

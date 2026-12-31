@@ -482,6 +482,14 @@ void PrintChamfer(const Feature& feature) {
 
 // Prints the path as the number and the name of each component.
 void PrintAffectedComponents(const Feature& feature) {
+  if (feature.changed_components)
+    for (const auto& component : *feature.changed_components) {
+      std::cout << "changes bodies\t" << feature.id.value << "\t"
+                << component.body_count;
+      for (const auto& step : component.path)
+        std::cout << "\t" << step.id.value << "\t" << step.name;
+      std::cout << "\n";
+    }
   if (!feature.affected_components) return;
   PrintFlag(feature, "can change all components",
             feature.affected_components->includes_all);
@@ -1087,6 +1095,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteBodyOperations ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableAffectedComponents ||
+         code == LimitationCode::kUnreadableChangedComponents ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
          code == LimitationCode::kUnknownFeatureSketches ||

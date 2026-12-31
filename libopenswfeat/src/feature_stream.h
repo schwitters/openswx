@@ -51,7 +51,10 @@ struct FeatureStream {
   std::size_t unreadable_reference_geometry = 0;
   /// Number of these features with a parent that cannot be read.
   std::size_t unreadable_parents = 0;
-  /// Number of the features of which the bodies are not certain.
+  /// Whether features can change components.
+  bool is_assembly = false;
+  /// Number of the features of which the bodies are not certain. An assembly
+  /// has no such lists.
   std::size_t unreadable_bodies = 0;
   /// Number of the features of an assembly of which the components that they
   /// change are not certain.

@@ -55,6 +55,16 @@ TEST(FeatureJsonTest, WritesThreads) {
   EXPECT_FALSE(FeatureJson(Feature{}).contains("thread"));
 }
 
+TEST(FeatureJsonTest, WritesChangedComponents) {
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("changed_components"));
+  feature.changed_components.emplace();
+  EXPECT_EQ(FeatureJson(feature)["changed_components"], Json::array());
+  feature.changed_components->push_back({{{FeatureId{24}, "plate-1"}}, 2});
+  EXPECT_EQ(FeatureJson(feature)["changed_components"], Json::parse(R"([
+      {"path": [{"id": 24, "name": "plate-1"}], "body_count": 2}])"));
+}
+
 TEST(FeatureJsonTest, WritesAffectedComponents) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("affected_components"));

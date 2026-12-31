@@ -23,6 +23,7 @@ add_library(openswfeat STATIC
   src/configuration_states.cc
   src/component_stream.cc
   src/component_chain.cc
+  src/changed_bodies.cc
   src/component_pattern_stream.cc
   src/contour_stream.cc
   src/coordinate_system_stream.cc
@@ -110,6 +111,7 @@ if(BUILD_TESTING)
   find_package(ZLIB REQUIRED)
   add_executable(libopenswfeat_tests
     tests/affected_component_test.cc
+    tests/changed_bodies_test.cc
     tests/component_reference_test.cc
     tests/body_operation_test.cc
     tests/body_test.cc

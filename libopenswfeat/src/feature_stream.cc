@@ -537,6 +537,7 @@ BodyReader ReadBodies(std::span<const uint8_t> data,
     feature.bodies = std::move(bodies);
     owner.reset();
   }
+  if (result.is_assembly) return reader;
   result.unreadable_bodies = static_cast<std::size_t>(
       std::ranges::count_if(result.features, HasUnreadableBodies));
   return reader;
@@ -821,11 +822,7 @@ void ReadComponentsOfFeatures(const NumberedStream& stream,
                               const ComponentChains* chains,
                               const std::vector<StoredFeature>& stored,
                               FeatureStream& result) {
-  // Parts do not have it.
-  if (std::ranges::none_of(stream.declarations, [](const auto& declaration) {
-        return declaration.name == "moAsmFeatData_c";
-      }))
-    return;
+  if (!result.is_assembly) return;
   const auto lists = ReadAffectedComponents(stream, chains);
   std::map<std::size_t, std::vector<const AffectedList*>> by_feature;
   for (const auto& list : lists) {
@@ -1778,6 +1775,10 @@ std::optional<FeatureStream> ReadFeatureStream(
     SetClass(nodes[i], feature_classes[i].names);
 
   FeatureStream result;
+  // Parts do not have it.
+  result.is_assembly =
+      std::ranges::find(declarations, "moAsmFeatData_c",
+                        &ClassDeclaration::name) != declarations.end();
   std::vector<DimensionOwner> owners;
   std::vector<ObjectOwner> extrusion_owners;
   std::vector<ObjectOwner> revolution_owners;

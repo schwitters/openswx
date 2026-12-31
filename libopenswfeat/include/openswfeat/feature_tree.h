@@ -15,6 +15,7 @@
 
 #include "openswfeat/affected_component.h"
 #include "openswfeat/body_operation.h"
+#include "openswfeat/changed_bodies.h"
 #include "openswfeat/colour.h"
 #include "openswfeat/component_pattern.h"
 #include "openswfeat/dimension.h"
@@ -85,6 +86,12 @@ struct Feature {
   /// such a list, and if one of the components is not certain. The latter is
   /// reported as LimitationCode::kUnreadableAffectedComponents.
   std::optional<AffectedComponents> affected_components;
+  /// The components of its scope whose bodies the feature has changed in this
+  /// configuration. Empty if it reaches none. Absent for the same features as
+  /// `affected_components`, and if the feature propagates to the parts, because
+  /// their files have the changes then. What cannot be read is absent, too, and
+  /// reported as LimitationCode::kUnreadableChangedComponents.
+  std::optional<std::vector<ChangedComponent>> changed_components;
   /// How far an extruded boss or cut reaches. Absent for other features, and
   /// for an extrusion if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableExtrusions.
@@ -165,11 +172,12 @@ struct Feature {
   /// LimitationCode::kUnknownFeatureSketches. A sweep has no profile if its
   /// section is a circle without a sketch, and no path if this is an edge.
   std::vector<UsedSketch> sketches;
-  /// The bodies that the feature makes and changes. Absent if SolidWorks has
-  /// not listed them, as for suppressed features and most fillets, or if they
-  /// cannot be read for certain. The latter is reported for extrusions,
-  /// revolutions and hole wizard holes as LimitationCode::kUnreadableBodies,
-  /// and for all features if only some of the changed bodies are missing.
+  /// The bodies that the feature makes and changes. Absent in an assembly, see
+  /// `changed_components`, and if SolidWorks has not listed them, as for
+  /// suppressed features and most fillets, or if they cannot be read for
+  /// certain. The latter is reported for extrusions, revolutions and hole
+  /// wizard holes as LimitationCode::kUnreadableBodies, and for all features if
+  /// only some of the changed bodies are missing.
   std::optional<FeatureBodies> bodies;
   /// Where reference geometry is. Each is absent for other features, and if it
   /// cannot be read for certain. The latter is reported as
@@ -311,6 +319,8 @@ enum class LimitationCode {
   kUnreadableColours,
   /// The components that some features of an assembly change are not certain.
   kUnreadableAffectedComponents,
+  /// Which components some features of an assembly have changed is not certain.
+  kUnreadableChangedComponents,
 };
 
 /// Something that could not be read.

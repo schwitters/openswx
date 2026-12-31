@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
-#include "assembly_bodies.h"
+#include "openswfeat/changed_bodies.h"
 
 #include <array>
 #include <cstddef>
 #include <string_view>
 #include <utility>
 
-namespace openswstep::internal {
+namespace openswfeat {
 namespace {
 // Far more than the nesting depth of a real assembly. The limit keeps repeated
 // references to one long list from exhausting the memory.
@@ -72,7 +72,8 @@ class Reader {
     std::string_view class_name;
     bool object = false;
     bool finished = false;
-    std::vector<std::string> names;
+    std::vector<ComponentReference> components;
+    std::string text;
   };
 
   void Skip(std::size_t size) {
@@ -112,11 +113,11 @@ class Reader {
     }
     return text;
   }
-  // Reads an object of the class with `read`, or returns the names of an
-  // earlier one.
+  // Reads an object of the class with `read`, or returns what is known
+  // of an earlier one.
   template <typename Function>
-  std::vector<std::string> Object(std::string_view class_name, Function read,
-                                  bool optional = false) {
+  Entry Object(std::string_view class_name, Function read,
+               bool optional = false) {
     const auto tag = Number(2);
     if (!ok_ || (tag == 0 && optional)) return {};
     std::string_view found;
@@ -127,7 +128,7 @@ class Reader {
       Skip(size);
       if (!ok_) return {};
       found = {reinterpret_cast<const char*>(data_.data()) + start, size};
-      entries_.push_back({found, false, true, {}});
+      entries_.push_back({found, false, true, {}, {}});
     } else {
       const std::size_t index = tag & 0x7fff;
       const bool is_class = (tag & 0x8000) != 0;
@@ -139,7 +140,7 @@ class Reader {
       found = entries_[index].class_name;
       if (!is_class) {
         if (found != class_name) ok_ = false;
-        return entries_[index].names;
+        return entries_[index];
       }
     }
     if (found != class_name) {
@@ -147,18 +148,18 @@ class Reader {
       return {};
     }
     const auto index = entries_.size();
-    entries_.push_back({found, true, false, {}});
+    entries_.push_back({found, true, false, {}, {}});
     Entry entry;
     read(entry);
-    entries_[index].names = entry.names;
+    entries_[index].components = entry.components;
+    entries_[index].text = entry.text;
     entries_[index].finished = true;
-    return entry.names;
+    return entry;
   }
   std::string Handle() {
-    const auto names = Object("moCStringHandle_c", [&](Entry& entry) {
-      entry.names.push_back(String());
-    });
-    return names.empty() ? std::string{} : names.front();
+    return Object("moCStringHandle_c",
+                  [&](Entry& entry) { entry.text = String(); })
+        .text;
   }
   // Path and name of a document, its type and time.
   void Document() {
@@ -175,8 +176,11 @@ class Reader {
     Skip(layout_.feature_flags);
     String();  // configuration
     if (const auto mark = Number(4); mark != 0 && mark != kNone) ok_ = false;
-    Skip(5);
-    entry.names.push_back(Handle());
+    Skip(1);
+    ComponentReference component;
+    component.id = FeatureId{Number(4)};
+    component.name = Handle();
+    entry.components.push_back(std::move(component));
     Expect(2, 0);
     Skip(4);
   }
@@ -184,22 +188,25 @@ class Reader {
     const auto count = Number(4);
     if (count > kMaxDepth) ok_ = false;
     for (uint32_t i = 0; ok_ && i < count; ++i)
-      for (auto& name :
-           Object("moExtFeature_c", [&](Entry& feature) { Feature(feature); }))
-        entry.names.push_back(std::move(name));
+      for (auto& component : Object("moExtFeature_c", [&](Entry& feature) {
+                               Feature(feature);
+                             }).components)
+        entry.components.push_back(std::move(component));
   }
   void ReferenceChain(Entry& entry) {
     Mark();
-    entry.names =
-        Object("moExtFeatureList_c", [&](Entry& list) { Features(list); });
+    entry.components = Object("moExtFeatureList_c", [&](Entry& list) {
+                         Features(list);
+                       }).components;
     Skip(4);
     String();
     Expect(4, kNone);
   }
   void ComponentChain(Entry& entry) {
     Mark();
-    entry.names = Object("moReferenceChain_c",
-                         [&](Entry& chain) { ReferenceChain(chain); });
+    entry.components = Object("moReferenceChain_c", [&](Entry& chain) {
+                         ReferenceChain(chain);
+                       }).components;
     Skip(4);
   }
   void Position() {
@@ -215,8 +222,9 @@ class Reader {
   }
   void Component() {
     ChangedBody body;
-    body.component = Object("moChainComponent_c",
-                            [&](Entry& chain) { ComponentChain(chain); });
+    body.component = Object("moChainComponent_c", [&](Entry& chain) {
+                       ComponentChain(chain);
+                     }).components;
     Object("suObList", [&](Entry&) {
       for (auto count = Number(2); ok_ && count > 0; --count)
         Object("moExtObject_c", [&](Entry&) {
@@ -232,10 +240,13 @@ class Reader {
     Positions(true);
     Skip(12);
     body.stream = String();
-    // Numbers of the body before and after each change.
-    const auto pairs = Number(4);
-    for (uint32_t i = 0; ok_ && i < pairs; ++i) {
-      if (const auto before = Number(4); i == 0 && before != kNone) ok_ = false;
+    // The number of the feature and that of the body behind it. The first body
+    // is that of the part.
+    const auto states = Number(4);
+    for (uint32_t i = 0; ok_ && i < states; ++i) {
+      const auto feature = Number(4);
+      if ((i == 0) != (feature == kNone)) ok_ = false;
+      if (i > 0) body.features.push_back(FeatureId{feature});
       Skip(4);
     }
     Skip(4);
@@ -251,7 +262,8 @@ class Reader {
     Expect(4, 0);
     if (body.component.empty()) ok_ = false;
     if (!ok_ || state == kNoBody) return;
-    if (!state.empty() || body.stream.empty() || pairs == 0) ok_ = false;
+    if (!state.empty() || body.stream.empty() || body.features.empty())
+      ok_ = false;
     result_.push_back(std::move(body));
   }
 
@@ -271,4 +283,4 @@ std::optional<std::vector<ChangedBody>> ReadChangedBodies(
     if (auto bodies = Reader(data, layout).Read()) return bodies;
   return std::nullopt;
 }
-}  // namespace openswstep::internal
+}  // namespace openswfeat

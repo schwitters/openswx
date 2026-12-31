@@ -61,6 +61,7 @@ Json ToJson(const openswfeat::BodyReference& body);
 Json ToJson(const openswfeat::BodyTransform& transform);
 Json ToJson(const openswfeat::ComponentReference& component);
 Json ToJson(const openswfeat::AffectedComponent& component);
+Json ToJson(const openswfeat::ChangedComponent& component);
 Json ToJson(const openswfeat::PatternPosition& position);
 Json ToJson(const openswfeat::GeneratedComponent& generated);
 Json ToJson(const openswfeat::ComponentMirror& mirror);
@@ -881,6 +882,10 @@ Json ToJson(const openswfeat::AffectedComponent& component) {
   return {{"path", ListToJson(component.path)},
           {"can_change", component.can_change}};
 }
+Json ToJson(const openswfeat::ChangedComponent& component) {
+  return {{"path", ListToJson(component.path)},
+          {"body_count", component.body_count}};
+}
 Json ToJson(const openswfeat::AffectedComponents& affected) {
   return {{"includes_all", affected.includes_all},
           {"propagates_to_parts", affected.propagates_to_parts},
@@ -931,6 +936,8 @@ Json ToJson(const Feature& feature) {
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.affected_components)
     json["affected_components"] = ToJson(*feature.affected_components);
+  if (feature.changed_components)
+    json["changed_components"] = ListToJson(*feature.changed_components);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
   if (feature.linear_pattern)

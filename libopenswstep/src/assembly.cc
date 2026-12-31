@@ -10,10 +10,10 @@
 #include <span>
 #include <utility>
 
-#include "assembly_bodies.h"
 #include "hidden_bodies.h"
 #include "openparasolid/model.h"
 #include "openparasolid/schema.h"
+#include "openswfeat/changed_bodies.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 #include "openswx/saved_geometry.h"
@@ -368,8 +368,9 @@ class ModelExporter {
         has_bodies = true;
     }
     if (!has_bodies) return;
-    const auto bodies =
-        table ? internal::ReadChangedBodies(table->decoded_data) : std::nullopt;
+    const auto bodies = table
+                            ? openswfeat::ReadChangedBodies(table->decoded_data)
+                            : std::nullopt;
     if (!bodies) {
       ReportFeature(source, stored.name, component,
                     "Features of the assembly change parts, but the stored "
@@ -378,11 +379,13 @@ class ModelExporter {
     }
     const auto first = static_cast<std::ptrdiff_t>(changes.size());
     for (const auto& body : *bodies) {
+      std::vector<std::string> path;
+      for (const auto& step : body.component) path.push_back(step.name);
       auto found = std::find_if(
           changes.begin() + first, changes.end(),
-          [&](const auto& value) { return value.component == body.component; });
+          [&](const auto& value) { return value.component == path; });
       if (found == changes.end())
-        found = changes.insert(found, {&source, body.component, {}});
+        found = changes.insert(found, {&source, path, {}});
       if (std::find(found->streams.begin(), found->streams.end(),
                     body.stream) == found->streams.end())
         found->streams.push_back(body.stream);

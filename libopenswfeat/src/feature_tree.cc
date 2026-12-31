@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "affected_component_stream.h"
 #include "configuration_states.h"
 #include "dimension_stream.h"
 #include "equation_stream.h"
@@ -106,6 +107,54 @@ void ReadShared(const openswx::ContainerInspection& inspection,
         {LimitationCode::kUnreadableSharedDimensions, configuration.index});
 }
 
+// The components that each feature has changed, by its number.
+using ChangesByFeature = std::map<FeatureId, std::vector<ChangedComponent>>;
+
+ChangesByFeature GroupByFeature(const std::vector<ChangedBody>& bodies) {
+  ChangesByFeature result;
+  for (const auto& body : bodies)
+    for (const auto feature : body.features) {
+      auto& components = result[feature];
+      const auto known = std::ranges::find(components, body.component,
+                                           &ChangedComponent::path);
+      if (known == components.end())
+        components.push_back({body.component, 1});
+      else
+        ++known->body_count;
+    }
+  return result;
+}
+
+// Whether the scope of a feature has no component.
+bool IsEmpty(const AffectedComponents& scope) {
+  return !scope.includes_all &&
+         std::ranges::none_of(scope.components, &AffectedComponent::can_change);
+}
+
+// Sets Feature::changed_components.
+//
+// @param data The table of changed bodies, or null.
+// @return Whether it is known for all features that need it.
+bool SetChangedComponents(const std::vector<uint8_t>* data,
+                          std::vector<Feature>& features) {
+  const auto bodies = data == nullptr ? std::nullopt : ReadChangedBodies(*data);
+  const auto changes = bodies ? GroupByFeature(*bodies) : ChangesByFeature{};
+  bool is_complete = true;
+  for (auto& feature : features) {
+    const auto& scope = feature.affected_components;
+    if (!scope && !internal::ChangesComponents(feature.class_name)) continue;
+    if (scope && scope->propagates_to_parts) continue;
+    const auto found = changes.find(feature.id);
+    if (found != changes.end())
+      feature.changed_components = found->second;
+    else if (scope && (bodies || IsEmpty(*scope)))
+      feature.changed_components.emplace();
+    else
+      is_complete = false;  // it can propagate to the parts
+  }
+  return is_complete;
+}
+
 void ReadFeatures(const openswx::ContainerInspection& inspection,
                   ConfigurationFeatures& configuration,
                   std::vector<Limitation>& limitations) {
@@ -184,6 +233,11 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_affected_components > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableAffectedComponents, configuration.index});
+  if (stream->is_assembly &&
+      !SetChangedComponents(FindStream(inspection, name + "-Attachment"),
+                            *configuration.features))
+    limitations.push_back(
+        {LimitationCode::kUnreadableChangedComponents, configuration.index});
   if (stream->unreadable_sketch_uses > 0)
     limitations.push_back(
         {LimitationCode::kUnknownFeatureSketches, configuration.index});
@@ -392,6 +446,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable colours of features";
     case LimitationCode::kUnreadableAffectedComponents:
       return "unreadable components of assembly features";
+    case LimitationCode::kUnreadableChangedComponents:
+      return "unreadable changed components of assembly features";
   }
   return "invalid";
 }
