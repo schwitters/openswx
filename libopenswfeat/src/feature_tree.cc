@@ -15,6 +15,7 @@
 #include "feature_stream.h"
 #include "internal/cmgrhdr_reader.h"
 #include "internal/stream_store.h"
+#include "visual_properties.h"
 
 namespace openswfeat {
 namespace {
@@ -194,6 +195,26 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
         {LimitationCode::kSketchesWithoutGeometry, configuration.index});
 }
 
+// Has to follow ReadFeatures().
+void ReadColours(const openswx::ContainerInspection& inspection,
+                 ConfigurationFeatures& configuration,
+                 std::vector<Limitation>& limitations) {
+  const auto* data = FindStream(
+      inspection, "Contents/Config-" + std::to_string(configuration.index));
+  if (data == nullptr) return;
+  configuration.colour = ReadPartColour(*data);
+  if (!configuration.features) return;
+  const auto colours = internal::ReadFeatureColours(*data);
+  if (!colours) {
+    limitations.push_back(
+        {LimitationCode::kUnreadableColours, configuration.index});
+    return;
+  }
+  for (const auto& [id, colour] : *colours)
+    for (auto& feature : *configuration.features)
+      if (feature.id == id) feature.colour = colour;
+}
+
 // The list of the document replaces what the configuration has stored.
 void ApplyStates(ConfigurationFeatures& configuration) {
   if (!configuration.features || !configuration.states) return;
@@ -236,6 +257,7 @@ openswx::Result<FeatureTree> ReadFeatureTree(
     ReadFeatures(inspection, configuration, tree.limitations);
     ReadShared(inspection, configuration, tree.limitations);
     ReadEquationsOf(inspection, configuration, tree.limitations);
+    ReadColours(inspection, configuration, tree.limitations);
     has_features = has_features || configuration.features;
     ApplyStates(configuration);
   }
@@ -363,6 +385,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable sketch constraints";
     case LimitationCode::kSketchesWithoutGeometry:
       return "sketches without geometry";
+    case LimitationCode::kUnreadableColours:
+      return "unreadable colours of features";
   }
   return "invalid";
 }

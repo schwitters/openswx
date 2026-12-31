@@ -27,6 +27,10 @@ more:
 
 An option overrides its variable, also with `=0`.
 
+Colours are only in the JSON, as in `"#ff8000"`: `colour` of a configuration (the part),
+of a feature that has its own one, and of each entry of `bodies` and `faces`. `body` of a
+face is the index in `bodies`.
+
 The JSON always has everything, whatever the other options are. Its lengths are
 in metres and its angles in radians. `null` means that something is absent or not
 known, and `limitations` lists what could not be read. A file that cannot be read
@@ -65,6 +69,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Folders | Start only. What a folder contains is not read |
 | Lights and cameras | Not read. They are stored elsewhere |
 | Features of a face | Read, including those behind patterns, mirrors and shells |
+| Colours | Read for the part, for each feature that has its own one, and in the tool also for the bodies and faces, from the Parasolid data. A face shows its own colour or that of its feature, then that of its body, then that of the part. Not read are transparency, textures, the names of appearances and the default colours for each type of feature |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
@@ -189,6 +194,21 @@ with a name like `D1`. Their use is not known, so they are left out.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions.
+
+## Colours
+
+An object `moVisualProperties_c` describes how something looks. Its fields are listed in
+`src/visual_properties.h`. The first one in `Contents/Config-N` is that of the part.
+Those of the features follow the size of the part in `moTransRefPlaneData_c`: their
+number (u32), and for each the number of the feature (u32) and the object.
+`Contents/CnfgObjs` has them as well.
+
+As a test, both lists were compared in 4448 parts, where both could be read. 2822 colours
+are in both, and none of them is different. Of the 5465 features with a colour and with
+faces, 4925 have it on all of their faces, 156 on some and 384 on none. Most of the 384
+are of the classes `moRefSurface_c` and `moBaseBody_c`, with faces in other colours.
+
+`moFeatColorTab_c` only has the default colours for each type of feature.
 
 ## Equations
 

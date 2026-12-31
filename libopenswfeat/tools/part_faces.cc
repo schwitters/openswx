@@ -2,6 +2,8 @@
 // Copyright (c) 2026 openswx contributors
 #include "part_faces.h"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "openparasolid/model.h"
@@ -29,6 +31,54 @@ openswx::Result<openparasolid::Model> ReadModel(
   return Return::Ok(std::move(model).value());
 }
 
+// Node types.
+constexpr uint16_t kBody = 12, kShell = 13, kFace = 14, kRegion = 19;
+
+std::optional<openswfeat::Colour> ToColour(
+    const std::optional<openparasolid::Colour>& colour) {
+  if (!colour) return std::nullopt;
+  const auto to_byte = [](double value) {
+    constexpr double kMax = 255;
+    return static_cast<uint8_t>(
+        std::lround(std::clamp(value, 0.0, 1.0) * kMax));
+  };
+  return openswfeat::Colour{to_byte(colour->red), to_byte(colour->green),
+                            to_byte(colour->blue)};
+}
+
+// Follows the references from a face over its shell, and the region of the
+// shell if there is one, to its body.
+std::optional<PartBody> FindBody(const openparasolid::Model& model,
+                                 const openparasolid::ModelNode& face) {
+  const auto* node = &face;
+  while (node->node_type != kBody) {
+    const auto rank = [](uint16_t type) {
+      switch (type) {
+        case kFace:
+          return 0;
+        case kShell:
+          return 1;
+        case kRegion:
+          return 2;
+        case kBody:
+          return 3;
+        default:
+          return -1;
+      }
+    };
+    const openparasolid::ModelNode* next = nullptr;
+    for (const auto& reference : node->references) {
+      if (!reference.target_node) continue;
+      const auto& target = model.nodes()[*reference.target_node];
+      if (rank(target.node_type) > rank((next ? next : node)->node_type))
+        next = &target;
+    }
+    if (next == nullptr) return std::nullopt;
+    node = next;
+  }
+  return PartBody{.node = node->id.value, .colour = ToColour(node->colour)};
+}
+
 }  // namespace
 
 openswx::Result<std::vector<PartFace>> ReadFaces(
@@ -36,7 +86,6 @@ openswx::Result<std::vector<PartFace>> ReadFaces(
     const std::string& configuration,
     const std::vector<openswfeat::Feature>& features) {
   using Return = openswx::Result<std::vector<PartFace>>;
-  constexpr int kFace = 14;  // node type
   const auto geometry =
       openswx::ResolveSavedGeometry(inspection, configuration);
   if (!geometry.ok()) return Return::Err(geometry.error());
@@ -52,6 +101,9 @@ openswx::Result<std::vector<PartFace>> ReadFaces(
       for (const auto& face_id : node.face_ids)
         face.histories.push_back(
             openswfeat::ReadFaceHistory(face_id, features));
+      face.colour = ToColour(node.colour);
+      face.body = FindBody(model.value(), node);
+      if (face.body) face.body->stream = candidate.payload_index;
     }
   }
   return Return::Ok(std::move(faces));

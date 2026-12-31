@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "openswfeat/body_operation.h"
+#include "openswfeat/colour.h"
 #include "openswfeat/component_pattern.h"
 #include "openswfeat/dimension.h"
 #include "openswfeat/edge.h"
@@ -73,6 +74,11 @@ struct Feature {
   bool rolled_back = false;
   Suppression suppression = Suppression::kUnknown;
   SuppressionSource suppression_source = SuppressionSource::kNone;
+  /// The colour that the user has given to the feature. Its faces show it,
+  /// unless they have their own. Absent for most features. If the colours of a
+  /// configuration cannot be read for certain, this is reported as
+  /// LimitationCode::kUnreadableColours.
+  std::optional<Colour> colour;
   /// How far an extruded boss or cut reaches. Absent for other features, and
   /// for an extrusion if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableExtrusions.
@@ -204,6 +210,11 @@ struct ConfigurationFeatures {
   /// of this configuration, as usual if it has never been active, or if they
   /// cannot be read.
   std::optional<std::vector<Feature>> features;
+  /// The colour of the part, for everything without its own one. Also exists
+  /// for configurations without `features`. Absent for assemblies, and if it
+  /// is not at its known place. The colours of faces and bodies are in the
+  /// Parasolid data, see openparasolid::ModelNode::colour.
+  std::optional<Colour> colour;
   /// Dimensions that features share, such as the thickness of sheet metal.
   /// SolidWorks shows them at each feature that uses them, but which ones do is
   /// not read. The names depend on the language of SolidWorks. Entries that
@@ -290,6 +301,8 @@ enum class LimitationCode {
   /// configuration, such as the bend lines of a flat pattern. Those that are
   /// stored with the equations are read.
   kSketchesWithoutGeometry,
+  /// The colours of the features of a configuration cannot be read.
+  kUnreadableColours,
 };
 
 /// Something that could not be read.

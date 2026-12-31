@@ -260,6 +260,8 @@ struct TestObject {
   uint32_t id;
   uint32_t state;
   bool has_colours = false;
+  // Whether the colours have a light and no appearance.
+  bool has_light = false;
 };
 
 class StatesWriter : public ObjectWriter {
@@ -281,7 +283,7 @@ class StatesWriter : public ObjectWriter {
     AppendU32(out, object.id);
     AppendU16(out, 0);
     if (object.has_colours)
-      AppendColours();
+      AppendColours(object.has_light);
     else
       AppendU16(out, 0);
     AppendU16(out, 1);
@@ -308,7 +310,7 @@ class StatesWriter : public ObjectWriter {
     AppendU32(out, 1);
     AppendZeros(out, 10);
   }
-  void AppendColours() {
+  void AppendColours(bool has_light) {
     Object("moVisualProperties_c");
     const auto fields = [this](std::initializer_list<std::size_t> sizes) {
       for (const std::size_t size : sizes) {
@@ -316,8 +318,21 @@ class StatesWriter : public ObjectWriter {
         AppendText(out, "x");
       }
     };
-    fields({12, 0, 72, 16, 81, 12, 76});
-    if (version_ > 13000) fields({4, 0, 0, 92});
+    fields({12, 0});
+    AppendZeros(out, 48);
+    AppendU32(out, has_light ? 1 : 0);
+    if (has_light) {
+      fields({104, 46});
+      AppendZeros(out, 4);
+      AppendU32(out, 0);
+      fields({0});
+    } else {
+      fields({20});
+      AppendZeros(out, 4);
+      AppendU32(out, 1);
+      fields({8, 81, 12, 76});
+      if (version_ > 13000) fields({4, 0, 0, 92});
+    }
     fields({8, 8});
     AppendZeros(out, version_ >= 18000 ? 24 : 20);
   }
@@ -355,6 +370,16 @@ TEST_P(ConfigurationStatesTest, ReadsAllConfigurations) {
 }
 INSTANTIATE_TEST_SUITE_P(Versions, ConfigurationStatesTest,
                          testing::Values(13000, 16000, 18000));
+
+TEST(ConfigurationStatesTest, ReadsColoursWithLight) {
+  StatesWriter in(18000);
+  in.Configuration({{32, 1, true, true}, {40, 0, true}});
+  const auto states = internal::ReadConfigurationStates(in.out, 1);
+  ASSERT_TRUE(states);
+  ASSERT_EQ((*states)[0].size(), 2);
+  EXPECT_EQ((*states)[0][0].suppression, Suppression::kSuppressed);
+  EXPECT_EQ((*states)[0][1].suppression, Suppression::kActive);
+}
 
 TEST(ConfigurationStatesTest, UnknownClass) {
   StatesWriter in(18000);

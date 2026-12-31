@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -870,6 +871,18 @@ Json ToJson(const openswfeat::RepeatedFeatures& repeated) {
           {"unreadable", repeated.unreadable}};
 }
 
+// As in "#ff8000".
+Json ColourToJson(const std::optional<openswfeat::Colour>& colour) {
+  if (!colour) return nullptr;
+  constexpr std::string_view kDigits = "0123456789abcdef";
+  std::string text = "#";
+  for (const uint8_t value : {colour->red, colour->green, colour->blue}) {
+    text += kDigits[value >> 4];
+    text += kDigits[value & 0xf];
+  }
+  return text;
+}
+
 Json ToJson(const Feature& feature) {
   Json json{{"id", feature.id.value}, {"name", feature.name}};
   json["class"] =
@@ -881,6 +894,7 @@ Json ToJson(const Feature& feature) {
   json["rolled_back"] = feature.rolled_back;
   json["folder_end"] = feature.is_folder_end;
   // Only what the feature has, as most features have none of these.
+  if (feature.colour) json["colour"] = ColourToJson(feature.colour);
   if (feature.extrusion) json["extrusion"] = ToJson(*feature.extrusion);
   if (feature.hole) json["hole"] = ToJson(*feature.hole);
   if (feature.thread) json["thread"] = ToJson(*feature.thread);
@@ -951,7 +965,24 @@ Json StepToJson(const openswfeat::FaceStep& step,
           {"numbers", step.numbers}};
 }
 
-Json FaceToJson(const PartFace& face, const std::vector<Feature>& features) {
+// Index of each body in the list of the bodies.
+using BodyIndices = std::map<std::pair<std::size_t, uint32_t>, std::size_t>;
+
+// Adds the bodies of the faces to `indices`.
+Json BodiesToJson(const std::vector<PartFace>& faces, BodyIndices& indices) {
+  Json json = Json::array();
+  for (const auto& face : faces) {
+    if (!face.body) continue;
+    const std::pair key{face.body->stream, face.body->node};
+    if (indices.emplace(key, indices.size()).second)
+      json.push_back({{"node", face.body->node},
+                      {"colour", ColourToJson(face.body->colour)}});
+  }
+  return json;
+}
+
+Json FaceToJson(const PartFace& face, const std::vector<Feature>& features,
+                const BodyIndices& bodies) {
   Json histories = Json::array();
   for (const auto& history : face.histories) {
     Json steps = Json::array();
@@ -960,7 +991,12 @@ Json FaceToJson(const PartFace& face, const std::vector<Feature>& features) {
     histories.push_back(
         {{"status", ToString(history.status)}, {"steps", std::move(steps)}});
   }
-  return {{"node", face.node}, {"histories", std::move(histories)}};
+  return {
+      {"node", face.node},
+      {"body", face.body ? Json(bodies.at({face.body->stream, face.body->node}))
+                         : Json(nullptr)},
+      {"colour", ColourToJson(face.colour)},
+      {"histories", std::move(histories)}};
 }
 
 // Adds the faces of the saved bodies that have these steps.
@@ -1138,17 +1174,22 @@ Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
   Json json{{"name", configuration.configuration},
             {"index", configuration.index}};
   json.update(ConfigurationMembers(properties));
+  json["colour"] = ColourToJson(configuration.colour);
   json["shared_dimensions"] = ListToJson(configuration.shared_dimensions);
   json["equations"] = OptionalToJson(configuration.equations);
   json["features"] = configuration.features
                          ? ListToJson(*configuration.features)
                          : Json(nullptr);
+  json["bodies"] = nullptr;
   json["faces"] = nullptr;
   if (configuration.features && faces) {
     if (faces->ok()) {
+      BodyIndices bodies;
+      json["bodies"] = BodiesToJson(faces->value(), bodies);
       json["faces"] = Json::array();
       for (const auto& face : faces->value())
-        json["faces"].push_back(FaceToJson(face, *configuration.features));
+        json["faces"].push_back(
+            FaceToJson(face, *configuration.features, bodies));
       AddNodes(*configuration.features, faces->value(), json["features"]);
     } else {
       json["faces_error"] = faces->error();

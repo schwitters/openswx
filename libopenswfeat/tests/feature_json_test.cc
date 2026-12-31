@@ -55,6 +55,39 @@ TEST(FeatureJsonTest, WritesThreads) {
   EXPECT_FALSE(FeatureJson(Feature{}).contains("thread"));
 }
 
+TEST(FeatureJsonTest, WritesColours) {
+  using openswfeat::Colour;
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("colour"));
+  feature.colour = Colour{255, 128, 9};
+  EXPECT_EQ(FeatureJson(feature)["colour"], "#ff8009");
+
+  auto tree = TreeWith(feature);
+  // Two streams can use the same number.
+  const PartBody body{2, Colour{0, 0, 255}, 0}, plain{2, {}, 1};
+  std::vector<ConfigurationFaces> faces{
+      openswx::Result<std::vector<PartFace>>::Ok(
+          {{5, {}, Colour{1, 2, 3}, body},
+           {6, {}, {}, body},
+           {7, {}, {}, plain},
+           {8, {}}})};
+  Json json =
+      PartToJson("a.SLDPRT", tree, NoDocument(), faces)["configurations"][0];
+  EXPECT_TRUE(json["colour"].is_null());
+  EXPECT_EQ(json["bodies"], Json::parse(R"([{"node": 2, "colour": "#0000ff"},
+                            {"node": 2, "colour": null}])"));
+  EXPECT_EQ(json["faces"][0]["colour"], "#010203");
+  EXPECT_EQ(json["faces"][0]["body"], 0);
+  EXPECT_EQ(json["faces"][2]["body"], 1);
+  EXPECT_TRUE(json["faces"][1]["colour"].is_null());
+  EXPECT_TRUE(json["faces"][3]["body"].is_null());
+
+  tree.configurations[0].colour = Colour{0, 255, 0};
+  json = PartToJson("a.SLDPRT", tree, NoDocument(), {})["configurations"][0];
+  EXPECT_EQ(json["colour"], "#00ff00");
+  EXPECT_TRUE(json["bodies"].is_null());
+}
+
 TEST(FeatureJsonTest, WritesDimensionsAndConditions) {
   Feature feature;
   feature.id = FeatureId{32};

@@ -37,6 +37,7 @@ add_library(openswfeat STATIC
   src/thin_wall_stream.cc
   src/thread_copies.cc
   src/thread_stream.cc
+  src/visual_properties.cc
   src/object_search.cc
   src/parent_stream.cc
   src/pattern_parts.cc
@@ -123,6 +124,7 @@ if(BUILD_TESTING)
     tests/hole_test.cc
     tests/sweep_test.cc
     tests/thread_test.cc
+    tests/visual_properties_test.cc
     tests/options_test.cc
     tests/parent_test.cc
     tests/pattern_settings_test.cc

@@ -2,13 +2,13 @@
 // Copyright (c) 2026 openswx contributors
 #include "configuration_states.h"
 
-#include <array>
 #include <map>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "object_stream.h"
+#include "visual_properties.h"
 
 namespace openswfeat::internal {
 namespace {
@@ -18,18 +18,9 @@ using States = std::vector<std::vector<ObjectState>>;
 // The stream does not say which of these it has. All of them are tried, and
 // only the right one ends exactly at the end of the stream.
 struct Layout {
-  bool second_text;     // after the objects of a configuration
-  bool long_colours;    // additional fields in the colours
-  std::size_t padding;  // at the end of the colours
+  bool second_text = false;  // after the objects of a configuration
+  VisualLayout colours;
 };
-constexpr std::array<Layout, 8> kLayouts{{{false, false, 8},
-                                          {false, true, 8},
-                                          {false, true, 12},
-                                          {false, false, 12},
-                                          {true, false, 8},
-                                          {true, true, 8},
-                                          {true, true, 12},
-                                          {true, false, 12}}};
 
 // Sizes in bytes of the fields that are not interpreted.
 constexpr std::size_t kReferenceTail = 4;
@@ -43,11 +34,6 @@ constexpr std::size_t kToleranceValues = 20;
 constexpr std::size_t kToleranceTail = 2;
 constexpr std::size_t kObjectTail = 14;
 constexpr std::size_t kZerosBehindObjects = 2;
-// The same for the colours, where a text follows each field.
-constexpr std::array<std::size_t, 7> kColourFields{12, 0, 72, 16, 81, 12, 76};
-constexpr std::array<std::size_t, 4> kLongColourFields{4, 0, 0, 92};
-constexpr std::array<std::size_t, 2> kLastColourFields{8, 8};
-constexpr std::size_t kColourTail = 12;
 
 class Reader {
  public:
@@ -87,7 +73,8 @@ class Reader {
       in_.Text();
       in_.Skip(kReferenceTail);
     }
-    if (ExpectOrNone("moVisualProperties_c")) SkipColours();
+    if (ExpectOrNone("moVisualProperties_c"))
+      ReadVisualProperties(in_, layout_.colours);
     for (uint32_t i = in_.U16(); i > 0 && in_.ok(); --i) {
       Expect("moParameterNameValuePair");
       in_.Text();
@@ -113,18 +100,6 @@ class Reader {
     }
     in_.Skip(kObjectTail);
     return result;
-  }
-  void SkipColours() {
-    const auto skip = [this](std::span<const std::size_t> sizes) {
-      for (const std::size_t size : sizes) {
-        in_.Skip(size);
-        in_.Text();
-      }
-    };
-    skip(kColourFields);
-    if (layout_.long_colours) skip(kLongColourFields);
-    skip(kLastColourFields);
-    in_.Skip(kColourTail + layout_.padding);
   }
   void Expect(std::string_view name) {
     if (!ExpectOrNone(name)) in_.Fail();
@@ -169,11 +144,13 @@ bool Same(const States& a, const States& b) {
 std::optional<States> ReadConfigurationStates(std::span<const uint8_t> data,
                                               std::size_t configurations) {
   std::optional<States> result;
-  for (const auto& layout : kLayouts) {
-    auto states = Reader(data, layout).Read(configurations);
-    if (!states) continue;
-    if (result && !Same(*result, *states)) return {};
-    result = std::move(states);
+  for (const bool second_text : {false, true}) {
+    for (const auto& colours : VisualLayouts()) {
+      auto states = Reader(data, {second_text, colours}).Read(configurations);
+      if (!states) continue;
+      if (result && !Same(*result, *states)) return {};
+      result = std::move(states);
+    }
   }
   return result;
 }

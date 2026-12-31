@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "hidden_bodies.h"
+#include "openswfeat/colour.h"
 
 namespace openswstep::internal {
 namespace {
@@ -33,18 +34,11 @@ std::optional<std::size_t> FindClass(std::span<const uint8_t> data,
 }  // namespace
 std::optional<openparasolid::Colour> ReadPartColour(
     std::span<const uint8_t> data) {
-  const auto part = FindClass(data, "moPart_c");
-  if (!part) return std::nullopt;
-  // The units follow the colour of the part. Records behind them belong to
-  // features and bodies.
-  const auto units = FindClass(data, "moUnitsTable_c");
-  if (!units || *units < *part) return std::nullopt;
-  const auto header = data.subspan(*part, *units - *part);
-  const auto colour = FindClass(header, "moVisualProperties_c");
-  if (!colour || header.size() - *colour < 4) return std::nullopt;
-  const auto rgb = header.subspan(*colour, 4);  // 0x00BBGGRR
-  if (rgb[3] != 0) return std::nullopt;
-  return openparasolid::Colour{rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0};
+  constexpr double kMax = 255;
+  const auto colour = openswfeat::ReadPartColour(data);
+  if (!colour) return std::nullopt;
+  return openparasolid::Colour{colour->red / kMax, colour->green / kMax,
+                               colour->blue / kMax};
 }
 std::vector<openparasolid::Colour> ReadDisplayedColours(
     std::span<const uint8_t> data) {
