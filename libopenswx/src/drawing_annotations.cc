@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "openswx/drawing_annotations.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <utility>
+
+#include "internal/message_pack.h"
+#include "internal/record_database.h"
+
+namespace openswx {
+namespace {
+
+using internal::MessageValue;
+
+constexpr std::string_view kStreamName = "Contents/PMISemanticDataDB";
+
+// Values of "annoType".
+constexpr int64_t kDimension = 1, kGeometricTolerance = 3, kDatum = 6,
+                  kSurfaceFinish = 8;
+
+// In Contents/Definition, each annotation has a head:
+//
+//   ffff, u8, zero, 9 bytes, f32 -1, u32 zero, u32 number, 6 zeros,
+//   u16 version of SolidWorks that made it
+//
+// The record of its dimension follows shortly behind it.
+constexpr std::size_t kHeadSize = 35;
+constexpr std::size_t kMinusOneAt = 13, kNumberAt = 21, kZerosAt = 25,
+                      kVersionAt = 31;
+constexpr std::array<uint8_t, 8> kMinusOneAndZero = {0, 0, 0x80, 0xbf,
+                                                     0, 0, 0,    0};
+constexpr uint32_t kMinVersion = 500, kMaxVersion = 40'000;
+constexpr uint64_t kFarthestDimension = 1600;  // 1549 has been seen
+
+template <typename Value>
+struct Name {
+  std::string_view text;
+  Value value;
+};
+constexpr std::array kQuantities = {
+    Name{"Linear", AnnotationQuantity::kLinear},
+    Name{"Ordinate", AnnotationQuantity::kOrdinate},
+    Name{"Angle", AnnotationQuantity::kAngle},
+    Name{"Radial", AnnotationQuantity::kRadius},
+    Name{"Diameter", AnnotationQuantity::kDiameter},
+    Name{"Chamfer Size", AnnotationQuantity::kChamferSize},
+    Name{"Chamfer Angle", AnnotationQuantity::kChamferAngle}};
+
+struct Symbol {
+  uint32_t number;
+  GeometricCharacteristic value;
+};
+// Only those that were seen together with their text.
+constexpr std::array kSymbols = {
+    Symbol{13, GeometricCharacteristic::kSymmetry},
+    Symbol{15, GeometricCharacteristic::kFlatness},
+    Symbol{18, GeometricCharacteristic::kLineProfile},
+    Symbol{19, GeometricCharacteristic::kSurfaceProfile},
+    Symbol{21, GeometricCharacteristic::kPerpendicularity},
+    Symbol{22, GeometricCharacteristic::kParallelism},
+    Symbol{25, GeometricCharacteristic::kCircularRunout},
+    Symbol{26, GeometricCharacteristic::kTotalRunout}};
+
+std::optional<uint32_t> ToU32(std::optional<int64_t> value) {
+  if (!value || *value < 0 || *value > std::numeric_limits<uint32_t>::max())
+    return {};
+  return static_cast<uint32_t>(*value);
+}
+
+// The number in "<objID=1572>". Zero means that there is none.
+std::optional<uint32_t> ReadObjectNumber(std::string_view text) {
+  constexpr std::string_view kBegin = "<objID=", kEnd = ">";
+  if (!text.starts_with(kBegin)) return {};
+  text.remove_prefix(kBegin.size());
+  uint32_t number = 0;
+  const auto [end, error] =
+      std::from_chars(text.data(), text.data() + text.size(), number);
+  if (error != std::errc() || number == 0 ||
+      std::string_view(end, text.data() + text.size()) != kEnd)
+    return {};
+  return number;
+}
+
+// The numbers are those of `swTolType_e`.
+AnnotationToleranceType ToToleranceType(int64_t type) {
+  constexpr std::array kTypes = {AnnotationToleranceType::kBasic,
+                                 AnnotationToleranceType::kBilateral,
+                                 AnnotationToleranceType::kLimit,
+                                 AnnotationToleranceType::kSymmetric,
+                                 AnnotationToleranceType::kMin,
+                                 AnnotationToleranceType::kMax,
+                                 AnnotationToleranceType::kFit,
+                                 AnnotationToleranceType::kFitWithTolerance,
+                                 AnnotationToleranceType::kFitToleranceOnly,
+                                 AnnotationToleranceType::kBlock,
+                                 AnnotationToleranceType::kGeneral};
+  return type >= 1 && type <= static_cast<int64_t>(kTypes.size())
+             ? kTypes[static_cast<std::size_t>(type - 1)]
+             : AnnotationToleranceType::kUnknown;
+}
+
+std::optional<AnnotationTolerance> ReadTolerance(const MessageValue& item) {
+  const auto type = item.Integer("tolType");
+  if (!type || *type == 0) {
+    if (!item.IsTrue("isBasic")) return {};
+    return AnnotationTolerance{AnnotationToleranceType::kBasic, 0, 0, {}, {}};
+  }
+  AnnotationTolerance result;
+  result.type = ToToleranceType(*type);
+  result.lower_deviation = item.Real("minVariation").value_or(0);
+  result.upper_deviation = item.Real("maxVariation").value_or(0);
+  result.hole_fit = item.Text("holeFit");
+  result.shaft_fit = item.Text("shaftFit");
+  // SolidWorks stores this for dimensions that show no tolerance.
+  if (result.type == AnnotationToleranceType::kFit && result.hole_fit.empty() &&
+      result.shaft_fit.empty())
+    return {};
+  return result;
+}
+
+AnnotationValue ReadValue(const MessageValue& item) {
+  AnnotationValue result;
+  result.quantity_name = item.Text("dimSubType");
+  for (const auto& [text, quantity] : kQuantities)
+    if (text == result.quantity_name) result.quantity = quantity;
+  result.value = item.Real("value");
+  if (result.value && !std::isfinite(*result.value)) result.value.reset();
+  result.is_inspection = item.IsTrue("isInspection");
+  result.is_reference = item.IsTrue("isReferenceOnly");
+  result.tolerance = ReadTolerance(item);
+  return result;
+}
+
+std::optional<DimensionAnnotation> ReadDimension(const MessageValue& record) {
+  const auto* items = record.Find("dimItems");
+  const auto* list =
+      items ? std::get_if<MessageValue::List>(&items->data) : nullptr;
+  if (list == nullptr) return {};
+  DimensionAnnotation result;
+  const std::string_view name = record.Text("cadText");
+  const std::size_t at = name.find('@');
+  result.name = name.substr(0, at);
+  if (at != std::string_view::npos) result.owner = name.substr(at + 1);
+  for (const auto& item : *list) result.values.push_back(ReadValue(item));
+  result.prefix = record.Text("prefixText");
+  result.suffix = record.Text("suffixText");
+  result.text_above = record.Text("topText");
+  result.text_below = record.Text("bottomText");
+  result.instance_count = ToU32(record.Integer("instanceCount")).value_or(1);
+  return result;
+}
+
+// The members differ between versions of SolidWorks.
+std::string_view ReadToleranceText(const MessageValue& tolerance) {
+  if (const auto text = tolerance.Text("tolValue"); !text.empty()) return text;
+  const auto* range = tolerance.Find("ToleranceRangeInfo");
+  return range ? range->Text("PrimaryToleranceValue") : std::string_view();
+}
+std::string_view ReadDatumText(const MessageValue& datum) {
+  if (const auto text = datum.Text("datum"); !text.empty()) return text;
+  const auto* detail = datum.Find("DatumDetail");
+  return detail ? detail->Text("DatumLetter") : std::string_view();
+}
+
+std::optional<GeometricToleranceAnnotation> ReadGeometricTolerance(
+    const MessageValue& record) {
+  const auto* frame = record.Find("frameInfo");
+  const auto symbol =
+      frame ? ToU32(frame->Integer("symbolType")) : std::nullopt;
+  if (!symbol) return {};
+  GeometricToleranceAnnotation result;
+  result.symbol = *symbol;
+  for (const auto& [number, value] : kSymbols)
+    if (number == *symbol) result.characteristic = value;
+  for (const auto name : {"frameTol1info", "frameTol2info"})
+    if (const auto* tolerance = frame->Find(name))
+      if (const auto text = ReadToleranceText(*tolerance); !text.empty())
+        result.tolerances.emplace_back(text);
+  for (const auto name : {"primaryDatum", "secondaryDatum", "tertiaryDatum"})
+    if (const auto* datum = frame->Find(name))
+      if (const auto text = ReadDatumText(*datum); !text.empty())
+        result.datums.emplace_back(text);
+  result.prefix = record.Text("prefixText");
+  result.text_below = record.Text("belowFrame");
+  result.is_composite = frame->IsTrue("IsComposite");
+  result.is_all_around = record.IsTrue("allAround");
+  return result;
+}
+
+SurfaceFinishAnnotation ReadSurfaceFinish(const MessageValue& record) {
+  SurfaceFinishAnnotation result;
+  result.symbol = ToU32(record.Integer("sfSymType")).value_or(0);
+  result.roughness_values = {std::string(record.Text("roughnessValue1")),
+                             std::string(record.Text("roughnessValue2")),
+                             std::string(record.Text("roughnessValue3"))};
+  result.maximum_roughness = record.Text("maxRough");
+  result.minimum_roughness = record.Text("minRough");
+  result.other_roughness = record.Text("otherVal");
+  result.production_method = record.Text("prodMethod");
+  result.sampling_length = record.Text("sampLen");
+  result.machining_allowance = record.Text("machAllowance");
+  result.roughness_spacing = record.Text("roughSpacing");
+  result.is_all_around = record.IsTrue("isAllAround");
+  return result;
+}
+
+std::optional<DrawingAnnotation> ReadAnnotation(const MessageValue& record) {
+  DrawingAnnotation result;
+  const auto set = [&](auto content) {
+    if (!content) return false;
+    result.content = std::move(*content);
+    return true;
+  };
+  bool is_read = false;
+  switch (record.Integer("annoType").value_or(0)) {
+    case kDimension:
+      is_read = set(ReadDimension(record));
+      break;
+    case kGeometricTolerance:
+      is_read = set(ReadGeometricTolerance(record));
+      break;
+    case kDatum:
+      is_read = set(
+          std::optional(DatumAnnotation{std::string(record.Text("label"))}));
+      break;
+    case kSurfaceFinish:
+      is_read = set(std::optional(ReadSurfaceFinish(record)));
+      break;
+    default:
+      break;
+  }
+  if (!is_read) return {};
+  result.number = ReadObjectNumber(record.Text("iDString"));
+  result.text = record.Text("dispListText");
+  result.is_suppressed = record.IsTrue("supressState");
+  return result;
+}
+
+uint32_t U16At(std::span<const uint8_t> data, std::size_t at) {
+  return data[at] | uint32_t{data[at + 1]} << 8;
+}
+uint32_t U32At(std::span<const uint8_t> data, std::size_t at) {
+  return U16At(data, at) | U16At(data, at + 2) << 16;
+}
+
+struct Head {
+  uint64_t begin = 0;
+  uint64_t next = std::numeric_limits<uint64_t>::max();  // where one follows
+};
+
+// Returns the heads by the number of their annotation. Those of a number that
+// occurs several times are nothing.
+std::map<uint32_t, std::optional<Head>> FindHeads(
+    std::span<const uint8_t> data) {
+  std::map<uint32_t, std::optional<Head>> result;
+  std::optional<uint32_t> last;
+  for (std::size_t at = 0; at + kHeadSize <= data.size(); ++at) {
+    const auto head = data.subspan(at, kHeadSize);
+    if (head[0] != 0xff || head[1] != 0xff || head[3] != 0 ||
+        !std::ranges::equal(head.subspan(kMinusOneAt, kMinusOneAndZero.size()),
+                            kMinusOneAndZero) ||
+        std::ranges::any_of(head.subspan(kZerosAt, kVersionAt - kZerosAt),
+                            [](uint8_t byte) { return byte != 0; }))
+      continue;
+    const uint32_t version = U16At(head, kVersionAt);
+    if (version < kMinVersion || version > kMaxVersion) continue;
+    if (last)
+      if (auto& before = result[*last]) before->next = at;
+    const uint32_t number = U32At(head, kNumberAt);
+    const auto [entry, is_new] = result.try_emplace(number, Head{.begin = at});
+    if (!is_new) entry->second.reset();
+    last = number;
+  }
+  return result;
+}
+
+}  // namespace
+
+Result<DrawingAnnotations> ParseDrawingAnnotations(
+    std::span<const uint8_t> database) {
+  using Return = Result<DrawingAnnotations>;
+  const auto records = internal::ReadRecordDatabase(database);
+  if (!records.ok()) return Return::Err(records.error());
+  DrawingAnnotations result;
+  result.is_stored = true;
+  for (const auto& data : records.value()) {
+    const auto record = internal::ReadMessagePack(data);
+    auto annotation = record ? ReadAnnotation(*record) : std::nullopt;
+    if (annotation)
+      result.annotations.push_back(std::move(*annotation));
+    else
+      ++result.unreadable;
+  }
+  // The database has no order. Those without a number are at the end.
+  std::ranges::stable_sort(result.annotations, {}, [](const auto& annotation) {
+    return annotation.number.value_or(std::numeric_limits<uint32_t>::max());
+  });
+  return Return::Ok(std::move(result));
+}
+
+Result<DrawingAnnotations> ReadDrawingAnnotations(
+    const ContainerInspection& inspection) {
+  using Return = Result<DrawingAnnotations>;
+  for (const auto& stream : inspection.streams) {
+    if (stream.name != kStreamName || !stream.selected_as_primary) continue;
+    if (stream.status != StreamDecodeStatus::kDecoded)
+      return Return::Err("The annotations of the drawing cannot be decoded");
+    return ParseDrawingAnnotations(stream.decoded_data);
+  }
+  return Return::Ok({});
+}
+
+void LinkDimensionReferences(std::span<const uint8_t> definition,
+                             std::span<const DimensionReferences> references,
+                             std::span<DrawingAnnotation> annotations) {
+  const auto heads = FindHeads(definition);
+  std::map<uint64_t, std::size_t> by_offset;
+  for (std::size_t i = 0; i < references.size(); ++i)
+    by_offset.emplace(references[i].source_offset, i);
+  for (auto& annotation : annotations) {
+    annotation.reference.reset();
+    annotation.link = AnnotationLink::kNotRead;
+    const auto* dimension =
+        std::get_if<DimensionAnnotation>(&annotation.content);
+    if (dimension == nullptr) continue;
+    if (!annotation.number) {
+      annotation.link = AnnotationLink::kNoNumber;
+      continue;
+    }
+    const auto head = heads.find(*annotation.number);
+    if (head == heads.end() || !head->second) {
+      annotation.link = head == heads.end() ? AnnotationLink::kNotFound
+                                            : AnnotationLink::kAmbiguous;
+      continue;
+    }
+    const auto [begin, next] = *head->second;
+    const auto found = by_offset.upper_bound(begin);
+    const bool is_same = found != by_offset.end() && found->first < next &&
+                         found->first - begin <= kFarthestDimension &&
+                         references[found->second].name == dimension->name;
+    annotation.link =
+        is_same ? AnnotationLink::kLinked : AnnotationLink::kNoReferences;
+    if (is_same) annotation.reference = found->second;
+  }
+}
+
+std::string_view ToString(AnnotationLink link) noexcept {
+  switch (link) {
+    case AnnotationLink::kNotRead:
+      return "not read";
+    case AnnotationLink::kLinked:
+      return "linked";
+    case AnnotationLink::kNoNumber:
+      return "no number";
+    case AnnotationLink::kNotFound:
+      return "not found";
+    case AnnotationLink::kAmbiguous:
+      return "ambiguous";
+    case AnnotationLink::kNoReferences:
+      return "no references";
+  }
+  return "invalid";
+}
+
+std::string_view ToString(AnnotationToleranceType type) noexcept {
+  switch (type) {
+    case AnnotationToleranceType::kBasic:
+      return "basic";
+    case AnnotationToleranceType::kBilateral:
+      return "bilateral";
+    case AnnotationToleranceType::kLimit:
+      return "limit";
+    case AnnotationToleranceType::kSymmetric:
+      return "symmetric";
+    case AnnotationToleranceType::kMin:
+      return "min";
+    case AnnotationToleranceType::kMax:
+      return "max";
+    case AnnotationToleranceType::kFit:
+      return "fit";
+    case AnnotationToleranceType::kFitWithTolerance:
+      return "fit with tolerance";
+    case AnnotationToleranceType::kFitToleranceOnly:
+      return "fit, tolerance only";
+    case AnnotationToleranceType::kBlock:
+      return "block";
+    case AnnotationToleranceType::kGeneral:
+      return "general";
+    case AnnotationToleranceType::kUnknown:
+      return "unknown";
+  }
+  return "invalid";
+}
+
+std::string_view ToString(AnnotationQuantity quantity) noexcept {
+  switch (quantity) {
+    case AnnotationQuantity::kLinear:
+      return "linear";
+    case AnnotationQuantity::kOrdinate:
+      return "ordinate";
+    case AnnotationQuantity::kAngle:
+      return "angle";
+    case AnnotationQuantity::kRadius:
+      return "radius";
+    case AnnotationQuantity::kDiameter:
+      return "diameter";
+    case AnnotationQuantity::kChamferSize:
+      return "chamfer size";
+    case AnnotationQuantity::kChamferAngle:
+      return "chamfer angle";
+    case AnnotationQuantity::kOther:
+      return "other";
+  }
+  return "invalid";
+}
+
+std::string_view ToString(GeometricCharacteristic characteristic) noexcept {
+  switch (characteristic) {
+    case GeometricCharacteristic::kSymmetry:
+      return "symmetry";
+    case GeometricCharacteristic::kFlatness:
+      return "flatness";
+    case GeometricCharacteristic::kLineProfile:
+      return "line profile";
+    case GeometricCharacteristic::kSurfaceProfile:
+      return "surface profile";
+    case GeometricCharacteristic::kPerpendicularity:
+      return "perpendicularity";
+    case GeometricCharacteristic::kParallelism:
+      return "parallelism";
+    case GeometricCharacteristic::kCircularRunout:
+      return "circular runout";
+    case GeometricCharacteristic::kTotalRunout:
+      return "total runout";
+    case GeometricCharacteristic::kUnknown:
+      return "unknown";
+  }
+  return "invalid";
+}
+
+}  // namespace openswx

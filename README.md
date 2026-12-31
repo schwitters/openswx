@@ -563,6 +563,43 @@ unambiguously, and `complete` is false if some edges could not be read. Vertices
 silhouettes, sketches and ordinate dimensions are not listed, and neither are
 drawings before model version 10000.
 
+`swx_dump --drawing-annotations drawing.SLDDRW` lists what the annotations of a
+drawing say, independent of how they are drawn. Setting
+`SWX_DUMP_DRAWING_ANNOTATIONS=1` does the same for calls without another option.
+
+```json
+{
+  "type": "dimension",
+  "number": 1572,
+  "name": "RD1",
+  "view": "Drawing View1",
+  "text": " <MOD-DIAM>20 H7 ",
+  "values": [
+    {
+      "quantity": "diameter",
+      "value": 0.02,
+      "tolerance": {"type": "fit", "hole_fit": "H7", "lower": 0.0, "upper": 0.0}
+    }
+  ],
+  "link": "linked",
+  "edges": [],
+  "edges_complete": true
+}
+```
+
+The other types are `geometric tolerance`, `datum` and `surface finish`. Values are
+in metres or radians, and `edges` are those of `--dimension-references`. `link` tells
+why a dimension has none: it has no number, its number is missing or ambiguous in the
+drawing, or its references are not read. What other annotations are attached to is not
+read yet (`not read`).
+
+SolidWorks stores this only in some drawings, 713 of 2,400 sample drawings; `stored`
+is false for the others. About half of the 15,878 dimensions in them are linked.
+`unreadable` is the number of records that are not understood, and a geometric
+tolerance whose symbol is not known has the characteristic `unknown`. The texts of a
+surface finish symbol have the names of their fields in SolidWorks. Drawings often
+have the roughness in another field, such as `sampling_length`.
+
 ---
 
 ### 2. Run the asmbox web server
@@ -753,6 +790,27 @@ for (const auto& dimension : dimensions.value())
         if (openswx::IsSameFace(edge.faces[0], face_id))
           std::cout << dimension.name << ": face " << node.id.value << "\n";
 ```
+
+Read what the dimensions of a drawing say, with their tolerances:
+
+```cpp
+#include "openswx/drawing_annotations.h"
+
+auto inspection = openswx::InspectContainer("drawing.SLDDRW");
+if (!inspection.ok()) return 1;
+auto annotations = openswx::ReadDrawingAnnotations(inspection.value());
+if (!annotations.ok()) return 1;
+for (const auto& annotation : annotations.value().annotations)
+  if (const auto* dimension =
+          std::get_if<openswx::DimensionAnnotation>(&annotation.content))
+    for (const auto& value : dimension->values)
+      if (value.value && value.tolerance)
+        std::cout << dimension->name << ": " << *value.value << " "
+                  << openswx::ToString(value.tolerance->type) << "\n";
+```
+
+`openswx::LinkDimensionReferences()` connects them with the result of
+`ReadDimensionReferences()`.
 
 Replace, add or remove streams in modern files with the container editor:
 

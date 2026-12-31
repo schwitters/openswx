@@ -128,7 +128,9 @@ if(BUILD_TESTING)
   gtest_discover_tests(asmbox_tests)
 
   find_package(ZLIB REQUIRED)
-  add_executable(swx_dump_parasolid_tests tests/swx_dump_parasolid_test.cc)
+  add_executable(swx_dump_parasolid_tests
+    tests/swx_dump_annotations_test.cc
+    tests/swx_dump_parasolid_test.cc)
   target_include_directories(swx_dump_parasolid_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx/tests)
   target_link_libraries(swx_dump_parasolid_tests PRIVATE

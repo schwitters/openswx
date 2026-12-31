@@ -37,6 +37,7 @@
 #include "openswx/container.h"
 #include "openswx/dimension_references.h"
 #include "openswx/document.h"
+#include "openswx/drawing_annotations.h"
 #include "openswx/drawing_geometry.h"
 #include "openswx/drawing_probe.h"
 #include "openswx/mates.h"
@@ -1020,6 +1021,19 @@ json SerializeFace(const openswx::FaceIdentity& face) {
   return out;
 }
 
+json SerializeEdges(const openswx::DimensionReferences& dimension) {
+  json out = json::array();
+  for (const auto& edge : dimension.edges) {
+    json item{{"faces", json::array()}, {"end_faces", json::array()}};
+    for (const auto& face : edge.faces)
+      item["faces"].push_back(SerializeFace(face));
+    for (const auto& face : edge.end_faces)
+      item["end_faces"].push_back(SerializeFace(face));
+    out.push_back(std::move(item));
+  }
+  return out;
+}
+
 // Prints the model edges that the dimensions of a drawing refer to.
 bool PrintDimensionReferences(const std::filesystem::path& path) {
   const auto document = openswx::SwxDocument::Open(path);
@@ -1044,17 +1058,141 @@ bool PrintDimensionReferences(const std::filesystem::path& path) {
                {"value", dimension.value},
                {"source_offset", dimension.source_offset},
                {"complete", dimension.complete},
-               {"edges", json::array()}};
+               {"edges", SerializeEdges(dimension)}};
     if (!dimension.view.empty()) entry["view"] = dimension.view;
-    for (const auto& edge : dimension.edges) {
-      json item{{"faces", json::array()}, {"end_faces", json::array()}};
-      for (const auto& face : edge.faces)
-        item["faces"].push_back(SerializeFace(face));
-      for (const auto& face : edge.end_faces)
-        item["end_faces"].push_back(SerializeFace(face));
-      entry["edges"].push_back(std::move(item));
-    }
     out["dimensions"].push_back(std::move(entry));
+  }
+  std::cout << out.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
+  return true;
+}
+
+void AddText(json& out, const char* name, const std::string& text) {
+  if (!text.empty()) out[name] = text;
+}
+
+json SerializeValue(const openswx::AnnotationValue& value) {
+  json out{{"quantity", openswx::ToString(value.quantity)},
+           {"value", value.value ? json(*value.value) : json(nullptr)}};
+  if (value.quantity == openswx::AnnotationQuantity::kOther)
+    AddText(out, "quantity_name", value.quantity_name);
+  if (value.is_inspection) out["inspection"] = true;
+  if (value.is_reference) out["reference"] = true;
+  if (const auto& tolerance = value.tolerance) {
+    json entry{{"type", openswx::ToString(tolerance->type)},
+               {"lower", tolerance->lower_deviation},
+               {"upper", tolerance->upper_deviation}};
+    AddText(entry, "hole_fit", tolerance->hole_fit);
+    AddText(entry, "shaft_fit", tolerance->shaft_fit);
+    out["tolerance"] = std::move(entry);
+  }
+  return out;
+}
+
+// Serializes the contents of an annotation. Empty texts are left out.
+struct AnnotationSerializer {
+  json operator()(const openswx::DimensionAnnotation& dimension) const {
+    json out{{"type", "dimension"},
+             {"name", dimension.name},
+             {"values", json::array()}};
+    for (const auto& value : dimension.values)
+      out["values"].push_back(SerializeValue(value));
+    AddText(out, "owner", dimension.owner);
+    AddText(out, "prefix", dimension.prefix);
+    AddText(out, "suffix", dimension.suffix);
+    AddText(out, "text_above", dimension.text_above);
+    AddText(out, "text_below", dimension.text_below);
+    if (dimension.instance_count != 1)
+      out["instance_count"] = dimension.instance_count;
+    return out;
+  }
+  json operator()(const openswx::GeometricToleranceAnnotation& frame) const {
+    json out{{"type", "geometric tolerance"},
+             {"characteristic", openswx::ToString(frame.characteristic)},
+             {"symbol", frame.symbol},
+             {"tolerances", frame.tolerances},
+             {"datums", frame.datums}};
+    AddText(out, "prefix", frame.prefix);
+    AddText(out, "text_below", frame.text_below);
+    if (frame.is_composite) out["composite"] = true;
+    if (frame.is_all_around) out["all_around"] = true;
+    return out;
+  }
+  json operator()(const openswx::DatumAnnotation& datum) const {
+    return {{"type", "datum"}, {"label", datum.label}};
+  }
+  json operator()(const openswx::SurfaceFinishAnnotation& finish) const {
+    json out{{"type", "surface finish"}, {"symbol", finish.symbol}};
+    AddText(out, "roughness_1", finish.roughness_values[0]);
+    AddText(out, "roughness_2", finish.roughness_values[1]);
+    AddText(out, "roughness_3", finish.roughness_values[2]);
+    AddText(out, "maximum_roughness", finish.maximum_roughness);
+    AddText(out, "minimum_roughness", finish.minimum_roughness);
+    AddText(out, "other_roughness", finish.other_roughness);
+    AddText(out, "production_method", finish.production_method);
+    AddText(out, "sampling_length", finish.sampling_length);
+    AddText(out, "machining_allowance", finish.machining_allowance);
+    AddText(out, "roughness_spacing", finish.roughness_spacing);
+    if (finish.is_all_around) out["all_around"] = true;
+    return out;
+  }
+};
+
+// The references are missing for older drawings, which is no error.
+std::vector<openswx::DimensionReferences> LinkAnnotations(
+    const openswx::ContainerInspection& inspection,
+    const openswx::Document& document, openswx::DrawingAnnotations& annotations,
+    json& out) {
+  auto references = openswx::ReadDimensionReferences(inspection, document);
+  if (!references.ok()) {
+    out["references_error"] = references.error();
+    return {};
+  }
+  for (const auto& stream : inspection.streams)
+    if (stream.name == "Contents/Definition" && stream.selected_as_primary)
+      openswx::LinkDimensionReferences(stream.decoded_data, references.value(),
+                                       annotations.annotations);
+  return std::move(references).value();
+}
+
+// Prints what the annotations of a drawing say and what they are attached to.
+bool PrintDrawingAnnotations(const std::filesystem::path& path) {
+  const auto document = openswx::SwxDocument::Open(path);
+  if (!document.ok()) {
+    std::cerr << "Error: " << document.error() << "\n";
+    return false;
+  }
+  const auto inspection = openswx::InspectContainer(path);
+  if (!inspection.ok()) {
+    std::cerr << "Error: " << inspection.error() << "\n";
+    return false;
+  }
+  auto annotations = openswx::ReadDrawingAnnotations(inspection.value());
+  if (!annotations.ok()) {
+    std::cerr << "Error: " << annotations.error() << "\n";
+    return false;
+  }
+  auto found = std::move(annotations).value();
+  json out{{"source_file", path.string()},
+           {"stored", found.is_stored},
+           {"unreadable", found.unreadable},
+           {"annotations", json::array()}};
+  std::vector<openswx::DimensionReferences> references;
+  if (found.is_stored)
+    references =
+        LinkAnnotations(inspection.value(), document.value().doc(), found, out);
+  for (const auto& annotation : found.annotations) {
+    json entry = std::visit(AnnotationSerializer{}, annotation.content);
+    if (annotation.number) entry["number"] = *annotation.number;
+    AddText(entry, "text", annotation.text);
+    if (annotation.is_suppressed) entry["suppressed"] = true;
+    entry["link"] = openswx::ToString(annotation.link);
+    if (annotation.reference) {
+      const auto& reference = references[*annotation.reference];
+      AddText(entry, "view", reference.view);
+      entry["edges"] = SerializeEdges(reference);
+      entry["edges_complete"] = reference.complete;
+    }
+    out["annotations"].push_back(std::move(entry));
   }
   std::cout << out.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
   return true;
@@ -1076,6 +1214,7 @@ struct Options {
   bool probe_drawing_geometry = false;
   bool mates = false;
   bool dimension_references = false;
+  bool drawing_annotations = false;
 };
 
 std::optional<Options> ParseOptions(int argc, char* argv[]) {
@@ -1083,6 +1222,13 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
   if (const char* value = std::getenv("SWX_DUMP_RESOLVE_SAVED_GEOMETRY");
       value && *value)
     options.resolve_saved_geometry = value;
+  const char* annotations = std::getenv("SWX_DUMP_DRAWING_ANNOTATIONS");
+  const std::string_view default_annotations = annotations ? annotations : "";
+  if (!default_annotations.empty() && default_annotations != "0" &&
+      default_annotations != "1") {
+    std::cerr << "Error: SWX_DUMP_DRAWING_ANNOTATIONS must be 0 or 1\n";
+    return std::nullopt;
+  }
   for (int i = 1; i < argc; ++i) {
     const std::string argument = argv[i];
     if (argument == "--list-streams") {
@@ -1118,6 +1264,8 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
       options.mates = true;
     } else if (argument == "--dimension-references") {
       options.dimension_references = true;
+    } else if (argument == "--drawing-annotations") {
+      options.drawing_annotations = true;
     } else if (argument == "--sheet") {
       if (++i >= argc) return std::nullopt;
       options.sheet = argv[i];
@@ -1140,8 +1288,14 @@ std::optional<Options> ParseOptions(int argc, char* argv[]) {
       (options.export_sheet_svg ? 1 : 0) +
       (options.export_sheet_preview_png ? 1 : 0) +
       (options.probe_drawing_geometry ? 1 : 0) + (options.mates ? 1 : 0) +
-      (options.dimension_references ? 1 : 0);
+      (options.dimension_references ? 1 : 0) +
+      (options.drawing_annotations ? 1 : 0);
   if (exclusive_actions > 1) return std::nullopt;
+  // The variable is a default for calls that ask for nothing else.
+  if (default_annotations == "1" && exclusive_actions == 0 &&
+      !options.list_streams && !options.dump_streams && !options.dump_unknown &&
+      !options.sheet && !options.view)
+    options.drawing_annotations = true;
   if (options.sheet && !options.export_tables_svg &&
       !options.export_sheet_preview_png && !options.export_sheet_svg) {
     return std::nullopt;
@@ -1167,7 +1321,7 @@ int main(int argc, char* argv[]) {
                  "[--export-sheet-svg FILE [--sheet NAME]] "
                  "[--export-sheet-preview-png FILE "
                  "[--sheet NAME]] [--probe-drawing-geometry] [--mates] "
-                 "[--dimension-references] "
+                 "[--dimension-references] [--drawing-annotations] "
                  "<SolidWorks file>\n";
     return 1;
   }
@@ -1188,6 +1342,8 @@ int main(int argc, char* argv[]) {
   if (options->mates) return PrintMates(options->input) ? 0 : 1;
   if (options->dimension_references)
     return PrintDimensionReferences(options->input) ? 0 : 1;
+  if (options->drawing_annotations)
+    return PrintDrawingAnnotations(options->input) ? 0 : 1;
 
   if (options->extract_parasolid) {
     auto inspection = openswx::InspectContainer(options->input);
