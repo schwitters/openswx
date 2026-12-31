@@ -204,10 +204,14 @@ Streams AssemblyStreams(const std::vector<Child>& children,
   return streams;
 }
 
+// Versions of SolidWorks that write different fields.
+enum class TableVersion { kOld, kMiddle, kNew };
+
 // The table of changed bodies as an MFC archive.
 class Table {
  public:
-  explicit Table(std::size_t entries) {
+  explicit Table(std::size_t entries, TableVersion version = TableVersion::kNew)
+      : version_(version) {
     Tag("moAttachment_c");
     AppendU32(bytes, 0);
     Tag("suObArray");
@@ -216,10 +220,11 @@ class Table {
   void Entry(const std::vector<std::string>& component,
              const std::string& stream) {
     Tag("moComponentAttachment_c");
+    const bool is_old = version_ == TableVersion::kOld;
     Tag("moChainComponent_c");
-    AppendU16(bytes, 0);
+    AppendU16(bytes, is_old ? 2 : 0);
     Tag("moReferenceChain_c");
-    AppendU16(bytes, 0);
+    AppendU16(bytes, is_old ? 2 : 0);
     Tag("moExtFeatureList_c");
     AppendU32(bytes, component.size());
     for (const auto& name : component) {
@@ -229,13 +234,13 @@ class Table {
       }
       features_[name] = Tag("moExtFeature_c");
       Document();
-      bytes.push_back(0);
-      String("");
-      AppendU32(bytes, 0xffffffff);
+      if (!is_old) bytes.push_back(0);
+      String(is_old ? "Default" : "");
+      AppendU32(bytes, is_old ? 0 : 0xffffffff);
       bytes.insert(bytes.end(), 5, 0);
       Handle(name);
       AppendU16(bytes, 0);
-      AppendU32(bytes, 0xffffffff);
+      AppendU32(bytes, is_old ? 0x203 : 0xffffffff);
     }
     AppendU32(bytes, 7);
     String("");
@@ -246,9 +251,9 @@ class Table {
     if (!stream.empty()) {
       Tag("moExtObject_c");
       Document();
-      bytes.insert(bytes.end(), 18, 0);
+      bytes.insert(bytes.end(), is_old ? 17 : 18, 0);
       String("Default");
-      bytes.insert(bytes.end(), 16, 0);
+      bytes.insert(bytes.end(), version_ == TableVersion::kNew ? 16 : 12, 0);
     }
     String(stream.empty() ? "__NullBody__" : "");
     AppendU32(bytes, 34);
@@ -256,17 +261,30 @@ class Table {
       AppendU16(bytes, 0);
     else
       Position();
-    bytes.insert(bytes.end(), 14, 0);
-    String(stream.empty() ? "Config-0_unused" : stream);
+    if (is_old && !stream.empty()) {
+      Tag("suObArray");
+      AppendU16(bytes, 1);
+      Position();
+    } else {
+      AppendU16(bytes, 0);
+    }
+    bytes.insert(bytes.end(), 12, 0);
+    // Old files have no stream and no pairs without a body.
+    const bool has_pairs = !is_old || !stream.empty();
+    String(stream.empty() && has_pairs ? "Config-0_unused" : stream);
     const uint32_t bodies = stream.empty() ? 0 : 1;
-    AppendU32(bytes, bodies + 1);
-    AppendU32(bytes, 0xffffffff);
-    AppendU32(bytes, 2);
-    bytes.insert(bytes.end(), 8 * bodies, 1);
+    AppendU32(bytes, has_pairs ? bodies + 1 : 0);
+    if (has_pairs) {
+      AppendU32(bytes, 0xffffffff);
+      AppendU32(bytes, 2);
+      bytes.insert(bytes.end(), 8 * bodies, 1);
+    }
     AppendU32(bytes, 0);
     AppendU32(bytes, 0xffffffff);
     AppendU32(bytes, 3);
-    AppendU32(bytes, 0);
+    const bool has_more = version_ == TableVersion::kMiddle;
+    AppendU32(bytes, has_more ? 1 : 0);
+    if (has_more) bytes.insert(bytes.end(), 8, 1);
     AppendU32(bytes, bodies);
     if (bodies) {
       AppendU32(bytes, 6);
@@ -314,6 +332,7 @@ class Table {
     Tag("moReplaceBodyPosition_c");
     bytes.insert(bytes.end(), 12, 0xff);
   }
+  TableVersion version_;
   uint32_t next_ = 1;
   std::map<std::string, uint32_t> classes_, features_;
 };
@@ -1336,8 +1355,14 @@ TEST_F(AssemblyTest, ReplacesOnlyTheChangedBodyOfAPart) {
   EXPECT_EQ(Kinds(unknown), Issues{Kind::kUnsupportedAssemblyFeature});
   EXPECT_EQ(unknown.statistics.bodies, 2u);
 }
-TEST(ChangedBodiesTest, ReadsTheCompleteStreamOnly) {
-  Table table(3);
+class ChangedBodiesTest : public testing::TestWithParam<TableVersion> {};
+INSTANTIATE_TEST_SUITE_P(Versions, ChangedBodiesTest,
+                         testing::Values(TableVersion::kOld,
+                                         TableVersion::kMiddle,
+                                         TableVersion::kNew));
+
+TEST_P(ChangedBodiesTest, ReadsTheCompleteStreamOnly) {
+  Table table(3, GetParam());
   table.Entry({"a-1"}, "first");
   table.Entry({"b-1", "a-1"}, "");
   table.Entry({"b-1", "c-1"}, "second");

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #include "assembly_bodies.h"
 
+#include <array>
 #include <cstddef>
 #include <string_view>
 #include <utility>
@@ -11,6 +12,8 @@ namespace {
 // Far more than the nesting depth of a real assembly. The limit keeps repeated
 // references to one long list from exhausting the memory.
 constexpr uint32_t kMaxDepth = 64;
+
+constexpr uint32_t kNone = 0xffffffff;
 
 void AppendUtf8(std::string& out, uint32_t code) {
   const auto put = [&](uint32_t byte) { out += static_cast<char>(byte); };
@@ -31,12 +34,24 @@ void AppendUtf8(std::string& out, uint32_t code) {
   }
 }
 
+// The sizes of fields that depend on the version of SolidWorks.
+struct Layout {
+  std::size_t feature_flags;  // in front of the configuration
+  std::size_t body_fields;    // in front of the configuration
+  std::size_t body_end;       // behind the configuration
+};
+constexpr std::array<Layout, 3> kLayouts{
+    {{1, 18, 16}, {1, 18, 12}, {0, 17, 12}}};
+
+constexpr std::string_view kNoBody = "__NullBody__";
+
 // The stream is an MFC archive. Classes and objects are numbered together in
 // the order of their appearance, and an object can be a reference to an earlier
 // one. The first error stops the reader; all later reads return empty values.
 class Reader {
  public:
-  explicit Reader(std::span<const uint8_t> data) : data_(data) {}
+  Reader(std::span<const uint8_t> data, const Layout& layout)
+      : data_(data), layout_(layout) {}
 
   std::optional<std::vector<ChangedBody>> Read() {
     Object("moAttachment_c", [&](Entry&) {
@@ -152,15 +167,18 @@ class Reader {
     Skip(7);
     for (int i = 0; i < 3; ++i) String();
   }
+  void Mark() {
+    if (const auto mark = Number(2); mark != 0 && mark != 2) ok_ = false;
+  }
   void Feature(Entry& entry) {
     Document();
-    Skip(1);
-    String();
-    Expect(4, 0xffffffff);
+    Skip(layout_.feature_flags);
+    String();  // configuration
+    if (const auto mark = Number(4); mark != 0 && mark != kNone) ok_ = false;
     Skip(5);
     entry.names.push_back(Handle());
     Expect(2, 0);
-    Expect(4, 0xffffffff);
+    Skip(4);
   }
   void Features(Entry& entry) {
     const auto count = Number(4);
@@ -171,21 +189,29 @@ class Reader {
         entry.names.push_back(std::move(name));
   }
   void ReferenceChain(Entry& entry) {
-    Expect(2, 0);
+    Mark();
     entry.names =
         Object("moExtFeatureList_c", [&](Entry& list) { Features(list); });
     Skip(4);
     String();
-    Expect(4, 0xffffffff);
+    Expect(4, kNone);
   }
   void ComponentChain(Entry& entry) {
-    Expect(2, 0);
+    Mark();
     entry.names = Object("moReferenceChain_c",
                          [&](Entry& chain) { ReferenceChain(chain); });
     Skip(4);
   }
   void Position() {
     Object("moReplaceBodyPosition_c", [&](Entry&) { Skip(12); }, true);
+  }
+  void Positions(bool optional) {
+    Object(
+        "suObArray",
+        [&](Entry&) {
+          for (auto count = Number(2); ok_ && count > 0; --count) Position();
+        },
+        optional);
   }
   void Component() {
     ChangedBody body;
@@ -195,42 +221,42 @@ class Reader {
       for (auto count = Number(2); ok_ && count > 0; --count)
         Object("moExtObject_c", [&](Entry&) {
           Document();
-          Skip(18);
+          Skip(layout_.body_fields);
           String();  // configuration
-          Skip(16);
+          Skip(layout_.body_end);
         });
     });
     const auto state = String();
     Skip(4);
     Position();
-    Skip(14);
+    Positions(true);
+    Skip(12);
     body.stream = String();
-    // Numbers of the body before and after the change.
+    // Numbers of the body before and after each change.
     const auto pairs = Number(4);
-    if (pairs == 0) ok_ = false;
-    Expect(4, 0xffffffff);
+    for (uint32_t i = 0; ok_ && i < pairs; ++i) {
+      if (const auto before = Number(4); i == 0 && before != kNone) ok_ = false;
+      Skip(4);
+    }
     Skip(4);
-    for (uint32_t i = 1; ok_ && i < pairs; ++i) Skip(8);
+    Expect(4, kNone);
     Skip(4);
-    Expect(4, 0xffffffff);
-    Skip(8);
+    for (auto count = Number(4); ok_ && count > 0; --count) Skip(8);
     for (auto count = Number(4); ok_ && count > 0; --count) {
       Skip(4);
-      Object("suObArray", [&](Entry&) {
-        for (auto size = Number(2); ok_ && size > 0; --size) Position();
-      });
+      Positions(false);
     }
     for (auto count = Number(4); ok_ && count > 0; --count)
       for (auto size = Number(4); ok_ && size > 0; --size) Skip(8);
     Expect(4, 0);
-    if (body.component.empty() || body.stream.empty()) ok_ = false;
-    if (ok_ && state != "__NullBody__") {
-      if (!state.empty()) ok_ = false;
-      result_.push_back(std::move(body));
-    }
+    if (body.component.empty()) ok_ = false;
+    if (!ok_ || state == kNoBody) return;
+    if (!state.empty() || body.stream.empty() || pairs == 0) ok_ = false;
+    result_.push_back(std::move(body));
   }
 
   std::span<const uint8_t> data_;
+  Layout layout_;
   std::size_t position_ = 0;
   bool ok_ = true;
   std::vector<Entry> entries_{Entry{}};  // numbers start at one
@@ -240,6 +266,9 @@ class Reader {
 
 std::optional<std::vector<ChangedBody>> ReadChangedBodies(
     std::span<const uint8_t> data) {
-  return Reader(data).Read();
+  // Only the right one leads to the end of the stream.
+  for (const auto& layout : kLayouts)
+    if (auto bodies = Reader(data, layout).Read()) return bodies;
+  return std::nullopt;
 }
 }  // namespace openswstep::internal

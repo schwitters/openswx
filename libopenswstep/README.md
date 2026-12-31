@@ -825,7 +825,7 @@ swx2step [--configuration NAME] [--search-dir DIRECTORY]... [--no-hidden] \
   changed, for example a hole through several parts, in the assembly. The export
   uses these bodies. The part becomes a product of its own for this component,
   and so do the subassemblies that contain it. The assignment can be read in
-  files of SolidWorks 2025. In files of 2005 and 2006 it has another layout; other
+  files of SolidWorks 2005, 2008, 2010 and 2025, which have three layouts; other
   versions are untested. If it cannot be read, the parts are exported unchanged
   and `unsupported_assembly_feature` is reported.
 - **Colours:** the body gets its own colour or otherwise that of the part in the
