@@ -90,6 +90,14 @@ struct SurfaceOffset {
   bool operator==(const SurfaceOffset&) const = default;
 };
 
+/// The direction that the user has selected for an extrusion.
+struct ExtrusionDirection {
+  /// The edge, face, plane or sketch that it follows. Absent if it cannot be
+  /// read for certain.
+  std::optional<LimitReference> reference = std::nullopt;
+  bool operator==(const ExtrusionDirection&) const = default;
+};
+
 struct Extrusion {
   EndCondition end = EndCondition::kUnknown;
   /// Present if the feature is extruded to both sides of its sketch.
@@ -119,6 +127,8 @@ struct Extrusion {
   /// Always DraftType::kNone if there is no second direction.
   Draft second_draft = {};
   ThinWall wall = {};
+  /// Absent if the feature is extruded perpendicular to its sketch.
+  std::optional<ExtrusionDirection> direction = std::nullopt;
   bool operator==(const Extrusion&) const = default;
 };
 

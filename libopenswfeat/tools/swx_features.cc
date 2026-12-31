@@ -241,6 +241,10 @@ void PrintExtrusion(const Feature& feature) {
   PrintOffset(feature, extrusion.end_offset);
   PrintReference(feature, "second end", extrusion.second_end_reference);
   PrintReference(feature, "start", extrusion.start_reference);
+  if (extrusion.direction) {
+    std::cout << "selected direction\t" << feature.id.value << "\n";
+    PrintReference(feature, "direction", extrusion.direction->reference);
+  }
   PrintMerge(feature, extrusion.merges_result);
   PrintDraft(feature, "end", extrusion.draft);
   PrintDraft(feature, "second end", extrusion.second_draft);

@@ -66,6 +66,7 @@ Json ToJson(const openswfeat::PatternPosition& position);
 Json ToJson(const openswfeat::GeneratedComponent& generated);
 Json ToJson(const openswfeat::ComponentMirror& mirror);
 Json ToJson(const openswfeat::SurfaceOffset& offset);
+Json ToJson(const openswfeat::ExtrusionDirection& direction);
 Json ToJson(const openswfeat::EquationSymbol& symbol);
 Json ToJson(const openswfeat::Equation& equation);
 Json ToJson(const openswfeat::Equations& equations);
@@ -200,6 +201,10 @@ Json ToJson(const openswfeat::SurfaceOffset& offset) {
           {"translates_surface", offset.translates_surface}};
 }
 
+Json ToJson(const openswfeat::ExtrusionDirection& direction) {
+  return {{"reference", OptionalToJson(direction.reference)}};
+}
+
 Json ToJson(const openswfeat::Extrusion& extrusion) {
   return {
       {"start", ToString(extrusion.start)},
@@ -210,6 +215,7 @@ Json ToJson(const openswfeat::Extrusion& extrusion) {
       {"end_offset", OptionalToJson(extrusion.end_offset)},
       {"second_end", NameToJson(extrusion.second_end)},
       {"second_end_reference", OptionalToJson(extrusion.second_end_reference)},
+      {"direction", OptionalToJson(extrusion.direction)},
       {"reversed", extrusion.is_reversed},
       {"cuts_outside", extrusion.cuts_outside},
       {"merges_result", FlagToJson(extrusion.merges_result)},
@@ -1164,6 +1170,9 @@ void AddNodes(const std::vector<Feature>& features,
     AddNodes(extrusion->end_reference, faces, written["end_reference"]);
     AddNodes(extrusion->second_end_reference, faces,
              written["second_end_reference"]);
+    if (extrusion->direction)
+      AddNodes(extrusion->direction->reference, faces,
+               written["direction"]["reference"]);
   }
 }
 

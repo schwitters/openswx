@@ -207,6 +207,9 @@ struct StoredExtrusion {
   std::optional<uint32_t> offset_direction;
   /// The number of characters in the last text of this dimension.
   uint8_t offset_text_size = 0;
+  std::optional<StoredReferenceFields> direction = {};
+  /// How often the last field of the direction is there. Only one is certain.
+  uint32_t direction_ends = 1;
 };
 
 class ExtrusionWriter : public FeatureWriter {
@@ -374,7 +377,20 @@ class ExtrusionWriter : public FeatureWriter {
 
   void Extrusion(const StoredExtrusion& extrusion) {
     Object("moEndSpec_c");
-    AppendU16(out, 0);
+    if (extrusion.direction) {
+      Object("moDirectionSpec_c");
+      AppendU32(out, 1);
+      AppendU16(out, 1);
+      Reference(*extrusion.direction);
+      for (uint32_t i = 1; i < extrusion.direction_ends; ++i) {
+        AppendU32(out, 3);
+        AppendU32(out, 1);
+        AppendZeros(out, 18);
+      }
+      AppendU32(out, 3);
+    } else {
+      AppendU16(out, 0);
+    }
     AppendU32(out, extrusion.is_single ? 1 : 0);
     AppendU32(out, extrusion.cuts_outside ? 1 : 0);
     AppendU32(out, extrusion.is_reversed ? 1 : 0);
@@ -884,7 +900,7 @@ struct StoredSpline {
   uint32_t dimension = 2;
 };
 
-enum class HeadForm { kNew, kOld, kOldest };
+enum class HeadForm { kNew, kOld, kOldest, kOldestWithOtherNumbers };
 
 class SketchWriter : public FeatureWriter {
  public:
@@ -1020,11 +1036,11 @@ class SketchWriter : public FeatureWriter {
   void Placement(uint32_t plane,
                  const std::optional<std::array<double, 9>>& rotation,
                  const std::array<double, 3>& translation,
-                 bool is_marked = true) {
+                 bool is_marked = true, uint16_t unknown = 0) {
     AppendZeros(out, 30);
     AppendU32(out, 20);
     AppendU32(out, 0x6b33861f);
-    AppendU16(out, 0);
+    AppendU16(out, unknown);
     AppendU32(out, plane);
     out.push_back(rotation ? 1 : 0);
     if (rotation)
@@ -1038,6 +1054,15 @@ class SketchWriter : public FeatureWriter {
     } else {
       out.insert(out.end(), 11, 0xee);
     }
+    AppendZeros(out, 60);
+  }
+  // That of a sketch on a face in the front plane.
+  void EmptyPlacement() {
+    AppendZeros(out, 30 + 4 + 4 + 2 + 4 + 1 + 24);
+    AppendF64(1);
+    AppendZeros(out, 3);
+    AppendU32(out, 4);
+    AppendU32(out, 0xfffffffd);
     AppendZeros(out, 60);
   }
 
@@ -1105,7 +1130,11 @@ class SketchWriter : public FeatureWriter {
     AppendU32(out, head.curve_number);
     AppendU32(out, 1);
     if (form == HeadForm::kOldest) {
-      AppendU32(out, 1);
+      AppendU16(out, 1);
+      AppendU16(out, 0);
+    } else if (form == HeadForm::kOldestWithOtherNumbers) {
+      AppendU16(out, 2);
+      AppendU16(out, 3);
     } else {
       AppendU16(out, 0xffff);
       AppendU16(out, form == HeadForm::kOld ? 0x07 : 0x1f);

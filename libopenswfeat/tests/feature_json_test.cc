@@ -140,7 +140,18 @@ TEST(FeatureJsonTest, WritesDimensionsAndConditions) {
             ToString(openswfeat::EndCondition::kUpToSurface));
   EXPECT_EQ(json["extrusion"]["end_reference"]["feature"], 7);
   EXPECT_TRUE(json["extrusion"]["second_end"].is_null());
+  EXPECT_TRUE(json["extrusion"]["direction"].is_null());
   EXPECT_FALSE(json.contains("hole"));
+
+  // A selected direction is there even if its reference is not certain.
+  extrusion.direction.emplace();
+  const Json unknown = FeatureJson(feature)["extrusion"]["direction"];
+  ASSERT_TRUE(unknown.is_object());
+  EXPECT_TRUE(unknown["reference"].is_null());
+  extrusion.direction->reference = {FeatureId{8}, std::nullopt};
+  EXPECT_EQ(
+      FeatureJson(feature)["extrusion"]["direction"]["reference"]["feature"],
+      8);
 }
 
 TEST(FeatureJsonTest, WritesWhatIsNotKnown) {

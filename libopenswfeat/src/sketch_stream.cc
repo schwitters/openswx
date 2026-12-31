@@ -26,7 +26,8 @@
 //   u16 state, f32 -1, object or none, u16 flags, 9 bytes, f64 one,
 //   8 zeros (not in older files)
 //
-// The oldest ones start with u32 one instead of ffff and the u16.
+// The oldest ones start with two small u16, mostly one and zero, instead of
+// ffff and the u16.
 //
 // A point continues with
 //
@@ -52,9 +53,12 @@
 //
 // The placement is at the end of the sketch:
 //
-//   u32 feature, u32 time, u16 zero, u32 principal plane or zero,
+//   u32 feature, u32 time, u16 unknown, u32 principal plane or zero,
 //   u8 one if a rotation of 9 f64 follows, 3 f64 translation, f64 one, u8 zero,
 //   u16 that is one if u8, 4 f64 and u8 zero follow
+//
+// All of these fields are zero, except for the f64 one, if the sketch is on a
+// face in the front plane. Such a placement only counts without another one.
 //
 // See contour_stream.cc for what is behind it.
 
@@ -108,7 +112,7 @@ struct Entry {
 std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   constexpr uint32_t kVersion = 0x1f, kOldVersion = 0x07;
   constexpr uint32_t kMinusOne = 0xbf800000;  // as f32
-  constexpr uint32_t kOldestVersion = 1;
+  constexpr uint32_t kMaxOldestNumber = 64;   // more than 3 has not been seen
   constexpr std::size_t kNumberOffset = 4, kCurveNumberOffset = 8;
   if (at < kMinusOneAt + kNumberOffset + kCountOffset ||
       at - kMinusOneAt + kOldHeadSize > data.size() ||
@@ -121,10 +125,12 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
       U32At(data, begin + 31) != kMinusOne)
     return {};
   const uint32_t version = U16At(data, begin + 2);
-  if (U32At(data, begin) != kOldestVersion &&
-      (U16At(data, begin) != kNewClass ||
-       (version != kVersion && version != kOldVersion)))
-    return {};
+  const uint32_t first = U16At(data, begin);
+  const bool is_new =
+      first == kNewClass && (version == kVersion || version == kOldVersion);
+  const bool is_oldest =
+      first > 0 && first <= kMaxOldestNumber && version <= kMaxOldestNumber;
+  if (!is_new && !is_oldest) return {};
   // Texts have no field between the count and the number.
   const std::size_t count_at = begin - kNumberOffset - kCountOffset;
   result.count = U16At(data, count_at) != 0 ? U32At(data, count_at)
@@ -441,8 +447,14 @@ bool IsPlausible(double value) {
   return value == 0 || (std::abs(value) > kMin && std::abs(value) < kMax);
 }
 
+// A placement, and whether all of its fields are zero.
+struct StoredPlacement {
+  SketchPlacement placement;
+  bool is_zero = false;
+};
+
 // Reads the placement that ends with the number one at `one_at`.
-std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
+std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
                                              std::size_t begin,
                                              std::size_t one_at,
                                              bool has_rotation) {
@@ -452,13 +464,16 @@ std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
   if (one_at < begin + size) return {};
   Cursor in(data, one_at - size);
   const uint32_t feature = in.U32();
-  in.Skip(4);
-  in.Zeros(2);
+  const uint32_t time = in.U32();
+  const uint32_t unknown = in.U16();
   const uint32_t plane = in.U32();
   const uint32_t flag = in.U8();
   if (!in.ok() || feature > kMaxId || plane > kMaxPlane ||
       flag != (has_rotation ? 1U : 0U))
     return {};
+  // A face has neither. Without this check, the end of a rotation that is not
+  // valid would look like a face.
+  if (feature == 0 && !has_rotation && (time != 0 || unknown != 0)) return {};
   Rotation rotation;
   if (has_rotation)
     for (double& value : rotation.rows) value = in.F64();
@@ -466,23 +481,26 @@ std::optional<SketchPlacement> ReadPlacement(std::span<const uint8_t> data,
   for (double& value : t) value = in.F64();
   if (!in.ok() || !std::ranges::all_of(t, IsPlausible) || !IsRotation(rotation))
     return {};
-  // The number is zero for a face. Without a rotation and a translation, all
-  // fields are then zero and could be those of something else.
-  if (feature == 0 && !has_rotation && t == std::array<double, 3>{}) return {};
+  // The number is zero for a face. Without a rotation and a translation, the
+  // face is in the front plane.
+  const bool is_zero = feature == 0 && plane == 0 && !has_rotation &&
+                       t == std::array<double, 3>{};
   const auto& r = rotation.rows;
   // Avoids negative zeros.
   const auto origin = [&](std::size_t i) {
     return 0.0 - (r[3 * i] * t[0] + r[3 * i + 1] * t[1] + r[3 * i + 2] * t[2]);
   };
-  return SketchPlacement{{origin(0), origin(1), origin(2)},
-                         {r[0] + 0.0, r[3] + 0.0, r[6] + 0.0},
-                         {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}};
+  return StoredPlacement{{{origin(0), origin(1), origin(2)},
+                          {r[0] + 0.0, r[3] + 0.0, r[6] + 0.0},
+                          {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}},
+                         is_zero};
 }
 
 }  // namespace
 
 // Placements of other objects can be there too. That of the sketch is followed
-// by certain fields, of which there are two forms.
+// by certain fields, of which there are two forms. One with zeros only could
+// be something else, and is thus taken if there is no other one.
 std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
                                             std::size_t begin,
                                             std::size_t end) {
@@ -506,7 +524,7 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
     return in.ok() && flag == 1 && other <= 1 &&
            std::ranges::all_of(numbers, IsPlausible);
   };
-  std::optional<FoundPlacement> ended, continued;
+  std::optional<FoundPlacement> ended, continued, zero;
   for (std::size_t at = begin; at + kOne.size() <= end; ++at) {
     if (!std::equal(kOne.begin(), kOne.end(),
                     data.begin() + static_cast<std::ptrdiff_t>(at)))
@@ -517,12 +535,16 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
     auto placement = ReadPlacement(data, begin, at, true);
     if (!placement) placement = ReadPlacement(data, begin, at, false);
     if (!placement) continue;
-    if (first_form)
-      ended = {*placement, next + kEndSize};
+    const FoundPlacement found{
+        placement->placement,
+        next + (first_form ? kEndSize : kContinuedEndSize)};
+    if (placement->is_zero)
+      zero = found;
     else
-      continued = {*placement, next + kContinuedEndSize};
+      (first_form ? ended : continued) = found;
   }
-  return ended ? ended : continued;
+  if (ended) return ended;
+  return continued ? continued : zero;
 }
 
 StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,

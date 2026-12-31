@@ -124,6 +124,24 @@ Suppression ReadSuppression(Cursor in) {
   return flag == 1 ? Suppression::kSuppressed : Suppression::kActive;
 }
 
+// Where the first input of a feature that is stored inside of it begins.
+//
+// @param name_text Where the text with the name of the feature is.
+std::optional<std::size_t> FindInputInside(std::span<const uint8_t> data,
+                                           std::size_t name_text) {
+  constexpr std::size_t kStateSize = 4, kIdSize = 4;
+  Cursor in(data, name_text);
+  static_cast<void>(in.Text());
+  in.Skip(kStateSize + kFlagsSize + kIdSize + kReservedSize);
+  const auto inputs = ReadInputCount(in);
+  if (!inputs) return {};
+  for (uint32_t i = 0; i < *inputs; ++i) {
+    const std::size_t begin = in.at();
+    if (!ReadStoredNumber(in)) return begin;
+  }
+  return {};
+}
+
 // Reads the feature that has its name at `name_at`.
 std::optional<Node> ReadNode(std::span<const uint8_t> data,
                              const TagFinder& tags, std::size_t name_at) {
@@ -299,10 +317,29 @@ void MarkSketchesOfSimpleHoles(const std::vector<Feature>& features,
       hole = index;
     } else if (hole && is_sketch(features[index].class_name)) {
       ends[i].is_inside = true;
-      dimensions[i].simple_hole = hole;
+      dimensions[i].outer = hole;
     } else {
       hole.reset();
     }
+  }
+}
+
+// Marks the sketches that are stored as an input of the feature in front of
+// them. The other data of that feature follow them.
+//
+// @param stored,ends,dimensions The same features in the order of the stream.
+void MarkSketchesInside(
+    std::span<const uint8_t> data, const std::vector<Feature>& features,
+    const std::vector<StoredFeature>& stored,
+    std::initializer_list<std::vector<ObjectOwner>*> all_ends,
+    std::vector<DimensionOwner>& dimensions) {
+  for (std::size_t i = 1; i < stored.size(); ++i) {
+    const auto& sketch = features[stored[i].feature_index];
+    if (sketch.class_name != kSketchClass ||
+        FindInputInside(data, stored[i - 1].name_text) != stored[i].begin)
+      continue;
+    for (auto* ends : all_ends) (*ends)[i].is_inside = true;
+    dimensions[i].outer = stored[i - 1].feature_index;
   }
 }
 
@@ -340,6 +377,8 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
          {&extrusion->end_reference, &extrusion->second_end_reference,
           &extrusion->start_reference})
       RemoveUnknownReference(known, *reference);
+  if (feature.extrusion && feature.extrusion->direction)
+    RemoveUnknownReference(known, feature.extrusion->direction->reference);
   if (auto& revolution = feature.revolution) {
     RemoveUnknownReference(known, revolution->end_reference);
     if (auto& axis = revolution->axis; axis && axis->feature_id) {
@@ -910,13 +949,14 @@ class FeatureClassifier {
                     const std::vector<ClassDeclaration>& declarations,
                     const std::vector<KnownObject>& objects,
                     std::span<const uint8_t> configuration_data,
-                    const std::vector<Node>& nodes)
+                    const std::vector<Node>& nodes, StreamKind kind)
       : data_(data),
+        kind_(kind),
         declarations_(declarations),
         objects_(objects),
         earlier_(FindDeclarations(configuration_data)),
         nodes_(nodes),
-        numbers_(ResolveClassNumbers(data, declarations, objects)) {
+        numbers_(ResolveNumbers()) {
     FindEarlierClasses(configuration_data);
   }
 
@@ -930,8 +970,7 @@ class FeatureClassifier {
       AddEquationSketches(of_equations, features, proved);
       if (proved.empty()) return;
       for (auto& [number, names] : proved) allowed_[number] = std::move(names);
-      auto numbers =
-          ResolveClassNumbers(data_, declarations_, objects_, allowed_);
+      auto numbers = ResolveNumbers();
       // The numbers would exclude each other.
       if (numbers.ranges.empty()) return;
       numbers_ = std::move(numbers);
@@ -970,6 +1009,12 @@ class FeatureClassifier {
   }
 
  private:
+  [[nodiscard]] ResolvedClasses ResolveNumbers() const {
+    return kind_ == StreamKind::kConfiguration
+               ? ResolveConfigurationClasses(data_, declarations_, objects_,
+                                             kFirstNumberOfPart, allowed_)
+               : ResolveClassNumbers(data_, declarations_, objects_, allowed_);
+  }
   // The stream of the configuration can declare classes of features, too. They
   // have numbers in front of the first one of this stream.
   void FindEarlierClasses(std::span<const uint8_t> configuration_data) {
@@ -1012,24 +1057,228 @@ class FeatureClassifier {
   }
 
   std::span<const uint8_t> data_;
+  StreamKind kind_;
   const std::vector<ClassDeclaration>& declarations_;
   const std::vector<KnownObject>& objects_;
   std::vector<ClassDeclaration> earlier_;
   const std::vector<Node>& nodes_;
-  ResolvedClasses numbers_;
   AllowedClasses allowed_;
+  ResolvedClasses numbers_;
   // Classes of the other stream, by their number.
   std::map<uint32_t, std::string_view> earlier_names_;
 };
 
+// A feature that is stored in the stream of the configuration, because an
+// equation there needs it. Its place in the tree only has its number.
+struct MovedFeature {
+  std::size_t next_node = 0;  // of the stream with the features
+  Feature feature;            // without what its class makes readable
+};
+
+// The numbers that the object of a feature can have.
+struct NumberedFeature {
+  std::size_t begin = 0;
+  ClassNumberRange numbers;
+  Feature feature;
+};
+
+std::vector<NumberedFeature> ListFeaturesOfConfiguration(
+    std::span<const uint8_t> data) {
+  auto declarations = FindDeclarations(data);
+  // A feature that an equation needs has a sketch or is one.
+  if (std::ranges::find(declarations, kSketchClass, &ClassDeclaration::name) ==
+      declarations.end())
+    return {};
+  const auto name_tag = FindNameTag(data, declarations);
+  if (!name_tag) return {};
+  auto named = FindNamedObjects(data, TagFinder(data, declarations), *name_tag);
+  auto& nodes = named.features;
+  const auto objects = CollectObjects(named, declarations);
+  FeatureClassifier classifier(data, declarations, objects, {}, nodes,
+                               StreamKind::kConfiguration);
+  classifier.Prove(EquationSketchReader(data, nodes));
+  const auto& classes = classifier.numbers();
+  if (classes.ranges.empty()) return {};
+  const auto names = classifier.List();
+  std::vector<NumberedFeature> result;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    auto& node = nodes[i];
+    SetClass(node, names[i].names);
+    const auto before = classes.taken.CountBetween(declarations.front().begin,
+                                                   node.object.begin);
+    // A class takes the number in front of its first object.
+    const int64_t first =
+        kFirstNumberOfPart + (node.object.class_number == 0 ? 1 : 0);
+    result.push_back({node.object.begin,
+                      {first + before.low, first + before.high},
+                      std::move(node.feature)});
+  }
+  return result;
+}
+
+// Assigns numbers to the features that can have them. Only what is the same in
+// every possible assignment is certain.
+class NumberAssignment {
+ public:
+  // @param numbers In ascending order.
+  // @param features In the order of the stream.
+  NumberAssignment(const std::vector<uint32_t>& numbers,
+                   const std::vector<NumberedFeature>& features)
+      : numbers_(numbers), features_(features), chosen_(numbers.size()) {
+    Assign(0, 0);
+  }
+
+  // @return For each number the index of its feature.
+  [[nodiscard]] std::vector<std::optional<std::size_t>> Get() const {
+    if (attempts_ > kMaxAttempts || !result_)
+      return std::vector<std::optional<std::size_t>>(numbers_.size());
+    return *result_;
+  }
+
+ private:
+  [[nodiscard]] bool Fits(std::size_t number, std::size_t feature) const {
+    const auto& range = features_[feature].numbers;
+    if (numbers_[number] < range.low || numbers_[number] > range.high)
+      return false;
+    if (number == 0) return true;
+    // What is stored between two features limits the distance of their numbers.
+    const auto& last = features_[chosen_[number - 1]].numbers;
+    const int64_t distance = int64_t{numbers_[number]} - numbers_[number - 1];
+    return distance >= range.low - last.low &&
+           distance <= range.high - last.high;
+  }
+  void Assign(std::size_t number, std::size_t first_feature) {
+    if (++attempts_ > kMaxAttempts) return;
+    if (number == numbers_.size()) {
+      AddResult();
+      return;
+    }
+    for (std::size_t i = first_feature; i < features_.size(); ++i) {
+      if (!Fits(number, i)) continue;
+      chosen_[number] = i;
+      Assign(number + 1, i + 1);
+    }
+  }
+  void AddResult() {
+    if (!result_) {
+      result_.emplace(chosen_.begin(), chosen_.end());
+      return;
+    }
+    for (std::size_t i = 0; i < chosen_.size(); ++i)
+      if ((*result_)[i] != chosen_[i]) (*result_)[i].reset();
+  }
+
+  static constexpr int kMaxAttempts = 100'000;
+  const std::vector<uint32_t>& numbers_;
+  const std::vector<NumberedFeature>& features_;
+  std::vector<std::size_t> chosen_;
+  std::optional<std::vector<std::optional<std::size_t>>> result_;
+  int attempts_ = 0;
+};
+
+struct MovedFeatures {
+  std::vector<MovedFeature> features;  // in the order of the tree
+  std::size_t without_place = 0;
+};
+
+// Whether something in the stream of the configuration is in no feature tree.
+bool IsNoFeatureOfTree(const Feature& feature) {
+  const std::string_view name = feature.class_name;
+  return feature.is_folder_end || name.ends_with("Folder_c") ||
+         name.ends_with("Light_c") || name.ends_with("Camera_c");
+}
+
+// Finds the features whose number is in front of a feature of `data`.
+//
+// @param nodes,classes Of `data`.
+MovedFeatures FindMovedFeatures(std::span<const uint8_t> data,
+                                const std::vector<Node>& nodes,
+                                const ResolvedClasses& classes,
+                                std::span<const uint8_t> configuration_data) {
+  auto features = ListFeaturesOfConfiguration(configuration_data);
+  std::erase_if(features, [&](const NumberedFeature& feature) {
+    if (IsNoFeatureOfTree(feature.feature)) return true;
+    return std::ranges::any_of(nodes, [&](const Node& node) {
+      return node.feature.id == feature.feature.id;
+    });
+  });
+  if (features.empty()) return {};
+  struct Place {
+    std::size_t next_node = 0;
+    uint32_t number = 0;
+  };
+  const auto can_be_feature = [&](uint32_t number) {
+    return classes.IsOfOtherStream(number) &&
+           std::ranges::any_of(features, [&](const NumberedFeature& feature) {
+             return feature.numbers.low <= number &&
+                    number <= feature.numbers.high;
+           });
+  };
+  std::vector<Place> places;
+  for (std::size_t i = 1; i < nodes.size(); ++i) {
+    std::vector<Place> found;
+    for (std::size_t at = nodes[i].object.begin;
+         at >= nodes[i - 1].object.end + kTagSize; at -= kTagSize) {
+      const uint32_t number = U16At(data, at - kTagSize);
+      if (!can_be_feature(number)) break;
+      found.push_back({i, number});
+    }
+    places.insert(places.end(), found.rbegin(), found.rend());
+  }
+  std::vector<uint32_t> numbers;
+  for (const auto& place : places) numbers.push_back(place.number);
+  std::ranges::sort(numbers);
+  if (std::ranges::adjacent_find(numbers) != numbers.end())
+    return {{}, features.size()};
+  const auto assigned = NumberAssignment(numbers, features).Get();
+  MovedFeatures result;
+  for (const auto& [next_node, number] : places) {
+    const auto position =
+        std::ranges::lower_bound(numbers, number) - numbers.begin();
+    if (const auto& index = assigned[static_cast<std::size_t>(position)])
+      result.features.push_back(
+          {next_node, std::move(features[*index].feature)});
+  }
+  result.without_place = features.size() - result.features.size();
+  return result;
+}
+
+// Reads the contents of the features that FindMovedFeatures has found.
+//
+// @param indices Of these features in the result.
+void ReadMovedFeatures(std::span<const uint8_t> configuration_data,
+                       const std::set<std::size_t>& indices,
+                       FeatureStream& result) {
+  auto read = ReadFeatureStream(configuration_data, {},
+                                StreamKind::kConfiguration, result.features);
+  if (!read) return;
+  for (const std::size_t index : indices)
+    result.features[index] = std::move(read->features[index]);
+  // What dimensions of the stream belong to is mostly not known. They are those
+  // of equations.
+  for (const auto count :
+       {&FeatureStream::unreadable_extrusions,
+        &FeatureStream::unreadable_revolutions,
+        &FeatureStream::unreadable_edges, &FeatureStream::incomplete_fillets,
+        &FeatureStream::unreadable_bodies,
+        &FeatureStream::unreadable_sketch_uses,
+        &FeatureStream::unreadable_threads, &FeatureStream::unreadable_sketches,
+        &FeatureStream::unreadable_constraints,
+        &FeatureStream::sketches_without_geometry})
+    result.*count += (*read).*count;
+}
+
 // Reads the plane sketches. Those that are stored several times must agree.
 //
 // @param stored The features in the order of the stream.
+// @param limits Where a sketch inside of a feature ends at the latest, in
+// ascending order.
 void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const FaceReader& faces,
                   const std::vector<Parameter>& parameters,
                   const std::vector<StoredFeature>& stored,
                   const EquationSketchReader& of_equations,
+                  const std::vector<std::size_t>& limits,
                   FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable;
   for (std::size_t i = 0; i < stored.size(); ++i) {
@@ -1038,7 +1287,10 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
     const bool is_spatial = feature.class_name == kSpatialSketchClass;
     if (feature.class_name != kSketchClass && !is_spatial) continue;
     all.insert(index);
-    const std::size_t end = FindSketchEnd(data, stored, i, result);
+    std::size_t end = FindSketchEnd(data, stored, i, result);
+    if (const auto limit = std::ranges::upper_bound(limits, begin);
+        limit != limits.end())
+      end = std::min(end, *limit);
     const auto kind = is_spatial ? SketchKind::kSpatial : SketchKind::kPlane;
     auto found = ReadSketch(data, begin, end, kind);
     if (found.sketch) {
@@ -1756,8 +2008,8 @@ void ReadSweeps(std::span<const uint8_t> data, const FaceReader& faces,
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
-    std::span<const uint8_t> data,
-    std::span<const uint8_t> configuration_data) {
+    std::span<const uint8_t> data, std::span<const uint8_t> configuration_data,
+    StreamKind kind, std::vector<Feature> known) {
   auto declarations = FindDeclarations(data);
   const auto name_tag = FindNameTag(data, declarations);
   if (!name_tag) return {};
@@ -1765,9 +2017,11 @@ std::optional<FeatureStream> ReadFeatureStream(
   auto& nodes = named.features;
   if (nodes.empty()) return {};
   const auto objects = CollectObjects(named, declarations);
-  const EquationSketchReader of_equations(configuration_data, nodes);
+  const bool is_configuration = kind == StreamKind::kConfiguration;
+  const EquationSketchReader of_equations(
+      is_configuration ? data : configuration_data, nodes);
   FeatureClassifier classifier(data, declarations, objects, configuration_data,
-                               nodes);
+                               nodes, kind);
   classifier.Prove(of_equations);
   const auto& classes = classifier.numbers();
   const auto feature_classes = classifier.List();
@@ -1785,24 +2039,46 @@ std::optional<FeatureStream> ReadFeatureStream(
   std::vector<StoredFeature> stored;
   // Flat patterns can be stored several times.
   std::map<std::pair<FeatureId, std::string>, std::size_t> indices;
-  for (auto& node : nodes) {
-    const auto [known, is_new] = indices.try_emplace(
+  for (std::size_t i = 0; i < known.size(); ++i)
+    indices.try_emplace({known[i].id, known[i].name}, i);
+  result.features = std::move(known);
+  std::set<std::size_t> of_configuration;
+  auto found =
+      is_configuration || result.is_assembly
+          ? MovedFeatures{}
+          : FindMovedFeatures(data, nodes, classes, configuration_data);
+  result.features_without_place = found.without_place;
+  auto moved = found.features.begin();
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    auto& node = nodes[i];
+    for (; moved != found.features.end() && moved->next_node == i; ++moved) {
+      of_configuration.insert(result.features.size());
+      result.features.push_back(std::move(moved->feature));
+    }
+    const auto [place, is_new] = indices.try_emplace(
         {node.feature.id, node.feature.name}, result.features.size());
-    owners.push_back(ToOwner(node, known->second));
-    extrusion_owners.push_back(
-        ToObjectOwner(node, known->second, HasExtrusion));
-    revolution_owners.push_back(
-        ToObjectOwner(node, known->second, IsRevolutionClass));
-    stored.push_back(
-        {node.object.begin, known->second, node.feature.source_offset});
-    if (is_new) result.features.push_back(std::move(node.feature));
+    const std::size_t index = place->second;
+    owners.push_back(ToOwner(node, index));
+    owners.back().needs_close_number = is_configuration;
+    extrusion_owners.push_back(ToObjectOwner(node, index, HasExtrusion));
+    revolution_owners.push_back(ToObjectOwner(node, index, IsRevolutionClass));
+    stored.push_back({node.object.begin, index, node.feature.source_offset});
+    if (is_new)
+      result.features.push_back(std::move(node.feature));
+    else if (is_configuration)
+      result.features[index] = std::move(node.feature);
   }
   MarkSketchesOfSimpleHoles(result.features, stored, extrusion_owners, owners);
+  if (is_configuration)
+    MarkSketchesInside(data, result.features, stored,
+                       {&extrusion_owners, &revolution_owners}, owners);
   const auto earlier = FindDeclarations(configuration_data);
   MarkEnds(data, {declarations, classes, earlier}, owners);
-  auto dimensions =
-      ReadDimensions(data, declarations, classes, earlier, named.parameters,
-                     owners, result.features.size());
+  const auto shared = ReadSharedDimensions(configuration_data);
+  auto dimensions = ReadDimensions(
+      data, declarations, classes, earlier, named.parameters, owners,
+      result.features.size(),
+      shared ? std::span(*shared) : std::span<const SharedParameter>{});
   result.dimensions_without_feature = dimensions.without_feature;
   const StreamClasses stream_classes{declarations, classes, earlier};
   const FaceReader faces(data, stream_classes, configuration_data);
@@ -1812,7 +2088,9 @@ std::optional<FeatureStream> ReadFeatureStream(
   const auto revolutions = ReadRevolutions(
       data, stream_classes, faces, revolution_owners, result.features.size());
   result.unreadable_revolutions = revolutions.without_feature;
-  for (std::size_t i = 0; i < result.features.size(); ++i) {
+  std::set<std::size_t> of_stream;
+  for (const auto& feature : stored) of_stream.insert(feature.feature_index);
+  for (const std::size_t i : of_stream) {
     auto& [read, unreadable] = dimensions.features[i];
     result.features[i].extrusion = extrusions.features[i];
     if (!extrusions.features[i] &&
@@ -1842,14 +2120,24 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadBodyOperations(data, stream_classes, faces, bodies, stored, result);
   ReadReferenceGeometry(data, stream_classes, stored, result);
   ReadParents(data, stream_classes, faces, stored, result);
+  // Behind the ends of a feature, the sketch of an equation can go on.
+  std::vector<std::size_t> sketch_limits;
+  if (is_configuration) {
+    sketch_limits = FindExtrusionEnds(data, stream_classes);
+    std::ranges::copy(FindRevolutionEnds(data, stream_classes),
+                      std::back_inserter(sketch_limits));
+    std::ranges::sort(sketch_limits);
+  }
   ReadSketches(data, stream_classes, faces, named.parameters, stored,
-               of_equations, result);
+               of_equations, sketch_limits, result);
   const NumberedStream numbered{data, declarations, classes};
   const AssemblyObjects assembly(numbered, configuration_data, *name_tag);
   ReadComponentsOfFeatures(numbered, assembly.chains(), stored, result);
   CompleteHoles(data, stream_classes, faces, specifications, assembly.chains(),
                 stored, result);
   CompleteSimpleHoles(result);
+  if (!of_configuration.empty())
+    ReadMovedFeatures(configuration_data, of_configuration, result);
   return result;
 }
 

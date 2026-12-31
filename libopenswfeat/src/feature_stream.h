@@ -15,6 +15,9 @@ namespace openswfeat::internal {
 
 struct FeatureStream {
   std::vector<Feature> features;
+  /// Number of the features in the stream of the configuration of which the
+  /// place is not certain. They are not in `features`.
+  std::size_t features_without_place = 0;
   /// Number of the dimensions of which the feature is unknown.
   std::size_t dimensions_without_feature = 0;
   /// Number of the extrusions without a feature, and of the extruded features
@@ -75,14 +78,25 @@ struct FeatureStream {
   std::size_t sketches_without_geometry = 0;
 };
 
-/// Reads `Contents/Config-N-ResolvedFeatures`.
+enum class StreamKind {
+  /// `Contents/Config-N-ResolvedFeatures`
+  kFeatures,
+  /// `Contents/Config-N` of a part. It has the features that its equations
+  /// need.
+  kConfiguration,
+};
+
+/// Reads the features of a stream.
 ///
 /// @param configuration_data The stream `Contents/Config-N`. It declares
 /// classes that `data` uses. Without it, some dimensions cannot be read.
+/// @param known Features that get the same index in the result. Those of the
+/// stream replace the ones with the same number and name.
 /// @return Nothing if there are no features.
 [[nodiscard]] std::optional<FeatureStream> ReadFeatureStream(
     std::span<const uint8_t> data,
-    std::span<const uint8_t> configuration_data = {});
+    std::span<const uint8_t> configuration_data = {},
+    StreamKind kind = StreamKind::kFeatures, std::vector<Feature> known = {});
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_FEATURE_STREAM_H_

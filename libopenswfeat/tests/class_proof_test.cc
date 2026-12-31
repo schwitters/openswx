@@ -73,6 +73,37 @@ TEST(ClassProofTest, OnlySketchesHaveGeometry) {
   EXPECT_EQ(ReadLast(in.out), (Found{kSketch, {}}));
 }
 
+// Of the groups, only those behind an empty sketch have geometry.
+TEST(ClassProofTest, GroupsNeedAnEmptySketchForGeometry) {
+  const std::string kGroup = "moAlignGroup_c";
+  const auto append_line = [](SketchWriter& in) {
+    in.Count(2);
+    in.Point(1, 1);
+    in.Point(3, 1);
+    in.Count(1);
+    in.Line(0, 1);
+  };
+  for (const std::string front : {"moExtrusion_c", "moProfileFeature_c"}) {
+    SketchWriter in;
+    Declare(in, kSketch, kGroup, kSketch);
+    in.Feature(front, 39, "Front");
+    in.Feature(kSketch, 40, "Last");
+    append_line(in);
+    const bool is_certain = front == "moExtrusion_c";
+    EXPECT_EQ(ReadLast(in.out), is_certain ? (Found{kSketch, {}})
+                                           : (Found{"", {kSketch, kGroup}}));
+  }
+}
+
+// The data of a thread are directly in its feature.
+TEST(ClassProofTest, OnlyThreadsHaveTheirData) {
+  ThreadWriter in;
+  Declare(in, "moExtrusion_c", kThread, kThread);
+  in.Feature(kThread, 40, "Last");
+  in.Thread({});
+  EXPECT_EQ(ReadLast(in.out), (Found{kThread, {}}));
+}
+
 // A thread can be stored in front of the ends of its revolution.
 TEST(ClassProofTest, EndsCanBelongToTheFeatureInFront) {
   RevolutionWriter in;

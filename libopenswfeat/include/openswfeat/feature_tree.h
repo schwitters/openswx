@@ -230,8 +230,8 @@ struct ConfigurationFeatures {
   /// Parasolid data, see openparasolid::ModelNode::colour.
   std::optional<Colour> colour;
   /// Dimensions that features share, such as the thickness of sheet metal.
-  /// SolidWorks shows them at each feature that uses them, but which ones do is
-  /// not read. The names depend on the language of SolidWorks. Entries that
+  /// The features that use them have them among their dimensions, too, if this
+  /// is certain. The names depend on the language of SolidWorks. Entries that
   /// have a name like D1 are left out, because their use is not known. Also
   /// exists for configurations without `features`.
   std::vector<Dimension> shared_dimensions;
@@ -319,6 +319,9 @@ enum class LimitationCode {
   kUnreadableColours,
   /// The components that some features of an assembly change are not certain.
   kUnreadableAffectedComponents,
+  /// Some features of a configuration are missing, because their place in the
+  /// tree is not certain. SolidWorks stores them with the equations.
+  kFeaturesWithoutPlace,
   /// Which components some features of an assembly have changed is not certain.
   kUnreadableChangedComponents,
 };

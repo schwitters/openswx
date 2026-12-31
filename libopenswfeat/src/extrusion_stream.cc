@@ -20,6 +20,11 @@
 //   u32 one if a cut removes the outside, u32 one if the direction is reversed,
 //   u16 zero, u32 end condition, u32 end condition of the second direction
 //
+// The first field is an object if the user has selected a direction. The
+// others then follow it:
+//
+//   object moDirectionSpec_c, u32 one, u16 one, reference, u32 three
+//
 // Its start is in another object:
 //
 //   u32 zero, u32 one if the result is merged, two u32 zero or one,
@@ -88,24 +93,119 @@ std::optional<Extrusion> ReadExtrusion(std::span<const uint8_t> data,
   return result;
 }
 
+constexpr std::size_t kEndsSize = 24;
+
+// Where the ends of an extrusion are.
+struct StoredEnds {
+  std::size_t at = 0;
+  // Where the object with the selected direction is, if there is one.
+  std::optional<std::size_t> direction_at = std::nullopt;
+};
+
+// Finds the ends behind the selected direction at `at`. The size of the
+// reference in it is not known, so they are only certain if nothing else fits.
+std::optional<StoredEnds> FindEndsBehindDirection(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes,
+    std::size_t at) {
+  constexpr uint32_t kOneReference = 1, kLastField = 3;
+  constexpr std::size_t kMaxSize = 1000, kZerosSize = 2;
+  const auto& declarations = stream_classes.declarations;
+  const auto index = FindDeclaration(declarations, "moDirectionSpec_c");
+  if (!index || at + kTagSize > data.size()) return {};
+  std::size_t begin = at + kTagSize;
+  if (at == declarations[*index].begin) {
+    begin = declarations[*index].end;
+  } else {
+    const auto& ranges = stream_classes.numbers.ranges;
+    const uint32_t tag = U16At(data, at);
+    const int64_t number = tag & ~kClassFlag;
+    if (ranges.empty() || tag == kNewClass || (tag & kClassFlag) == 0 ||
+        number < ranges[*index].low || number > ranges[*index].high)
+      return {};
+  }
+  Cursor in(data, begin);
+  if (in.U32() != kOneReference || in.U16() != kOneReference || !in.ok())
+    return {};
+  std::optional<StoredEnds> result;
+  const std::size_t end = std::min(data.size(), begin + kMaxSize);
+  for (std::size_t field = in.at(); field < end; ++field) {
+    Cursor last(data, field);
+    if (last.U32() != kLastField || !last.ok()) continue;
+    // The upper half of this field takes the place of the zeros.
+    const std::size_t ends = last.at() - kZerosSize;
+    if (!ReadExtrusion(data, ends)) continue;
+    if (result) return {};
+    result = StoredEnds{ends, at};
+  }
+  return result;
+}
+
+std::optional<StoredEnds> FindEnds(std::span<const uint8_t> data,
+                                   const StreamClasses& stream_classes,
+                                   std::size_t at) {
+  if (ReadExtrusion(data, at)) return StoredEnds{at};
+  return FindEndsBehindDirection(data, stream_classes, at);
+}
+
+// The numbers that the class of the object behind the ends at `at` can have.
+// The first depth has an object there that shows its dimension.
+std::optional<ClassNumberRange> FindShownClass(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes,
+    std::size_t at) {
+  const std::size_t begin = at + kEndsSize;
+  if (begin + kTagSize > data.size()) return {};
+  const uint32_t tag = U16At(data, begin);
+  if (tag == kNewClass) {
+    const auto& declarations = stream_classes.declarations;
+    const auto declared =
+        std::ranges::find(declarations, begin, &ClassDeclaration::begin);
+    if (declared == declarations.end()) return {};
+    return stream_classes.numbers
+        .ranges[static_cast<std::size_t>(declared - declarations.begin())];
+  }
+  if ((tag & kClassFlag) == 0) return {};
+  const int64_t number = tag & ~kClassFlag;
+  return ClassNumberRange{number, number};
+}
+
+bool HasObjectBehind(std::span<const uint8_t> data, std::size_t at,
+                     const ClassNumberRange& range) {
+  const std::size_t begin = at + kEndsSize;
+  if (begin + kTagSize > data.size()) return false;
+  const uint32_t tag = U16At(data, begin);
+  const int64_t number = tag & ~kClassFlag;
+  return tag != kNewClass && (tag & kClassFlag) != 0 && range.low <= number &&
+         number <= range.high;
+}
+
+struct EndsWithNumber {
+  uint32_t number = 0;
+  StoredEnds ends;
+};
+
 // The number of the class, if only one in the range is followed by an
 // extrusion. Those with a single direction are the better proof. Two directions
 // can look like other objects, and two blind ones can even consist of zeros.
-std::optional<uint32_t> FindNumber(std::span<const uint8_t> data,
-                                   const std::vector<Tag>& tags) {
+// These need an object of the class `shown` behind them.
+std::optional<uint32_t> FindNumber(
+    std::span<const uint8_t> data, const std::vector<EndsWithNumber>& all,
+    const std::optional<ClassNumberRange>& shown) {
   constexpr Extrusion kTwoBlindDirections{EndCondition::kBlind,
                                           EndCondition::kBlind};
-  std::set<uint32_t> with_one_direction, with_two_directions;
-  for (const auto& tag : tags) {
-    const auto extrusion = ReadExtrusion(data, tag.end);
+  std::set<uint32_t> with_one_direction, with_two_directions, blind;
+  for (const auto& [number, ends] : all) {
+    const auto extrusion = ReadExtrusion(data, ends.at);
     if (!extrusion) continue;
     if (!extrusion->second_end)
-      with_one_direction.insert(tag.number);
+      with_one_direction.insert(number);
     else if (*extrusion != kTwoBlindDirections)
-      with_two_directions.insert(tag.number);
+      with_two_directions.insert(number);
+    else if (shown && HasObjectBehind(data, ends.at, *shown))
+      blind.insert(number);
   }
-  const auto& numbers =
-      with_one_direction.empty() ? with_two_directions : with_one_direction;
+  const auto& numbers = !with_one_direction.empty()    ? with_one_direction
+                        : !with_two_directions.empty() ? with_two_directions
+                                                       : blind;
   if (numbers.size() != 1) return {};
   return *numbers.begin();
 }
@@ -380,27 +480,48 @@ void ReadAttributes(std::span<const uint8_t> data,
         ToLimitReference(behind.front(), starts_at_point);
 }
 
-}  // namespace
+std::optional<LimitReference> ReadDirection(std::span<const uint8_t> data,
+                                            const FaceReader& faces,
+                                            std::size_t begin,
+                                            std::size_t end) {
+  const auto references = FindReferences(data, faces, begin, end);
+  if (references.size() != 1) return {};
+  return ToLimitReference(references.front(), false);
+}
 
-std::vector<std::size_t> FindExtrusionEnds(
-    std::span<const uint8_t> data, const StreamClasses& stream_classes) {
+std::vector<StoredEnds> FindAllEnds(std::span<const uint8_t> data,
+                                    const StreamClasses& stream_classes) {
   const auto& declarations = stream_classes.declarations;
   const auto& classes = stream_classes.numbers;
   const auto index = FindDeclaration(declarations, "moEndSpec_c");
   if (!index) return {};
   const auto& declaration = declarations[*index];
-  std::vector<std::size_t> positions{declaration.end};
-  if (!classes.ranges.empty()) {
-    const auto tags =
-        FindTags(data, declaration.end, data.size(), classes.ranges[*index]);
-    if (const auto number = FindNumber(data, tags))
-      for (const auto& tag : tags)
-        if (tag.number == *number) positions.push_back(tag.end);
-  }
-  std::erase_if(positions, [data](std::size_t position) {
-    return !ReadExtrusion(data, position);
-  });
-  return positions;
+  std::vector<StoredEnds> result;
+  const auto declared = FindEnds(data, stream_classes, declaration.end);
+  if (declared) result.push_back(*declared);
+  if (classes.ranges.empty()) return result;
+  std::vector<EndsWithNumber> others;
+  for (const auto& tag :
+       FindTags(data, declaration.end, data.size(), classes.ranges[*index]))
+    if (const auto ends = FindEnds(data, stream_classes, tag.end))
+      others.push_back({tag.number, *ends});
+  const auto shown = declared
+                         ? FindShownClass(data, stream_classes, declared->at)
+                         : std::nullopt;
+  const auto number = FindNumber(data, others, shown);
+  for (const auto& other : others)
+    if (other.number == number) result.push_back(other.ends);
+  return result;
+}
+
+}  // namespace
+
+std::vector<std::size_t> FindExtrusionEnds(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes) {
+  std::vector<std::size_t> result;
+  for (const auto& ends : FindAllEnds(data, stream_classes))
+    result.push_back(ends.at);
+  return result;
 }
 
 ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
@@ -413,11 +534,12 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
   ExtrusionStream result;
   result.features.resize(feature_count);
   std::set<std::size_t> contradictory;
-  std::vector<std::pair<std::size_t, std::size_t>> stored;
-  for (const std::size_t position : FindExtrusionEnds(data, stream_classes)) {
-    const auto extrusion = ReadExtrusion(data, position);
+  std::vector<std::pair<std::size_t, StoredEnds>> stored;
+  for (const auto& ends : FindAllEnds(data, stream_classes)) {
+    auto extrusion = ReadExtrusion(data, ends.at);
     if (!extrusion) continue;
-    const auto* owner = FindOwner(owners, position);
+    if (ends.direction_at) extrusion->direction.emplace();
+    const auto* owner = FindOwner(owners, ends.at);
     if (owner == nullptr) {
       ++result.without_feature;
       continue;
@@ -426,7 +548,7 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
     if (known && *known != *extrusion)
       contradictory.insert(owner->feature_index);
     known = extrusion;
-    stored.emplace_back(owner->feature_index, position);
+    stored.emplace_back(owner->feature_index, ends);
   }
   for (const std::size_t feature : contradictory)
     result.features[feature].reset();
@@ -434,11 +556,15 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
 
   // A feature that is stored several times must have the same attributes.
   std::map<std::size_t, Extrusion> read;
-  for (const auto& [feature, position] : stored) {
+  for (const auto& [feature, ends] : stored) {
+    const auto& [position, direction_at] = ends;
     if (!result.features[feature]) continue;
     auto extrusion = *result.features[feature];
     ReadAttributes(data, stream_classes, faces, position,
                    FindNextFeature(data, owners, position), starts, extrusion);
+    if (extrusion.direction)
+      extrusion.direction->reference =
+          ReadDirection(data, faces, *direction_at, position);
     const auto [known, is_new] = read.try_emplace(feature, extrusion);
     if (is_new) continue;
     const auto keep_same = [](auto& first, const auto& second) {
@@ -453,6 +579,9 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
     keep_same(known->second.draft, extrusion.draft);
     keep_same(known->second.second_draft, extrusion.second_draft);
     keep_same(known->second.wall, extrusion.wall);
+    if (known->second.direction && extrusion.direction)
+      keep_same(known->second.direction->reference,
+                extrusion.direction->reference);
   }
   for (const auto& [feature, extrusion] : read)
     result.features[feature] = extrusion;

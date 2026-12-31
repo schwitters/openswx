@@ -10,13 +10,18 @@
 #include "extrusion_stream.h"
 #include "revolution_stream.h"
 #include "sketch_stream.h"
+#include "thread_stream.h"
 
 // Only features with a sketch have lists of points and lines. Only extrusions
 // and revolutions have ends, each their own kind.
 //
 // Threads and sketches can be stored inside the feature in front of them. Its
 // ends then follow them. The ends thus only belong to the last feature if the
-// one in front has its own ends or cannot have any.
+// one in front has its own ends or cannot have any. The data of a thread are
+// directly in its own feature.
+//
+// The geometry of a sketch for positions can follow an alignment group, which
+// is directly behind the empty sketch. No other group has geometry.
 //
 // The tree of a part begins with folders and an origin that are only there
 // once. No later feature has their classes. Only a form tool brings its own
@@ -70,6 +75,9 @@ bool IsRepeatable(std::string_view name) {
   return std::ranges::find(kNames, name) == kNames.end();
 }
 
+bool IsAlignGroup(std::string_view name) { return name == "moAlignGroup_c"; }
+bool IsNoAlignGroup(std::string_view name) { return !IsAlignGroup(name); }
+
 bool IsOpen(const FeatureClasses& feature) { return feature.names.size() > 1; }
 
 // Whether some of the classes that are left can be excluded.
@@ -95,6 +103,11 @@ class ClassProof {
       result.push_back(IsRepeatable);
     if (Separates(HasGeometry, features_[index]) && ContainsGeometry(index))
       result.push_back(HasGeometry);
+    if (Separates(IsNoAlignGroup, features_[index]) &&
+        ContainsGeometry(index) && !CanFollowEmptySketch(index))
+      result.push_back(IsNoAlignGroup);
+    if (Separates(IsThreadClass, features_[index]) && ContainsThread(index))
+      result.push_back(IsThreadClass);
     if (extrusions_.contains(index) && OwnsEnds(index))
       result.push_back(HasExtrusionEnds);
     if (revolutions_.contains(index) && OwnsEnds(index))
@@ -124,13 +137,27 @@ class ClassProof {
     }
     return result;
   }
+  [[nodiscard]] std::size_t FindEnd(std::size_t index) const {
+    return index + 1 < features_.size() ? features_[index + 1].begin
+                                        : data_.size();
+  }
+  [[nodiscard]] bool ContainsThread(std::size_t index) const {
+    return ReadThread(data_, features_[index].begin, FindEnd(index))
+        .has_value();
+  }
   [[nodiscard]] bool ContainsGeometry(std::size_t index) const {
-    const std::size_t end = index + 1 < features_.size()
-                                ? features_[index + 1].begin
-                                : data_.size();
+    const std::size_t end = FindEnd(index);
     // The geometry begins in the same way in both kinds of sketches.
     return ReadSketch(data_, features_[index].begin, end, SketchKind::kPlane)
         .has_geometry;
+  }
+  // Whether what is in front can be an empty sketch or an alignment group.
+  [[nodiscard]] bool CanFollowEmptySketch(std::size_t index) const {
+    if (index == 0) return true;
+    const auto& names = features_[index - 1].names;
+    if (names.empty() || std::ranges::any_of(names, IsAlignGroup)) return true;
+    return std::ranges::any_of(names, HasGeometry) &&
+           !ContainsGeometry(index - 1);
   }
   // Whether the ends behind a feature are not those of one in front of it.
   [[nodiscard]] bool OwnsEnds(std::size_t index) const {

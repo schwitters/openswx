@@ -82,7 +82,8 @@ TEST_P(SketchFormTest, ReadsLinesArcsAndPoints) {
 }
 INSTANTIATE_TEST_SUITE_P(Forms, SketchFormTest,
                          testing::Values(HeadForm::kNew, HeadForm::kOld,
-                                         HeadForm::kOldest));
+                                         HeadForm::kOldest,
+                                         HeadForm::kOldestWithOtherNumbers));
 
 TEST(SketchTest, ReadsEllipses) {
   auto in = Start();
@@ -223,6 +224,34 @@ TEST(SketchTest, ReadsRotatedPlacement) {
   EXPECT_EQ(*sketch->placement,
             (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
   EXPECT_EQ(ToPart(*sketch->placement, {2, 3}), (Point{2, 5, -3}));
+}
+
+TEST(SketchTest, PlacementOnAFaceInTheFrontPlaneIsEmpty) {
+  auto in = Start();
+  AppendPoints(in);
+  in.EmptyPlacement();
+  const auto sketch = Read(in);
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->placement,
+            (SketchPlacement{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}));
+
+  // Another one wins, in any order.
+  in.Placement(2, kTopRotation, {0, 0, -5});
+  in.EmptyPlacement();
+  const auto other = Read(std::move(in));
+  ASSERT_TRUE(other);
+  EXPECT_EQ(other->placement,
+            (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
+}
+
+TEST(SketchTest, ReadsPlacementWithAnUnknownNumber) {
+  auto in = Start();
+  AppendPoints(in);
+  in.Placement(2, kTopRotation, {0, 0, -5}, true, 7);
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->placement,
+            (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
 }
 
 TEST(SketchTest, UncertainPlacementIsAbsent) {

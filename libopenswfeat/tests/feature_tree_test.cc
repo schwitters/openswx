@@ -511,6 +511,27 @@ TEST(FeatureTreeTest, ReportsUnreadableExtrusions) {
             1);
 }
 
+TEST(FeatureTreeTest, ReportsFeaturesWithoutPlace) {
+  FeatureWriter configuration(1);
+  configuration.out.clear();  // the stream starts with its first class
+  configuration.Object("moPart_c");
+  configuration.Feature("moEnvFolder_c", 74, "Lights");
+  configuration.Feature("moProfileFeature_c", 77, "Sketch7");
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 3}})},
+      {"Contents/Config-3", configuration.out},
+      {"Contents/Config-3-ResolvedFeatures", TwoFeatures(true)},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  const auto& limitations = result.value().limitations;
+  const auto found = std::find_if(
+      limitations.begin(), limitations.end(), [](const Limitation& limitation) {
+        return limitation.code == LimitationCode::kFeaturesWithoutPlace;
+      });
+  ASSERT_NE(found, limitations.end());
+  EXPECT_EQ(found->configuration_index, 3);
+}
+
 TEST(FeatureTreeTest, ReportsDimensionsWithoutFeature) {
   DimensionWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");

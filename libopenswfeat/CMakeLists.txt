@@ -131,6 +131,7 @@ if(BUILD_TESTING)
     tests/sweep_test.cc
     tests/thread_test.cc
     tests/visual_properties_test.cc
+    tests/moved_feature_test.cc
     tests/options_test.cc
     tests/parent_test.cc
     tests/pattern_settings_test.cc

@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -307,7 +308,84 @@ TEST(SharedDimensionTest, ReadsTheListOfTheConfiguration) {
       {"Thickness", Length{0.002}, DimensionForm::kUnknown, {}},
       {"s", Length{0.1}, DimensionForm::kUnknown, {}},
   };
-  EXPECT_EQ(*dimensions, expected);
+  ASSERT_EQ(dimensions->size(), expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ((*dimensions)[i].dimension, expected[i]);
+    EXPECT_EQ((*dimensions)[i].class_name, kLength);
+  }
+  // Each entry takes two numbers.
+  EXPECT_EQ((*dimensions)[0].number_behind_class, 1);
+  EXPECT_EQ((*dimensions)[1].number_behind_class, 5);
+}
+
+// A feature that uses a shared dimension only has its number.
+TEST(SharedDimensionTest, BelongsToTheFeaturesThatUseIt) {
+  constexpr uint32_t kClass = kStart - 40;  // of the lengths
+  const Bytes list = SharedDimensions(
+      {{kLength, "Thickness", 0.002}, {kLength, "Width", 0.1}}, 2);
+  const auto use = [](DimensionWriter& in, const std::string& class_name,
+                      uint32_t uses, uint32_t number) {
+    in.Object(class_name);
+    AppendU32(in.out, uses);
+    AppendU16(in.out, number);
+    AppendZeros(in.out, 20);
+  };
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  // These show the numbers of both classes.
+  in.WithTag(kClass, "D2", 0.01, 33);
+  in.WithTag(kClass, "D3", 0.01, 34);
+  use(in, kDistance, 1, kClass + 1);
+  in.Feature("moCut_c", 50, "Cut");
+  use(in, kDistance, 1, kClass + 3);
+  in.Feature("moCut_c", 60, "Others");
+  use(in, kDistance, 0, kClass + 1);     // nothing uses it
+  use(in, kDistance, 1, kClass + 2);     // no dimension has this number
+  use(in, "AngleDim_c", 1, kClass + 1);  // not a length
+  const auto stream = internal::ReadFeatureStream(in.out, list);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 4);
+  EXPECT_EQ(Names(stream->features[1]), (Strings{"D2", "D3", "Thickness"}));
+  EXPECT_EQ(
+      stream->features[1].dimensions.back(),
+      (Dimension{"Thickness", Length{0.002}, DimensionForm::kDistance, {}}));
+  EXPECT_EQ(Names(stream->features[2]), Strings{"Width"});
+  EXPECT_TRUE(stream->features[3].dimensions.empty());
+
+  // Without the list, the feature has no such dimension.
+  const auto without = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(without);
+  EXPECT_TRUE(without->features.at(2).dimensions.empty());
+}
+
+// The class of the dimension is not known, but the value is shown twice.
+TEST(SharedDimensionTest, ValueProvesTheUse) {
+  constexpr uint32_t kClass = kStart - 40, kUnknownClass = kStart - 20;
+  const Bytes list = SharedDimensions({{kLength, "Thickness", 0.002}}, 1);
+  const auto append = [](Bytes& out, double value) {
+    const auto bits = std::bit_cast<uint64_t>(value);
+    AppendU32(out, static_cast<uint32_t>(bits));
+    AppendU32(out, static_cast<uint32_t>(bits >> 32));
+  };
+  for (const double shown : {0.002, 0.003}) {
+    auto in = Start();
+    in.Feature("moExtrusion_c", 40, "Boss");
+    in.WithTag(kClass, "D2", 0.01, 33);
+    in.Feature("moCut_c", 50, "Cut");
+    in.Tag(kUnknownClass);
+    AppendU32(in.out, 1);
+    AppendU16(in.out, kClass + 1);
+    AppendZeros(in.out, 20);
+    AppendU32(in.out, 0xffffffff);
+    append(in.out, 0.002);
+    AppendZeros(in.out, 16);
+    append(in.out, shown);
+    AppendZeros(in.out, 20);
+    const auto stream = internal::ReadFeatureStream(in.out, list);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Names(stream->features.at(2)),
+              shown == 0.002 ? Strings{"Thickness"} : Strings{});
+  }
 }
 
 TEST(SharedDimensionTest, EmptyList) {

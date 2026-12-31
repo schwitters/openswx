@@ -311,6 +311,36 @@ TEST(ExtrusionReferenceTest, ReadsFacesOfBothEndsAndOfTheStart) {
             (LimitReference{FeatureId{32}, std::nullopt}));
 }
 
+TEST(ExtrusionReferenceTest, ReadsTheSelectedDirection) {
+  const auto extrusion =
+      ReadWithReferences({.end = 4,
+                          .is_reversed = true,
+                          .start = 0,
+                          .end_references = {{.feature = 40}},
+                          .direction = {{.feature = 32}}});
+  ASSERT_TRUE(extrusion);
+  EXPECT_EQ(extrusion->end, EndCondition::kUpToSurface);
+  EXPECT_TRUE(extrusion->is_reversed);
+  ASSERT_TRUE(extrusion->direction);
+  EXPECT_EQ(extrusion->direction->reference,
+            (LimitReference{FeatureId{32}, std::nullopt}));
+  EXPECT_EQ(extrusion->end_reference,
+            (LimitReference{FeatureId{40}, std::nullopt}));
+}
+
+TEST(ExtrusionReferenceTest, DirectionWithoutAKnownFeature) {
+  const auto extrusion =
+      ReadWithReferences({.start = 0, .direction = {{.feature = 77}}});
+  ASSERT_TRUE(extrusion);
+  ASSERT_TRUE(extrusion->direction);
+  EXPECT_FALSE(extrusion->direction->reference);
+}
+
+TEST(ExtrusionReferenceTest, EndsBehindTheDirectionMustBeCertain) {
+  EXPECT_FALSE(ReadWithReferences(
+      {.start = 0, .direction = {{.feature = 32}}, .direction_ends = 2}));
+}
+
 constexpr uint32_t kNoNumber = 0xffffffff;
 
 // Feature, kind and numbers of each step.
@@ -520,6 +550,32 @@ TEST(ExtrusionTest, RecognisesTwoDirections) {
     const auto& cut = stream->features.at(2).extrusion;
     EXPECT_EQ(cut.has_value(), second_end == 1);
     EXPECT_EQ(stream->unreadable_extrusions, second_end == 1 ? 0 : 1);
+  }
+}
+
+// The object of the first depth behind them proves two blind directions.
+TEST(ExtrusionTest, RecognisesTwoBlindDirectionsWithDimensions) {
+  const auto append = [](ExtrusionWriter& in, const std::string& shown) {
+    in.Object("moEndSpec_c");
+    AppendZeros(in.out, 24);
+    in.Object(shown);
+    AppendZeros(in.out, 40);
+  };
+  for (const std::string shown : {"moDisplayDistanceDim_c", "moOther_c"}) {
+    auto in = Start();
+    in.Object("moOther_c");
+    in.Feature("moExtrusion_c", 32, "Boss");
+    append(in, "moDisplayDistanceDim_c");
+    in.Feature("moCut_c", 40, "Cut");
+    append(in, shown);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const auto& cut = stream->features.at(2).extrusion;
+    ASSERT_EQ(cut.has_value(), shown == "moDisplayDistanceDim_c");
+    if (cut) {
+      EXPECT_EQ(cut->end, EndCondition::kBlind);
+      EXPECT_EQ(cut->second_end, EndCondition::kBlind);
+    }
   }
 }
 

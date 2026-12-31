@@ -100,8 +100,9 @@ void ReadShared(const openswx::ContainerInspection& inspection,
   const auto* data = FindStream(
       inspection, "Contents/Config-" + std::to_string(configuration.index));
   if (data == nullptr) return;
-  if (auto dimensions = internal::ReadSharedDimensions(*data))
-    configuration.shared_dimensions = std::move(*dimensions);
+  if (auto parameters = internal::ReadSharedDimensions(*data))
+    for (auto& parameter : *parameters)
+      configuration.shared_dimensions.push_back(std::move(parameter.dimension));
   else
     limitations.push_back(
         {LimitationCode::kUnreadableSharedDimensions, configuration.index});
@@ -173,6 +174,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
     return;
   }
   configuration.features = std::move(stream->features);
+  if (stream->features_without_place > 0)
+    limitations.push_back(
+        {LimitationCode::kFeaturesWithoutPlace, configuration.index});
   if (stream->dimensions_without_feature > 0)
     limitations.push_back(
         {LimitationCode::kDimensionsWithoutFeature, configuration.index});
@@ -444,6 +448,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "sketches without geometry";
     case LimitationCode::kUnreadableColours:
       return "unreadable colours of features";
+    case LimitationCode::kFeaturesWithoutPlace:
+      return "features without place in the tree";
     case LimitationCode::kUnreadableAffectedComponents:
       return "unreadable components of assembly features";
     case LimitationCode::kUnreadableChangedComponents:

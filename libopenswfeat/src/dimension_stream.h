@@ -64,9 +64,12 @@ struct DimensionOwner {
   bool has_ends = false;
   /// Whether features of its class have no dimensions.
   bool has_no_dimensions = false;
-  /// Only for the sketch inside a simple hole: Index of the hole in the result.
-  /// Its dimensions follow the sketch.
-  std::optional<std::size_t> simple_hole = std::nullopt;
+  /// Only for a sketch inside of another feature, such as a simple hole: Index
+  /// of that feature in the result. Its dimensions follow the sketch.
+  std::optional<std::size_t> outer = std::nullopt;
+  /// Dimensions of other features can follow. Only those with a number shortly
+  /// before that of the feature are its own.
+  bool needs_close_number = false;
 };
 
 struct OwnedDimensions {
@@ -82,23 +85,34 @@ struct DimensionStream {
   std::size_t without_feature = 0;
 };
 
+/// A dimension that features share.
+struct SharedParameter {
+  Dimension dimension;
+  /// The last class that the list declares up to it. Empty if there is none.
+  std::string class_name;
+  /// Difference between its object number and the number of that class.
+  uint32_t number_behind_class = 0;
+};
+
 /// @param classes ResolvedClasses::by_number.
 /// @param earlier_classes Declarations of the stream `Contents/Config-N`.
 /// @param owners In the order of the stream.
 /// @param feature_count Greater than the index of each feature.
+/// @param shared The features that use them get them, too.
 [[nodiscard]] DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes,
     const std::vector<ClassDeclaration>& earlier_classes,
     const std::vector<Parameter>& parameters,
-    const std::vector<DimensionOwner>& owners, std::size_t feature_count);
+    const std::vector<DimensionOwner>& owners, std::size_t feature_count,
+    std::span<const SharedParameter> shared = {});
 
 /// Reads the dimensions that features share from the stream
 /// `Contents/Config-N`. Entries with a name like D1 are left out.
 ///
 /// @return Nothing if they cannot be read for certain.
-[[nodiscard]] std::optional<std::vector<Dimension>> ReadSharedDimensions(
+[[nodiscard]] std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
     std::span<const uint8_t> configuration_data);
 
 /// A dimension of a feature in the stream `Contents/Config-N`.

@@ -27,13 +27,15 @@
 //
 // The dimensions that features share are parameters without tolerance and
 // number. The stream of the configuration lists them behind their count (u16),
-// directly in front of the first moEnvFolder_c.
+// directly in front of the first moEnvFolder_c. A feature that uses one has its
+// object number (u16) instead of the parameter.
 
 namespace openswfeat::internal {
 namespace {
 
 constexpr uint32_t kNoFeature = 0xffffffff;
 constexpr std::size_t kUsesSize = 4;
+constexpr uint32_t kMaxUses = 64;
 constexpr std::size_t kFlagsSize = 4;
 
 enum class Quantity { kLength, kAngle, kCount, kFactor };
@@ -124,11 +126,31 @@ class ClassNames {
     return result;
   }
 
+  /// The classes of parameters that come from the stream before.
+  [[nodiscard]] const std::map<uint32_t, std::vector<std::string_view>>&
+  earlier() const {
+    return earlier_;
+  }
+
  private:
   const std::vector<ClassDeclaration>& declarations_;
   const ResolvedClasses& classes_;
   std::map<uint32_t, std::vector<std::string_view>> earlier_;
 };
+
+bool HasQuantity(const DimensionValue& value, Quantity quantity) {
+  switch (quantity) {
+    case Quantity::kLength:
+      return std::holds_alternative<Length>(value);
+    case Quantity::kAngle:
+      return std::holds_alternative<Angle>(value);
+    case Quantity::kCount:
+      return std::holds_alternative<Count>(value);
+    case Quantity::kFactor:
+      return std::holds_alternative<Factor>(value);
+  }
+  return false;
+}
 
 enum class ClassStatus { kKnown, kAmbiguous, kNoDimension };
 
@@ -165,6 +187,20 @@ ValueClass FindValueClass(const ClassNames& names, const Parameter& parameter) {
   if (quantities.size() != 1) return {};
   return {ClassStatus::kKnown, *quantities.begin(),
           forms.size() == 1 ? *forms.begin() : DimensionForm::kUnknown};
+}
+
+// The form of a dimension with the value, or nothing if none of the classes
+// that it can have fits.
+std::optional<DimensionForm> FindForm(
+    const std::vector<std::string_view>& names, const DimensionValue& value) {
+  std::set<DimensionForm> forms;
+  for (const auto name : names) {
+    const auto* found = Find(kDimensionClasses, name);
+    if (found != nullptr && HasQuantity(value, found->quantity))
+      forms.insert(found->form);
+  }
+  if (forms.empty()) return {};
+  return forms.size() == 1 ? *forms.begin() : DimensionForm::kUnknown;
 }
 
 ToleranceType ToToleranceType(uint32_t type) {
@@ -309,6 +345,10 @@ std::optional<uint32_t> ReadNumber(std::span<const uint8_t> data,
 // that were added later have higher ones, and those that come from another
 // part, such as from a library feature, have the numbers of that part. Those
 // that fit are close to the number of the feature.
+// A feature has few dimensions, and what is stored inside it can have numbers
+// in between.
+constexpr uint32_t kFarthestNumber = 10;
+
 class OwnerFinder {
  public:
   explicit OwnerFinder(const std::vector<DimensionOwner>& owners)
@@ -317,21 +357,21 @@ class OwnerFinder {
       complete_[i] = owners[i].has_ends;
   }
 
-  /// The last feature in front of the parameter.
-  [[nodiscard]] std::optional<std::size_t> FindLast(
-      const Parameter& parameter) const {
-    const auto after = std::ranges::upper_bound(owners_, parameter.object.begin,
-                                                {}, &DimensionOwner::begin);
+  /// The last feature in front of a position.
+  [[nodiscard]] std::optional<std::size_t> FindLast(std::size_t at) const {
+    const auto after =
+        std::ranges::upper_bound(owners_, at, {}, &DimensionOwner::begin);
     if (after == owners_.begin()) return {};
     return static_cast<std::size_t>(after - owners_.begin()) - 1;
   }
 
   /// Has to be called for the dimensions in the order of the stream.
   ///
+  /// @param at Position of the parameter.
   /// @param number That of the dimension, if it is known.
-  std::optional<std::size_t> FindNext(const Parameter& parameter,
+  std::optional<std::size_t> FindNext(std::size_t at,
                                       std::optional<uint32_t> number) {
-    const auto last = FindLast(parameter);
+    const auto last = FindLast(at);
     if (!last) return {};
     if (last != last_) {
       Complete();
@@ -347,7 +387,7 @@ class OwnerFinder {
  private:
   [[nodiscard]] bool CanHaveDimensions(std::size_t index) const {
     const auto& owner = owners_[index];
-    return !owner.is_folder && (!owner.is_sketch || owner.simple_hole);
+    return !owner.is_folder && (!owner.is_sketch || owner.outer);
   }
   void Complete() {
     if (!last_ || !CanHaveDimensions(owner_)) return;
@@ -368,16 +408,28 @@ class OwnerFinder {
     return next;
   }
 
-  // A feature has few dimensions, and what is stored inside it can have
-  // numbers in between.
-  static constexpr uint32_t kFarthestNumber = 10;
-
   const std::vector<DimensionOwner>& owners_;
   std::vector<bool> complete_;
   // The last feature in front of the latest dimension and its owner.
   std::optional<std::size_t> last_;
   std::size_t owner_ = 0;
 };
+
+// The number of the feature that has the dimensions behind an owner.
+FeatureId OuterId(const std::vector<DimensionOwner>& owners,
+                  std::size_t index) {
+  const auto& outer = owners[index].outer;
+  if (!outer) return owners[index].id;
+  const auto found =
+      std::ranges::find(owners, *outer, &DimensionOwner::feature_index);
+  return found == owners.end() ? owners[index].id : found->id;
+}
+
+// Whether a dimension got its number shortly before the feature.
+bool IsClose(std::optional<uint32_t> number, FeatureId feature) {
+  return number && *number < feature.value &&
+         feature.value - *number <= kFarthestNumber;
+}
 
 // SolidWorks calls the dimensions of a sketch D1, D2 and so on. Only the hole
 // wizard and users choose other names.
@@ -483,7 +535,6 @@ bool IsDimensionClass(std::string_view name) {
 std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
                                        const TagFinder& tags,
                                        std::size_t name_at) {
-  constexpr uint32_t kMaxUses = 64;
   constexpr uint32_t kMaxState = 1;  // not interpreted
   auto object = tags.EndingAt(name_at);
   if (!object) return {};
@@ -526,13 +577,80 @@ std::optional<ParameterEnd> ReadParameterEnd(std::span<const uint8_t> data,
   return result;
 }
 
+namespace {
+
+// Where a feature uses a shared dimension.
+struct SharedUse {
+  std::size_t at = 0;
+  Dimension dimension;
+};
+
+// Whether what follows shows the value: twice with 16 bytes in between, behind
+// ffffffff. This proves a dimension of which the class is not known.
+bool ShowsValue(std::span<const uint8_t> data, std::size_t begin,
+                const DimensionValue& value) {
+  constexpr std::size_t kFarthest = 1000, kBetween = 16;
+  const auto* length = std::get_if<Length>(&value);
+  if (length == nullptr || length->metres == 0) return false;
+  const std::size_t end = std::min(data.size(), begin + kFarthest);
+  for (std::size_t at = begin; at < end; ++at) {
+    Cursor in(data, at);
+    if (in.U32() != kNoFeature || in.F64() != length->metres) continue;
+    in.Skip(kBetween);
+    if (in.F64() == length->metres && in.ok()) return true;
+  }
+  return false;
+}
+
+// In the order of the stream.
+std::vector<SharedUse> FindSharedUses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations, const ClassNames& names,
+    std::span<const SharedParameter> shared) {
+  std::map<uint32_t, const Dimension*> by_number;
+  for (const auto& [number, class_names] : names.earlier())
+    for (const auto& parameter : shared) {
+      if (std::ranges::find(class_names, parameter.class_name) ==
+          class_names.end())
+        continue;
+      const auto [known, is_new] = by_number.try_emplace(
+          number + parameter.number_behind_class, &parameter.dimension);
+      // Two dimensions could have the number. Neither of them is certain.
+      if (!is_new && known->second != &parameter.dimension)
+        known->second = nullptr;
+    }
+  if (by_number.empty()) return {};
+  const TagFinder tags(data, declarations);
+  std::vector<SharedUse> result;
+  for (std::size_t at = kUsesSize; at + kTagSize <= data.size(); ++at) {
+    const auto found = by_number.find(U16At(data, at));
+    if (found == by_number.end() || found->second == nullptr) continue;
+    const uint32_t uses = U32At(data, at - kUsesSize);
+    if (uses == 0 || uses > kMaxUses) continue;
+    const auto object = tags.EndingAt(at - kUsesSize);
+    if (!object) continue;
+    const auto& value = found->second->value;
+    const auto class_names = names.Of(*object);
+    auto form = FindForm(class_names, value);
+    if (class_names.empty() && ShowsValue(data, at, value))
+      form = DimensionForm::kUnknown;
+    if (!form) continue;
+    result.push_back({at, *found->second});
+    result.back().dimension.form = *form;
+  }
+  return result;
+}
+
+}  // namespace
+
 DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes,
     const std::vector<ClassDeclaration>& earlier_classes,
     const std::vector<Parameter>& parameters,
-    const std::vector<DimensionOwner>& owners, std::size_t feature_count) {
+    const std::vector<DimensionOwner>& owners, std::size_t feature_count,
+    std::span<const SharedParameter> shared) {
   DimensionStream result;
   result.features.resize(feature_count);
   const ClassNames names(declarations, classes, earlier_classes, parameters);
@@ -540,11 +658,21 @@ DimensionStream ReadDimensions(
   // Parameters of a sketch that have more than one state.
   std::set<std::pair<std::size_t, std::string>> seen, repeated;
   std::vector<std::pair<std::size_t, const Parameter*>> of_sketches;
+  const auto uses = FindSharedUses(data, declarations, names, shared);
+  auto next_use = uses.begin();
+  const auto add_uses_before = [&](std::size_t end) {
+    for (; next_use != uses.end() && next_use->at < end; ++next_use)
+      if (const auto owner = finder.FindNext(next_use->at, std::nullopt))
+        if (!owners[*owner].is_sketch)
+          Add(result.features[owners[*owner].feature_index],
+              next_use->dimension.name, next_use->dimension);
+  };
   for (const auto& parameter : parameters) {
     auto value_class = FindValueClass(names, parameter);
     if (value_class.status == ClassStatus::kNoDimension) continue;
+    add_uses_before(parameter.object.begin);
     if (!parameter.dimension) {
-      const auto owner = finder.FindLast(parameter);
+      const auto owner = finder.FindLast(parameter.object.begin);
       if (!owner || !owners[*owner].is_sketch ||
           HasDefaultName(parameter.name) || !HasLetter(parameter.name))
         continue;
@@ -555,12 +683,18 @@ DimensionStream ReadDimensions(
       continue;
     }
     const bool known = value_class.status == ClassStatus::kKnown;
-    const auto owner = finder.FindNext(
-        parameter, known ? ReadNumber(data, parameter, value_class.quantity)
-                         : std::nullopt);
+    const auto number = known
+                            ? ReadNumber(data, parameter, value_class.quantity)
+                            : std::nullopt;
+    const auto owner = finder.FindNext(parameter.object.begin, number);
     // Behind a sketch, the dimension belongs to an object that is not known,
     // except inside a simple hole.
-    if (!owner || (owners[*owner].is_sketch && !owners[*owner].simple_hole)) {
+    if (!owner || (owners[*owner].is_sketch && !owners[*owner].outer)) {
+      ++result.without_feature;
+      continue;
+    }
+    if (owners[*owner].needs_close_number &&
+        !IsClose(number, OuterId(owners, *owner))) {
       ++result.without_feature;
       continue;
     }
@@ -568,10 +702,11 @@ DimensionStream ReadDimensions(
     if (owners[*owner].is_shell && value_class.form == DimensionForm::kRadius)
       value_class.form = DimensionForm::kDistance;
     const std::size_t feature =
-        owners[*owner].simple_hole.value_or(owners[*owner].feature_index);
+        owners[*owner].outer.value_or(owners[*owner].feature_index);
     Add(result.features[feature], parameter.name,
         known ? ReadDimension(data, parameter, value_class) : std::nullopt);
   }
+  add_uses_before(data.size());
   // Which state of a parameter is the current one is not certain.
   for (const auto& [feature, parameter] : of_sketches) {
     const auto value_class = FindValueClass(names, *parameter);
@@ -630,7 +765,7 @@ std::vector<PlacedDimension> ReadPlacedDimensions(
   return result;
 }
 
-std::optional<std::vector<Dimension>> ReadSharedDimensions(
+std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
     std::span<const uint8_t> configuration_data) {
   constexpr std::size_t kValueSize = sizeof(double) + 1;
   constexpr std::size_t kCountSize = 2;
@@ -649,26 +784,40 @@ std::optional<std::vector<Dimension>> ReadSharedDimensions(
     if (configuration_data[at + kTagSize] == 0xff)
       if (auto parameter = ReadParameter(configuration_data, tags, at))
         by_end[parameter->value_at + kValueSize] = std::move(*parameter);
-  std::vector<Dimension> result;
+  std::vector<const Parameter*> list;
   std::size_t begin = list_end->begin;
-  std::size_t count = 0;
   for (auto entry = by_end.find(begin); entry != by_end.end();
        entry = by_end.find(begin)) {
-    const auto& parameter = entry->second;
-    begin = parameter.object.begin;
-    ++count;
+    list.push_back(&entry->second);
+    begin = entry->second.object.begin;
+  }
+  if (begin < kCountSize ||
+      U16At(configuration_data, begin - kCountSize) != list.size())
+    return {};
+  std::ranges::reverse(list);
+
+  // Each entry takes a number for the parameter and one for its name.
+  constexpr uint32_t kNumbersOfEntry = 2;
+  std::vector<SharedParameter> result;
+  std::string class_name;
+  uint32_t number = 0;
+  for (const auto* entry : list) {
+    const auto& parameter = *entry;
+    number += kNumbersOfEntry;
+    if (parameter.object.class_number == 0) {
+      class_name = declarations[parameter.object.declaration].name;
+      number = 1;
+    }
     if (HasDefaultName(parameter.name)) continue;
     const auto quantity = FindSharedQuantity(declarations, parameter.object);
     if (!quantity) return {};
     const auto value = ToValue(
         Cursor(configuration_data, parameter.value_at).F64(), *quantity);
     if (!value) return {};
-    result.push_back({parameter.name, *value, DimensionForm::kUnknown, {}});
+    result.push_back({{parameter.name, *value, DimensionForm::kUnknown, {}},
+                      class_name,
+                      number});
   }
-  if (begin < kCountSize ||
-      U16At(configuration_data, begin - kCountSize) != count)
-    return {};
-  std::reverse(result.begin(), result.end());
   return result;
 }
 

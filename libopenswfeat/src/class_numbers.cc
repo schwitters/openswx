@@ -393,10 +393,10 @@ ResolvedClasses ResolveClassNumbers(
 ResolvedClasses ResolveConfigurationClasses(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::vector<KnownObject>& objects, uint32_t first_number) {
+    const std::vector<KnownObject>& objects, uint32_t first_number,
+    const AllowedClasses& allowed) {
   if (declarations.empty() || declarations.front().begin != 0) return {};
-  const AllowedClasses all;
-  return ClassNumbers(data, declarations, objects, all)
+  return ClassNumbers(data, declarations, objects, allowed)
       .Resolve({first_number, first_number});
 }
 

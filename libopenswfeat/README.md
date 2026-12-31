@@ -72,7 +72,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Colours | Read for the part, for each feature that has its own one, and in the tool also for the bodies and faces, from the Parasolid data. A face shows its own colour or that of its feature, then that of its body, then that of the part. Not read are transparency, textures, the names of appearances and the default colours for each type of feature |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
-| Thickness of sheet metal | Read for each configuration, but not which features use it |
+| Thickness of sheet metal | Read for each configuration, and for the features that use it. A use that is not certain is left out |
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
 | Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
@@ -82,7 +82,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
 | Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
 | Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
-| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
+| End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes. If the user has selected a direction, such as an edge or an axis, it is reported with its reference. The extrusion is then not perpendicular to its sketch in general |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends of extrusions, revolutions and hole wizard holes and the starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges |
@@ -120,7 +120,7 @@ can disagree with the model. All data comes from these streams:
 | --- | --- |
 | `Contents/CMgrHdr2` | Names of the configurations, their order and numbers N |
 | `Contents/Config-N-ResolvedFeatures` | Features of a configuration in the order of the tree, as they were last computed. Often missing for configurations that have never been active |
-| `Contents/Config-N` | What the features of a configuration share, such as equations |
+| `Contents/Config-N` | What the features of a configuration share, such as equations. Also features that an equation needs, see below |
 | `Contents/CnfgObjs` | A list for each configuration with the object number and state (1 = suppressed) |
 
 A configuration can be changed while another one is active. Its features are then
@@ -146,7 +146,17 @@ Only the first object of a class has the name of the class. The others have its
 number. How the numbers are found is described in `src/feature_stream.cc`. If they leave
 several classes open, what is stored behind a feature can decide, see
 `src/class_proof.cc`: only sketches have geometry, only extrusions and revolutions have
-their ends, and folders such as the one of the materials exist once.
+their ends, only cosmetic threads have their data, and folders such as the one of the
+materials exist once. Groups of aligned dimensions (`moAlignGroup_c`) can have the
+geometry of an empty sketch in front of them, but no other one.
+
+SolidWorks writes an object where it is needed first. If an equation needs a feature,
+such as the first sketch and its extrusion, the feature is therefore in
+`Contents/Config-N`. A sketch can be among the inputs of its extrusion there. The stream
+of the features then only has the number (u16) of the object, directly in front of the
+next feature of the tree. These features are read, too, and put at this place. If the
+numbers do not fit to exactly one feature each, the features without a place are left out
+and reported.
 
 The stream begins with the number of its first class (u32) and a u16. Files up to
 SolidWorks 2014 lack the number. All numbers are then tried, and what fits with one
@@ -192,6 +202,12 @@ shows it at each of them, but stores it once in `Contents/Config-N`: directly in
 front of the first `moEnvFolder_c`, a number (u16) is followed by as many
 parameters. They end with the u8 behind the value. The list can also have entries
 with a name like `D1`. Their use is not known, so they are left out.
+
+A feature that uses such a dimension has the object that shows it and the number of its
+uses (u32), but only the number (u16) of the parameter. Each entry of the list takes two
+numbers behind that of its class. The dimension counts if the class of the object fits to
+its value. If this class is not known, the value has to follow within 1000 bytes: u32
+`ffffffff`, the value, 16 bytes and the value again.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions.
@@ -259,6 +275,15 @@ An extruded boss or cut has an object `moEndSpec_c`:
 | 14 | u16, zero |
 | 16 | u32, end condition as in `swEndConditions_e` |
 | 20 | u32, end condition of the second direction |
+
+If the user has selected a direction, an object `moDirectionSpec_c` replaces the first
+u16: u32 one, u16 one, a reference as described below and u32 three. The fields from byte 2 on
+follow. The size of the reference is not known, so they are searched, and only count if
+they fit at a single place.
+
+The number of the class `moEndSpec_c` is not always known. The fields then have to fit.
+Two blind directions are all zero and prove nothing on their own. They count if the object
+behind them has the same class as the one behind other ends in the stream.
 
 The start is in an object `moFromEndSpec_c`. In front of it are a u32 zero and three
 u32 that are 0 or 1. The first of them is 1 if a boss is merged with the bodies that it
@@ -1070,7 +1095,7 @@ The position of a plane sketch is stored behind the curves:
 
 | Contents |
 | --- |
-| u32 number of the feature with the plane, u32 time, u16 zero |
+| u32 number of the feature with the plane, u32 time, u16 mostly zero |
 | u32, 3 for the front plane, 2 top, 1 right, else 0 |
 | u8, 1 if a rotation follows |
 | the rotation R (9 f64, row by row), if there is one |
@@ -1079,7 +1104,8 @@ The position of a plane sketch is stored behind the curves:
 A point s of the sketch is at R (s - t) in the part. Other objects have the same
 fields. That of the sketch is followed by 3 zeros, a u32 from 1 to 8 and a small
 negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, the
-position is unknown.
+position is unknown. If the sketch is on a face in the front plane, all fields except for
+the last f64 can be zero. This only counts if no other position is found.
 
 ### Selected contours
 

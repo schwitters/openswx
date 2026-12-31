@@ -140,7 +140,8 @@ using AllowedClasses = std::map<uint32_t, std::set<std::string_view>>;
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<KnownObject>& objects,
-    uint32_t first_number = kFirstNumberOfPart);
+    uint32_t first_number = kFirstNumberOfPart,
+    const AllowedClasses& allowed = {});
 
 /// The classes that a stream uses. Refers to objects of the caller.
 struct StreamClasses {

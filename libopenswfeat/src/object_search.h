@@ -25,7 +25,7 @@ struct ObjectOwner {
   /// False only if the class is known to be one without such objects.
   bool can_own = false;
   /// Stored inside the feature in front of it, whose objects can follow. This
-  /// can be a thread or the sketch of a simple hole.
+  /// can be a thread or a sketch.
   bool is_inside = false;
 };
 
