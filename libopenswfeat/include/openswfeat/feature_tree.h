@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "openswfeat/body_operation.h"
 #include "openswfeat/dimension.h"
 #include "openswfeat/edge.h"
 #include "openswfeat/equation.h"
@@ -122,6 +123,12 @@ struct Feature {
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
   std::optional<Shell> shell;
+  /// What a feature does with whole bodies. Each is absent for other features.
+  /// What is not certain is reported as
+  /// LimitationCode::kIncompleteBodyOperations.
+  std::optional<CombineBodies> combine_bodies;
+  std::optional<MoveCopyBodies> move_copy_bodies;
+  std::optional<DeleteBodies> delete_bodies;
   /// The sketches that an extrusion, revolution, rib, base flange, sketched
   /// bend, helix, hole, sweep or loft starts from. Empty for other features.
   /// What is not certain is missing and reported as
@@ -232,6 +239,9 @@ enum class LimitationCode {
   /// The faces, thicknesses or directions of some shells of a configuration are
   /// not certain.
   kIncompleteShells,
+  /// The bodies, transforms or operations of some features that combine, move,
+  /// copy or delete bodies are not certain.
+  kIncompleteBodyOperations,
   /// Some reference planes, axes, points and coordinate systems of a
   /// configuration cannot be read.
   kUnreadableReferenceGeometry,

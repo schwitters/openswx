@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -89,6 +89,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
 | Reference planes, axes, points and coordinate systems | Read as points and directions in the part. How planes, axes and points were made is read if it was seen in SolidWorks 2025. What they refer to is read, see [Parents](#parents-of-reference-geometry). Some coordinate systems are not certain, see [below](#points-and-coordinate-systems) |
+| Combined, moved, copied and deleted bodies | Read: the operation, the transform, the number of copies and the selected bodies. What is not certain is absent and reported, as are most of these values in files of older versions. See [Operations on bodies](#operations-on-bodies) |
 | Bodies that a feature changes | Read as the feature that made each body or was the last to change it, with the number of bodies that result. Not read is whether the user selected the bodies or left the choice to SolidWorks. Most fillets, chamfers and shells do not list their bodies. What is not certain is counted as unreadable |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
@@ -752,6 +753,46 @@ removed face is no longer part of the body, but its steps tell which one it was.
 
 This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
 in `verification/shells-001` of the test data.
+
+## Operations on bodies
+
+These features select whole bodies. A selected body is a reference with the faces that
+it had, followed by zeros and
+
+| Contents | Meaning |
+| --- | --- |
+| u32, u32 each | Number of ids and the ids. The first one is that of the body |
+| `ffffffff`, 2 u32 | Files of older versions can have another number instead of the first one |
+
+The ids are those behind the list of the bodies that result from a feature. A feature
+with several bodies and a different number of ids does not tell which one has which.
+
+| Feature | Contents |
+| --- | --- |
+| `moCombineBodies_c` | The bodies are those that the feature changes, for a subtraction with the main body first. Behind the last one: u32, u32 zero, u32 operation: 0 add, 1 subtract, 2 common |
+| `moDeleteBody_c` | u16 number of bodies, the bodies, u32 mode: 0 delete, 1 keep |
+| `moMoveCopyBody_c` | The mates that place the bodies, u16 number of bodies, the bodies, the transform |
+
+The transform has these fields:
+
+| Offset | Contents |
+| --- | --- |
+| 0 | 9 f64: Rotation row by row, for a point as a row that is multiplied from the left. The library returns the one for a point as a column |
+| 72 | 2 u32 |
+| 80 | 3 f64: Translation behind the rotation |
+| 104 | f64 one, 8 zeros |
+| 120 | 3 f64: Centre of the rotation that the user has entered, 4 zeros |
+| 148 | 3 f64: Angles about x, y and z in the order in which they are applied |
+| 172 | 3 f64: Distances that the user has entered |
+| 196 | u32 one for copies, u32 number of copies |
+
+The first two fields are the whole movement, also if it comes from mates or an edge.
+Some features with mates move nothing according to them. It is not known whether that is
+the result of the mates, so this is reported.
+
+This was compared with the API of SolidWorks 2025 and with the places of the resulting
+bodies for 11 synthetic features. The parts are in `verification/body-operations-001` of
+the test data.
 
 ## Sketches
 

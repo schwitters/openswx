@@ -678,6 +678,50 @@ void PrintShell(const Feature& feature) {
   }
 }
 
+void PrintSelectedBodies(const Feature& feature, const char* label,
+                         const openswfeat::SelectedBodies& selected) {
+  for (const auto& body : selected.bodies)
+    std::cout << label << "\t" << feature.id.value << "\t"
+              << body.feature_id.value << "\t" << body.position << "\n";
+  if (selected.unreadable > 0)
+    std::cout << "unreadable bodies\t" << feature.id.value << "\t"
+              << selected.unreadable << "\n";
+}
+
+void PrintCombineBodies(const Feature& feature) {
+  if (!feature.combine_bodies) return;
+  const auto& combine = *feature.combine_bodies;
+  std::cout << "combine\t" << feature.id.value << "\t"
+            << ToString(combine.operation) << "\n";
+  if (combine.target)
+    std::cout << "target body\t" << feature.id.value << "\t"
+              << combine.target->feature_id.value << "\t"
+              << combine.target->position << "\n";
+  PrintSelectedBodies(feature, "combined body", combine.tools);
+}
+
+void PrintMoveCopyBodies(const Feature& feature) {
+  if (!feature.move_copy_bodies) return;
+  const auto& move = *feature.move_copy_bodies;
+  if (move.transform) {
+    std::cout << (move.copies ? "copy bodies\t" : "move bodies\t")
+              << feature.id.value;
+    if (move.copies) std::cout << "\t" << *move.copies;
+    for (const auto& row : move.transform->rotation)
+      std::cout << "\t"
+                << VectorText(openswfeat::Point{row[0], row[1], row[2]});
+    std::cout << "\t" << VectorText(move.transform->translation) << "\n";
+  }
+  PrintSelectedBodies(feature, "moved body", move.bodies);
+}
+
+void PrintDeleteBodies(const Feature& feature) {
+  if (!feature.delete_bodies) return;
+  std::cout << "delete bodies\t" << feature.id.value << "\t"
+            << ToString(feature.delete_bodies->mode) << "\n";
+  PrintSelectedBodies(feature, "selected body", feature.delete_bodies->bodies);
+}
+
 void PrintUsedSketches(const Feature& feature) {
   for (const auto& sketch : feature.sketches)
     std::cout << "uses sketch\t" << feature.id.value << "\t" << sketch.id.value
@@ -885,6 +929,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompletePatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
+         code == LimitationCode::kIncompleteBodyOperations ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
@@ -927,6 +972,9 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintMirror(feature);
     PrintSheetMetal(feature);
     PrintShell(feature);
+    PrintCombineBodies(feature);
+    PrintMoveCopyBodies(feature);
+    PrintDeleteBodies(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);
   }

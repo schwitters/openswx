@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include "body_operation_stream.h"
 #include "body_stream.h"
 #include "class_numbers.h"
 #include "contour_stream.h"
@@ -49,6 +50,9 @@ namespace openswfeat::internal {
 namespace {
 
 constexpr std::string_view kHoleClass = "moHoleWzd_c";
+constexpr std::string_view kCombineClass = "moCombineBodies_c";
+constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
+constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
@@ -433,9 +437,9 @@ bool HasUnreadableBodies(const Feature& feature) {
 // agree.
 //
 // @param stored The features in the order of the stream.
-void ReadBodies(std::span<const uint8_t> data,
-                const std::vector<StoredFeature>& stored,
-                FeatureStream& result) {
+BodyReader ReadBodies(std::span<const uint8_t> data,
+                      const std::vector<StoredFeature>& stored,
+                      FeatureStream& result) {
   // Lists that are this close to a name are those of the feature, as a sketch
   // or thread has other data there.
   constexpr std::size_t kMaxOwnDistance = 400;
@@ -467,6 +471,65 @@ void ReadBodies(std::span<const uint8_t> data,
   }
   result.unreadable_bodies = static_cast<std::size_t>(
       std::ranges::count_if(result.features, HasUnreadableBodies));
+  return reader;
+}
+
+bool IsBodyOperation(const Feature& feature) {
+  const std::string_view name = feature.class_name;
+  return name == kCombineClass || name == kMoveCopyClass ||
+         name == kDeleteBodyClass;
+}
+
+bool HasIncompleteBodyOperation(const Feature& feature) {
+  const auto is_incomplete = [](const auto& value) {
+    return value && !IsComplete(*value);
+  };
+  return is_incomplete(feature.combine_bodies) ||
+         is_incomplete(feature.move_copy_bodies) ||
+         is_incomplete(feature.delete_bodies);
+}
+
+// Reads what features do with whole bodies. Those that are stored several times
+// must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadBodyOperations(std::span<const uint8_t> data,
+                        const StreamClasses& classes, const FaceReader& faces,
+                        const BodyReader& bodies,
+                        const std::vector<StoredFeature>& stored,
+                        FeatureStream& result) {
+  if (std::ranges::none_of(result.features, IsBodyOperation)) return;
+  const auto is_mate = [&](std::size_t i) {
+    return i < stored.size() &&
+           result.features[stored[i].feature_index].class_name.starts_with(
+               "moMate");
+  };
+  const auto keep_same = [](auto& known, const auto& value) {
+    if (known && *known != value)
+      known.emplace();
+    else
+      known = value;
+  };
+  const BodyOperationReader reader(data, classes, faces, bodies);
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    auto& feature = result.features[stored[i].feature_index];
+    if (!IsBodyOperation(feature)) continue;
+    // Mates that place the bodies are stored inside of the feature.
+    std::size_t last = i;
+    while (is_mate(last + 1)) ++last;
+    const BodyOperationPlace place{
+        stored[last].name_text,
+        last + 1 < stored.size() ? stored[last + 1].begin : data.size(),
+        last > i};
+    if (feature.class_name == kCombineClass)
+      keep_same(feature.combine_bodies, reader.ReadCombine(feature, place));
+    else if (feature.class_name == kMoveCopyClass)
+      keep_same(feature.move_copy_bodies, reader.ReadMove(feature, place));
+    else
+      keep_same(feature.delete_bodies, reader.ReadDeletion(place));
+  }
+  result.incomplete_body_operations = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, HasIncompleteBodyOperation));
 }
 
 // Reads where the reference geometry is. What is stored several times must
@@ -1361,7 +1424,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);
-  ReadBodies(data, stored, result);
+  const auto bodies = ReadBodies(data, stored, result);
+  ReadBodyOperations(data, stream_classes, faces, bodies, stored, result);
   ReadReferenceGeometry(data, stream_classes, stored, result);
   ReadParents(data, stream_classes, faces, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored,

@@ -41,7 +41,7 @@ std::vector<uint32_t> ReadNumbers(Cursor& in) {
 }
 
 std::optional<StoredBodies> ReadLists(Cursor in) {
-  constexpr std::size_t kZeros = 10, kNumberSize = 4;
+  constexpr std::size_t kZeros = 10;
   constexpr uint32_t kUsualKind = 3;
   in.Zeros(kZeros);
   if (in.U32() != 1) return std::nullopt;
@@ -56,7 +56,10 @@ std::optional<StoredBodies> ReadLists(Cursor in) {
   in.Zeros(2);
   const std::size_t id_count = in.U32();
   if (id_count < bodies.results.size()) return std::nullopt;
-  in.Skip(kNumberSize * id_count);
+  constexpr std::size_t kMaxIds = 100000;
+  if (id_count > kMaxIds) return std::nullopt;
+  bodies.ids.resize(id_count);
+  for (auto& id : bodies.ids) id = in.U32();
   const uint32_t kind = in.U32();
   if (kind != 0 && kind != kUsualKind) return std::nullopt;
   const uint32_t has_objects = in.U32();
@@ -94,10 +97,26 @@ FeatureBodies BodyReader::Resolve(const StoredBodies& stored,
   for (std::size_t i = 0; i < stored.results.size(); ++i) {
     BodyReference body = feature;
     body.position = i;
-    const auto [known, is_new] = bodies_.try_emplace(stored.results[i], body);
-    if (!is_new && known->second != body) known->second.reset();
+    Add(stored.results[i], body, bodies_);
   }
+  // With several bodies and more ids, it is not known which one has which.
+  if (stored.ids.size() == stored.results.size() || stored.results.size() == 1)
+    for (std::size_t i = 0; i < stored.ids.size(); ++i) {
+      BodyReference body = feature;
+      body.position = stored.results.size() == 1 ? 0 : i;
+      Add(stored.ids[i], body, by_id_);
+    }
   return result;
+}
+
+void BodyReader::Add(uint32_t key, const BodyReference& body, Bodies& bodies) {
+  const auto [known, is_new] = bodies.try_emplace(key, body);
+  if (!is_new && known->second != body) known->second.reset();
+}
+
+std::optional<BodyReference> BodyReader::FindId(uint32_t id) const {
+  const auto body = by_id_.find(id);
+  return body == by_id_.end() ? std::nullopt : body->second;
 }
 
 }  // namespace openswfeat::internal

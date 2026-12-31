@@ -442,6 +442,45 @@ TEST(FeatureJsonTest, WritesShells) {
   EXPECT_EQ(written["walls"][0]["face"]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesOperationsOnBodies) {
+  const openswfeat::BodyReference body{openswfeat::FeatureId{40}, 0, 1};
+  const Json written_body{{"feature", 40}, {"position", 1}};
+  const Json selected{{"bodies", Json::array({written_body})},
+                      {"unreadable", 2}};
+  Feature feature;
+  feature.combine_bodies = {
+      openswfeat::CombineOperation::kSubtract, body, {{body}, 2}};
+  feature.delete_bodies = {openswfeat::DeleteMode::kKeep, {{body}, 2}};
+  auto& move = feature.move_copy_bodies.emplace();
+  move.bodies = {{body}, 2};
+  move.transform = {{{{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}}, {0.1, 0.2, 0.3}};
+  move.copies = 3;
+  const Json written = PatternJson(feature);
+  EXPECT_EQ(written["combine_bodies"], (Json{{"operation", "subtract"},
+                                             {"target", written_body},
+                                             {"tools", selected}}));
+  EXPECT_EQ(written["delete_bodies"],
+            (Json{{"mode", "keep"}, {"selected", selected}}));
+  EXPECT_EQ(written["move_copy_bodies"]["transform"],
+            Json::parse("[[0,-1,0,0.1],[1,0,0,0.2],[0,0,1,0.3],[0,0,0,1]]"));
+  EXPECT_EQ(written["move_copy_bodies"]["copy"], true);
+  EXPECT_EQ(written["move_copy_bodies"]["copies"], 3);
+  EXPECT_EQ(written["move_copy_bodies"]["selected"], selected);
+}
+
+TEST(FeatureJsonTest, WritesNullForUnknownOperationsOnBodies) {
+  Feature feature;
+  feature.combine_bodies.emplace();
+  feature.move_copy_bodies.emplace();
+  feature.delete_bodies.emplace();
+  const Json written = PatternJson(feature);
+  EXPECT_TRUE(written["combine_bodies"]["operation"].is_null());
+  EXPECT_TRUE(written["combine_bodies"]["target"].is_null());
+  EXPECT_TRUE(written["delete_bodies"]["mode"].is_null());
+  for (const char* key : {"transform", "copy", "copies"})
+    EXPECT_TRUE(written["move_copy_bodies"][key].is_null()) << key;
+}
+
 TEST(FeatureJsonTest, WritesParametersOfSheetMetal) {
   Feature feature;
   auto& sheet = feature.sheet_metal.emplace();

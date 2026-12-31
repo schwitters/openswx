@@ -159,6 +159,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->incomplete_shells > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteShells, configuration.index});
+  if (stream->incomplete_body_operations > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteBodyOperations, configuration.index});
   if (stream->unreadable_reference_geometry > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableReferenceGeometry, configuration.index});
@@ -322,6 +325,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "sheet metal features without sizes, edges, faces or bends";
     case LimitationCode::kIncompleteShells:
       return "shells without faces, thicknesses or direction";
+    case LimitationCode::kIncompleteBodyOperations:
+      return "body operations without bodies, transform or operation";
     case LimitationCode::kUnreadableReferenceGeometry:
       return "unreadable reference geometry";
     case LimitationCode::kUnreadableParents:

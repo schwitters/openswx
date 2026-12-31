@@ -55,6 +55,8 @@ Json ToJson(const openswfeat::BendAllowance& allowance);
 Json ToJson(const openswfeat::BendRelief& relief);
 Json ToJson(const openswfeat::UsedBend& bend);
 Json ToJson(const openswfeat::ShellWall& wall);
+Json ToJson(const openswfeat::BodyReference& body);
+Json ToJson(const openswfeat::BodyTransform& transform);
 Json ToJson(const openswfeat::EquationSymbol& symbol);
 Json ToJson(const openswfeat::Equation& equation);
 Json ToJson(const openswfeat::Equations& equations);
@@ -709,14 +711,57 @@ Json ToJson(const openswfeat::CoordinateSystem& system) {
           {"z_axis", ToJson(system.z_axis)}};
 }
 
+Json ToJson(const openswfeat::BodyReference& body) {
+  return {{"feature", body.feature_id.value}, {"position", body.position}};
+}
+
 Json ToJson(const openswfeat::FeatureBodies& bodies) {
-  Json changed = Json::array();
-  for (const auto& body : bodies.changed)
-    changed.push_back(
-        {{"feature", body.feature_id.value}, {"position", body.position}});
   return {{"result_count", bodies.result_count},
-          {"changed", std::move(changed)},
+          {"changed", ListToJson(bodies.changed)},
           {"unreadable", bodies.unreadable}};
+}
+
+Json ToJson(const openswfeat::SelectedBodies& selected) {
+  return {{"bodies", ListToJson(selected.bodies)},
+          {"unreadable", selected.unreadable}};
+}
+
+// Null if the mode or operation is not certain.
+template <typename T>
+Json KnownToJson(T value) {
+  return value == T::kUnknown ? Json(nullptr) : Json(ToString(value));
+}
+
+Json ToJson(const openswfeat::CombineBodies& combine) {
+  return {{"operation", KnownToJson(combine.operation)},
+          {"target", OptionalToJson(combine.target)},
+          {"tools", ToJson(combine.tools)}};
+}
+
+// As a matrix of 4 rows with 4 numbers, for a point as a column.
+Json ToJson(const openswfeat::BodyTransform& transform) {
+  const auto& [x, y, z] = transform.translation;
+  const std::array<double, 3> translation{x, y, z};
+  Json matrix = Json::array();
+  for (std::size_t i = 0; i < translation.size(); ++i) {
+    const auto& row = transform.rotation[i];
+    matrix.push_back({row[0], row[1], row[2], translation[i]});
+  }
+  matrix.push_back({0, 0, 0, 1});
+  return matrix;
+}
+
+Json ToJson(const openswfeat::MoveCopyBodies& move) {
+  return {
+      {"transform", OptionalToJson(move.transform)},
+      {"copy", move.transform ? Json(move.copies.has_value()) : Json(nullptr)},
+      {"copies", move.copies ? Json(*move.copies) : Json(nullptr)},
+      {"selected", ToJson(move.bodies)}};
+}
+
+Json ToJson(const openswfeat::DeleteBodies& deletion) {
+  return {{"mode", KnownToJson(deletion.mode)},
+          {"selected", ToJson(deletion.bodies)}};
 }
 
 Json ToJson(const openswfeat::RepeatedFeatures& repeated) {
@@ -772,6 +817,12 @@ Json ToJson(const Feature& feature) {
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
+  if (feature.combine_bodies)
+    json["combine_bodies"] = ToJson(*feature.combine_bodies);
+  if (feature.move_copy_bodies)
+    json["move_copy_bodies"] = ToJson(*feature.move_copy_bodies);
+  if (feature.delete_bodies)
+    json["delete_bodies"] = ToJson(*feature.delete_bodies);
   if (!feature.sketches.empty())
     json["sketches"] = ListToJson(feature.sketches);
   if (!feature.dimensions.empty())
