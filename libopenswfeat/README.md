@@ -95,7 +95,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
 | End conditions of hole wizard holes | Read |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
-| End conditions of simple holes | Not read |
+| Simple holes | Read: the diameter, end condition, depth, end reference, offset and draft. What is not certain is absent and reported. See [Simple holes](#simple-holes) |
 | Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. Copies without a text refer to their original. What is not certain is counted as unreadable |
 | Assemblies and drawings | Not supported |
 
@@ -251,13 +251,19 @@ The drafts are between both objects, too:
 | 12 | u8 zero, u8 one, u16 zero, f64 |
 | 8 | u32 for each direction, 1 if it has a draft |
 | 8 | u32 for each direction, 1 if the draft is outward. The section then becomes larger away from the sketch |
-| 8 | Not known |
+| 4 | u32, 1 or 0 for an offset from a surface, see below |
+| 4 | Not known |
 | | For each direction the object that shows the angle, or a u16 zero |
 
 Without dimensions, these fields begin 72 bytes in front of the `moFromEndSpec_c`.
 Otherwise, they are found by the dimension behind them. The dimension can remain if the
 draft has been switched off. The angles are the dimensions D3 and D4 of the feature. An
 angle is absent if this dimension has another name or does not exist.
+
+An offset from a surface can be reversed, and the surface can be translated instead of
+taking the same distance everywhere. If both are chosen, the u32 above and the one that
+begins 32 bytes in front of the `moFromEndSpec_c` are 1. It has not been examined which
+one belongs to which option. The options are thus only known if both are the same.
 
 A thin feature has an object `moThinSpec_c` behind the `moFromEndSpec_c`, or behind the
 `moRevEndSpec_c` of a [revolution](#revolutions). It begins with two objects that show
@@ -753,6 +759,20 @@ removed face is no longer part of the body, but its steps tell which one it was.
 
 This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
 in `verification/shells-001` of the test data.
+
+## Simple holes
+
+A simple hole (`moSketchHole`) is stored like an [extruded cut](#extrusions). The sketch
+with its circle is inside of the hole, in front of the `moEndSpec_c`. Everything behind
+the sketch belongs to the hole.
+
+The diameter is that of the circle. It is absent if a dimension of the circle has another
+value, which was found in an older file. The only length of the hole is its depth or the
+offset from a surface. Its name is D1, or D2 in files where the sketch has D1. The angle
+of the draft is D3.
+
+This was compared with the API of SolidWorks 2025 for 10 synthetic holes. The part is in
+`verification/simple-holes-001` of the test data.
 
 ## Operations on bodies
 

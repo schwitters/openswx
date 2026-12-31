@@ -245,6 +245,7 @@ struct Drafts {
 };
 
 constexpr std::size_t kDraftsSize = 36;  // up to the first dimension
+constexpr std::size_t kOffsetFlag = 28;  // see ReadOffset
 
 // Fails if the fields do not fit.
 std::optional<Drafts> ReadDraftFields(std::span<const uint8_t> data,
@@ -256,7 +257,7 @@ std::optional<Drafts> ReadDraftFields(std::span<const uint8_t> data,
   in.Zeros(2);
   const double length = in.F64();
   const std::array<uint32_t, 4> flags{in.U32(), in.U32(), in.U32(), in.U32()};
-  in.Skip(8);
+  in.Skip(kDraftsSize - kOffsetFlag);
   if (!in.ok() || !(std::abs(length) <= kMaxLength) ||
       std::ranges::any_of(flags, [](uint32_t flag) { return flag > 1; }))
     return std::nullopt;
@@ -278,10 +279,10 @@ bool HasDimensionsOfDrafts(std::span<const uint8_t> data, std::size_t at,
   return in.ok() && StartsDimension(data, in.at());
 }
 
-// Finds the drafts of the extrusion that is stored from `begin` up to its
-// moFromEndSpec_c at `end`.
-Drafts FindDrafts(std::span<const uint8_t> data, std::size_t begin,
-                  std::size_t end) {
+// Finds the fields of the drafts of the extrusion that is stored from `begin`
+// up to its moFromEndSpec_c at `end`.
+std::optional<std::size_t> FindDrafts(std::span<const uint8_t> data,
+                                      std::size_t begin, std::size_t end) {
   // Without dimensions, the fields are always at the same place.
   constexpr std::size_t kSizeWithoutDimensions = 72;
   constexpr Drafts kNoDrafts{{DraftType::kNone}, {DraftType::kNone}};
@@ -290,17 +291,34 @@ Drafts FindDrafts(std::span<const uint8_t> data, std::size_t begin,
     const std::size_t at = end - kSizeWithoutDimensions;
     Cursor behind(data, at + kDraftsSize);
     behind.Zeros(2 * sizeof(uint16_t));
-    if (behind.ok() && ReadDraftFields(data, at) == kNoDrafts) return kNoDrafts;
+    if (behind.ok() && ReadDraftFields(data, at) == kNoDrafts) return at;
   }
-  std::optional<Drafts> result;
+  std::optional<std::size_t> result;
   for (std::size_t at = begin; at + kDraftsSize < end; ++at) {
     const auto drafts = ReadDraftFields(data, at);
     if (!drafts || !HasDimensionsOfDrafts(data, at + kDraftsSize, *drafts))
       continue;
-    if (result) return {};
-    result = drafts;
+    if (result) return std::nullopt;
+    result = at;
   }
-  return result.value_or(Drafts{});
+  return result;
+}
+
+// Reads how the offset from a surface is applied:
+//
+//   u32 at the end of the fields of the drafts, and
+//   u32 at 32 bytes in front of the moFromEndSpec_c
+//
+// Both are one if the offset is reversed and the surface is translated. It is
+// not proved which one belongs to which option, so they must be the same.
+std::optional<SurfaceOffset> ReadOffset(std::span<const uint8_t> data,
+                                        std::size_t drafts, std::size_t start) {
+  constexpr std::size_t kSizeBefore = 32;
+  const uint32_t first = U32At(data, drafts + kOffsetFlag);
+  const uint32_t second = U32At(data, start - kSizeBefore);
+  if (first > 1 || first != second) return std::nullopt;
+  return SurfaceOffset{.is_reversed = first == 1,
+                       .translates_surface = first == 1};
 }
 
 // Whether the result is merged, from the fields in front of a moFromEndSpec_c.
@@ -329,7 +347,12 @@ void ReadAttributes(std::span<const uint8_t> data,
   const auto& start = *std::ranges::find_if(starts, is_inside);
 
   extrusion.merges_result = ReadMerge(data, start.begin);
-  const auto drafts = FindDrafts(data, at, start.begin);
+  Drafts drafts;
+  if (const auto found = FindDrafts(data, at, start.begin)) {
+    drafts = ReadDraftFields(data, *found).value_or(Drafts{});
+    if (extrusion.end == EndCondition::kOffsetFromSurface)
+      extrusion.end_offset = ReadOffset(data, *found, start.begin);
+  }
   extrusion.draft = drafts.first;
   // The draft of a direction that is not used has no meaning.
   extrusion.second_draft =
@@ -416,6 +439,7 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
     keep_same(known->second.second_end_reference,
               extrusion.second_end_reference);
     keep_same(known->second.start_reference, extrusion.start_reference);
+    keep_same(known->second.end_offset, extrusion.end_offset);
     keep_same(known->second.merges_result, extrusion.merges_result);
     keep_same(known->second.draft, extrusion.draft);
     keep_same(known->second.second_draft, extrusion.second_draft);

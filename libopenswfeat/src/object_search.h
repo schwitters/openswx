@@ -24,8 +24,9 @@ struct ObjectOwner {
   std::size_t feature_index = 0;
   /// False only if the class is known to be one without such objects.
   bool can_own = false;
-  /// Threads can be stored inside the feature that they belong to.
-  bool is_thread = false;
+  /// Stored inside the feature in front of it, whose objects can follow. This
+  /// can be a thread or the sketch of a simple hole.
+  bool is_inside = false;
 };
 
 /// The start of an object.
@@ -44,15 +45,15 @@ struct Tag {
                                         std::size_t begin, std::size_t end,
                                         const ClassNumberRange& range);
 
-/// Finds the last feature before a position, but not a thread.
+/// Finds the last feature before a position that is not inside another one.
 ///
 /// @param owners In the order of the stream.
 /// @return Nothing if there is none that can own the object.
 [[nodiscard]] const ObjectOwner* FindOwner(
     const std::vector<ObjectOwner>& owners, std::size_t at);
 
-/// Where the next feature begins that is not a thread, or the end of the
-/// stream.
+/// Where the next feature begins that is not inside another one, or the end of
+/// the stream.
 [[nodiscard]] std::size_t FindNextFeature(
     std::span<const uint8_t> data, const std::vector<ObjectOwner>& owners,
     std::size_t at);

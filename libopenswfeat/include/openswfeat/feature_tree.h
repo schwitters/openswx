@@ -28,6 +28,7 @@
 #include "openswfeat/revolution.h"
 #include "openswfeat/sheet_metal.h"
 #include "openswfeat/shell.h"
+#include "openswfeat/simple_hole.h"
 #include "openswfeat/sketch.h"
 #include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
@@ -123,6 +124,9 @@ struct Feature {
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
   std::optional<Shell> shell;
+  /// Only for simple holes. What is not certain is reported as
+  /// LimitationCode::kIncompleteSimpleHoles.
+  std::optional<SimpleHole> simple_hole;
   /// What a feature does with whole bodies. Each is absent for other features.
   /// What is not certain is reported as
   /// LimitationCode::kIncompleteBodyOperations.
@@ -239,6 +243,8 @@ enum class LimitationCode {
   /// The faces, thicknesses or directions of some shells of a configuration are
   /// not certain.
   kIncompleteShells,
+  /// The ends, sizes or drafts of some simple holes are not certain.
+  kIncompleteSimpleHoles,
   /// The bodies, transforms or operations of some features that combine, move,
   /// copy or delete bodies are not certain.
   kIncompleteBodyOperations,

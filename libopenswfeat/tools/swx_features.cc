@@ -217,6 +217,14 @@ void PrintAxis(const Feature& feature, const openswfeat::RevolutionAxis& axis) {
             << VectorText(origin) << "\t" << VectorText(direction) << "\n";
 }
 
+void PrintOffset(const Feature& feature,
+                 const std::optional<openswfeat::SurfaceOffset>& offset) {
+  if (offset)
+    std::cout << "surface offset\t" << feature.id.value << "\t"
+              << (offset->is_reversed ? "reversed" : "-") << "\t"
+              << (offset->translates_surface ? "translated" : "-") << "\n";
+}
+
 void PrintExtrusion(const Feature& feature) {
   if (!feature.extrusion) return;
   const auto& extrusion = *feature.extrusion;
@@ -228,6 +236,7 @@ void PrintExtrusion(const Feature& feature) {
             << ToString(extrusion.start) << "\t" << StartDirection(extrusion)
             << "\n";
   PrintReference(feature, "end", extrusion.end_reference);
+  PrintOffset(feature, extrusion.end_offset);
   PrintReference(feature, "second end", extrusion.second_end_reference);
   PrintReference(feature, "start", extrusion.start_reference);
   PrintMerge(feature, extrusion.merges_result);
@@ -367,6 +376,19 @@ void PrintHole(const Feature& feature) {
   PrintReference(feature, "end", hole.end_reference);
   if (hole.dimensions) PrintHoleDimensions(feature, *hole.dimensions);
   if (hole.start) PrintParent(feature, "hole start", *hole.start);
+}
+
+void PrintSimpleHole(const Feature& feature) {
+  if (!feature.simple_hole) return;
+  const auto& hole = *feature.simple_hole;
+  std::cout << "simple hole\t" << feature.id.value << "\t" << ToString(hole.end)
+            << "\t" << (hole.is_reversed ? "reversed" : "-") << "\n";
+  PrintHoleSize(feature, "diameter", hole.diameter);
+  PrintHoleSize(feature, "depth", hole.depth);
+  PrintHoleSize(feature, "offset", hole.offset_distance);
+  PrintReference(feature, "end", hole.end_reference);
+  PrintOffset(feature, hole.offset);
+  PrintDraft(feature, "end", hole.draft);
 }
 
 void PrintEdges(const Feature& feature,
@@ -929,6 +951,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompletePatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
+         code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
@@ -958,6 +981,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     if (!options.dimensions) continue;
     PrintExtrusion(feature);
     PrintHole(feature);
+    PrintSimpleHole(feature);
     PrintThread(feature);
     PrintRevolution(feature);
     if (feature.replaced_edges) PrintEdges(feature, *feature.replaced_edges);

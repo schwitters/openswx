@@ -56,6 +56,9 @@ struct DimensionOwner {
   bool is_folder = false;
   bool is_sketch = false;
   bool is_shell = false;
+  /// Only for the sketch inside a simple hole: Index of the hole in the result.
+  /// Its dimensions follow the sketch.
+  std::optional<std::size_t> simple_hole = std::nullopt;
 };
 
 struct OwnedDimensions {

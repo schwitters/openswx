@@ -80,6 +80,16 @@ struct Draft {
   bool operator==(const Draft&) const = default;
 };
 
+/// How a feature with EndCondition::kOffsetFromSurface ends.
+struct SurfaceOffset {
+  /// The end is on the other side of the surface.
+  bool is_reversed = false;
+  /// The end is the moved surface, and not a surface with the same distance
+  /// everywhere.
+  bool translates_surface = false;
+  bool operator==(const SurfaceOffset&) const = default;
+};
+
 struct Extrusion {
   EndCondition end = EndCondition::kUnknown;
   /// Present if the feature is extruded to both sides of its sketch.
@@ -95,7 +105,10 @@ struct Extrusion {
   std::optional<bool> is_start_offset_reversed = std::nullopt;
   /// Absent if there is none, or if it cannot be read for certain.
   std::optional<LimitReference> end_reference = std::nullopt;
-  /// The same for the second direction.
+  /// Only for the first direction and EndCondition::kOffsetFromSurface. Absent
+  /// if it cannot be read for certain. The distance is a dimension.
+  std::optional<SurfaceOffset> end_offset = std::nullopt;
+  /// The same as `end_reference` for the second direction.
   std::optional<LimitReference> second_end_reference = std::nullopt;
   /// The same for the start.
   std::optional<LimitReference> start_reference = std::nullopt;

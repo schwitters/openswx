@@ -36,6 +36,8 @@ struct FeatureStream {
   std::size_t incomplete_sheet_metal = 0;
   /// Number of the shells of which some values are not certain.
   std::size_t incomplete_shells = 0;
+  /// Number of the simple holes of which some values are not certain.
+  std::size_t incomplete_simple_holes = 0;
   /// Number of the features that combine, move, copy or delete bodies and of
   /// which some values are not certain.
   std::size_t incomplete_body_operations = 0;

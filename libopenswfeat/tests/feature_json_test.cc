@@ -442,6 +442,29 @@ TEST(FeatureJsonTest, WritesShells) {
   EXPECT_EQ(written["walls"][0]["face"]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesSimpleHoles) {
+  Feature feature;
+  auto& hole = feature.simple_hole.emplace();
+  const Json unknown = PatternJson(feature)["simple_hole"];
+  for (const char* key :
+       {"diameter", "depth", "end_reference", "offset_distance", "offset"})
+    EXPECT_TRUE(unknown[key].is_null()) << key;
+  hole.diameter = 0.004;
+  hole.end = openswfeat::EndCondition::kOffsetFromSurface;
+  hole.offset_distance = 0.006;
+  hole.offset = {.is_reversed = true, .translates_surface = false};
+  hole.end_reference.emplace().feature_id = openswfeat::FeatureId{32};
+  hole.draft = {openswfeat::DraftType::kInward, 0.05};
+  const Json written = PatternJson(feature)["simple_hole"];
+  EXPECT_EQ(written["diameter"], 0.004);
+  EXPECT_EQ(written["offset_distance"], 0.006);
+  EXPECT_EQ(written["offset"],
+            (Json{{"reversed", true}, {"translates_surface", false}}));
+  EXPECT_EQ(written["end_reference"]["feature"], 32);
+  EXPECT_EQ(written["reversed"], false);
+  EXPECT_EQ(written["draft"]["angle"], 0.05);
+}
+
 TEST(FeatureJsonTest, WritesOperationsOnBodies) {
   const openswfeat::BodyReference body{openswfeat::FeatureId{40}, 0, 1};
   const Json written_body{{"feature", 40}, {"position", 1}};

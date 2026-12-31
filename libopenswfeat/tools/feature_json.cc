@@ -57,6 +57,7 @@ Json ToJson(const openswfeat::UsedBend& bend);
 Json ToJson(const openswfeat::ShellWall& wall);
 Json ToJson(const openswfeat::BodyReference& body);
 Json ToJson(const openswfeat::BodyTransform& transform);
+Json ToJson(const openswfeat::SurfaceOffset& offset);
 Json ToJson(const openswfeat::EquationSymbol& symbol);
 Json ToJson(const openswfeat::Equation& equation);
 Json ToJson(const openswfeat::Equations& equations);
@@ -186,6 +187,11 @@ Json ToJson(const openswfeat::RevolutionAxis& axis) {
            axis.feature_id ? Json(axis.feature_id->value) : Json(nullptr)}};
 }
 
+Json ToJson(const openswfeat::SurfaceOffset& offset) {
+  return {{"reversed", offset.is_reversed},
+          {"translates_surface", offset.translates_surface}};
+}
+
 Json ToJson(const openswfeat::Extrusion& extrusion) {
   return {
       {"start", ToString(extrusion.start)},
@@ -193,6 +199,7 @@ Json ToJson(const openswfeat::Extrusion& extrusion) {
       {"start_reference", OptionalToJson(extrusion.start_reference)},
       {"end", ToString(extrusion.end)},
       {"end_reference", OptionalToJson(extrusion.end_reference)},
+      {"end_offset", OptionalToJson(extrusion.end_offset)},
       {"second_end", NameToJson(extrusion.second_end)},
       {"second_end_reference", OptionalToJson(extrusion.second_end_reference)},
       {"reversed", extrusion.is_reversed},
@@ -250,6 +257,17 @@ Json ToJson(const openswfeat::Hole& hole) {
           {"start", OptionalToJson(hole.start)},
           {"end", ToString(hole.end)},
           {"end_reference", OptionalToJson(hole.end_reference)}};
+}
+
+Json ToJson(const openswfeat::SimpleHole& hole) {
+  return {{"diameter", NumberToJson(hole.diameter)},
+          {"end", ToString(hole.end)},
+          {"depth", NumberToJson(hole.depth)},
+          {"end_reference", OptionalToJson(hole.end_reference)},
+          {"offset_distance", NumberToJson(hole.offset_distance)},
+          {"offset", OptionalToJson(hole.offset)},
+          {"reversed", hole.is_reversed},
+          {"draft", ToJson(hole.draft)}};
 }
 
 Json ToJson(const openswfeat::ThreadPlacement& placement) {
@@ -817,6 +835,7 @@ Json ToJson(const Feature& feature) {
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
+  if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);
   if (feature.combine_bodies)
     json["combine_bodies"] = ToJson(*feature.combine_bodies);
   if (feature.move_copy_bodies)
@@ -978,6 +997,9 @@ void AddNodes(const std::vector<Feature>& features,
       AddNodes(*features[i].shell, faces, json[i]["shell"]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
+    if (const auto& hole = features[i].simple_hole)
+      AddNodes(hole->end_reference, faces,
+               json[i]["simple_hole"]["end_reference"]);
     if (const auto& hole = features[i].hole) {
       AddNodes(hole->end_reference, faces, json[i]["hole"]["end_reference"]);
       if (hole->start) AddNodes(*hole->start, faces, json[i]["hole"]["start"]);

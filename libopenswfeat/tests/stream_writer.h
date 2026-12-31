@@ -165,6 +165,9 @@ struct StoredDrafts {
   std::array<uint32_t, 4> flags{};
   /// Whether there is a dimension for each direction.
   std::array<bool, 2> has_dimension{};
+  /// Behind the flags, and behind the dimensions.
+  uint32_t offset = 0;
+  uint32_t moved_surface = 0;
 };
 
 struct StoredWall {
@@ -325,14 +328,16 @@ class ExtrusionWriter : public FeatureWriter {
     out.insert(out.end(), {0, 1, 0, 0});
     Number(0.25);
     for (const uint32_t flag : drafts.flags) AppendU32(out, flag);
-    AppendZeros(out, 8);
+    AppendU32(out, drafts.offset);
+    AppendZeros(out, 4);
     for (const bool has_dimension : drafts.has_dimension) {
       if (has_dimension)
         ShownDimension();
       else
         AppendU16(out, 0);
     }
-    AppendZeros(out, 20);
+    AppendU32(out, drafts.moved_surface);
+    AppendZeros(out, 16);
   }
 
   void Wall(const StoredWall& wall) {

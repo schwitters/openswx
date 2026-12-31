@@ -35,6 +35,7 @@
 #include "revolution_stream.h"
 #include "sheet_metal_stream.h"
 #include "shell_stream.h"
+#include "simple_hole.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
@@ -50,6 +51,7 @@ namespace openswfeat::internal {
 namespace {
 
 constexpr std::string_view kHoleClass = "moHoleWzd_c";
+constexpr std::string_view kSimpleHoleClass = "moSketchHole";
 constexpr std::string_view kCombineClass = "moCombineBodies_c";
 constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
@@ -210,6 +212,11 @@ bool IsExtrusionClass(std::string_view name) {
   return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
 }
 
+// Whether features of a class store their ends like an extrusion.
+bool HasExtrusion(std::string_view name) {
+  return IsExtrusionClass(name) || name == kSimpleHoleClass;
+}
+
 // Whether a feature can be stored inside the hole in front of it. Something
 // that can be the next hole is never a part.
 bool CanBePartOfHole(const Feature& feature) {
@@ -242,8 +249,34 @@ ObjectOwner ToObjectOwner(const Node& node, std::size_t feature_index,
           ? possible.empty() ||
                 std::any_of(possible.begin(), possible.end(), is_owner)
           : is_owner(feature.class_name);
-  owner.is_thread = feature.class_name.ends_with("CosmeticThread_c");
+  owner.is_inside = feature.class_name.ends_with("CosmeticThread_c");
   return owner;
+}
+
+// Marks the sketches inside of simple holes. The end of the hole and its
+// dimensions follow them.
+//
+// @param stored,ends,dimensions The same features in the order of the stream.
+void MarkSketchesOfSimpleHoles(const std::vector<Feature>& features,
+                               const std::vector<StoredFeature>& stored,
+                               std::vector<ObjectOwner>& ends,
+                               std::vector<DimensionOwner>& dimensions) {
+  // A thread has dimensions of its own.
+  const auto is_sketch = [](std::string_view name) {
+    return name.ends_with("ProfileFeature_c") || name == "moAlignGroup_c";
+  };
+  std::optional<std::size_t> hole;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    if (features[index].class_name == kSimpleHoleClass) {
+      hole = index;
+    } else if (hole && is_sketch(features[index].class_name)) {
+      ends[i].is_inside = true;
+      dimensions[i].simple_hole = hole;
+    } else {
+      hole.reset();
+    }
+  }
 }
 
 // A feature can only refer to features in front of it. Other numbers were not
@@ -292,7 +325,8 @@ void RemoveUnknownReferences(std::vector<Feature>& features,
   if (feature.hole) RemoveUnknownReference(known, feature.hole->end_reference);
 }
 
-// Completes extrusions and revolutions with what is stored elsewhere.
+// Completes extrusions and revolutions with what is stored elsewhere. Simple
+// holes are read as extrusions and get their own type here.
 void Complete(Feature& feature) {
   // The class also tells whether there is a wall.
   const auto check_wall = [&](ThinWall& wall) {
@@ -306,6 +340,12 @@ void Complete(Feature& feature) {
   if (auto& revolution = feature.revolution) {
     check_wall(revolution->wall);
     SetSizes(feature.dimensions, *revolution);
+  }
+  if (feature.class_name == kSimpleHoleClass) {
+    feature.simple_hole =
+        feature.extrusion ? ToSimpleHole(*feature.extrusion, feature.dimensions)
+                          : SimpleHole{};
+    feature.extrusion.reset();
   }
 }
 
@@ -430,7 +470,8 @@ std::optional<bool> IsInsideOther(const Feature& feature) {
 bool HasUnreadableBodies(const Feature& feature) {
   if (feature.bodies) return feature.bodies->unreadable > 0;
   return feature.suppression != Suppression::kSuppressed &&
-         (feature.extrusion || feature.revolution || feature.hole);
+         (feature.extrusion || feature.revolution || feature.hole ||
+          feature.simple_hole);
 }
 
 // Reads the bodies of all features. Those that are stored several times must
@@ -824,6 +865,18 @@ std::optional<ParentReference> ReadSketchPlane(
     is_first = false;
   }
   return result;
+}
+
+// Completes the simple holes with their sketches.
+void CompleteSimpleHoles(FeatureStream& result) {
+  for (auto& feature : result.features) {
+    if (!feature.simple_hole) continue;
+    const auto* profile =
+        FindSketch(result.features, feature, SketchRole::kProfile);
+    if (profile != nullptr && profile->sketch)
+      feature.simple_hole->diameter = FindDiameter(*profile->sketch);
+    if (!IsComplete(*feature.simple_hole)) ++result.incomplete_simple_holes;
+  }
 }
 
 // Completes the holes with what is stored in their sketches.
@@ -1381,13 +1434,14 @@ std::optional<FeatureStream> ReadFeatureStream(
         {node.feature.id, node.feature.name}, result.features.size());
     owners.push_back(ToOwner(node, known->second));
     extrusion_owners.push_back(
-        ToObjectOwner(node, known->second, IsExtrusionClass));
+        ToObjectOwner(node, known->second, HasExtrusion));
     revolution_owners.push_back(
         ToObjectOwner(node, known->second, IsRevolutionClass));
     stored.push_back(
         {node.object.begin, known->second, node.feature.source_offset});
     if (is_new) result.features.push_back(std::move(node.feature));
   }
+  MarkSketchesOfSimpleHoles(result.features, stored, extrusion_owners, owners);
   const auto earlier = FindDeclarations(configuration_data);
   auto dimensions =
       ReadDimensions(data, declarations, classes, earlier, named.parameters,
@@ -1431,6 +1485,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadSketches(data, stream_classes, faces, named.parameters, stored,
                of_equations, result);
   CompleteHoles(data, stream_classes, faces, specifications, stored, result);
+  CompleteSimpleHoles(result);
   return result;
 }
 

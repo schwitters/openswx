@@ -47,7 +47,7 @@ const ObjectOwner* FindOwner(const std::vector<ObjectOwner>& owners,
                                 });
   while (owner != owners.begin()) {
     --owner;
-    if (owner->is_thread) continue;
+    if (owner->is_inside) continue;
     return owner->can_own ? &*owner : nullptr;
   }
   return nullptr;
@@ -57,7 +57,7 @@ std::size_t FindNextFeature(std::span<const uint8_t> data,
                             const std::vector<ObjectOwner>& owners,
                             std::size_t at) {
   const auto next = std::ranges::find_if(owners, [&](const ObjectOwner& owner) {
-    return owner.begin > at && !owner.is_thread;
+    return owner.begin > at && !owner.is_inside;
   });
   return next == owners.end() ? data.size() : next->begin;
 }

@@ -501,15 +501,18 @@ DimensionStream ReadDimensions(
         FindOwner(owners, parameter,
                   known ? ReadNumber(data, parameter, value_class.quantity)
                         : std::nullopt);
-    // Behind a sketch, the dimension belongs to an object that is not known.
-    if (!owner || owners[*owner].is_sketch) {
+    // Behind a sketch, the dimension belongs to an object that is not known,
+    // except inside a simple hole.
+    if (!owner || (owners[*owner].is_sketch && !owners[*owner].simple_hole)) {
       ++result.without_feature;
       continue;
     }
     // The thickness of a shell is stored as a radius.
     if (owners[*owner].is_shell && value_class.form == DimensionForm::kRadius)
       value_class.form = DimensionForm::kDistance;
-    Add(result.features[owners[*owner].feature_index], parameter.name,
+    const std::size_t feature =
+        owners[*owner].simple_hole.value_or(owners[*owner].feature_index);
+    Add(result.features[feature], parameter.name,
         known ? ReadDimension(data, parameter, value_class) : std::nullopt);
   }
   // Which state of a parameter is the current one is not certain.
