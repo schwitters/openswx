@@ -318,6 +318,8 @@ Result<Implicit> ReadImplicit(const Model& model, const GeometryObject& source,
         Unsupported("Implicit section frame is not orthonormal"));
   return Result<Implicit>::Ok(out);
 }
+// Certified() needs pieces that are longer than this many tube radii.
+constexpr double kMinTubes = 2;
 bool Certified(const Implicit& implicit, const Cubic& p, Vector3 normal,
                double tube, uint64_t& checks) {
   constexpr uint64_t kPolynomialWork = 4096;
@@ -326,7 +328,8 @@ bool Certified(const Implicit& implicit, const Cubic& p, Vector3 normal,
   const double length = Length(chord);
   auto transverse = Cross(normal, chord);
   const double scale = Length(transverse);
-  if (!std::isfinite(length) || length <= 2 * tube || scale <= 0) return false;
+  if (!std::isfinite(length) || length <= kMinTubes * tube || scale <= 0)
+    return false;
   transverse = Scale(transverse, 1 / scale);
   // Each section is a regular graph over its chord; two opposite implicit
   // signs and a nonzero transverse derivative enclose its unique zero trace.
@@ -523,9 +526,25 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
     CurveEvaluation left, right;
     unsigned depth;
   };
+  const double tube = tolerance / 4;
+  // Chart points just beside the ends or each other would leave pieces that are
+  // too short for the certificate.
   std::vector<double> knots{first};
-  for (double t : chart.value().parameterization.parameters)
-    if (t > first + rounding && t < last - rounding) knots.push_back(t);
+  const auto start = sample(first), stop = sample(last);
+  if (!start.ok()) return Return::Err(start.error());
+  if (!stop.ok()) return Return::Err(stop.error());
+  auto before = start.value().position;
+  for (double t : chart.value().parameterization.parameters) {
+    if (!(t > first + rounding && t < last - rounding)) continue;
+    const auto at = sample(t);
+    if (!at.ok()) return Return::Err(at.error());
+    const auto& here = at.value().position;
+    if (Length(Sub(here, before)) <= kMinTubes * tube ||
+        Length(Sub(stop.value().position, here)) <= kMinTubes * tube)
+      continue;
+    knots.push_back(t);
+    before = here;
+  }
   knots.push_back(last);
   NurbsCurveGeometry curve;
   curve.axis.degree = 3;
@@ -551,7 +570,7 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
           Add(part.left.position, Scale(part.left.first_derivative, h)),
           Sub(part.right.position, Scale(part.right.first_derivative, h)),
           part.right.position};
-      if (Certified(implicit.value(), p, normal, tolerance / 4, checks)) {
+      if (Certified(implicit.value(), p, normal, tube, checks)) {
         if (curve.controls.values.size() > 300000)
           return Return::Err({ErrorCode::kResourceLimit, 0,
                               "Implicit section control limit exceeded"});

@@ -94,7 +94,7 @@ ModelFixture SectionFixture(bool torus, double major = 3, double minor = 1) {
 }
 Result<internal::IntersectionCurveRecovery> Recover(
     bool torus, uint64_t& checks, unsigned invalid = 0, bool partial = false,
-    double major = 3, double minor = 1) {
+    double major = 3, double minor = 1, double beside = 0) {
   using Return = Result<internal::IntersectionCurveRecovery>;
   auto fixture = SectionFixture(torus, major, minor);
   if (invalid >= 12 && invalid < 20) {
@@ -132,6 +132,12 @@ Result<internal::IntersectionCurveRecovery> Recover(
   if (partial) {
     first = std::lerp(first, last, .1);
     last = std::lerp(first, last, .9);
+  }
+  if (beside > 0) {
+    // The edge starts and ends just beside inner points of the chart.
+    const auto& parameters = chart.value().parameterization.parameters;
+    first = parameters[1] - beside;
+    last = parameters[parameters.size() - 2] + beside;
   }
   std::array<BoundFinGeometry, 2> fins{
       BoundFinGeometry{{NodeId{50},
@@ -227,6 +233,24 @@ TEST(ImplicitSection, ReconstructsTorusAndConeSectionsFromSupports) {
         }
       }
     }
+}
+TEST(ImplicitSection, AcceptsEndsJustBesideChartPoints) {
+  // The tolerance is 1e-7. Pieces up to a half of it are too short to certify.
+  for (const double beside : {1e-9, 1e-8, 4e-8, 6e-8, 1e-6}) {
+    uint64_t checks = 10000000;
+    const auto result = Recover(true, checks, 0, false, 3, 1, beside);
+    ASSERT_TRUE(result.ok()) << beside << ": " << result.error().message;
+    const auto& spline = std::get<NurbsCurveGeometry>(result.value().geometry);
+    for (unsigned i = 0; i <= 300; ++i) {
+      const auto value =
+          EvaluateCurve(spline, std::lerp(spline.axis.knots.front(),
+                                          spline.axis.knots.back(), i / 300.));
+      ASSERT_TRUE(value.ok());
+      const auto p = value.value().position;
+      EXPECT_NEAR(.3 * p.x + p.z, 0, 1e-10);
+      EXPECT_NEAR(std::hypot(std::hypot(p.x, p.y) - 3, p.z), 1, 1e-7);
+    }
+  }
 }
 TEST(ImplicitSection, ReconstructsSectionsOfBarrels) {
   constexpr double kMajor = -1, kMinor = 3;
