@@ -10,8 +10,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "mate_entities.h"
 #include "mate_faces.h"
 #include "modern_file_builder.h"
 
@@ -55,6 +57,20 @@ struct Side {
   std::string faces;  // or else
   uint32_t feature = 0;
   std::string feature_name;
+  /// Whether the faces are those of an edge or a vertex.
+  bool is_between_faces = false;
+  bool is_origin = false;
+};
+
+// What was selected for a side of a mate.
+struct Entity {
+  MateReferenceKind kind = MateReferenceKind::kFace;
+  uint32_t feature = 0;
+  // Number of the object, 0 for the assembly itself.
+  uint32_t component = 0;
+  bool is_new_component = false;
+  // Number of the class of a face or an edge.
+  uint32_t shape_class = 0x149;
 };
 
 struct MateData {
@@ -67,8 +83,7 @@ struct MateData {
   std::optional<double> value;
   std::vector<Side> sides = {};
   Class name_class{"", 5};
-  // Numbers of the selected features, or 0 for a face.
-  std::vector<uint32_t> selected = {};
+  std::vector<Entity> entities = {};
   uint32_t operands = 2;
   Class tolerance_class;
   uint32_t tolerance_kind = 0;
@@ -81,14 +96,86 @@ void AppendF64(Bytes& out, double value) {
   AppendU32(out, static_cast<uint32_t>(bits >> 32));
 }
 
-void AppendSelected(Bytes& out, uint32_t feature, Layout layout) {
-  constexpr uint32_t kVersion = 18000, kTime = 0x68f1769b;
-  out.push_back(1);
+// The bytes in front of what an entity refers to.
+void AppendMark(Bytes& out) {
   out.insert(out.end(), 16, uint8_t{0xff});
   AppendZeros(out, 20);
+}
+void AppendOwner(Bytes& out, const Entity& entity) {
+  for (const uint32_t number : {0x115, 0x10c, 0x180})
+    AppendU16(out, 0x8000 | number);
+  AppendU16(out, 2);
+  if (entity.is_new_component) {
+    AppendU16(out, 0x8181);
+    AppendZeros(out, 8);
+    AppendAll(out, {0xff, 0xfe, 0xff, 0});
+    AppendU32(out, 0xffffffff);
+  } else if (entity.component < 0x7fff) {
+    AppendU16(out, entity.component);
+  } else {
+    AppendU16(out, 0x7fff);
+    AppendU32(out, entity.component);
+  }
+  const bool is_own = entity.component == 0 && !entity.is_new_component;
+  AppendZeros(out, is_own ? 39 : 44);
+  AppendMark(out);
+}
+
+void AppendShape(Bytes& out, const Entity& entity) {
+  out.push_back(0);
+  AppendU16(out, 0x8000 | entity.shape_class);
+  const bool is_vertex = entity.kind == MateReferenceKind::kVertex;
+  AppendU32(out, is_vertex ? 0xffffffff : 1);
+  AppendU32(out, is_vertex ? 0xffffffff : 0);
+  AppendZeros(out, 40);
+}
+
+void AppendEntity(Bytes& out, const Entity& entity, Layout layout) {
+  constexpr uint32_t kVersion = 18000, kTime = 0x68f1769b;
+  AppendOwner(out, entity);
   if (layout == Layout::k2020) AppendU32(out, kVersion);
-  AppendU32(out, feature == 0 ? 0x81490000 : feature);
-  AppendU32(out, feature == 0 ? 1 : kTime);
+  if (entity.feature == 0) {
+    AppendShape(out, entity);
+    return;
+  }
+  AppendU32(out, entity.feature);
+  AppendU32(out, kTime);
+  switch (entity.kind) {
+    case MateReferenceKind::kPlane:
+      AppendU16(out, 0);
+      AppendU32(out, 3);
+      AppendU32(out, 1);
+      break;
+    case MateReferenceKind::kAxis:
+    case MateReferenceKind::kPoint:
+      AppendU16(out, 0);
+      AppendU32(out, 1);
+      AppendU32(out, 0);
+      AppendU16(out, kVersion);
+      AppendZeros(out, 14);
+      if (layout == Layout::k2020) AppendU32(out, 0xffffffff);
+      for (const double value : {0.0, 0.1, 0.02, 0.03, 0.04})
+        AppendF64(out, value);
+      if (entity.kind == MateReferenceKind::kAxis)
+        for (const double value : {0.6, 0.0, 0.8}) AppendF64(out, value);
+      break;
+    case MateReferenceKind::kCoordinateSystem:
+      AppendU16(out, 0);
+      for (const double value : {0.6, 0.8, 0.0, -0.8, 0.6, 0.0, 0.0, 0.0, 1.0})
+        AppendF64(out, value);
+      break;
+    case MateReferenceKind::kSketch:
+      AppendU16(out, 0x8108);
+      AppendU16(out, 12);
+      AppendU32(out, 0xffffffff);
+      AppendU32(out, 0);
+      AppendU32(out, 1);
+      break;
+    default:
+      AppendU16(out, 9);
+      break;
+  }
+  AppendZeros(out, 40);
 }
 
 void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
@@ -128,7 +215,18 @@ void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
     AppendU32(out, 0xffffffff);
     AppendU32(out, side.feature);
     AppendU32(out, 0);
-    if (!side.faces.empty()) AppendText(out, side.faces);
+    if (side.is_origin) {
+      out.resize(out.size() - 12);
+      out.insert(out.end(), 8, uint8_t{0xff});
+      AppendU32(out, 0);
+      AppendU32(out, side.feature);
+      AppendU32(out, 0);
+    }
+    if (!side.faces.empty()) {
+      AppendU32(out, side.is_between_faces ? 17 : 0xffffffff);
+      AppendZeros(out, 24);
+      AppendText(out, side.faces);
+    }
     AppendU32(out, 1);
     AppendText(out, side.component);
     AppendZeros(out, 46);
@@ -136,8 +234,11 @@ void AppendMate(Bytes& out, const MateData& mate, Layout layout) {
       AppendText(out, side.feature_name + "@" + side.component);
     AppendZeros(out, 9);
   }
-  for (const auto feature : mate.selected) AppendSelected(out, feature, layout);
+  for (const auto& entity : mate.entities) AppendEntity(out, entity, layout);
   if (mate.value) {
+    // The dimension is no entity, but has the same mark.
+    AppendMark(out);
+    AppendZeros(out, 20);
     AppendU16(out, 0x800b);
     AppendU16(out, 0x8005);
     AppendText(out, "D1");
@@ -239,8 +340,11 @@ TEST(MateReferenceTest, ReadsFaces) {
         layout);
     ASSERT_EQ(references.size(), 2u);
     EXPECT_EQ(references[0],
-              (MateReference{
-                  block, {{{"moEndFaceSurfIdRep_c", 32, {1, 0}}}}, {}, ""}));
+              (MateReference{block,
+                             {{{"moEndFaceSurfIdRep_c", 32, {1, 0}}}},
+                             {},
+                             "",
+                             MateReferenceKind::kFace}));
     EXPECT_EQ(references[1],
               (MateReference{
                   pin,
@@ -249,7 +353,8 @@ TEST(MateReferenceTest, ReadsFaces) {
                     {"moDerivedSurfIdRep_c", 41, {}},
                     {"moFromSktEntSurfIdRep_c", 32, {7}}}},
                   {},
-                  ""}));
+                  "",
+                  MateReferenceKind::kFace}));
   }
 }
 
@@ -283,65 +388,203 @@ TEST(MateReferenceTest, UnknownFacesAreLeftOut) {
   }
 }
 
-MateData OwnSideMate(const Side& side, std::vector<uint32_t> selected) {
-  MateData mate{{"moMateCoincident"}, "Coincident1", 7, false, 1, {}, {}};
-  mate.sides = {side};
-  mate.selected = std::move(selected);
-  return mate;
-}
+constexpr uint32_t kBlock = 292;
 const Side kFaceSide{"block-1@top", "moEndFaceSurfIdRep_c,32,1,0, \n"};
 const Side kPlaneSide{"block-1@top", "", 2, "Front Plane"};
+const Entity kBlockFace{.component = kBlock};
+const Entity kBlockPlane{MateReferenceKind::kPlane, 2, kBlock};
+const Entity kOwnPlane{MateReferenceKind::kPlane, 3};
 
-TEST(MateReferenceTest, FindsTheSideOfTheAssembly) {
-  struct Case {
-    Side side;
-    std::vector<uint32_t> selected;
-    std::size_t own;
-    uint32_t feature;
-  };
+MateData MateOf(std::vector<Side> sides, std::vector<Entity> entities) {
+  MateData mate{{"moMateCoincident"}, "Coincident1", 7, false, 1, {}, {}};
+  mate.sides = std::move(sides);
+  mate.entities = std::move(entities);
+  return mate;
+}
+
+// Reads a list with these mates and returns the last one.
+Mate ParseLast(const std::vector<MateData>& mates,
+               Layout layout = Layout::k2020) {
+  const auto result = Parse(MakeList(mates, layout));
+  EXPECT_EQ(result.size(), mates.size());
+  return result.empty() ? Mate{} : result.back();
+}
+
+TEST(MateReferenceTest, TellsTheKindOfAFeature) {
+  using Kind = MateReferenceKind;
   for (const auto layout : {Layout::k2010, Layout::k2020})
-    for (const auto& value : std::vector<Case>{{kFaceSide, {0, 3}, 1, 3},
-                                               {kFaceSide, {3, 0}, 0, 3},
-                                               {kPlaneSide, {2, 4}, 1, 4},
-                                               {kPlaneSide, {4, 2}, 0, 4},
-                                               {kPlaneSide, {2, 2}, 1, 2}}) {
-      const auto mates =
-          Parse(MakeList({OwnSideMate(value.side, value.selected)}, layout));
-      ASSERT_EQ(mates.size(), 1u);
-      const auto& references = mates[0].references;
-      ASSERT_EQ(references.size(), 2u);
-      EXPECT_EQ(references[value.own],
-                (MateReference{{}, {}, value.feature, ""}));
-      EXPECT_EQ(references[1 - value.own].component, Names{{"block-1"}}[0]);
-      EXPECT_EQ(mates[0].components, (Names{{"block-1"}}));
+    for (const auto kind :
+         {Kind::kPlane, Kind::kAxis, Kind::kPoint, Kind::kCoordinateSystem,
+          Kind::kSketch, Kind::kUnknown}) {
+      SCOPED_TRACE(ToString(kind));
+      const auto mate = ParseLast({MateOf({{"block-1@top", "", 12, "Mark"}},
+                                          {{kind, 12, kBlock}, {kind, 13}})},
+                                  layout);
+      ASSERT_EQ(mate.references.size(), 2u);
+      EXPECT_EQ(mate.references[0],
+                (MateReference{{"block-1"}, {}, 12, "Mark", kind}));
+      EXPECT_EQ(mate.references[1], (MateReference{{}, {}, 13, "", kind}));
+      EXPECT_EQ(mate.unknown_references, 0u);
     }
 }
 
-TEST(MateReferenceTest, IgnoresTheDimensionOfTheMate) {
-  auto mate = OwnSideMate(kFaceSide, {0, 3, 0});
-  mate.type = {"moMateDistanceDim_c"};
-  mate.value = 0.025;
-  auto mates = Parse(MakeList({mate}, Layout::k2020));
-  ASSERT_EQ(mates.size(), 1u);
-  ASSERT_EQ(mates[0].references.size(), 2u);
-  EXPECT_EQ(mates[0].references[1].feature_id, 3u);
-  mate.value.reset();
-  mates = Parse(MakeList({mate}, Layout::k2020));
-  ASSERT_EQ(mates.size(), 1u);
-  EXPECT_EQ(mates[0].references.size(), 1u);
+TEST(MateReferenceTest, FindsTheNumberOfAFeatureWithoutIt) {
+  const auto mate =
+      ParseLast({MateOf({{"block-1@top", "", 0xffffffff, "System"}},
+                        {{MateReferenceKind::kCoordinateSystem, 37, kBlock}})});
+  ASSERT_EQ(mate.references.size(), 1u);
+  EXPECT_EQ(mate.references[0],
+            (MateReference{{"block-1"},
+                           {},
+                           37,
+                           "System",
+                           MateReferenceKind::kCoordinateSystem}));
 }
 
-TEST(MateReferenceTest, UncertainSideOfTheAssemblyIsMissing) {
-  const Side whole{"block-1@top", ""};
-  for (const auto& mate :
-       {OwnSideMate(kFaceSide, {}), OwnSideMate(kFaceSide, {3}),
-        OwnSideMate(kFaceSide, {0, 0}), OwnSideMate(kFaceSide, {3, 4}),
-        OwnSideMate(kFaceSide, {0, 3, 4}), OwnSideMate(kPlaneSide, {0, 2}),
-        OwnSideMate(kPlaneSide, {3, 4}), OwnSideMate(whole, {0, 3})}) {
-    const auto mates = Parse(MakeList({mate}, Layout::k2020));
-    ASSERT_EQ(mates.size(), 1u);
-    EXPECT_EQ(mates[0].references.size(), 1u);
+TEST(MateReferenceTest, TellsFacesFromEdges) {
+  Side edge = kFaceSide;
+  edge.is_between_faces = true;
+  constexpr uint32_t kEdgeClass = 0x188;
+  const Entity edge_entity{.component = kBlock, .shape_class = kEdgeClass};
+  const Entity vertex{.kind = MateReferenceKind::kVertex, .component = kBlock};
+  const auto known =
+      MateOf({kFaceSide, edge, edge}, {kBlockFace, edge_entity, vertex});
+  const auto kinds = [](const Mate& mate) {
+    std::vector<MateReferenceKind> result;
+    for (const auto& reference : mate.references)
+      result.push_back(reference.kind);
+    return result;
+  };
+  const std::vector expected{MateReferenceKind::kFace, MateReferenceKind::kEdge,
+                             MateReferenceKind::kVertex};
+  EXPECT_EQ(kinds(ParseLast({known})), expected);
+  // The classes are known from the first mate.
+  auto other = MateOf({}, known.entities);
+  other.type = {"", 3000};
+  EXPECT_EQ(kinds(ParseLast({known, other})), expected);
+  // Without it, only the vertex is known.
+  const auto alone = ParseLast({MateOf({}, {{.shape_class = kEdgeClass}})});
+  EXPECT_TRUE(alone.references.empty());
+  EXPECT_EQ(alone.unknown_references, 1u);
+}
+
+TEST(MateReferenceTest, FindsTheOriginOfAComponent) {
+  constexpr uint32_t kOriginId = 5;
+  const Entity entity{MateReferenceKind::kSketch, kOriginId, kBlock};
+  Side origin{"block-1@top", "", kOriginId, "Origin"};
+  origin.is_origin = true;
+  auto mate = ParseLast({MateOf({origin}, {entity})});
+  ASSERT_EQ(mate.references.size(), 1u);
+  EXPECT_EQ(
+      mate.references[0],
+      (MateReference{
+          {"block-1"}, {}, kOriginId, "Origin", MateReferenceKind::kOrigin}));
+  // Another point of a sketch has no name.
+  origin.feature_name.clear();
+  mate = ParseLast({MateOf({origin}, {entity})});
+  ASSERT_EQ(mate.references.size(), 1u);
+  EXPECT_EQ(mate.references[0].kind, MateReferenceKind::kSketch);
+}
+
+TEST(MateReferenceTest, FindsTheSideOfTheAssembly) {
+  for (const auto layout : {Layout::k2010, Layout::k2020})
+    for (const auto& [side, entity] :
+         {std::pair{kFaceSide, kBlockFace}, {kPlaneSide, kBlockPlane}})
+      for (const std::size_t own : {0u, 1u}) {
+        std::vector entities{entity, kOwnPlane};
+        if (own == 0) std::swap(entities[0], entities[1]);
+        const auto mate = ParseLast({MateOf({side}, entities)}, layout);
+        ASSERT_EQ(mate.references.size(), 2u);
+        EXPECT_EQ(mate.references[own],
+                  (MateReference{{}, {}, 3, "", MateReferenceKind::kPlane}));
+        EXPECT_EQ(mate.references[1 - own].component, Names{{"block-1"}}[0]);
+        EXPECT_EQ(mate.components, (Names{{"block-1"}}));
+      }
+}
+
+TEST(MateReferenceTest, IgnoresTheDimensionOfTheMate) {
+  auto data = MateOf({kFaceSide}, {kBlockFace, kOwnPlane});
+  data.type = {"moMateDistanceDim_c"};
+  data.value = 0.025;
+  const auto mate = ParseLast({data});
+  ASSERT_EQ(mate.references.size(), 2u);
+  EXPECT_EQ(mate.references[1].feature_id, 3u);
+  EXPECT_EQ(mate.unknown_references, 0u);
+}
+
+TEST(MateReferenceTest, FindsComponentsWithoutAText) {
+  const Entity sketch{MateReferenceKind::kSketch, 36, kBlock};
+  for (const uint32_t number : {kBlock, 0x12345u}) {
+    auto known = MateOf({kPlaneSide}, {kBlockPlane});
+    auto other = MateOf({}, {sketch, kOwnPlane});
+    known.entities[0].component = other.entities[0].component = number;
+    other.type = {"", 3000};
+    const auto mate = ParseLast({known, other});
+    ASSERT_EQ(mate.references.size(), 2u);
+    EXPECT_EQ(
+        mate.references[0],
+        (MateReference{{"block-1"}, {}, 36, "", MateReferenceKind::kSketch}));
+    EXPECT_EQ(mate.components, (Names{{"block-1"}}));
+    EXPECT_EQ(mate.unknown_references, 0u);
   }
+}
+
+TEST(MateReferenceTest, CountsUnknownSides) {
+  const Entity unknown{MateReferenceKind::kSketch, 36, kBlock + 1};
+  Entity new_component = unknown;
+  new_component.component = 0;
+  new_component.is_new_component = true;
+  for (const auto& entity : {unknown, new_component}) {
+    const auto mate = ParseLast({MateOf({}, {entity, kOwnPlane})});
+    ASSERT_EQ(mate.references.size(), 1u);
+    EXPECT_TRUE(mate.references[0].component.empty());
+    EXPECT_EQ(mate.unknown_references, 1u);
+  }
+}
+
+TEST(MateReferenceTest, DoesNotTrustContradictingComponents) {
+  const Side pin{"pin-1@top", "", 2, "Front Plane"};
+  const auto mate = ParseLast(
+      {MateOf({kPlaneSide}, {kBlockPlane}), MateOf({pin}, {kBlockPlane}),
+       MateOf({}, {{MateReferenceKind::kSketch, 36, kBlock}})});
+  EXPECT_TRUE(mate.references.empty());
+  EXPECT_EQ(mate.unknown_references, 1u);
+}
+
+TEST(MateReferenceTest, KeepsTheOrderOfAWidthMate) {
+  constexpr uint32_t kPin = kBlock + 1;
+  const Side pin{"pin-1@top", "", 4, "Top Plane"};
+  const Entity pin_plane{MateReferenceKind::kPlane, 4, kPin};
+  const auto known = MateOf({kPlaneSide, pin}, {kBlockPlane, pin_plane});
+  auto width = MateOf({kPlaneSide, pin}, {pin_plane, kBlockPlane});
+  width.type = {"moMateWidth"};
+  const auto mate = ParseLast({known, width});
+  ASSERT_EQ(mate.references.size(), 2u);
+  EXPECT_EQ(mate.references[0],
+            (MateReference{
+                {"block-1"}, {}, 2, "Front Plane", MateReferenceKind::kPlane}));
+  EXPECT_EQ(mate.references[1].kind, MateReferenceKind::kPlane);
+}
+
+TEST(MateReferenceTest, SurvivesTruncatedEntities) {
+  Bytes data;
+  for (const auto kind : {MateReferenceKind::kAxis, MateReferenceKind::kSketch})
+    AppendEntity(data, {kind, 12, kBlock}, Layout::k2020);
+  AppendEntity(data, kBlockFace, Layout::k2020);
+  EXPECT_EQ(internal::ReadMateEntities(data).size(), 3u);
+  for (std::size_t size = 0; size < data.size(); ++size)
+    EXPECT_LE(internal::ReadMateEntities(std::span(data).first(size)).size(),
+              3u);
+}
+
+TEST(MateReferenceTest, KeepsSidesThatDoNotFit) {
+  // The entity is another plane.
+  const auto mate = ParseLast(
+      {MateOf({kPlaneSide}, {{MateReferenceKind::kPlane, 4, kBlock}})});
+  ASSERT_EQ(mate.references.size(), 1u);
+  EXPECT_EQ(mate.references[0],
+            (MateReference{{"block-1"}, {}, 2, "Front Plane"}));
+  EXPECT_EQ(mate.unknown_references, 0u);
 }
 
 TEST(MateReferenceTest, NamesTheFeatureOfTheAssembly) {
@@ -356,10 +599,14 @@ TEST(MateReferenceTest, NamesTheFeatureOfTheAssembly) {
   append(3, "Front Plane");
   append(4, "Top Plane");
   append(4, "Other");
-  const auto list = MakeList({OwnSideMate(kFaceSide, {0, 3}),
-                              OwnSideMate(kFaceSide, {0, 4}),
-                              OwnSideMate(kFaceSide, {0, 5})},
-                             Layout::k2020);
+  AppendDeclaration(tree, "moOriginProfileFeature_c");
+  AppendU16(tree, 0x8005);
+  append(6, "Origin");
+  std::vector<MateData> data;
+  for (const uint32_t id : {3, 4, 5, 6})
+    data.push_back(
+        MateOf({kFaceSide}, {kBlockFace, {MateReferenceKind::kSketch, id}}));
+  const auto list = MakeList(data, Layout::k2020);
   const auto file =
       test::MakeModernFile({{"Contents/Config-0-MatesList", list},
                             {"Contents/Config-0-ResolvedFeatures", tree}});
@@ -367,13 +614,15 @@ TEST(MateReferenceTest, NamesTheFeatureOfTheAssembly) {
   ASSERT_TRUE(inspection.ok()) << inspection.error();
   const auto mates = ReadMates(inspection.value(), 0);
   ASSERT_TRUE(mates.ok()) << mates.error();
-  ASSERT_EQ(mates.value().size(), 3u);
-  const std::vector<std::string> names{"Front Plane", "", ""};
+  ASSERT_EQ(mates.value().size(), 4u);
+  const std::vector<std::string> names{"Front Plane", "", "", "Origin"};
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& references = mates.value()[i].references;
     ASSERT_EQ(references.size(), 2u);
     EXPECT_EQ(references[1].feature_name, names[i]);
     EXPECT_EQ(references[1].feature_id, 3 + i);
+    EXPECT_EQ(references[1].kind,
+              i == 3 ? MateReferenceKind::kOrigin : MateReferenceKind::kSketch);
   }
 }
 

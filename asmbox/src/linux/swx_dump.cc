@@ -920,7 +920,8 @@ openswx::Result<openswx::ContainerInspection> InspectModernContainer(
 }
 
 json SerializeMateReference(const openswx::MateReference& reference) {
-  json out{{"component", reference.component}};
+  json out{{"component", reference.component},
+           {"kind", openswx::ToString(reference.kind)}};
   if (!reference.faces.empty()) {
     out["faces"] = json::array();
     for (const auto& face : reference.faces) {
@@ -946,6 +947,8 @@ json SerializeMate(const openswx::Mate& mate) {
            {"references", json::array()}};
   for (const auto& reference : mate.references)
     out["references"].push_back(SerializeMateReference(reference));
+  if (mate.unknown_references > 0)
+    out["unknown_references"] = mate.unknown_references;
   if (mate.has_limits) out["has_limits"] = true;
   if (mate.suppressed) out["suppressed"] = *mate.suppressed;
   if (mate.alignment) {

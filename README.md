@@ -490,9 +490,9 @@ All mass/geometry values are in SI units (kg, m, m², m³).
   "class": "moMateDistanceDim_c",
   "components": [["block-1"], ["bracket-1", "pin-2"]],
   "references": [
-    {"component": ["block-1"],
+    {"component": ["block-1"], "kind": "face",
      "faces": [[{"class": "moEndFaceSurfIdRep_c", "feature": 32, "numbers": [1, 0]}]]},
-    {"component": ["bracket-1", "pin-2"], "feature": 2, "name": "Front Plane"}
+    {"component": ["bracket-1", "pin-2"], "kind": "plane", "feature": 2, "name": "Front Plane"}
   ],
   "suppressed": false,
   "alignment": "aligned",
@@ -505,13 +505,19 @@ known place are left out, and the type is `unknown` if the file does not show it
 unambiguously (about 4 % of the mates in 676 sample lists). Limit mates also have
 a `minimum` and a `maximum`. The options of width, slot and path mates are not read.
 
-`references` has the sides of the mate. A side refers to a feature of its part, such as
-a plane or an axis, or to `faces`: one for a face, several for an edge or a vertex. Each
-face has the features that made it, the last one first, with their numbers in the part.
-`openswfeat::IsMatedFace` finds the face in the body of the part. A side that belongs to
-the assembly itself has an empty `component`. It is missing if it is a face or not
-known for certain. A side without `faces` and `feature` refers to the whole
-component, or the reference is not known.
+`references` has the sides of the mate. The `kind` of a side is `face`, `edge`, `vertex`,
+`plane`, `axis`, `point`, `coordinate_system`, `sketch`, `origin` or `unknown`. A side
+refers to a `feature` of its part, such as a plane or an axis, or to `faces`: one for a
+face, one or several for an edge or a vertex. Each face has the features that made it, the
+last one first, with their numbers in the part. `openswfeat::IsMatedFace` finds the face in
+the body of the part. A side that belongs to the assembly itself has an empty `component`.
+A side without `faces` and `feature` refers to the whole component, or the reference is not
+known. Which point or curve of a sketch is mated is not read.
+
+`unknown_references` is the number of sides that are missing, if there are any, in 145 of
+7,972 mates of 332 sample assemblies. The file has no name for the component of such a
+side, and no other mate tells it. The kinds were compared with the API of SolidWorks 2025
+for 49 mates of synthetic assemblies.
 
 Component names and sides are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.

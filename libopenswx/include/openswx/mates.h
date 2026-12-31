@@ -5,6 +5,7 @@
 
 /// @file
 /// @brief Reads the mates of an assembly.
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -61,6 +62,26 @@ struct MateFaceStep {
 /// has removed it.
 using MateFace = std::vector<MateFaceStep>;
 
+/// What kind of thing a mate refers to.
+enum class MateReferenceKind {
+  /// The whole component, or not known for certain.
+  kUnknown,
+  kFace,
+  kEdge,
+  kVertex,
+  /// A reference plane, also one of the three default planes.
+  kPlane,
+  kAxis,
+  /// A reference point.
+  kPoint,
+  kCoordinateSystem,
+  /// A point or a curve of a sketch. An origin is a sketch as well, and is only
+  /// this if nothing in the file tells it apart.
+  kSketch,
+  /// The origin of a part or an assembly.
+  kOrigin,
+};
+
 /// What a mate refers to on one of its sides.
 struct MateReference {
   /// The names on the way from the assembly, as in Mate::components. Empty if
@@ -75,6 +96,7 @@ struct MateReference {
   /// Name of this feature. Can be empty if only the number is stored. ReadMates()
   /// knows that of a feature of the assembly itself, ParseMates() does not.
   std::string feature_name;
+  MateReferenceKind kind = MateReferenceKind::kUnknown;
   bool operator==(const MateReference&) const = default;
 };
 
@@ -104,9 +126,11 @@ struct Mate {
   std::vector<std::vector<std::string>> components;
   /// The sides of the mate, in the order of the file and with the same
   /// limitations as the components. A width mate alternates between its two
-  /// pairs of faces. A side that belongs to the assembly itself is missing if
-  /// it is a face or not known for certain.
+  /// pairs of faces.
   std::vector<MateReference> references;
+  /// Number of further sides that are missing in the list, because their
+  /// component or what they refer to is not known for certain.
+  std::size_t unknown_references = 0;
 };
 
 /// Reads the mates of a configuration in the order of the file. An assembly
@@ -125,6 +149,7 @@ struct Mate {
     std::span<const uint8_t> stream);
 
 [[nodiscard]] const char* ToString(MateType type) noexcept;
+[[nodiscard]] const char* ToString(MateReferenceKind kind) noexcept;
 
 }  // namespace openswx
 #endif  // OPENSWX_MATES_H_

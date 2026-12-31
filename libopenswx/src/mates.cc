@@ -6,14 +6,16 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstring>
 #include <map>
 #include <set>
 #include <string_view>
 #include <utility>
 
 #include "internal/utf16.h"
+#include "mate_bytes.h"
+#include "mate_entities.h"
 #include "mate_faces.h"
+#include "mate_sides.h"
 
 namespace openswx {
 namespace {
@@ -27,34 +29,7 @@ namespace {
 constexpr uint32_t kNoId = 0xffffffff;
 constexpr std::size_t kNotFound = static_cast<std::size_t>(-1);
 
-class Bytes {
- public:
-  explicit Bytes(std::span<const uint8_t> data) : data_(data) {}
-  [[nodiscard]] std::size_t size() const { return data_.size(); }
-  // Reads behind the end are zero.
-  [[nodiscard]] uint8_t U8(std::size_t at) const {
-    return at < data_.size() ? data_[at] : uint8_t{0};
-  }
-  [[nodiscard]] uint32_t U16(std::size_t at) const {
-    return U8(at) | static_cast<uint32_t>(U8(at + 1)) << 8;
-  }
-  [[nodiscard]] uint32_t U32(std::size_t at) const {
-    return U16(at) | U16(at + 2) << 16;
-  }
-  [[nodiscard]] double F64(std::size_t at) const {
-    const uint64_t bits = U32(at) | static_cast<uint64_t>(U32(at + 4)) << 32;
-    double value = 0;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-  }
-  [[nodiscard]] std::string_view Text(std::size_t at, std::size_t size) const {
-    if (at > data_.size() || size > data_.size() - at) return {};
-    return {reinterpret_cast<const char*>(data_.data()) + at, size};
-  }
-
- private:
-  std::span<const uint8_t> data_;
-};
+using Bytes = internal::MateBytes;
 
 struct String {
   std::size_t start = 0;  // of the frame
@@ -123,7 +98,8 @@ bool HasNameFlags(const Bytes& data, std::size_t at) {
 class Reader {
  public:
   explicit Reader(std::span<const uint8_t> stream)
-      : data_(stream),
+      : stream_(stream),
+        data_(stream),
         strings_(FindStrings(data_)),
         declarations_(FindDeclarations(data_)) {}
 
@@ -147,7 +123,18 @@ class Reader {
                          " entries, but " + std::to_string(records_.size()) +
                          " were found");
     std::vector<Mate> mates;
-    for (const auto& record : records_) mates.push_back(Convert(record));
+    std::vector<internal::MateSides> sides;
+    for (const auto& record : records_) {
+      mates.push_back(Convert(record));
+      sides.push_back(ReadSides(record, mates.back().type));
+    }
+    auto resolved = internal::ResolveMateSides(sides);
+    for (std::size_t i = 0; i < mates.size(); ++i) {
+      mates[i].references = std::move(resolved[i].references);
+      mates[i].unknown_references = resolved[i].unknown;
+      for (const auto& reference : mates[i].references)
+        AddComponent(reference.component, mates[i]);
+    }
     return Return::Ok(std::move(mates));
   }
 
@@ -329,82 +316,36 @@ class Reader {
       if (place) mate.value = Number(*place);
       if (mate.value && mate.has_limits) ReadLimits(*place + 8, mate);
     }
-    for (std::size_t i = 0; i < strings_.size(); ++i) {
-      const auto& string = strings_[i];
+    for (const auto& string : strings_) {
       if (string.start < end || string.end > record.end) continue;
-      const auto path = ComponentPath(string.text);
-      if (!path) continue;
-      if (std::find(mate.components.begin(), mate.components.end(), *path) ==
-          mate.components.end())
-        mate.components.push_back(*path);
-      if (auto reference = ReadReference(i, *path))
-        mate.references.push_back(*std::move(reference));
+      if (const auto path = ComponentPath(string.text))
+        AddComponent(*path, mate);
     }
-    AddOwnSide(record, mate);
     return mate;
   }
-  // The features that were selected for the mate, in the order of its sides, or
-  // nothing for a side that is a face. Each has 16 bytes ff, 20 zero bytes, in
-  // newer files the u32 version, the u32 number of the feature and its u32
-  // time.
-  [[nodiscard]] std::vector<std::optional<uint32_t>> SelectedFeatures(
-      std::size_t begin, std::size_t end) const {
-    constexpr std::size_t kOnes = 16, kZeros = 20;
-    static const std::string kMark =
-        std::string(kOnes, '\xff') + std::string(kZeros, '\0');
-    std::vector<std::optional<uint32_t>> result;
-    const auto text = data_.Text(begin, end - begin);
-    for (auto at = text.find(kMark); at != text.npos;
-         at = text.find(kMark, at + kMark.size())) {
-      const auto fields = begin + at + kMark.size();
-      auto feature = FeatureWithTime(fields);
-      if (!feature && IsVersion(data_.U32(fields)))
-        feature = FeatureWithTime(fields + 4);
-      result.push_back(feature);
+  // Does nothing for the assembly itself.
+  static void AddComponent(const std::vector<std::string>& path, Mate& mate) {
+    if (!path.empty() &&
+        std::find(mate.components.begin(), mate.components.end(), path) ==
+            mate.components.end())
+      mate.components.push_back(path);
+  }
+  [[nodiscard]] internal::MateSides ReadSides(const Record& record,
+                                              MateType type) const {
+    const auto begin = record.name->end;
+    internal::MateSides sides;
+    sides.type = type;
+    for (std::size_t i = 0; i < strings_.size(); ++i) {
+      const auto& string = strings_[i];
+      if (string.start < begin || string.end > record.end) continue;
+      const auto path = ComponentPath(string.text);
+      if (!path) continue;
+      if (auto side = ReadNamedSide(i, *path))
+        sides.named.push_back(*std::move(side));
     }
-    return result;
-  }
-  [[nodiscard]] static bool IsVersion(uint32_t value) {
-    return value >= 1000 && value < 40000;
-  }
-  [[nodiscard]] std::optional<uint32_t> FeatureWithTime(std::size_t at) const {
-    constexpr uint32_t kMaxFeature = 1 << 20;
-    // From 1995, when SolidWorks was released, to 2029.
-    constexpr uint32_t kMinTime = 0x30000000, kMaxTime = 0x70000000;
-    const auto feature = data_.U32(at), time = data_.U32(at + 4);
-    if (feature == 0 || feature >= kMaxFeature || time < kMinTime ||
-        time >= kMaxTime)
-      return std::nullopt;
-    return feature;
-  }
-  // A side that belongs to the assembly itself has no text. It is the selected
-  // feature that is not the side with a component.
-  void AddOwnSide(const Record& record, Mate& mate) const {
-    if (mate.references.size() != 1) return;
-    auto selected = SelectedFeatures(record.name->end, record.end);
-    // The dimension of a mate follows and looks like a face.
-    if (record.parameter && selected.size() == 3 && !selected.back())
-      selected.pop_back();
-    if (selected.size() != 2) return;
-    const auto& known = mate.references.front();
-    std::size_t own = 0;
-    if (known.feature_id) {
-      if (!selected[0] || !selected[1]) return;
-      if (selected[0] == known.feature_id)
-        own = 1;
-      else if (selected[1] != known.feature_id)
-        return;
-    } else {
-      if (known.faces.empty() || selected[0].has_value() ==
-                                     selected[1].has_value())
-        return;
-      own = selected[0] ? 0 : 1;
-    }
-    MateReference reference;
-    reference.feature_id = selected[own];
-    mate.references.insert(
-        mate.references.begin() + static_cast<std::ptrdiff_t>(own),
-        std::move(reference));
+    sides.entities =
+        internal::ReadMateEntities(stream_.subspan(begin, record.end - begin));
+    return sides;
   }
   [[nodiscard]] bool HasEmptyString(std::size_t at) const {
     return data_.U32(at) == 0x00fffeff;
@@ -500,31 +441,49 @@ class Reader {
   // u32 one, and before it either the text with the faces or the number of a
   // feature and a u32 zero. If a feature is mated, the next text is the name of
   // the feature with that of the component.
-  [[nodiscard]] std::optional<MateReference> ReadReference(
+  [[nodiscard]] std::optional<internal::NamedMateSide> ReadNamedSide(
       std::size_t index, const std::vector<std::string>& path) const {
-    constexpr uint32_t kNoFeature = 0xffffffff;
     const auto start = strings_[index].start;
     // Not the name of a feature with that of its component.
     if (start < 16 || data_.U32(start - 4) != 1 || IsFeatureName(index))
       return std::nullopt;
-    MateReference reference;
+    internal::NamedMateSide side;
+    auto& reference = side.reference;
     reference.component = path;
     if (index > 0 && strings_[index - 1].end + 4 == start) {
       if (auto faces = internal::ParseMateFaces(strings_[index - 1].text))
         reference.faces = *std::move(faces);
-      return reference;
+      side.is_face = IsFace(strings_[index - 1].start);
+      return side;
     }
-    const auto feature = data_.U32(start - 12);
-    if (data_.U32(start - 8) != 0 || data_.U32(start - 16) != kNoFeature ||
-        feature == 0 || feature == kNoFeature)
-      return reference;
-    reference.feature_id = feature;
     if (index + 1 < strings_.size() && IsFeatureName(index + 1)) {
       const auto& name = strings_[index + 1].text;
-      reference.feature_name =
+      side.feature_name =
           name.substr(0, name.size() - strings_[index].text.size() - 1);
     }
-    return reference;
+    side.is_origin = !side.feature_name.empty() && IsOrigin(start);
+    const auto feature = data_.U32(start - 12);
+    if (data_.U32(start - 8) != 0 || data_.U32(start - 16) != kNoId ||
+        feature == 0 || feature == kNoId)
+      return side;
+    reference.feature_id = feature;
+    reference.feature_name = side.feature_name;
+    return side;
+  }
+  // In front of the text with the faces of an edge or a vertex is its number,
+  // which a face does not have.
+  [[nodiscard]] bool IsFace(std::size_t text) const {
+    constexpr std::size_t kOffset = 28;
+    return text >= kOffset && data_.U32(text - kOffset) == kNoId;
+  }
+  // In front of the component are 8 bytes ff, u32 zero, the number of the
+  // origin, u32 zero and u32 one. A curve of a sketch has further fields there,
+  // and other points of sketches have no name.
+  [[nodiscard]] bool IsOrigin(std::size_t component) const {
+    constexpr std::size_t kOffset = 24;
+    return component >= kOffset && data_.U32(component - kOffset) == kNoId &&
+           data_.U32(component - 20) == kNoId &&
+           data_.U32(component - 16) == 0 && data_.U32(component - 8) == 0;
   }
   // Whether the text is a name in front of the component of the text before.
   [[nodiscard]] bool IsFeatureName(std::size_t index) const {
@@ -555,6 +514,7 @@ class Reader {
     return path;
   }
 
+  std::span<const uint8_t> stream_;
   Bytes data_;
   std::vector<String> strings_;
   std::vector<Declaration> declarations_;
@@ -585,11 +545,36 @@ const StreamInfo* FindStream(const ContainerInspection& inspection,
   return nullptr;
 }
 
-void NameOwnFeatures(std::span<const uint8_t> tree, std::vector<Mate>& mates) {
+// The number of the origin of the assembly. Its class is declared in front of
+// its name.
+std::optional<uint32_t> FindOrigin(std::span<const uint8_t> stream) {
+  constexpr std::size_t kMaxDistance = 40;
+  const Bytes data(stream);
+  const auto declarations = FindDeclarations(data);
+  const auto origin = std::ranges::find(
+      declarations, "moOriginProfileFeature_c", &Declaration::name);
+  if (origin == declarations.end()) return std::nullopt;
+  for (const auto& string : FindStrings(data)) {
+    if (string.start < origin->end) continue;
+    if (string.start > origin->end + kMaxDistance ||
+        !HasNameFlags(data, string.end))
+      return std::nullopt;
+    return data.U32(string.end + 8);
+  }
+  return std::nullopt;
+}
+
+// Adds what only the feature tree of the assembly tells.
+void CompleteOwnFeatures(std::span<const uint8_t> tree,
+                         std::vector<Mate>& mates) {
   const auto names = FindFeatureNames(tree);
+  const auto origin = FindOrigin(tree);
   for (auto& mate : mates)
     for (auto& reference : mate.references) {
       if (!reference.component.empty() || !reference.feature_id) continue;
+      if (reference.kind == MateReferenceKind::kSketch &&
+          reference.feature_id == origin)
+        reference.kind = MateReferenceKind::kOrigin;
       if (const auto found = names.find(*reference.feature_id);
           found != names.end())
         reference.feature_name = found->second;
@@ -614,10 +599,10 @@ Result<std::vector<Mate>> ReadMates(const ContainerInspection& inspection,
   const auto parsed = ParseMates(list->decoded_data);
   if (!parsed.ok()) return parsed;
   auto mates = parsed.value();
-  // Without the tree, only the names are missing.
+  // Without the tree, the names are missing, and an origin is only a sketch.
   const auto* tree = FindStream(inspection, prefix + "ResolvedFeatures");
   if (tree && tree->status == StreamDecodeStatus::kDecoded)
-    NameOwnFeatures(tree->decoded_data, mates);
+    CompleteOwnFeatures(tree->decoded_data, mates);
   return Return::Ok(std::move(mates));
 }
 
@@ -653,6 +638,32 @@ const char* ToString(MateType type) noexcept {
       return "coordinate";
     case MateType::kInPlace:
       return "in_place";
+  }
+  return "unknown";
+}
+
+const char* ToString(MateReferenceKind kind) noexcept {
+  switch (kind) {
+    case MateReferenceKind::kUnknown:
+      return "unknown";
+    case MateReferenceKind::kFace:
+      return "face";
+    case MateReferenceKind::kEdge:
+      return "edge";
+    case MateReferenceKind::kVertex:
+      return "vertex";
+    case MateReferenceKind::kPlane:
+      return "plane";
+    case MateReferenceKind::kAxis:
+      return "axis";
+    case MateReferenceKind::kPoint:
+      return "point";
+    case MateReferenceKind::kCoordinateSystem:
+      return "coordinate_system";
+    case MateReferenceKind::kSketch:
+      return "sketch";
+    case MateReferenceKind::kOrigin:
+      return "origin";
   }
   return "unknown";
 }
