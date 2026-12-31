@@ -229,13 +229,8 @@ void SpineIntersection(ModelFixture& f) {
            Array("positions", FieldType::kIntersectionPoint,
                  {kRadius, id == 3 ? -3. : 4., kRadius})});
 }
-// The plane z = 0 swept along y from a straight B-curve, x = -10 to 10.
-void SweptPatch(ModelFixture& f, uint32_t id) {
-  f.Add(67, id,
-        {Pointer("section", 110, 1008),
-         Triple("sweep", {0, 1, 0}),
-         {{"scale", FieldType::kDouble}, {std::monostate{}}},
-         Sense('+')});
+// The straight B-curve 110 between two points, with parameters -10 to 10.
+void StraightSpline(ModelFixture& f, Vector3 first, Vector3 last) {
   f.Add(134, 110, {Pointer("nurbs", 111, 136), Sense('+')});
   f.Add(136, 111,
         {Integer("degree", 1, FieldType::kShort), Integer("n_vertices", 2),
@@ -245,10 +240,20 @@ void SweptPatch(ModelFixture& f, uint32_t id) {
          ByteValue("curve_form", 1), Pointer("bspline_vertices", 112, 45),
          Pointer("knots", 113, 128), Pointer("knot_mult", 114, 127)});
   f.Add(45, 112,
-        {Array("vertices", FieldType::kDouble, {-10., 0., 0., 10., 0., 0.})});
+        {Array("vertices", FieldType::kDouble,
+               {first.x, first.y, first.z, last.x, last.y, last.z})});
   f.Add(128, 113, {Array("knots", FieldType::kDouble, {-10., 10.})});
   f.Add(127, 114,
         {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+}
+// The plane z = 0 swept along y from a straight B-curve, x = -10 to 10.
+void SweptPatch(ModelFixture& f, uint32_t id) {
+  f.Add(67, id,
+        {Pointer("section", 110, 1008),
+         Triple("sweep", {0, 1, 0}),
+         {{"scale", FieldType::kDouble}, {std::monostate{}}},
+         Sense('+')});
+  StraightSpline(f, {-10, 0, 0}, {10, 0, 0});
 }
 // Any point of the cylinder must be found again.
 void ExpectOnBlend(const Model& model, double y) {
@@ -318,6 +323,51 @@ TEST(ParasolidBlendSurface, RollsOnASweptSpline) {
       CheckAt(model.value(), kBlend, y, .4);
     }
   }
+}
+TEST(ParasolidBlendSurface, RollsOnASpunSpline) {
+  constexpr double kCylinder = 5;
+  // The second profile ends above the contact and continues straight.
+  for (const double low : {-10., 2 * kRadius})
+    for (const bool offset : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << low << ' ' << offset);
+      ModelFixture f;
+      Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+      const auto null = [](const char* name, bool vector) {
+        return vector
+                   ? ModelField{{name, FieldType::kVector},
+                                {std::monostate{}, std::monostate{},
+                                 std::monostate{}}}
+                   : ModelField{{name, FieldType::kDouble}, {std::monostate{}}};
+      };
+      const double r = offset ? kCylinder - 1 : kCylinder;
+      f.Add(68, offset ? 9 : 11,
+            {Pointer("profile", 110, 1008), Triple("base", {}),
+             Triple("axis", {0, 0, 1}), null("start", true), null("end", true),
+             null("x_axis", true), null("start_param", false),
+             null("end_param", false), null("scale", false), Sense('-')});
+      StraightSpline(f, {r, 0, low}, {r, 0, low + 20});
+      if (offset)
+        f.Add(
+            60, 11,
+            {Pointer("surface", 9, 1006), Numbers("offset", {1}), Sense('-')});
+      f.Add(31, 20,
+            {Triple("center", {0, 0, kRadius}), Triple("normal", {0, 0, 1}),
+             Triple("x_axis", {1, 0, 0}),
+             Numbers("radius", {kCylinder + kRadius}), Sense('+')});
+      Blend(f);
+      const auto model = ModelBuilder::Build(f.report);
+      ASSERT_TRUE(model.ok()) << model.error().message;
+      for (const double u : {-2., .1, 2.5})
+        for (const double v : {0., .5, 1.}) {
+          const double angle = std::numbers::pi / 2 * (1 - v),
+                       out = kCylinder + kRadius - kRadius * std::sin(angle);
+          const auto at = EvaluateSurface(model.value(), kBlend, u, v);
+          ASSERT_TRUE(at.ok()) << at.error().message;
+          Near(at.value().position, {out * std::cos(u), out * std::sin(u),
+                                     kRadius * (1 - std::cos(angle))});
+          CheckAt(model.value(), kBlend, u, v);
+        }
+    }
 }
 TEST(ParasolidBlendSurface, BoundIsOrthogonalToTheOtherSupport) {
   for (const int64_t boundary : {0, 1}) {

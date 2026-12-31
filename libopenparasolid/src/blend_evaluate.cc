@@ -52,7 +52,8 @@ bool KnownSense(const GeometryObject* object) {
 struct Support {
   GeometryPayload base, parallel;  // equal for a B-surface or a blend
   double distance = 0;             // along the natural normal
-  double base_distance = 0;  // of a B-surface or blend that is offset itself
+  // Of a B-surface, blend or spun surface that is offset itself.
+  double base_distance = 0;
   double sign = 1;           // of the sense normal
   bool nurbs = false;
   // Between the parameters of the base and the parallel surface. A ball that is
@@ -62,6 +63,7 @@ struct Support {
   // The direction of a surface swept from a B-curve, which `base` represents as
   // a B-surface.
   std::optional<Vector3> sweep;
+  std::optional<SpunSpline> spun;
   // A cliff edge instead of a surface. Its sense is part of the direction.
   std::optional<GeometryPayload> edge;
 };
@@ -154,6 +156,13 @@ Result<Support> ReadSupport(const Model& model, NodeId id, double range) {
     out.blend = std::move(blend).value();
     return Return::Ok(std::move(out));
   }
+  if (const auto* spun = std::get_if<SpunSurfaceGeometry>(&out.base)) {
+    out.spun = ReadSpunSpline(model, *spun);
+    if (!out.spun)
+      return Return::Err(
+          Unsupported("Spun blend supports require a B-curve as profile"));
+    return Return::Ok(std::move(out));
+  }
   if (!out.nurbs) ShiftThroughCenter(out);
   if (!out.nurbs && out.turn.u == 0 && out.turn.v == 0)
     if (auto error = ShiftAnalyticSurface(out.parallel, out.distance))
@@ -166,6 +175,9 @@ Result<SurfaceEvaluation> OnSupport(const Model& model, const Support& s,
     return EvaluatePrepared(model, *s.blend,
                             s.base_distance + (parallel ? s.distance : 0), uv.u,
                             uv.v);
+  if (s.spun)
+    return EvaluateSpunOffset(
+        *s.spun, s.base_distance + (parallel ? s.distance : 0), uv.u, uv.v);
   if (!s.nurbs)
     return parallel
                ? EvaluateSurface(s.parallel, uv.u + s.turn.u, uv.v + s.turn.v)
@@ -180,6 +192,9 @@ Result<SurfaceParameters> FootOf(const Model& model, const Support& s,
   if (s.blend)
     return InvertPrepared(model, *s.blend, s.base_distance + s.distance, center,
                           tolerance, seed);
+  if (s.spun)
+    return InvertSpunOffset(*s.spun, s.base_distance + s.distance, center,
+                            tolerance, seed);
   if (!s.nurbs) {
     const auto uv = InvertSurface(s.parallel, center, tolerance);
     if (!uv.ok()) return uv;

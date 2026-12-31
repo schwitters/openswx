@@ -485,29 +485,111 @@ TEST(ParasolidSpunSurface, SupportsRationalAndNonrationalNurbsProfiles) {
     EXPECT_FALSE(EvaluateSurface(model.value(), NodeId{20}, 1.5, 0).ok());
   }
 }
-TEST(ParasolidSpunSurface, IgnoresRoundingErrorsBesideNurbsProfiles) {
+TEST(ParasolidSpunSurface, IgnoresRoundingErrorsBesideBoundsOfNurbsProfiles) {
   constexpr double kRounding = 1e-11, kTooFar = 1e-8;
-  const auto check = [](std::optional<double> start, std::optional<double> end,
-                        double low, double high) {
-    ModelFixture f;
-    Spun(f, 1, start, end);
-    f.Spline();
-    const auto model = ModelBuilder::Build(f.report);
-    ASSERT_TRUE(model.ok());
-    for (const auto& [at, out] : {std::pair{low, -1.}, std::pair{high, 1.}}) {
-      const auto expected = EvaluateSurface(model.value(), NodeId{20}, at, .5);
-      ASSERT_TRUE(expected.ok());
-      const auto near = internal::EvaluateSurfaceBeyond(
-          model.value(), NodeId{20}, at + out * kRounding, .5);
-      ASSERT_TRUE(near.ok()) << near.error().message;
-      ExpectVector(near.value().position, expected.value().position, 0);
-      EXPECT_FALSE(internal::EvaluateSurfaceBeyond(model.value(), NodeId{20},
-                                                   at + out * kTooFar, .5)
-                       .ok());
+  constexpr double kLow = .25, kHigh = .75;
+  ModelFixture f;
+  Spun(f, 1, kLow, kHigh);
+  f.Spline();
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  for (const auto& [at, out] : {std::pair{kLow, -1.}, std::pair{kHigh, 1.}}) {
+    const auto expected = EvaluateSurface(model.value(), NodeId{20}, at, .5);
+    ASSERT_TRUE(expected.ok());
+    const auto near = internal::EvaluateSurfaceBeyond(model.value(), NodeId{20},
+                                                      at + out * kRounding, .5);
+    ASSERT_TRUE(near.ok()) << near.error().message;
+    ExpectVector(near.value().position, expected.value().position, 1e-15);
+    EXPECT_FALSE(internal::EvaluateSurfaceBeyond(model.value(), NodeId{20},
+                                                 at + out * kTooFar, .5)
+                     .ok());
+  }
+}
+// The profile (2 + 2 t (1 - t), 0, 2 t) of the surface 20.
+void Barrel(ModelFixture& f) {
+  Spun(f);
+  f.Spline();
+  Field(f, 3, "vertices").values = {2., 0., 0., 3., 0., 1., 2., 0., 2.};
+}
+TEST(ParasolidSpunSurface, ContinuesStraightBeyondNurbsProfiles) {
+  ModelFixture f;
+  Barrel(f);
+  const auto model = ModelBuilder::Build(f.report);
+  ASSERT_TRUE(model.ok());
+  constexpr double kAngle = .5;
+  const double c = std::cos(kAngle), s = std::sin(kAngle);
+  for (const double beyond : {.001, .3, .9}) {
+    SCOPED_TRACE(beyond);
+    // Both ends have the slope 1 towards the axis.
+    const double r = 2 - 2 * beyond;
+    for (const auto& [u, z] : {std::pair{-beyond, -2 * beyond},
+                               std::pair{1 + beyond, 2 + 2 * beyond}}) {
+      EXPECT_FALSE(EvaluateSurface(model.value(), NodeId{20}, u, kAngle).ok());
+      const auto at =
+          internal::EvaluateSurfaceBeyond(model.value(), NodeId{20}, u, kAngle);
+      ASSERT_TRUE(at.ok()) << at.error().message;
+      ExpectVector(at.value().position, {r * c, r * s, z});
+      const auto uv = internal::InvertSurfaceBeyond(model.value(), NodeId{20},
+                                                    at.value().position, 1e-9);
+      ASSERT_TRUE(uv.ok()) << uv.error().message;
+      EXPECT_LE(uv.value().residual, 1e-9);
     }
-  };
-  check({}, {}, 0, 1);
-  check(.25, .75, .25, .75);
+  }
+  // Not arbitrarily far, and not beside the straight line.
+  EXPECT_FALSE(
+      internal::EvaluateSurfaceBeyond(model.value(), NodeId{20}, 9, 0).ok());
+  EXPECT_FALSE(internal::InvertSurfaceBeyond(model.value(), NodeId{20},
+                                             {1.5, 0, 2.6}, 1e-6)
+                   .ok());
+}
+TEST(ParasolidSpunSurface, HasOffsetsForNurbsProfiles) {
+  constexpr double kDistance = .25;
+  for (const bool curved : {true, false}) {
+    ModelFixture f;
+    Barrel(f);
+    // Without a common plane of the profile and the axis.
+    if (!curved)
+      Field(f, 3, "vertices").values = {2., 1., 0., 3., 1.5, 1., 4., 2., 2.};
+    f.Add(60, 21,
+          {Pointer("surface", 20, 1006), Numbers("offset", {kDistance}),
+           ByteValue("sense", '+', FieldType::kCharacter)});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    for (const double u : {0., .2, .5, .9, 1.})
+      for (const double v : {-3., .1, 2.}) {
+        SCOPED_TRACE(::testing::Message() << curved << u << ", " << v);
+        const auto basis = EvaluateSurface(model.value(), NodeId{20}, u, v),
+                   offset = EvaluateSurface(model.value(), NodeId{21}, u, v);
+        const auto normal =
+            EvaluateSurfaceNormal(model.value(), NodeId{20}, u, v);
+        ASSERT_TRUE(basis.ok() && normal.ok());
+        ASSERT_TRUE(offset.ok()) << offset.error().message;
+        const auto a = basis.value().position, n = normal.value(),
+                   p = offset.value().position;
+        ExpectVector(p,
+                     {a.x + kDistance * n.x, a.y + kDistance * n.y,
+                      a.z + kDistance * n.z},
+                     1e-12);
+        const auto uv = InvertSurface(model.value(), NodeId{21}, p, 1e-10);
+        ASSERT_TRUE(uv.ok()) << uv.error().message;
+        EXPECT_NEAR(uv.value().u, u, 1e-8);
+        EXPECT_NEAR(uv.value().v, v, 1e-8);
+        if (u == 0 || u == 1) continue;
+        constexpr double kStep = 1e-5;
+        const auto before =
+                       EvaluateSurface(model.value(), NodeId{21}, u - kStep, v),
+                   after =
+                       EvaluateSurface(model.value(), NodeId{21}, u + kStep, v);
+        ASSERT_TRUE(before.ok() && after.ok());
+        const auto b = before.value().position, c = after.value().position;
+        ExpectVector(offset.value().u_derivative,
+                     {(c.x - b.x) / (2 * kStep), (c.y - b.y) / (2 * kStep),
+                      (c.z - b.z) / (2 * kStep)},
+                     1e-7);
+      }
+    EXPECT_FALSE(
+        InvertSurface(model.value(), NodeId{21}, {9, 0, 1}, 1e-9).ok());
+  }
 }
 TEST(ParasolidSpunSurface, CircleProfileCanGenerateATorus) {
   ModelFixture f;

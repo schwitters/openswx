@@ -120,7 +120,8 @@ Result<GeometryPayload> ResolveOffsetSurface(
   if (remaining &&
       (std::holds_alternative<NurbsSurfaceGeometry>(geometry->payload) ||
        std::holds_alternative<BlendedEdgeGeometry>(geometry->payload) ||
-       std::holds_alternative<SweptSurfaceGeometry>(geometry->payload))) {
+       std::holds_alternative<SweptSurfaceGeometry>(geometry->payload) ||
+       std::holds_alternative<SpunSurfaceGeometry>(geometry->payload))) {
     for (std::size_t i = 0; i < count; ++i)
       *remaining += layers[i].reverse ? -layers[i].distance : layers[i].distance;
     if (!std::isfinite(*remaining))
@@ -165,6 +166,11 @@ Result<SurfaceEvaluation> EvaluateOffsetSurface(const Model& model, NodeId id,
     return spline ? EvaluateNurbsOffset(*spline, distance, u, v)
                   : Result<SurfaceEvaluation>::Err(UnsupportedBasis());
   }
+  if (const auto* spun = std::get_if<SpunSurfaceGeometry>(&payload.value())) {
+    const auto spline = ReadSpunSpline(model, *spun);
+    return spline ? EvaluateSpunOffset(*spline, distance, u, v)
+                  : Result<SurfaceEvaluation>::Err(UnsupportedBasis());
+  }
   return EvaluateSurface(payload.value(), u, v);
 }
 
@@ -184,6 +190,11 @@ Result<SurfaceParameters> InvertOffsetSurface(
     const auto spline = SweptSpline(model, *swept);
     return spline ? InvertSweptSplineOffset(*spline, swept->sweep, distance,
                                             point, tolerance, seed)
+                  : Result<SurfaceParameters>::Err(UnsupportedBasis());
+  }
+  if (const auto* spun = std::get_if<SpunSurfaceGeometry>(&payload.value())) {
+    const auto spline = ReadSpunSpline(model, *spun);
+    return spline ? InvertSpunOffset(*spline, distance, point, tolerance, seed)
                   : Result<SurfaceParameters>::Err(UnsupportedBasis());
   }
   auto uv = seed ? InvertSurface(payload.value(), point, tolerance, *seed)

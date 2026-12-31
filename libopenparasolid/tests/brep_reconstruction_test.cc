@@ -37,9 +37,12 @@ void Fin(ModelFixture& f, uint32_t id, uint32_t vertex, uint32_t other,
 void Vertex(ModelFixture& f, uint32_t id, uint32_t head, uint32_t previous,
             uint32_t next, uint32_t point) {
   f.Add(18, id,
-        {Pointer("owner", 1, 1029), Pointer("halfedge", head, 17),
-         Pointer("previous", previous, 18), Pointer("next", next, 18),
-         Pointer("point", point, 29)});
+        {Pointer("owner", 1, 1029),
+         Pointer("halfedge", head, 17),
+         Pointer("previous", previous, 18),
+         Pointer("next", next, 18),
+         Pointer("point", point, 29),
+         {{"tolerance", FieldType::kDouble}, {std::monostate{}}}});
 }
 ModelFixture Wire() {
   ModelFixture f;
@@ -2153,21 +2156,28 @@ TEST(ParasolidBrepValidation, ChecksBothFaceSidesAndCompleteLoopMembership) {
     }
   }
 }
-void ParameterCurve(ModelFixture& f) {
+void ParameterCurve(ModelFixture& f,
+                    std::vector<ScalarValue> controls = {0., 0., 1., 0.},
+                    std::vector<ScalarValue> knots = {0., 1.},
+                    std::vector<ScalarValue> multiplicities = {int64_t{2},
+                                                               int64_t{2}}) {
   f.Add(134, 410,
         {Pointer("nurbs", 411, 136),
          ByteValue("sense", '+', FieldType::kCharacter)});
   f.Add(136, 411,
-        {Integer("degree", 1, FieldType::kShort), Integer("n_vertices", 2),
-         Integer("vertex_dim", 2, FieldType::kShort), Integer("n_knots", 2),
+        {Integer("degree", 1, FieldType::kShort),
+         Integer("n_vertices", static_cast<int64_t>(controls.size() / 2)),
+         Integer("vertex_dim", 2, FieldType::kShort),
+         Integer("n_knots", static_cast<int64_t>(knots.size())),
          ByteValue("knot_type", 2), Logical("periodic", false),
          Logical("closed", false), Logical("rational", false),
          ByteValue("curve_form", 1), Pointer("bspline_vertices", 412, 45),
          Pointer("knots", 413, 128), Pointer("knot_mult", 414, 127)});
-  f.Add(45, 412, {Array("vertices", FieldType::kDouble, {0., 0., 1., 0.})});
-  f.Add(128, 413, {Array("knots", FieldType::kDouble, {0., 1.})});
-  f.Add(127, 414,
-        {Array("multiplicities", FieldType::kShort, {int64_t{2}, int64_t{2}})});
+  f.Add(45, 412, {Array("vertices", FieldType::kDouble, std::move(controls))});
+  f.Add(128, 413, {Array("knots", FieldType::kDouble, std::move(knots))});
+  f.Add(
+      127, 414,
+      {Array("multiplicities", FieldType::kShort, std::move(multiplicities))});
 }
 ModelFixture SplineFace(bool on_surface, bool rational = false,
                         bool unclamped = false) {
@@ -2452,23 +2462,41 @@ TEST(ParasolidSplineFinIntervals, RecoversCertifiedDirectCurveInteriorEndpoints)
     const auto model = ModelBuilder::Build(f.report);
     ASSERT_TRUE(model.ok());
     const auto automatic = BindBodyFaces(model.value(), NodeId{1}, 1e-12);
-    if (on_surface) {
-      ASSERT_FALSE(automatic.ok());
-      EXPECT_EQ(automatic.error().code, ErrorCode::kUnsupportedFormat);
-    } else {
-      ASSERT_TRUE(automatic.ok()) << automatic.error().message;
-      const auto& fins = automatic.value().faces.front().loops.front().fins;
-      EXPECT_NEAR(fins[0].start, -.75, 1e-12);
-      EXPECT_EQ(fins[0].end, 3);
-      EXPECT_EQ(fins[1].start, 3);
-      EXPECT_NEAR(fins[1].end, -.75, 1e-12);
-    }
+    ASSERT_TRUE(automatic.ok()) << automatic.error().message;
+    const auto& fins = automatic.value().faces.front().loops.front().fins;
+    EXPECT_NEAR(fins[0].start, -.75, 1e-12);
+    EXPECT_EQ(fins[0].end, 3);
+    EXPECT_EQ(fins[1].start, 3);
+    EXPECT_NEAR(fins[1].end, -.75, 1e-12);
     const FinParameterInterval p[]{{NodeId{10}, -.75, 3},
                                    {NodeId{11}, 3, -.75}};
     const auto explicit_result =
         BindBodyFaces(model.value(), NodeId{1}, p, 1e-12);
     ASSERT_TRUE(explicit_result.ok()) << explicit_result.error().message;
   }
+}
+TEST(ParasolidSplineFinIntervals, SurfaceCurvesPassInaccurateVertices) {
+  constexpr double kTolerance = 1e-6, kMiss = 1e-5;
+  FaceTraversalOptions options;
+  options.max_vertex_tolerance = 5e-5;
+  const auto bind = [&](double miss) {
+    auto f = SplineFace(true);
+    for (auto& n : f.report.nodes) {
+      if (n.index == 200) n.fields[0].values = {.25, miss, 0.};
+      if (n.index == 100) n.fields.back().values = {2 * kMiss};
+    }
+    const auto model = ModelBuilder::Build(f.report);
+    EXPECT_TRUE(model.ok());
+    return BindFaceTrimming(model.value(), NodeId{30}, kTolerance, options);
+  };
+  const auto near = bind(kMiss);
+  ASSERT_TRUE(near.ok()) << near.error().message;
+  EXPECT_NEAR(near.value().loops[0].fins[0].start, -.75, 1e-9);
+  EXPECT_EQ(near.value().loops[0].fins[0].end, 3);
+  // Farther away than the tolerance of the vertex.
+  const auto far = bind(3 * kMiss);
+  ASSERT_FALSE(far.ok());
+  EXPECT_EQ(far.error().code, ErrorCode::kUnsupportedFormat);
 }
 TEST(ParasolidSplineFinIntervals,
      RejectsAmbiguousEndpointsAndUnknownEdgeSense) {
@@ -2574,12 +2602,10 @@ TEST(ParasolidSplineFinIntervals,
 }
 ModelFixture PartialIntervalBody() {
   auto f = Sheet(Face());
-  ParameterCurve(f);
-  // The vertex interval [0,1] is strictly inside this curve's natural domain.
-  for (auto& node : f.report.nodes) {
-    if (node.index == 412) node.fields[0].values = {-1., 0., 2., 0.};
-    if (node.index == 413) node.fields[0].values = {-1., 2.};
-  }
+  // The curve runs from -1 to 2 and back. It passes both vertices twice, first
+  // in the interval [0,1].
+  ParameterCurve(f, {-1., 0., 2., 0., -1., 0.}, {-1., 2., 5.},
+                 {int64_t{2}, int64_t{1}, int64_t{2}});
   f.Add(137, 500,
         {Pointer("surface", 300, 1006), Pointer("b_curve", 410, 134),
          ByteValue("sense", '+', FieldType::kCharacter)});

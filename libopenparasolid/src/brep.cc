@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -524,10 +525,74 @@ Result<FinParameterInterval> ChartInterval(
   }
   return Result<FinParameterInterval>::Ok(interval);
 }
+// The parameter of a surface curve where it passes a point within a tolerance.
+// Fails if there is no such place or more than one. `axis` is that of its
+// parameter curve, and `domain` the range to search.
+Result<double> FindFoot(const Model& model, NodeId curve,
+                        const SplineAxis& axis,
+                        const std::array<double, 2>& domain, Vector3 point,
+                        double tolerance) {
+  using Return = Result<double>;
+  constexpr unsigned kSamplesPerSpan = 8, kMaxSteps = 128;
+  constexpr std::size_t kMaxKnots = 100000;
+  if (axis.knots.size() > kMaxKnots)
+    return Return::Err(Error("Surface curve has too many knots", 0,
+                             ErrorCode::kResourceLimit));
+  struct Sample {
+    double parameter, distance, slope;
+  };
+  const auto sample = [&](double parameter) -> Result<Sample> {
+    const auto at = EvaluateCurve(model, curve, parameter);
+    if (!at.ok()) return Result<Sample>::Err(at.error());
+    const auto &p = at.value().position, &d = at.value().first_derivative;
+    return Result<Sample>::Ok({parameter, Distance(p, point),
+                               (p.x - point.x) * d.x + (p.y - point.y) * d.y +
+                                   (p.z - point.z) * d.z});
+  };
+  std::vector<double> parameters{domain[0]};
+  for (std::size_t i = 1; i < axis.knots.size(); ++i)
+    for (unsigned k = 1; k <= kSamplesPerSpan; ++k) {
+      const double t = std::lerp(axis.knots[i - 1], axis.knots[i],
+                                 static_cast<double>(k) / kSamplesPerSpan);
+      if (t > parameters.back() && t < domain[1]) parameters.push_back(t);
+    }
+  parameters.push_back(domain[1]);
+  std::optional<double> foot;
+  unsigned count = 0;
+  const auto add = [&](const Sample& at) {
+    if (!(at.distance <= tolerance)) return;
+    foot = at.parameter;
+    ++count;
+  };
+  auto previous = sample(parameters.front());
+  if (!previous.ok()) return Return::Err(previous.error());
+  if (previous.value().slope > 0) add(previous.value());
+  for (std::size_t i = 1; i < parameters.size(); ++i) {
+    const auto next = sample(parameters[i]);
+    if (!next.ok()) return Return::Err(next.error());
+    if (previous.value().slope <= 0 && next.value().slope > 0) {
+      auto low = previous.value(), high = next.value();
+      for (unsigned step = 0; step < kMaxSteps; ++step) {
+        const double middle = std::midpoint(low.parameter, high.parameter);
+        if (middle == low.parameter || middle == high.parameter) break;
+        const auto at = sample(middle);
+        if (!at.ok()) return Return::Err(at.error());
+        (at.value().slope > 0 ? high : low) = at.value();
+      }
+      add(low);
+    }
+    previous = next;
+  }
+  if (previous.value().slope <= 0) add(previous.value());
+  if (count != 1)
+    return Return::Err(Error("Surface curve does not pass its vertex once", 0,
+                             ErrorCode::kUnsupportedFormat));
+  return Return::Ok(*foot);
+}
 Result<FinParameterInterval> SplineInterval(const Model& model,
                                             const GeometryObject& curve,
-                                            const FinUse& use,
-                                            double tolerance) {
+                                            const FinUse& use, double tolerance,
+                                            double max_vertex_tolerance) {
   // An edge without vertices runs along the whole of a closed curve.
   const bool ring = !use.start_vertex.value && !use.end_vertex.value;
   if ((ring && use.fin_curve.value) ||
@@ -598,6 +663,24 @@ Result<FinParameterInterval> SplineInterval(const Model& model,
           Error("Recovered spline trim has a collapsed interval", 0,
                 ErrorCode::kUnsupportedFormat));
     return Result<FinParameterInterval>::Ok({use.fin, a.value(), b.value()});
+  }
+  if (!forward && !backward && basis != &curve) {
+    // Surface curves can extend beyond the vertices.
+    const double at_start = VertexTolerance(model, use.start_vertex, tolerance,
+                                            max_vertex_tolerance),
+                 at_end = VertexTolerance(model, use.end_vertex, tolerance,
+                                          max_vertex_tolerance);
+    if (Distance(start.value(), end.value()) > at_start + at_end) {
+      const auto a = FindFoot(model, curve.source, spline->axis, domain.value(),
+                              start.value(), at_start);
+      if (!a.ok()) return Result<FinParameterInterval>::Err(a.error());
+      const auto b = FindFoot(model, curve.source, spline->axis, domain.value(),
+                              end.value(), at_end);
+      if (!b.ok()) return Result<FinParameterInterval>::Err(b.error());
+      if (a.value() != b.value())
+        return Result<FinParameterInterval>::Ok(
+            {use.fin, a.value(), b.value()});
+    }
   }
   if (forward == backward)
     return Result<FinParameterInterval>::Err(
@@ -712,7 +795,7 @@ Result<FinParameterInterval> InferFinInterval(
               ErrorCode::kUnsupportedFormat));
   if (std::holds_alternative<NurbsCurveGeometry>(curve->payload) ||
       std::holds_alternative<SurfaceCurveGeometry>(curve->payload))
-    return SplineInterval(model, *curve, use, tolerance);
+    return SplineInterval(model, *curve, use, tolerance, max_vertex_tolerance);
   if (std::holds_alternative<IntersectionCurveGeometry>(curve->payload))
     return ChartInterval(model, *curve, use, tolerance, intersection);
   if (std::holds_alternative<CircleGeometry>(curve->payload) ||

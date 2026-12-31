@@ -88,9 +88,10 @@ struct SurfaceCurvature {
 [[nodiscard]] Result<SurfaceCurvature> EvaluateNurbsCurvature(
     const NurbsSurfaceGeometry& surface, double u, double v);
 // Like the public functions without this suffix, but a B-surface and a surface
-// swept from a B-curve continue beyond their domain. Curves in the parameter
-// space of a surface can leave it within the edge tolerance, and stored
-// intersections run much farther beyond the used parts of their surfaces.
+// swept or spun from a B-curve continue beyond their domain. Curves in the
+// parameter space of a surface can leave it within the edge tolerance, and
+// stored intersections run much farther beyond the used parts of their
+// surfaces.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateSurfaceBeyond(
     const Model& model, NodeId surface, double u, double v);
 [[nodiscard]] Result<Vector3> EvaluateSurfaceNormalBeyond(const Model& model,
@@ -118,6 +119,26 @@ struct SurfaceCurvature {
 [[nodiscard]] Result<SurfaceParameters> InvertSweptSplineOffset(
     const NurbsSurfaceGeometry& surface, Vector3 sweep, double distance,
     Vector3 point, double tolerance, std::optional<SurfaceParameterSeed> seed);
+// A surface spun from a B-curve. `profile` is the curve swept along the axis,
+// as a B-surface, and `range` the part of it that is spun. Without stored
+// bounds, the profile continues as a straight line beyond the ends of the
+// curve, up to four lengths of its domain; intersection charts of transmitted
+// models agree with this to the last digit.
+struct SpunSpline {
+  SpunSurfaceGeometry surface;
+  NurbsSurfaceGeometry profile;
+  std::array<double, 2> range;
+};
+// Empty for other profiles and for bounds outside the curve.
+[[nodiscard]] std::optional<SpunSpline> ReadSpunSpline(
+    const Model& model, const SpunSurfaceGeometry& spun);
+// The surface parallel to it at a distance along its natural normal, with the
+// same parameters. These may be beside stored bounds by a rounding error.
+[[nodiscard]] Result<SurfaceEvaluation> EvaluateSpunOffset(
+    const SpunSpline& surface, double distance, double u, double v);
+[[nodiscard]] Result<SurfaceParameters> InvertSpunOffset(
+    const SpunSpline& surface, double distance, Vector3 point, double tolerance,
+    std::optional<SurfaceParameterSeed> seed);
 // The surface parallel to a blend at a distance along its natural normal has
 // the same spine and another radius. Boundaries of blends have no offsets.
 [[nodiscard]] Result<SurfaceEvaluation> EvaluateBlend(const Model& model,

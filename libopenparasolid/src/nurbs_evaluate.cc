@@ -479,39 +479,13 @@ std::optional<Continued> SplineOf(const Model& model, NodeId id) {
       return Continued{nullptr, std::move(spline), swept->sweep};
   return std::nullopt;
 }
-// The profile parameter of a spun surface that a rounding error put beside the
-// ends of the B-curve. How the surface continues farther out is not known.
-double WithinProfile(const Model& model, NodeId surface, double u) {
-  // A tenth of the resolution of Parasolid.
-  constexpr double kMaximumShiftM = 1e-9;
-  constexpr double kInfinity = std::numeric_limits<double>::infinity();
-  const auto payload = [&](NodeId id) -> const GeometryPayload* {
-    const auto* node = model.FindNode(id);
-    return node && node->geometry ? &model.geometry()[*node->geometry].payload
-                                  : nullptr;
-  };
-  const auto* geometry = payload(surface);
-  const auto* spun =
-      geometry ? std::get_if<SpunSurfaceGeometry>(geometry) : nullptr;
-  const auto* profile = spun ? payload(spun->profile) : nullptr;
-  const auto* curve =
-      profile ? std::get_if<NurbsCurveGeometry>(profile) : nullptr;
-  if (!curve) return u;
-  const auto domain = NurbsCurveDomain(*curve);
-  if (!domain.ok()) return u;
-  const double low = std::max(domain.value()[0],
-                              spun->start_parameter.value_or(-kInfinity)),
-               high = std::min(domain.value()[1],
-                               spun->end_parameter.value_or(kInfinity));
-  if (!(low < high)) return u;
-  const double inside = std::clamp(u, low, high);
-  if (inside == u) return u;
-  const auto end = EvaluateNurbsCurve(*curve, inside);
-  if (!end.ok()) return u;
-  const Vector3& speed = end.value().first_derivative;
-  const double shift =
-      std::abs(u - inside) * std::hypot(speed.x, speed.y, speed.z);
-  return shift <= kMaximumShiftM ? inside : u;
+std::optional<SpunSpline> SpunSplineOf(const Model& model, NodeId surface) {
+  const auto* node = model.FindNode(surface);
+  const auto* spun = node && node->geometry
+                         ? std::get_if<SpunSurfaceGeometry>(
+                               &model.geometry()[*node->geometry].payload)
+                         : nullptr;
+  return spun ? ReadSpunSpline(model, *spun) : std::nullopt;
 }
 }  // namespace
 Result<SurfaceEvaluation> EvaluateSurfaceBeyond(const Model& model,
@@ -521,8 +495,14 @@ Result<SurfaceEvaluation> EvaluateSurfaceBeyond(const Model& model,
   const auto spline = SplineOf(model, surface);
   if (!std::isfinite(u) || !std::isfinite(v))
     return EvaluateSurface(model, surface, u, v);
-  if (!spline)
-    return EvaluateSurface(model, surface, WithinProfile(model, surface, u), v);
+  if (!spline) {
+    auto inside = EvaluateSurface(model, surface, u, v);
+    if (inside.ok()) return inside;
+    const auto spun = SpunSplineOf(model, surface);
+    if (!spun) return inside;
+    auto beyond = EvaluateSpunOffset(*spun, 0, u, v);
+    return beyond.ok() ? beyond : inside;
+  }
   const auto domain = NurbsSurfaceDomain(spline->surface());
   if (!domain.ok()) return Return::Err(domain.error());
   const auto& r = domain.value();
@@ -540,7 +520,12 @@ Result<SurfaceParameters> InvertSurfaceBeyond(
   if (found.ok() || found.error().code == ErrorCode::kResourceLimit)
     return found;
   const auto spline = SplineOf(model, surface);
-  if (!spline) return found;
+  if (!spline) {
+    const auto spun = SpunSplineOf(model, surface);
+    if (!spun) return found;
+    auto beyond = InvertSpunOffset(*spun, 0, point, tolerance, seed);
+    return beyond.ok() ? beyond : found;
+  }
   auto beyond =
       spline->sweep
           ? InvertSweptSplineOffset(spline->surface(), *spline->sweep, 0, point,
