@@ -21,7 +21,7 @@ constexpr double kRadius = .02, kHeight = .03, kTolerance = 1e-6;
 
 // A half cylinder around Z as two rational quarters; U around, V upwards. Its
 // natural normal points outwards.
-NurbsSurfaceGeometry HalfCylinder() {
+NurbsSurfaceGeometry HalfCylinder(double bottom = 0, double top = kHeight) {
   NurbsSurfaceGeometry s;
   s.u.degree = 2;
   s.u.control_count = 5;
@@ -40,7 +40,7 @@ NurbsSurfaceGeometry HalfCylinder() {
       s.controls.values.insert(
           s.controls.values.end(),
           {w * kRadius * corners[i][0], w * kRadius * corners[i][1],
-           w * j * kHeight, w});
+           w * (j ? top : bottom), w});
     }
   return s;
 }
@@ -454,6 +454,109 @@ TEST(NurbsBand, EnclosesTheVolumeBetweenTwoRings) {
         // The bounds must decide the orientation of a closed shell.
         EXPECT_LT(volume.high - volume.low, expected);
       }
+}
+Result<NurbsSurfaceGeometry> Extend(const Loop& loop,
+                                    const NurbsSurfaceGeometry& surface,
+                                    uint64_t checks = 1000000000) {
+  const std::vector<std::vector<internal::PlanarCurve>> loops{loop.Curves()};
+  return internal::ExtendNurbsSurface(loops, surface, kTolerance, checks);
+}
+TEST(NurbsExtension, ContinuesSidesUpToTheLoops) {
+  // The loop reaches from .005 to .026.
+  const auto outer = Outer();
+  for (const auto& [bottom, top] :
+       {std::array{0., .022}, std::array{.007, .03}, std::array{.007, .022}})
+    for (const bool swapped : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << bottom << ' ' << top << swapped);
+      const auto natural = HalfCylinder(bottom, top),
+                 surface = swapped ? SwapParameters(natural) : natural;
+      const std::vector<std::vector<internal::PlanarCurve>> loops{
+          outer.Curves(swapped)};
+      uint64_t checks = 1000000000;
+      EXPECT_FALSE(internal::ValidateNurbsRegion(loops, surface, true, {},
+                                                 kTolerance, checks)
+                       .ok());
+      const auto extended = Extend(outer, surface);
+      ASSERT_TRUE(extended.ok()) << extended.error().message;
+      const auto& s = extended.value();
+      const auto &along = swapped ? s.u : s.v, &around = swapped ? s.v : s.u;
+      EXPECT_EQ(along.knots.front() < 0, bottom > .005);
+      EXPECT_EQ(along.knots.back() > 1, top < .026);
+      EXPECT_EQ(around.knots, natural.u.knots);
+      // The given part keeps its parameters.
+      for (const double u : {0., .3, 1.})
+        for (const double v : {0., .6, 1.}) {
+          const auto before = EvaluateSurface(surface, u, v),
+                     after = EvaluateSurface(s, u, v);
+          ASSERT_TRUE(before.ok() && after.ok());
+          const auto &p = before.value().position, &q = after.value().position;
+          EXPECT_NEAR(std::hypot(p.x - q.x, p.y - q.y, p.z - q.z), 0, 1e-15);
+        }
+      const auto region =
+          internal::ValidateNurbsRegion(loops, s, true, {}, kTolerance, checks);
+      ASSERT_TRUE(region.ok()) << region.error().message;
+      const double exact = (swapped ? -2 : 2) * kRadius * OuterArea();
+      EXPECT_LE(region.value().patch.volume6.low, exact);
+      EXPECT_GE(region.value().patch.volume6.high, exact);
+    }
+}
+TEST(NurbsExtension, ContinuesCurvedSidesInStraightLines) {
+  constexpr double kLow = .005, kHigh = .02, kBeyond = .002;
+  // From a tangent plane at angle zero to the angle one on the cylinder.
+  const auto loop = [](double off) {
+    const auto circle = [](double z) {
+      return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, kRadius};
+    };
+    const auto line = [off](double z) {
+      const double length = std::hypot(off, kBeyond);
+      return LineGeometry{{kRadius, 0, z},
+                          {off / length, -kBeyond / length, 0}};
+    };
+    const double length = std::hypot(off, kBeyond);
+    Loop out;
+    out.geometry = {line(kLow),
+                    circle(kLow),
+                    LineGeometry{At(1, 0), {0, 0, 1}},
+                    circle(kHigh),
+                    line(kHigh),
+                    LineGeometry{{kRadius + off, -kBeyond, 0}, {0, 0, 1}}};
+    out.range = {{length, 0}, {0, 1},      {kLow, kHigh},
+                 {1, 0},      {0, length}, {kHigh, kLow}};
+    return out;
+  };
+  const auto flat = loop(0);
+  const auto extended = Extend(flat, HalfCylinder());
+  ASSERT_TRUE(extended.ok()) << extended.error().message;
+  EXPECT_LT(extended.value().u.knots.front(), 0);
+  EXPECT_EQ(extended.value().u.knots.back(), 1);
+  const std::vector<std::vector<internal::PlanarCurve>> loops{flat.Curves()};
+  uint64_t checks = 1000000000;
+  const auto region = internal::ValidateNurbsRegion(
+      loops, extended.value(), true, {}, kTolerance, checks);
+  ASSERT_TRUE(region.ok()) << region.error().message;
+  // The tangent plane has the same distance from the axis.
+  const double exact = 2 * kRadius * (kHigh - kLow) * (kRadius * 1 + kBeyond);
+  EXPECT_LE(region.value().patch.volume6.low, exact);
+  EXPECT_GE(region.value().patch.volume6.high, exact);
+  // Beside the tangent plane.
+  EXPECT_FALSE(Extend(loop(5 * kTolerance), HalfCylinder()).ok());
+}
+TEST(NurbsExtension, RejectsOtherLoopsAndSurfaces) {
+  EXPECT_FALSE(Extend(Outer(), HalfCylinder()).ok());
+  EXPECT_FALSE(Extend(Outer(5 * kTolerance), HalfCylinder(0, .022)).ok());
+  Loop empty;
+  empty.geometry = {LineGeometry{{0, 0, 0}, {0, 0, 1}}};
+  empty.range = {{0, .01}};
+  EXPECT_FALSE(Extend(empty, HalfCylinder()).ok());
+  const std::vector<std::vector<internal::PlanarCurve>> missing{
+      {{nullptr, 0, 1}}};
+  uint64_t checks = 1000000000;
+  EXPECT_FALSE(
+      internal::ExtendNurbsSurface(missing, HalfCylinder(), kTolerance, checks)
+          .ok());
+  const auto limited = Extend(Outer(), HalfCylinder(0, .022), 10000);
+  ASSERT_FALSE(limited.ok());
+  EXPECT_EQ(limited.error().code, ErrorCode::kResourceLimit);
 }
 // A window on the tube around an angle, in the direction of `Outer`.
 Loop Window(double at, double half, double low, double high) {

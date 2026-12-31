@@ -742,6 +742,138 @@ Result<NurbsSurfaceGeometry> MoveNurbsSeam(
   if (!part.ok() || !transposed) return part;
   return Return::Ok(Transposed(part.value()));
 }
+namespace {
+// Adds a straight piece at an end of U. The homogeneous controls continue
+// linearly, which only changes the speed along the straight lines.
+std::optional<NurbsSurfaceGeometry> StraightEnd(
+    const NurbsSurfaceGeometry& source, bool high, double length) {
+  constexpr double kMinWeight = .1;  // of the weight at the end
+  auto out = source;
+  const std::size_t dimension = source.controls.dimension,
+                    row = dimension * source.v.control_count,
+                    degree = source.u.degree, count = source.u.control_count;
+  const auto& values = source.controls.values;
+  auto& knots = out.u.knots;
+  auto& multiplicities = out.u.multiplicities;
+  const std::size_t end = high ? (count - 1) * row : 0,
+                    next = high ? end - row : row;
+  const double span =
+      high ? knots.back() - knots[knots.size() - 2] : knots[1] - knots[0];
+  std::vector<double> added;
+  for (std::size_t i = 1; i <= degree; ++i)
+    for (std::size_t k = 0; k < row; ++k) {
+      const double value =
+          values[end + k] + static_cast<double>(i) * length / span *
+                                (values[end + k] - values[next + k]);
+      if (source.controls.rational && k % dimension == dimension - 1 &&
+          !(value > kMinWeight * values[end + k]))
+        return std::nullopt;
+      added.push_back(value);
+    }
+  auto& controls = out.controls.values;
+  if (high) {
+    controls.insert(controls.end(), added.begin(), added.end());
+    multiplicities.back() = static_cast<uint16_t>(degree);
+    multiplicities.push_back(static_cast<uint16_t>(degree + 1));
+    knots.push_back(knots.back() + length);
+  } else {
+    std::vector<double> rows;
+    for (std::size_t i = degree; i > 0; --i)
+      rows.insert(rows.end(), added.begin() + (i - 1) * row,
+                  added.begin() + i * row);
+    controls.insert(controls.begin(), rows.begin(), rows.end());
+    multiplicities.front() = static_cast<uint16_t>(degree);
+    multiplicities.insert(multiplicities.begin(),
+                          static_cast<uint16_t>(degree + 1));
+    knots.insert(knots.begin(), knots.front() - length);
+  }
+  out.u.control_count += source.u.degree;
+  return out;
+}
+// Adds straight pieces of the given lengths, zero for none, at the ends of U
+// and V: the low and the high end of each.
+std::optional<NurbsSurfaceGeometry> StraightEnds(
+    const NurbsSurfaceGeometry& source, const std::array<double, 4>& lengths) {
+  std::optional<NurbsSurfaceGeometry> out = source;
+  for (unsigned side = 0; side < 4 && out; ++side) {
+    if (!(lengths[side] > 0)) continue;
+    const bool high = side % 2;
+    out = side < 2 ? StraightEnd(*out, high, lengths[side])
+                   : StraightEnd(Transposed(*out), high, lengths[side]);
+    if (out && side >= 2) out = Transposed(*out);
+  }
+  return out;
+}
+}  // namespace
+Result<NurbsSurfaceGeometry> ExtendNurbsSurface(
+    std::span<const std::vector<PlanarCurve>> loops,
+    const NurbsSurfaceGeometry& source, double tolerance, uint64_t& checks) {
+  using Return = Result<NurbsSurfaceGeometry>;
+  const auto prepared = PrepareNurbsSurface(source, tolerance);
+  if (!prepared.ok()) return prepared;
+  const auto& surface = prepared.value();
+  const auto locate = [&](const GeometryPayload& on, Vector3 point) {
+    const auto exact = InvertSurface(on, point, tolerance / 1024);
+    return exact.ok() ? exact : InvertSurface(on, point, tolerance);
+  };
+  constexpr unsigned kSamples = 64;
+  std::vector<Vector3> outside;
+  const GeometryPayload original{surface};
+  for (const auto& loop : loops)
+    for (const auto& c : loop) {
+      if (!c.geometry)
+        return Return::Err(Failure("Spline surface edge has no curve"));
+      for (unsigned i = 0; i <= kSamples; ++i) {
+        if (!b::Spend(checks, 4096)) return Return::Err(Limit());
+        const auto at = EvaluateCurve(
+            *c.geometry,
+            std::lerp(c.start, c.end, static_cast<double>(i) / kSamples));
+        if (!at.ok()) return Return::Err(at.error());
+        if (!locate(original, at.value().position).ok())
+          outside.push_back(at.value().position);
+      }
+    }
+  if (outside.empty())
+    return Return::Err(Failure("Spline surface edges do not leave it"));
+  const std::array<double, 4> domain{
+      surface.u.knots.front(), surface.u.knots.back(), surface.v.knots.front(),
+      surface.v.knots.back()};
+  const double size_u = domain[1] - domain[0], size_v = domain[3] - domain[2];
+  const double open_u = ClosedU(surface, tolerance / 1024) ? 0 : 1,
+               open_v = ClosedU(Transposed(surface), tolerance / 1024) ? 0 : 1;
+  // Short pieces first: long ones can fold back over the surface.
+  for (const double part : {1. / 64, 1. / 16, 1. / 4, 1.}) {
+    const double u = part * size_u * open_u, v = part * size_v * open_v;
+    const auto trial = StraightEnds(surface, {u, u, v, v});
+    if (!trial) break;
+    const GeometryPayload payload{*trial};
+    std::array<double, 4> needed{};
+    bool covered = true;
+    for (const auto& point : outside) {
+      if (!b::Spend(checks, 4096)) return Return::Err(Limit());
+      const auto uv = locate(payload, point);
+      covered = uv.ok();
+      if (!covered) break;
+      const std::array<double, 4> beyond{
+          domain[0] - uv.value().u, uv.value().u - domain[1],
+          domain[2] - uv.value().v, uv.value().v - domain[3]};
+      if (std::max(beyond[0], beyond[1]) > 0 &&
+          std::max(beyond[2], beyond[3]) > 0)
+        return Return::Err(
+            Failure("Spline surface edges leave it across a corner"));
+      for (unsigned side = 0; side < 4; ++side)
+        needed[side] = std::max(needed[side], beyond[side]);
+    }
+    if (!covered) continue;
+    constexpr double kRoom = 1.25;  // for edges that bulge between the samples
+    for (double& length : needed) length *= kRoom;
+    auto out = StraightEnds(surface, needed);
+    if (!out) break;
+    return Return::Ok(*std::move(out));
+  }
+  return Return::Err(
+      Failure("Spline surface edges are not on its continuation"));
+}
 Result<NurbsRegion> ValidateNurbsBand(
     std::span<const std::vector<PlanarCurve>> loops,
     const NurbsSurfaceGeometry& source, bool natural_sense,

@@ -235,6 +235,8 @@ class BodyWriter {
   Result<bool> PrepareSplineSweepFace(FaceData& face);
   Result<bool> PrepareNurbsPatchFace(FaceData& face,
                                      const NurbsSurfaceGeometry& surface);
+  Result<bool> PrepareExtendedNurbsFace(FaceData& face,
+                                        const NurbsSurfaceGeometry& surface);
   Result<bool> PrepareBlendFace(FaceData& face);
   Result<bool> PrepareSweepAsNurbsFace(FaceData& face,
                                        const SweptSurfaceGeometry& sweep);
@@ -1960,6 +1962,20 @@ Result<bool> BodyWriter::PrepareNurbsPatchFace(
     }
   return Result<bool>::Ok(true);
 }
+// As above, with a continuation of the surface if the face needs one.
+Result<bool> BodyWriter::PrepareExtendedNurbsFace(
+    FaceData& face, const NurbsSurfaceGeometry& surface) {
+  auto prepared = PrepareNurbsPatchFace(face, surface);
+  if (prepared.ok() || prepared.error().code == ErrorCode::kResourceLimit)
+    return prepared;
+  const auto loops = BoundaryCurves(face);
+  if (!loops.ok()) return Result<bool>::Err(loops.error());
+  const auto extended = ExtendNurbsSurface(loops.value(), surface, tolerance_,
+                                           polygon_checks_remaining_);
+  // The first error tells more than the missing continuation.
+  if (!extended.ok()) return prepared;
+  return PrepareNurbsPatchFace(face, extended.value());
+}
 Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
   std::vector<PlanarCurve> curves;
   for (const auto& loop : face.source->loops)
@@ -1973,7 +1989,9 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
   if (!blend.ok())
     return Result<bool>::Err(Error(face.source->face, blend.error().code,
                                    blend.error().message.c_str()));
-  return PrepareNurbsPatchFace(face, blend.value());
+  // Tolerant edges can run a little beyond the line where the blend touches its
+  // support. The straight continuation is tangential to both there.
+  return PrepareExtendedNurbsFace(face, blend.value());
 }
 Result<std::vector<std::vector<PlanarCurve>>> BodyWriter::BoundaryCurves(
     const FaceData& face) const {
@@ -2301,7 +2319,7 @@ Result<bool> BodyWriter::PrepareFaces() {
       continue;
     }
     if (nurbs) {
-      const auto prepared = PrepareNurbsPatchFace(face, *nurbs);
+      const auto prepared = PrepareExtendedNurbsFace(face, *nurbs);
       if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;

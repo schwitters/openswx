@@ -40,6 +40,15 @@ struct NurbsRegion {
 MoveNurbsSeam(std::span<const std::vector<PlanarCurve>> loops,
               const openparasolid::NurbsSurfaceGeometry& surface,
               double tolerance, uint64_t& checks);
+// Parasolid continues a B-surface in straight lines beyond its sides, and faces
+// can reach there. Returns the surface with as much of this continuation as the
+// loops need. It has exactly the same points, and the same parameters on the
+// given part. Fails if the loops do not leave the surface, or do so across one
+// of its corners.
+[[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
+ExtendNurbsSurface(std::span<const std::vector<PlanarCurve>> loops,
+                   const openparasolid::NurbsSurfaceGeometry& surface,
+                   double tolerance, uint64_t& checks);
 // Faces on a closed B-surface, such as a coiled wire, between two loops that
 // wind once around it in opposite directions. The band is cut along a parameter
 // line and unrolled, so that both loops and both sides of the cut form a single

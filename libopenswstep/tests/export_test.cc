@@ -3661,6 +3661,27 @@ TEST(OpenSwStep, ExportsSplineSurfacesAlongParameterLines) {
       EXPECT_TRUE(binary.ok()) << binary.error().message;
     }
 }
+TEST(OpenSwStep, ContinuesSplineSurfacesThatEndBeforeTheirFace) {
+  constexpr double kFrom = .1, kTo = .95;  // of the height of the face
+  auto f = test::SplineConeQuarter(.005);
+  for (auto& node : f.report.nodes) {
+    if (node.index != 8002) continue;
+    auto& values = node.fields[0].values;
+    // Each four values belong to a point; the points alternate below and above.
+    for (std::size_t i = 0; i < values.size(); i += 8)
+      for (std::size_t k = i; k < i + 4; ++k) {
+        const double low = std::get<double>(values[k]),
+                     high = std::get<double>(values[k + 4]);
+        values[k] = std::lerp(low, high, kFrom);
+        values[k + 4] = std::lerp(low, high, kTo);
+      }
+  }
+  const auto result = Export(f);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 5);
+  EXPECT_EQ(result.value().statistics.solids, 1);
+  CheckReferences(result.value());
+}
 TEST(OpenSwStep, ExportsRationalSplinesWithEqualWeights) {
   auto f = test::RationalSplineFace();
   test::RemoveNode(f, 8001);
