@@ -18,6 +18,7 @@ add_library(openswfeat STATIC
   src/body_operation_stream.cc
   src/body_stream.cc
   src/class_numbers.cc
+  src/class_proof.cc
   src/configuration_states.cc
   src/component_stream.cc
   src/component_pattern_stream.cc
@@ -107,6 +108,7 @@ if(BUILD_TESTING)
   add_executable(libopenswfeat_tests
     tests/body_operation_test.cc
     tests/body_test.cc
+    tests/class_proof_test.cc
     tests/component_pattern_test.cc
     tests/contour_test.cc
     tests/dimension_test.cc

@@ -114,6 +114,15 @@ class FeatureWriter : public ObjectWriter {
     AppendU16(out, 0);
     AppendU16(out, count);
   }
+  /// Bytes that look like objects, but only some of them are. The numbers
+  /// behind them are not certain.
+  void BytesLikeObjects(uint32_t count, uint32_t objects = 0) {
+    for (uint32_t i = 0; i < count; ++i)
+      if (i < objects)
+        Tag(kOtherTag);
+      else
+        AppendU16(out, 0x8000 | kOtherTag);
+  }
   void OtherObjects(uint32_t count) {
     for (; count > 0; --count) {
       Tag(kOtherTag);

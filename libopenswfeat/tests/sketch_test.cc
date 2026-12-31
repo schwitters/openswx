@@ -142,6 +142,50 @@ TEST(SketchTest, LeavesOutEntriesThatAreNotShown) {
                             }));
 }
 
+// The object of an external entry can bring its own sketch with it.
+TEST(SketchTest, SkipsSketchesInsideOfEntries) {
+  constexpr int kDepth = 3;
+  for (int depth = 0; depth <= kDepth; ++depth) {
+    auto in = Start();
+    in.Count(3);
+    in.Point(1, 0);
+    for (int i = 0; i < depth; ++i) {
+      in.Point(0, 0, 1, {.is_external = true});
+      in.Count(3);
+      in.Point(7, 7);
+    }
+    in.Point(0, 0, 1, {.is_external = true});
+    for (int i = 0; i < depth; ++i) {
+      in.Point(8, 8);
+      in.Count(1);
+      in.Line(0, 2);
+    }
+    in.Point(3, 0);
+    in.Count(1);
+    in.Line(0, 2);
+    const auto sketch = Read(std::move(in));
+    ASSERT_TRUE(sketch) << depth;
+    EXPECT_EQ(sketch->curves,
+              (std::vector<SketchCurve>{{SketchLine{{1, 0}, {3, 0}}, false}}))
+        << depth;
+  }
+}
+
+TEST(SketchTest, CutSketchesInsideOfEntriesAreUnreadable) {
+  auto in = Start();
+  in.Count(3);
+  in.Point(0, 0, 1, {.is_external = true});
+  in.Count(2);
+  in.Point(7, 7);
+  in.Point(8, 8);
+  in.Point(3, 0);  // the third point is missing
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_FALSE(stream->features.at(1).sketch);
+  EXPECT_EQ(stream->unreadable_sketches, 1);
+}
+
 TEST(SketchTest, StopsAtAnotherSketch) {
   auto in = Start();
   AppendPoints(in);

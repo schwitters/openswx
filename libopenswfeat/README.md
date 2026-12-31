@@ -137,7 +137,10 @@ neither is then the place of the last field. The number of an object that is
 stored elsewhere has 16 bits, or `7fff` and 32 bits if it is `7fff` or more.
 
 Only the first object of a class has the name of the class. The others have its
-number. How the numbers are found is described in `src/feature_stream.cc`.
+number. How the numbers are found is described in `src/feature_stream.cc`. If they leave
+several classes open, what is stored behind a feature can decide, see
+`src/class_proof.cc`: only sketches have geometry, only extrusions and revolutions have
+their ends, and folders such as the one of the materials exist once.
 
 The stream begins with the number of its first class (u32) and a u16. Files up to
 SolidWorks 2014 lack the number. All numbers are then tried, and what fits with one
@@ -172,8 +175,11 @@ numbers precede those of the features.
 
 A dimension belongs to the last feature before it. If that one is stored inside
 another feature, the numbers tell them apart: a feature gets its number after its
-dimensions. Dimensions behind a sketch belong to an object that is not
-recognised. They are only counted.
+dimensions, and the difference is small. Behind the dimensions of the outer feature, none
+follow for those inside. Numbers that do not fit are common: those of dimensions that
+were added later are greater, and those of library features and other copied features are
+from the part that they come from. Dimensions behind a sketch belong to an object that is
+not recognised. They are only counted.
 
 Features can share a dimension, such as the thickness of sheet metal. SolidWorks
 shows it at each of them, but stores it once in `Contents/Config-N`: directly in
@@ -450,7 +456,7 @@ The first input of an extrusion, a revolution, a rib, a base flange or a helix i
 sketch that it starts from, mostly as the number of an object in the stream. How such a
 number is resolved is described in `src/feature_numbers.cc`. Holes have their sketches
 inside. A hole wizard hole first has the one with its positions and then the one with
-its section.
+its section. Its cosmetic threads can be in between.
 
 The result was compared with the XML summary, which names the sketches of some features.
 
@@ -938,6 +944,9 @@ the points by their position in the list, counted from zero. The number of entri
 | 35 | u16 zero, or an object if the entry is a copy of geometry outside of the sketch. All that follows is then moved |
 | 37 | u16, bit 0 is set for deleted entries. Bit 2 is missing for helpers that SolidWorks does not show |
 | 48 | f64 1, 8 zeros. The zeros are not in older files |
+
+The object at byte 35 can bring its own feature with it. If that is a sketch, all its
+lists are directly behind the entry, in the middle of the outer list.
 
 A point continues with a u16 mask, x, y and z (f64, metres) and a u16 that is 1 for
 points that the user has placed as such. z is missing if bit 4 of the mask is set. A

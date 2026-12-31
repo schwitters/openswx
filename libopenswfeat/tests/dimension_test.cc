@@ -141,6 +141,55 @@ TEST(DimensionTest, FindsTheFeatureAroundAnotherOne) {
   EXPECT_EQ(Names(stream->features.at(2)), Strings{"D1"});
 }
 
+// A dimension that was added later has a number that fits to the bend.
+TEST(DimensionTest, OuterFeaturesCompleteThoseInside) {
+  auto in = Start();
+  in.Feature("moEdgeFlange_c", 40, "Flange");
+  in.Feature("moOneBend_c", 50, "Bend");
+  in.Dimension(kDistance, kLength, "D1", 0.01, 45);
+  in.Dimension(kDistance, kLength, "D1", 0.02, 35);
+  in.Dimension(kDistance, kLength, "D2", 0.03, 48);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), (Strings{"D1", "D2"}));
+  EXPECT_EQ(Names(stream->features.at(2)), Strings{"D1"});
+}
+
+struct ForeignNumberCase {
+  std::string class_name;
+  bool has_dimension = false;
+  bool has_ends = false;
+  uint32_t number = 0;
+};
+class ForeignNumberTest : public testing::TestWithParam<ForeignNumberCase> {};
+
+// Dimensions from another part have the numbers of that part, which can fit to
+// a feature in front by chance.
+TEST_P(ForeignNumberTest, DoNotReachCompleteFeatures) {
+  auto in = Start();
+  in.Feature(GetParam().class_name, 40, "First");
+  if (GetParam().has_dimension)
+    in.Dimension(kDistance, kLength, "D2", 0.01, 39);
+  if (GetParam().has_ends) {
+    in.Object("moEndSpec_c");
+    AppendZeros(in.out, 40);
+  }
+  in.Feature("Fillet_c", 50, "Fillet");
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D1", 0.002, GetParam().number);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(2)), Strings{"D1"});
+}
+INSTANTIATE_TEST_SUITE_P(
+    Features, ForeignNumberTest,
+    testing::Values(
+        ForeignNumberCase{
+            .class_name = "moShell_c", .has_dimension = true, .number = 35},
+        ForeignNumberCase{
+            .class_name = "moCut_c", .has_ends = true, .number = 35},
+        ForeignNumberCase{.class_name = "moHoleWzd_c", .number = 35},
+        ForeignNumberCase{.class_name = "moShell_c", .number = 25}));
+
 TEST(DimensionTest, CountsDimensionsOfUnknownFeatures) {
   auto in = Start();
   in.Dimension(kDistance, kLength, "D1", 0.01, 21);

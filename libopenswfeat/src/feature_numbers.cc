@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -19,8 +20,9 @@
 //
 // A feature that declares its class has the number after that of the class. For
 // others the order helps. The numbers increase in the stream, so the feature is
-// between objects with a smaller and a greater number. It is certain if there
-// is only one that is possible.
+// between objects with a smaller and a greater number. How much its number
+// differs from theirs is known from what is stored in between, see
+// TakenNumbers. The feature is certain if there is only one that is possible.
 
 namespace openswfeat::internal {
 namespace {
@@ -91,10 +93,13 @@ FeatureNumbers::FeatureNumbers(
   // Without the number of the first class, nothing is known.
   if (classes.ranges.empty()) return;
   first_number_ = classes.FirstNumber();
+  taken_ = classes.taken;
+  for (const auto& declaration : declarations)
+    declarations_.insert(declaration.begin);
   for (std::size_t i = 0; i < declarations.size(); ++i) {
     const auto& [low, high] = classes.ranges[i];
     if (low != high) continue;
-    points_.push_back({declarations[i].begin, low, false});
+    points_.push_back({declarations[i].begin, low, false, /*is_class=*/true});
     declaring_objects_[static_cast<uint32_t>(low + 1)] = declarations[i].begin;
   }
   CollectOwnNumbers(data);
@@ -104,20 +109,28 @@ FeatureNumbers::FeatureNumbers(
       points_.push_back({places_[*owners.begin()].begin, number, false});
 }
 
-// Other bytes can look like the number of a feature by chance. They are then
-// mostly not in the right order.
+int64_t FeatureNumbers::FirstNumberAt(const Point& point) const {
+  return point.number -
+         (!point.is_class && declarations_.contains(point.position) ? 1 : 0);
+}
+
+bool FeatureNumbers::Contradict(const Point& a, const Point& b) const {
+  if (a.position > b.position) return Contradict(b, a);
+  const int64_t distance = FirstNumberAt(b) - FirstNumberAt(a);
+  const auto count = taken_.CountBetween(a.position, b.position);
+  return distance < count.low || distance > count.high;
+}
+
+// Other bytes can look like the number of a feature by chance. They then mostly
+// do not fit to the others.
 void FeatureNumbers::RemoveContradictions() {
-  const auto contradict = [](const Point& a, const Point& b) {
-    return (a.position < b.position && a.number >= b.number) ||
-           (a.position > b.position && a.number <= b.number);
-  };
   const auto point = [this](uint32_t number, std::size_t place) {
     return Point{places_[place].begin, number, false};
   };
   std::erase_if(own_numbers_, [&](auto& entry) {
     std::erase_if(entry.second, [&](std::size_t place) {
       return std::ranges::any_of(points_, [&](const Point& known) {
-        return contradict(point(entry.first, place), known);
+        return Contradict(point(entry.first, place), known);
       });
     });
     return entry.second.empty();
@@ -126,10 +139,31 @@ void FeatureNumbers::RemoveContradictions() {
   for (const auto& [number, owners] : own_numbers_)
     for (const auto& [other, other_owners] : own_numbers_)
       if (number < other && owners.size() == 1 && other_owners.size() == 1 &&
-          contradict(point(number, *owners.begin()),
+          Contradict(point(number, *owners.begin()),
                      point(other, *other_owners.begin())))
         wrong.insert({number, other});
   for (const uint32_t number : wrong) own_numbers_.erase(number);
+}
+
+ClassNumberRange FeatureNumbers::NumbersOf(const FeaturePlace& place) const {
+  ClassNumberRange result{0, std::numeric_limits<int64_t>::max()};
+  for (const auto& point : points_) {
+    const int64_t first = FirstNumberAt(point);
+    if (point.position <= place.begin) {
+      const auto count = taken_.CountBetween(point.position, place.begin);
+      result.low = std::max(result.low, first + count.low);
+      result.high = std::min(result.high, first + count.high);
+    } else {
+      const auto count = taken_.CountBetween(place.begin, point.position);
+      result.low = std::max(result.low, first - count.high);
+      result.high = std::min(result.high, first - count.low);
+    }
+  }
+  if (declarations_.contains(place.begin)) {
+    ++result.low;
+    ++result.high;
+  }
+  return result;
 }
 
 void FeatureNumbers::CollectOwnNumbers(std::span<const uint8_t> data) {
@@ -183,11 +217,13 @@ std::optional<std::size_t> FeatureNumbers::Find(uint32_t number,
       high = std::min(high, point.position);
   }
   std::vector<std::size_t> begins;
-  for (const auto& place : places_)
-    if (place.*can_be && place.begin > low && place.begin < high) {
-      found.insert(place.feature_index);
-      begins.push_back(place.begin);
-    }
+  for (const auto& place : places_) {
+    if (!(place.*can_be) || place.begin <= low || place.begin >= high) continue;
+    const auto numbers = NumbersOf(place);
+    if (number < numbers.low || number > numbers.high) continue;
+    found.insert(place.feature_index);
+    begins.push_back(place.begin);
+  }
   if (found.size() != 1) return std::nullopt;
   if (begins.size() == 1)
     points_.push_back({begins.front(), number, /*is_found=*/true});

@@ -61,16 +61,24 @@ class FeatureNumbers {
                                                 bool FeaturePlace::* can_be);
 
  private:
-  /// The number of an object with a known position.
+  /// The number of a class or an object with a known position.
   struct Point {
     std::size_t position = 0;
     int64_t number = 0;
     /// It is a feature that Find has found.
     bool is_found = false;
+    bool is_class = false;
   };
 
   void CollectOwnNumbers(std::span<const uint8_t> data);
   void RemoveContradictions();
+  /// @return The first number that is taken at the position of a point. A class
+  /// has it if one is declared there.
+  [[nodiscard]] int64_t FirstNumberAt(const Point& point) const;
+  /// @return Whether what is stored in between does not allow both numbers.
+  [[nodiscard]] bool Contradict(const Point& a, const Point& b) const;
+  /// @return The numbers that a feature can have by the known ones around it.
+  [[nodiscard]] ClassNumberRange NumbersOf(const FeaturePlace& place) const;
 
   std::vector<FeaturePlace> places_;
   /// Of the first class. Objects of other streams have smaller numbers.
@@ -80,6 +88,8 @@ class FeatureNumbers {
   /// Where the objects are that declare their class.
   std::map<uint32_t, std::size_t> declaring_objects_;
   std::vector<Point> points_;
+  std::set<std::size_t> declarations_;  // where classes are declared
+  TakenNumbers taken_;
 };
 
 }  // namespace openswfeat::internal

@@ -292,35 +292,92 @@ std::optional<uint32_t> ReadNumber(std::span<const uint8_t> data,
   in.Skip(1);
   ReadTolerance(in);
   const uint32_t number = in.U32();
-  if (!in.ok()) return {};
+  // Some dimensions have no number.
+  if (!in.ok() || number == 0) return {};
   return number;
 }
 
+// Finds the features to which dimensions belong.
+//
 // Usually, the dimensions follow their feature. A feature can be stored inside
 // another one, whose dimensions then come after both. The numbers tell them
 // apart: a feature gets its number after its dimensions.
-std::optional<std::size_t> FindOwner(const std::vector<DimensionOwner>& owners,
-                                     const Parameter& parameter,
-                                     std::optional<uint32_t> number) {
-  const auto after =
-      std::upper_bound(owners.begin(), owners.end(), parameter.object.begin,
-                       [](std::size_t at, const DimensionOwner& owner) {
-                         return at < owner.begin;
-                       });
-  if (after == owners.begin()) return {};
-  const auto last = after - 1;
-  if (number && !last->is_component_pattern) {
-    auto next = owners.end();
-    for (auto owner = owners.begin(); owner != owners.end(); ++owner)
-      if (owner->id.value > *number &&
-          (next == owners.end() || owner->id < next->id))
-        next = owner;
-    if (next < last && !next->is_folder)
-      return static_cast<std::size_t>(next - owners.begin());
+//
+// Features are thus nested like brackets. Behind the dimensions of the outer
+// one, no more follow for those inside. With the next feature, all that had
+// dimensions are complete. This matters because not all numbers fit: dimensions
+// that were added later have higher ones, and those that come from another
+// part, such as from a library feature, have the numbers of that part. Those
+// that fit are close to the number of the feature.
+class OwnerFinder {
+ public:
+  explicit OwnerFinder(const std::vector<DimensionOwner>& owners)
+      : owners_(owners), complete_(owners.size()) {
+    for (std::size_t i = 0; i < owners.size(); ++i)
+      complete_[i] = owners[i].has_ends;
   }
-  if (last->is_folder) return {};
-  return static_cast<std::size_t>(last - owners.begin());
-}
+
+  /// The last feature in front of the parameter.
+  [[nodiscard]] std::optional<std::size_t> FindLast(
+      const Parameter& parameter) const {
+    const auto after = std::ranges::upper_bound(owners_, parameter.object.begin,
+                                                {}, &DimensionOwner::begin);
+    if (after == owners_.begin()) return {};
+    return static_cast<std::size_t>(after - owners_.begin()) - 1;
+  }
+
+  /// Has to be called for the dimensions in the order of the stream.
+  ///
+  /// @param number That of the dimension, if it is known.
+  std::optional<std::size_t> FindNext(const Parameter& parameter,
+                                      std::optional<uint32_t> number) {
+    const auto last = FindLast(parameter);
+    if (!last) return {};
+    if (last != last_) {
+      Complete();
+      last_ = last;
+      owner_ = *last;
+    }
+    if (number && !owners_[*last].is_component_pattern)
+      if (const auto outer = FindOuter(*number)) owner_ = *outer;
+    if (owners_[owner_].is_folder) return {};
+    return owner_;
+  }
+
+ private:
+  [[nodiscard]] bool CanHaveDimensions(std::size_t index) const {
+    const auto& owner = owners_[index];
+    return !owner.is_folder && (!owner.is_sketch || owner.simple_hole);
+  }
+  void Complete() {
+    if (!last_ || !CanHaveDimensions(owner_)) return;
+    for (std::size_t i = owner_; i <= *last_; ++i) complete_[i] = true;
+  }
+  // The feature with the next number of those that can still have dimensions.
+  // It has to be close, except for the last one.
+  [[nodiscard]] std::optional<std::size_t> FindOuter(uint32_t number) const {
+    std::optional<std::size_t> next;
+    for (std::size_t i = 0; i <= owner_; ++i) {
+      if (owners_[i].id.value <= number || !CanHaveDimensions(i)) continue;
+      if (owners_[i].has_no_dimensions) continue;
+      if (i != *last_ &&
+          (complete_[i] || owners_[i].id.value - number > kFarthestNumber))
+        continue;
+      if (!next || owners_[i].id < owners_[*next].id) next = i;
+    }
+    return next;
+  }
+
+  // A feature has few dimensions, and what is stored inside it can have
+  // numbers in between.
+  static constexpr uint32_t kFarthestNumber = 10;
+
+  const std::vector<DimensionOwner>& owners_;
+  std::vector<bool> complete_;
+  // The last feature in front of the latest dimension and its owner.
+  std::optional<std::size_t> last_;
+  std::size_t owner_ = 0;
+};
 
 // SolidWorks calls the dimensions of a sketch D1, D2 and so on. Only the hole
 // wizard and users choose other names.
@@ -479,6 +536,7 @@ DimensionStream ReadDimensions(
   DimensionStream result;
   result.features.resize(feature_count);
   const ClassNames names(declarations, classes, earlier_classes, parameters);
+  OwnerFinder finder(owners);
   // Parameters of a sketch that have more than one state.
   std::set<std::pair<std::size_t, std::string>> seen, repeated;
   std::vector<std::pair<std::size_t, const Parameter*>> of_sketches;
@@ -486,7 +544,7 @@ DimensionStream ReadDimensions(
     auto value_class = FindValueClass(names, parameter);
     if (value_class.status == ClassStatus::kNoDimension) continue;
     if (!parameter.dimension) {
-      const auto owner = FindOwner(owners, parameter, {});
+      const auto owner = finder.FindLast(parameter);
       if (!owner || !owners[*owner].is_sketch ||
           HasDefaultName(parameter.name) || !HasLetter(parameter.name))
         continue;
@@ -497,10 +555,9 @@ DimensionStream ReadDimensions(
       continue;
     }
     const bool known = value_class.status == ClassStatus::kKnown;
-    const auto owner =
-        FindOwner(owners, parameter,
-                  known ? ReadNumber(data, parameter, value_class.quantity)
-                        : std::nullopt);
+    const auto owner = finder.FindNext(
+        parameter, known ? ReadNumber(data, parameter, value_class.quantity)
+                         : std::nullopt);
     // Behind a sketch, the dimension belongs to an object that is not known,
     // except inside a simple hole.
     if (!owner || (owners[*owner].is_sketch && !owners[*owner].simple_hole)) {

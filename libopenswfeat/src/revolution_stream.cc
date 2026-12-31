@@ -211,7 +211,37 @@ std::optional<LimitReference> FindEndReference(std::span<const uint8_t> data,
   return ToReference(references.front(), end);
 }
 
+// Finds the objects with the ends.
+std::vector<Tag> FindEndObjects(std::span<const uint8_t> data,
+                                const StreamClasses& stream_classes) {
+  const auto& declarations = stream_classes.declarations;
+  const auto& classes = stream_classes.numbers;
+  const auto index = FindDeclaration(declarations, "moRevEndSpec_c");
+  if (!index) return {};
+  const auto& declaration = declarations[*index];
+  std::vector<Tag> objects{{0, declaration.begin, declaration.end}};
+  if (!classes.ranges.empty()) {
+    const auto tags =
+        FindTags(data, declaration.end, data.size(), classes.ranges[*index]);
+    if (const auto number = FindNumber(data, tags))
+      for (const auto& tag : tags)
+        if (tag.number == *number) objects.push_back(tag);
+  }
+  std::erase_if(objects, [data](const Tag& object) {
+    return !ReadRevolution(data, object.end);
+  });
+  return objects;
+}
+
 }  // namespace
+
+std::vector<std::size_t> FindRevolutionEnds(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes) {
+  std::vector<std::size_t> positions;
+  for (const auto& object : FindEndObjects(data, stream_classes))
+    positions.push_back(object.end);
+  return positions;
+}
 
 RevolutionStream ReadRevolutions(std::span<const uint8_t> data,
                                  const StreamClasses& stream_classes,
@@ -222,20 +252,8 @@ RevolutionStream ReadRevolutions(std::span<const uint8_t> data,
   const auto& classes = stream_classes.numbers;
   RevolutionStream result;
   result.features.resize(feature_count);
-  const auto index = FindDeclaration(declarations, "moRevEndSpec_c");
-  if (!index) return result;
-  const auto& declaration = declarations[*index];
-  std::vector<Tag> objects{{0, declaration.begin, declaration.end}};
-  if (!classes.ranges.empty()) {
-    const auto tags =
-        FindTags(data, declaration.end, data.size(), classes.ranges[*index]);
-    if (const auto number = FindNumber(data, tags))
-      for (const auto& tag : tags)
-        if (tag.number == *number) objects.push_back(tag);
-  }
-
   std::set<std::size_t> contradictory;
-  for (const auto& object : objects) {
+  for (const auto& object : FindEndObjects(data, stream_classes)) {
     const auto stored = ReadRevolution(data, object.end);
     if (!stored) continue;
     const auto* owner = FindOwner(owners, object.begin);

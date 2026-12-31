@@ -82,12 +82,28 @@ struct ClassNumberRange {
   int64_t high = 0;
 };
 
+/// Counts the numbers that classes and objects take in a part of the stream.
+struct TakenNumbers {
+  /// Where they are taken, in ascending order. A class and its first object
+  /// have the same position.
+  std::vector<std::size_t> certain;
+  /// Includes everything that could be the start of an object by chance.
+  std::vector<std::size_t> possible;
+
+  /// @return How many are taken from `begin` up to `end`, which is not
+  /// included.
+  [[nodiscard]] ClassNumberRange CountBetween(std::size_t begin,
+                                              std::size_t end) const;
+};
+
 struct ResolvedClasses {
   /// For each class number the declarations that it can belong to. Numbers of
   /// classes from other streams are missing.
   std::map<uint32_t, std::vector<std::size_t>> by_number;
   /// The numbers that each declaration can have. Empty if they are not known.
   std::vector<ClassNumberRange> ranges;
+  /// Empty if the ranges are.
+  TakenNumbers taken;
 
   /// @return The greatest number that the first class can have, or zero if
   /// nothing is known. Classes and objects of other streams have smaller ones.
@@ -100,10 +116,16 @@ struct ResolvedClasses {
   }
 };
 
+/// The only names that the classes with some numbers can have.
+using AllowedClasses = std::map<uint32_t, std::set<std::string_view>>;
+
+/// @param allowed What is known apart from the numbers. It helps to find the
+/// other classes, too.
 [[nodiscard]] ResolvedClasses ResolveClassNumbers(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::vector<KnownObject>& objects);
+    const std::vector<KnownObject>& objects,
+    const AllowedClasses& allowed = {});
 
 /// The same for the stream `Contents/Config-N` of a part, which starts with its
 /// first class. The number of that one does not depend on the file.

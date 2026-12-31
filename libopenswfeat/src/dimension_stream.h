@@ -59,6 +59,11 @@ struct DimensionOwner {
   /// A pattern of components gets its number before its dimensions. Nothing is
   /// stored inside it.
   bool is_component_pattern = false;
+  /// Whether its ends are in front of the next feature. Nothing is then stored
+  /// inside it.
+  bool has_ends = false;
+  /// Whether features of its class have no dimensions.
+  bool has_no_dimensions = false;
   /// Only for the sketch inside a simple hole: Index of the hole in the result.
   /// Its dimensions follow the sketch.
   std::optional<std::size_t> simple_hole = std::nullopt;

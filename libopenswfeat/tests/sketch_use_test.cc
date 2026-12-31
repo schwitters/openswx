@@ -126,6 +126,7 @@ TEST(UsedSketchTest, SketchesThatWereFoundHelpToFindOthers) {
 TEST(UsedSketchTest, AbsentIfItIsNotCertain) {
   SketchUseWriter in;
   in.Add(kSketch, 30);
+  in.BytesLikeObjects(5, 3);
   const uint32_t second = in.Add(kSketch, 31);
   in.Add(kSketch, 32);
   in.Add("moICE_c", 33, InputNumber(second));
@@ -133,6 +134,25 @@ TEST(UsedSketchTest, AbsentIfItIsNotCertain) {
   ASSERT_TRUE(stream);
   EXPECT_EQ(Uses(*stream, 4), kNone);
   EXPECT_EQ(stream->unreadable_sketch_uses, 1);
+}
+
+TEST(UsedSketchTest, IsFoundByWhatIsStoredInBetween) {
+  SketchUseWriter in;
+  in.Add(kSketch, 30);
+  in.OtherObjects(3);
+  const uint32_t second = in.Add(kSketch, 31);
+  in.OtherObjects(3);
+  const uint32_t third = in.Add(kSketch, 32);
+  in.BytesLikeObjects(2);
+  in.Add("moICE_c", 33, InputNumber(second));
+  in.Add("moICE_c", 34, InputNumber(third));
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 4),
+            (std::vector<Use>{{SketchRole::kProfile, 31, 2}}));
+  EXPECT_EQ(Uses(*stream, 5),
+            (std::vector<Use>{{SketchRole::kProfile, 32, 3}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 0);
 }
 
 TEST(UsedSketchTest, IsNeverTheOriginOrAnotherFeature) {
@@ -185,6 +205,24 @@ TEST(UsedSketchTest, CanBeStoredInsideTheFeature) {
             (std::vector<Use>{{SketchRole::kPosition, 33, 4},
                               {SketchRole::kProfile, 34, 5}}));
   EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+}
+
+// The threads of a hole are inputs, too.
+TEST(UsedSketchTest, ThreadsCanBeBetweenTheSketchesOfWizardHoles) {
+  for (const uint32_t inputs : {2U, 3U, 4U}) {
+    SketchUseWriter in;
+    in.AddWithObjects("moHoleWzd_c", 30, inputs);
+    in.Add(kSketch, 31);
+    in.Add("moAlignGroup_c", 32);
+    in.Add("moCosmeticThread_c", 33);
+    in.Add("moCosmeticThread_c", 34);
+    in.Add(kSketch, 35);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const std::vector<Use> both{{SketchRole::kPosition, 31, 2},
+                                {SketchRole::kProfile, 35, 6}};
+    EXPECT_EQ(Uses(*stream, 1), inputs == 4 ? both : kNone) << inputs;
+  }
 }
 
 TEST(UsedSketchTest, WizardHolesNeedTwoSketches) {

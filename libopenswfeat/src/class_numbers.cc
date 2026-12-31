@@ -27,8 +27,9 @@ class ClassNumbers {
  public:
   ClassNumbers(std::span<const uint8_t> data,
                const std::vector<ClassDeclaration>& declarations,
-               const std::vector<KnownObject>& objects)
-      : declarations_(declarations) {
+               const std::vector<KnownObject>& objects,
+               const AllowedClasses& allowed)
+      : declarations_(declarations), allowed_(allowed) {
     FindTags(data, objects);
     CountCertainObjects(objects);
     for (const auto& object : objects)
@@ -65,7 +66,7 @@ class ClassNumbers {
           low_[candidates.front()] = high_[candidates.front()] = number;
       if (low_ == old_low && high_ == old_high) break;
     }
-    ResolvedClasses resolved{std::move(result), {}};
+    ResolvedClasses resolved{std::move(result), {}, FindTakenNumbers()};
     for (std::size_t i = 0; i < low_.size(); ++i)
       resolved.ranges.push_back({low_[i], high_[i]});
     return resolved;
@@ -122,6 +123,10 @@ class ClassNumbers {
       result = std::move(classes);
       return;
     }
+    std::vector<std::size_t> possible;
+    std::ranges::set_union(result.taken.possible, classes.taken.possible,
+                           std::back_inserter(possible));
+    result.taken.possible = std::move(possible);
     for (std::size_t i = 0; i < result.ranges.size(); ++i) {
       auto& range = result.ranges[i];
       range.low = std::min(range.low, classes.ranges[i].low);
@@ -149,7 +154,9 @@ class ClassNumbers {
       known.push_back({object.begin, object.end});
     std::sort(known.begin(), known.end());
     auto skip = known.begin();
-    for (std::size_t at = 0; at + kTagSize <= data.size(); ++at) {
+    // Only the number of the first class can be in front of it.
+    for (std::size_t at = declarations_.front().begin;
+         at + kTagSize <= data.size(); ++at) {
       while (skip != known.end() && skip->second <= at) ++skip;
       if (skip != known.end() && skip->first <= at) {
         at = skip->second - 1;
@@ -175,6 +182,9 @@ class ClassNumbers {
       if (object.class_number != 0) numbers.push_back({object.begin, 1});
     }
     std::sort(numbers.begin(), numbers.end());
+    for (const auto& [position, taken] : numbers)
+      certain_positions_.insert(certain_positions_.end(),
+                                static_cast<std::size_t>(taken), position);
     int64_t count = 0;
     auto next = numbers.begin();
     for (const auto& declaration : declarations_) {
@@ -193,6 +203,20 @@ class ClassNumbers {
         if (IsPossible(tags_[next].number, i)) ++count;
       possible_[i] += count;
     }
+  }
+  [[nodiscard]] TakenNumbers FindTakenNumbers() const {
+    std::vector<std::size_t> tags;
+    std::size_t declared = 0;
+    for (const auto& tag : tags_) {
+      while (declared < declarations_.size() &&
+             declarations_[declared].begin <= tag.at)
+        ++declared;
+      if (IsPossible(tag.number, declared)) tags.push_back(tag.at);
+    }
+    TakenNumbers result{certain_positions_, {}};
+    std::ranges::merge(certain_positions_, tags,
+                       std::back_inserter(result.possible));
+    return result;
   }
   // Whether the number can be a class that is known before declaration `end`.
   [[nodiscard]] bool IsPossible(int64_t number, std::size_t end) const {
@@ -218,6 +242,10 @@ class ClassNumbers {
           std::min(high_[i - 1], high_[i] - (certain_[i] - certain_[i - 1]));
     }
   }
+  [[nodiscard]] bool IsAllowed(uint32_t number, std::string_view name) const {
+    const auto names = allowed_.find(number);
+    return names == allowed_.end() || names->second.contains(name);
+  }
   [[nodiscard]] std::map<uint32_t, std::vector<std::size_t>> Candidates()
       const {
     std::map<uint32_t, std::vector<std::size_t>> result;
@@ -226,7 +254,7 @@ class ClassNumbers {
       for (std::size_t i = 0; i < declarations_.size(); ++i)
         if (declarations_[i].kind == first_use.kind &&
             declarations_[i].begin < first_use.begin && low_[i] <= number &&
-            number <= high_[i])
+            number <= high_[i] && IsAllowed(number, declarations_[i].name))
           candidates.push_back(i);
       // The class is not declared where it can be recognised. This says nothing
       // about the others.
@@ -264,6 +292,7 @@ class ClassNumbers {
   static constexpr int kMaxAttempts = 2000;
 
   const std::vector<ClassDeclaration>& declarations_;
+  const AllowedClasses& allowed_;
   ClassNumberRange start_;
   int attempts_ = 0;
   std::vector<Tag> tags_;
@@ -271,6 +300,7 @@ class ClassNumbers {
   std::map<uint32_t, Use> all_uses_, uses_;
   // Numbers taken between the start and each declaration, at least and at most.
   std::vector<int64_t> certain_, possible_;
+  std::vector<std::size_t> certain_positions_;  // see TakenNumbers
   // Bounds for the number of each declaration, both in ascending order.
   std::vector<int64_t> low_, high_;
 };
@@ -336,12 +366,21 @@ std::optional<KnownObject> TagFinder::EndingAt(std::size_t end) const {
   return object;
 }
 
+ClassNumberRange TakenNumbers::CountBetween(std::size_t begin,
+                                            std::size_t end) const {
+  const auto count = [&](const std::vector<std::size_t>& positions) {
+    return std::ranges::lower_bound(positions, end) -
+           std::ranges::lower_bound(positions, begin);
+  };
+  return {count(certain), count(possible)};
+}
+
 ResolvedClasses ResolveClassNumbers(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::vector<KnownObject>& objects) {
+    const std::vector<KnownObject>& objects, const AllowedClasses& allowed) {
   if (declarations.empty()) return {};
-  ClassNumbers numbers(data, declarations, objects);
+  ClassNumbers numbers(data, declarations, objects, allowed);
   if (declarations.front().begin == kFirstClass) {
     const int64_t first = U32At(data, 0);
     return numbers.Resolve({first, first});
@@ -357,7 +396,8 @@ ResolvedClasses ResolveConfigurationClasses(
     const std::vector<KnownObject>& objects) {
   constexpr int64_t kFirstNumber = 2;
   if (declarations.empty() || declarations.front().begin != 0) return {};
-  return ClassNumbers(data, declarations, objects)
+  const AllowedClasses all;
+  return ClassNumbers(data, declarations, objects, all)
       .Resolve({kFirstNumber, kFirstNumber});
 }
 

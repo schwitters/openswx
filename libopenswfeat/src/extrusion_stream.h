@@ -27,6 +27,10 @@ struct ExtrusionStream {
   std::size_t without_feature = 0;
 };
 
+/// @return Where the ends of extrusions are for certain.
+[[nodiscard]] std::vector<std::size_t> FindExtrusionEnds(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes);
+
 /// @param owners In the order of the stream.
 /// @param feature_count Greater than the index of each feature.
 [[nodiscard]] ExtrusionStream ReadExtrusions(

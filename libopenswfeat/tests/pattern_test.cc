@@ -137,6 +137,7 @@ TEST(RepeatedFeaturesTest, IgnoreFacesOfOtherFeatures) {
        {std::pair{30U, kTime}, std::pair{31U, uint32_t{5}}}) {
     PatternWriter in;
     in.Add("Fillet_c", 30);
+    in.BytesLikeObjects(5, 3);
     const uint32_t second = in.Add("Fillet_c", 31);
     in.NewFace(second, id, time);
     in.Add("Fillet_c", 32);
@@ -175,6 +176,7 @@ TEST(RepeatedFeaturesTest, CountsWhatIsNotCertain) {
   in.Add("moHoleWzd_c", 29);
   const uint32_t boss = in.Add("moICE_c", 30);
   in.Profile(boss);
+  in.BytesLikeObjects(5, 3);
   const uint32_t hole = in.Add("moHoleWzd_c", 31);
   in.Add("moHoleWzd_c", 32);
   in.Add("moLPattern_c", 40);
@@ -228,6 +230,8 @@ TEST(RepeatedFeaturesTest, EachIsRepeatedOnce) {
 
 TEST(RepeatedFeaturesTest, TwoOwnersOfANumberContradictEachOther) {
   PatternWriter in;
+  in.Add("moICE_c", 29);
+  in.BytesLikeObjects(5, 3);
   const uint32_t first = in.Add("moICE_c", 30);
   in.Profile(first);
   in.Add("moICE_c", 31);
@@ -235,6 +239,19 @@ TEST(RepeatedFeaturesTest, TwoOwnersOfANumberContradictEachOther) {
   in.Add("moLPattern_c", 40);
   in.Repeated({first});
   EXPECT_EQ(Read(in.out), kUnreadable);
+}
+
+// Such a number would need more objects than there can be.
+TEST(RepeatedFeaturesTest, IgnoreImpossibleNumbersOfOwners) {
+  PatternWriter in;
+  in.Add("moICE_c", 29);
+  in.Profile(in.next() + 1000);
+  const uint32_t first = in.Add("moICE_c", 30);
+  in.Profile(first);
+  in.Add("moICE_c", 31);
+  in.Add("moLPattern_c", 40);
+  in.Repeated({first});
+  EXPECT_EQ(Read(in.out), (Result{{{30, 2}}, 0}));
 }
 
 TEST(RepeatedFeaturesTest, AbsentWithoutExactlyOneList) {

@@ -42,7 +42,8 @@
 //
 // Extrusions and others have their sketch as the first input. A hole of the
 // hole wizard has two sketches inside: first the one with its positions and
-// then its section.
+// then its section. Its threads are inputs, too, and can be in between. The
+// position sketch can have a group of dimensions behind it.
 
 namespace openswfeat::internal {
 namespace {
@@ -336,6 +337,20 @@ UsedSketches ReadLoft(std::span<const uint8_t> data, std::size_t begin,
   return result;
 }
 
+// Skips what can be stored between the sketches of a hole.
+std::size_t SkipPartsOfHole(const std::vector<Feature>& features,
+                            const std::vector<FeaturePlace>& places,
+                            std::size_t position, std::size_t max_threads) {
+  for (; position < places.size(); ++position) {
+    const std::string_view name =
+        features[places[position].feature_index].class_name;
+    if (name == "moAlignGroup_c") continue;
+    if (!name.ends_with("CosmeticThread_c") || max_threads == 0) break;
+    --max_threads;
+  }
+  return position;
+}
+
 }  // namespace
 
 bool UsesSketches(std::string_view class_name) {
@@ -398,8 +413,12 @@ UsedSketches ReadUsedSketches(std::span<const uint8_t> data,
   if (!first || places[position + 1].begin != input->begin) return unknown;
   if (feature.class_name != kWizardHoleClass)
     return {{used(SketchRole::kProfile, *first)}};
-  const auto second = sketch_at(position + 2);
-  if (input->count < 2 || !second) return unknown;
+  constexpr std::size_t kSketches = 2;
+  if (input->count < kSketches) return unknown;
+  const std::size_t threads = input->count - kSketches;
+  const auto second =
+      sketch_at(SkipPartsOfHole(features, places, position + 2, threads));
+  if (!second) return unknown;
   return {{used(SketchRole::kPosition, *first),
            used(SketchRole::kProfile, *second)}};
 }

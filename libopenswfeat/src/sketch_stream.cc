@@ -46,6 +46,10 @@
 // describe. A further list of points starts another sketch, such as the one of
 // a note.
 //
+// The object of an entry that belongs to another one can bring its own feature
+// with it. All lists of that sketch are then inside of the list, directly
+// behind the entry.
+//
 // The placement is at the end of the sketch:
 //
 //   u32 feature, u32 time, u16 zero, u32 principal plane or zero,
@@ -215,6 +219,50 @@ bool IsPointList(std::span<const uint8_t> data,
          std::ranges::none_of(entries.first(count), [&](const Entry& entry) {
            return entry.IsUsed() && IsCurve(data, entry);
          });
+}
+
+// Finds the ends of sketches that are stored inside of an entry.
+class NestedSketches {
+ public:
+  NestedSketches(std::span<const uint8_t> data, std::span<const Entry> entries)
+      : data_(data), entries_(entries) {}
+
+  /// @param begin Behind an external entry that is not the last of its list.
+  /// @return The next entry of the list.
+  [[nodiscard]] std::size_t FindEnd(std::size_t begin, int depth = 0) const {
+    constexpr int kMaxDepth = 16;
+    if (depth > kMaxDepth || begin >= entries_.size() ||
+        !IsPointList(data_, entries_.subspan(begin)))
+      return begin;
+    std::size_t next = begin;
+    while (next < entries_.size() && entries_[next].count > 0 &&
+           entries_[next].count <= entries_.size() - next)
+      next = SkipList(next, depth);
+    return next;
+  }
+
+ private:
+  [[nodiscard]] std::size_t SkipList(std::size_t next, int depth) const {
+    for (uint32_t left = entries_[next].count;
+         left > 0 && next < entries_.size(); --left) {
+      const bool is_external = entries_[next].is_external;
+      ++next;
+      if (is_external && left > 1) next = FindEnd(next, depth + 1);
+    }
+    return next;
+  }
+
+  std::span<const uint8_t> data_;
+  std::span<const Entry> entries_;
+};
+
+// Removes the sketch that is stored inside of an external entry.
+void RemoveNestedSketch(std::span<const uint8_t> data, std::size_t external,
+                        std::vector<Entry>& entries) {
+  const std::size_t begin = external + 1;
+  const std::size_t end = NestedSketches(data, entries).FindEnd(begin);
+  entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(begin),
+                entries.begin() + static_cast<std::ptrdiff_t>(end));
 }
 
 // Nothing if the points do not have right angles, or if they do not have the
@@ -482,7 +530,7 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   constexpr uint32_t kPlacedPoint = 1;  // kind of a point
   end = std::min(end, data.size());
   if (begin >= end) return {};
-  const auto entries = FindEntries(data.first(end), begin, end);
+  auto entries = FindEntries(data.first(end), begin, end);
   if (entries.empty()) return {};
   const StoredSketch unreadable{
       .has_geometry = true, .sketch = {}, .layout = {}};
@@ -496,6 +544,9 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   SketchLayout layout;
   layout.end = end;
   for (std::size_t i = 0; i < point_count; ++i) {
+    if (entries[i].is_external && i + 1 < point_count)
+      RemoveNestedSketch(data, i, entries);
+    if (point_count > entries.size()) return unreadable;
     if (entries[i].IsUsed() && IsCurve(data, entries[i])) return unreadable;
     const std::size_t entry_end =
         i + 1 < entries.size() ? entries[i + 1].begin : end;
@@ -526,6 +577,10 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
     SketchLayout::List list;
     bool is_other = false;
     for (const std::size_t list_end = next + count; next < list_end; ++next) {
+      if (entries[next].is_external && next + 1 < list_end) {
+        RemoveNestedSketch(data, next, entries);
+        if (list_end > entries.size()) return unreadable;
+      }
       if (!entries[next].IsUsed()) {
         if (entries[next].is_external)
           list.entries.emplace_back(ExternalReference{});

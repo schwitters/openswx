@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <map>
 #include <set>
 #include <span>
@@ -17,6 +18,7 @@
 #include "body_operation_stream.h"
 #include "body_stream.h"
 #include "class_numbers.h"
+#include "class_proof.h"
 #include "component_pattern_stream.h"
 #include "component_stream.h"
 #include "contour_stream.h"
@@ -178,20 +180,32 @@ std::vector<KnownObject> CollectObjects(
   return result;
 }
 
-void SetClass(Node& node, const std::vector<ClassDeclaration>& declarations,
-              const std::map<uint32_t, std::vector<std::size_t>>& classes) {
-  auto& feature = node.feature;
-  if (node.object.class_number == 0) {
-    feature.class_name = declarations[node.object.declaration].name;
-    return;
-  }
-  const auto found = classes.find(node.object.class_number);
-  if (found == classes.end()) return;
-  if (found->second.size() == 1)
-    feature.class_name = declarations[found->second.front()].name;
+void SetClass(Node& node, const std::vector<std::string_view>& names) {
+  if (names.size() == 1)
+    node.feature.class_name = names.front();
   else
-    for (const std::size_t i : found->second)
-      feature.possible_classes.emplace_back(declarations[i].name);
+    node.feature.possible_classes.assign(names.begin(), names.end());
+}
+
+bool IsExtrusionClass(std::string_view name) {
+  constexpr std::array<std::string_view, 7> kNames{
+      "moExtrusion_c", "moExtruThin_c", "moBoss_c", "moBossThin_c",
+      "moCut_c",       "moCutThin_c",   "moICE_c"};
+  return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
+}
+
+bool IsRevolutionClass(std::string_view name) {
+  return name == "moRevolution_c" || name == "moRevolutionThin_c" ||
+         name == "moRevCut_c";
+}
+
+// Those of wizard holes belong to the sketches inside.
+bool HasNoDimensions(std::string_view class_name) {
+  constexpr std::array<std::string_view, 6> kClasses{
+      "moAlignGroup_c",  "moDesignTableFeature_c",
+      "moFlatPattern_c", "moHoleWzd_c",
+      "moRefAxis_c",     "moTemplateFlatPattern_c"};
+  return std::ranges::find(kClasses, class_name) != kClasses.end();
 }
 
 DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
@@ -206,14 +220,20 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
                     feature.class_name == kSpatialSketchClass;
   owner.is_shell = feature.class_name == kShellClass;
   owner.is_component_pattern = RepeatsComponents(feature.class_name);
+  owner.has_no_dimensions = HasNoDimensions(feature.class_name);
   return owner;
 }
 
-bool IsExtrusionClass(std::string_view name) {
-  constexpr std::array<std::string_view, 7> kNames{
-      "moExtrusion_c", "moExtruThin_c", "moBoss_c", "moBossThin_c",
-      "moCut_c",       "moCutThin_c",   "moICE_c"};
-  return std::find(kNames.begin(), kNames.end(), name) != kNames.end();
+// Marks the features with ends directly behind them.
+void MarkEnds(std::span<const uint8_t> data, const StreamClasses& classes,
+              std::vector<DimensionOwner>& owners) {
+  for (const auto& ends :
+       {FindExtrusionEnds(data, classes), FindRevolutionEnds(data, classes)})
+    for (const std::size_t position : ends) {
+      const auto next = std::ranges::upper_bound(owners, position, {},
+                                                 &DimensionOwner::begin);
+      if (next != owners.begin()) std::prev(next)->has_ends = true;
+    }
 }
 
 // Whether features of a class store their ends like an extrusion.
@@ -233,11 +253,6 @@ bool CanBePartOfHole(const Feature& feature) {
   return std::any_of(possible.begin(), possible.end(), is_part) &&
          std::find(possible.begin(), possible.end(), kHoleClass) ==
              possible.end();
-}
-
-bool IsRevolutionClass(std::string_view name) {
-  return name == "moRevolution_c" || name == "moRevolutionThin_c" ||
-         name == "moRevCut_c";
 }
 
 // @param is_owner Whether features of a class have the objects.
@@ -719,6 +734,29 @@ void SetPlacement(const std::optional<FoundPlacement>& found,
   sketch.layout.placement_end = found->end;
 }
 
+// The objects of the stream of the configuration.
+struct ConfigurationObjects {
+  std::vector<ClassDeclaration> declarations;
+  ResolvedClasses classes;
+  std::vector<Parameter> parameters;
+};
+
+ConfigurationObjects ReadConfigurationObjects(std::span<const uint8_t> data) {
+  ConfigurationObjects result;
+  result.declarations = FindDeclarations(data);
+  const TagFinder tags(data, result.declarations);
+  NamedObjects named;
+  for (std::size_t at = 0; at + kTagSize < data.size(); ++at)
+    if (HasTextAt(data, at + kTagSize))
+      if (auto parameter = ReadParameter(data, tags, at))
+        named.parameters.push_back(std::move(*parameter));
+  const auto objects = CollectObjects(named, result.declarations);
+  result.classes =
+      ResolveConfigurationClasses(data, result.declarations, objects);
+  result.parameters = std::move(named.parameters);
+  return result;
+}
+
 // Reads the sketches that SolidWorks stores with the equations.
 class EquationSketchReader {
  public:
@@ -729,17 +767,7 @@ class EquationSketchReader {
     std::vector<Feature> features;
     for (const auto& node : nodes) features.push_back(node.feature);
     places_ = FindEquationSketches(data_, features);
-    if (places_.empty()) return;
-    declarations_ = FindDeclarations(data_);
-    const TagFinder tags(data_, declarations_);
-    NamedObjects named;
-    for (std::size_t at = 0; at + kTagSize < data_.size(); ++at)
-      if (HasTextAt(data_, at + kTagSize))
-        if (auto parameter = ReadParameter(data_, tags, at))
-          named.parameters.push_back(std::move(*parameter));
-    const auto objects = CollectObjects(named, declarations_);
-    classes_ = ResolveConfigurationClasses(data_, declarations_, objects);
-    parameters_ = std::move(named.parameters);
+    if (!places_.empty()) objects_ = ReadConfigurationObjects(data_);
   }
 
   /// @return The sketch without its placement and selection, which are stored
@@ -756,43 +784,137 @@ class EquationSketchReader {
       result = std::move(found);
     }
     if (result.sketch)
-      result.sketch->constraints = ReadSketchConstraints(
-          data_, declarations_, classes_, parameters_, result.layout);
+      result.sketch->constraints =
+          ReadSketchConstraints(data_, objects_.declarations, objects_.classes,
+                                objects_.parameters, result.layout);
     return result;
   }
 
  private:
   std::span<const uint8_t> data_;
   std::vector<EquationSketch> places_;
-  std::vector<ClassDeclaration> declarations_;
-  ResolvedClasses classes_;
-  std::vector<Parameter> parameters_;
+  ConfigurationObjects objects_;
 };
 
-// A feature is a sketch if an equation has its geometry, and so are all others
-// of the same class.
-void SetSketchClasses(const EquationSketchReader& of_equations,
-                      std::vector<Node>& nodes) {
-  std::map<uint32_t, std::string_view> known;
-  for (const auto& node : nodes) {
-    const auto& possible = node.feature.possible_classes;
-    const bool is_plane = std::ranges::count(possible, kSketchClass) > 0;
-    const bool is_spatial =
-        std::ranges::count(possible, kSpatialSketchClass) > 0;
-    // It has to be clear which kind of sketch it is.
-    if (is_plane == is_spatial) continue;
-    const auto kind = is_plane ? SketchKind::kPlane : SketchKind::kSpatial;
-    if (of_equations.Read(node.feature.id, kind).has_geometry)
-      known[node.object.class_number] =
-          is_plane ? kSketchClass : kSpatialSketchClass;
+// Finds the classes of the features.
+class FeatureClassifier {
+ public:
+  /// @param nodes In the order of the stream.
+  FeatureClassifier(std::span<const uint8_t> data,
+                    const std::vector<ClassDeclaration>& declarations,
+                    const std::vector<KnownObject>& objects,
+                    std::span<const uint8_t> configuration_data,
+                    const std::vector<Node>& nodes)
+      : data_(data),
+        declarations_(declarations),
+        objects_(objects),
+        earlier_(FindDeclarations(configuration_data)),
+        nodes_(nodes),
+        numbers_(ResolveClassNumbers(data, declarations, objects)) {
+    FindEarlierClasses(configuration_data);
   }
-  for (auto& node : nodes) {
-    const auto found = known.find(node.object.class_number);
-    if (found == known.end() || !node.feature.class_name.empty()) continue;
-    node.feature.class_name = found->second;
-    node.feature.possible_classes.clear();
+
+  /// Excludes classes by the contents of the features. What is proved helps to
+  /// find the other numbers, and these can prove more.
+  void Prove(const EquationSketchReader& of_equations) {
+    for (;;) {
+      const auto features = List();
+      auto proved =
+          ProveClasses(data_, {declarations_, numbers_, earlier_}, features);
+      AddEquationSketches(of_equations, features, proved);
+      if (proved.empty()) return;
+      for (auto& [number, names] : proved) allowed_[number] = std::move(names);
+      auto numbers =
+          ResolveClassNumbers(data_, declarations_, objects_, allowed_);
+      // The numbers would exclude each other.
+      if (numbers.ranges.empty()) return;
+      numbers_ = std::move(numbers);
+    }
   }
-}
+
+  [[nodiscard]] const ResolvedClasses& numbers() const { return numbers_; }
+
+  /// @return For each node the classes that it can have.
+  [[nodiscard]] std::vector<FeatureClasses> List() const {
+    std::vector<FeatureClasses> result;
+    for (const auto& node : nodes_) {
+      const uint32_t number = node.object.class_number;
+      result.push_back({node.object.begin, number, {}});
+      auto& names = result.back().names;
+      if (number == 0) {
+        names.push_back(declarations_[node.object.declaration].name);
+        continue;
+      }
+      if (const auto found = numbers_.by_number.find(number);
+          found != numbers_.by_number.end())
+        for (const std::size_t i : found->second)
+          names.push_back(declarations_[i].name);
+      else if (const auto earlier = earlier_names_.find(number);
+               earlier != earlier_names_.end())
+        names.push_back(earlier->second);
+      const auto allowed = allowed_.find(number);
+      if (allowed == allowed_.end()) continue;
+      std::erase_if(names, [&](std::string_view name) {
+        return !allowed->second.contains(name);
+      });
+      if (names.empty())
+        names.assign(allowed->second.begin(), allowed->second.end());
+    }
+    return result;
+  }
+
+ private:
+  // The stream of the configuration can declare classes of features, too. They
+  // have numbers in front of the first one of this stream.
+  void FindEarlierClasses(std::span<const uint8_t> configuration_data) {
+    std::set<uint32_t> numbers;
+    for (const auto& node : nodes_)
+      if (numbers_.IsOfOtherStream(node.object.class_number))
+        numbers.insert(node.object.class_number);
+    numbers.erase(0);
+    if (numbers.empty() || configuration_data.empty()) return;
+    const auto objects = ReadConfigurationObjects(configuration_data);
+    const auto& ranges = objects.classes.ranges;
+    for (const uint32_t number : numbers) {
+      const auto fits = [number](const ClassNumberRange& range) {
+        return range.low <= number && number <= range.high;
+      };
+      if (std::ranges::count_if(ranges, fits) != 1) continue;
+      const auto index = std::ranges::find_if(ranges, fits) - ranges.begin();
+      earlier_names_[number] =
+          objects.declarations[static_cast<std::size_t>(index)].name;
+    }
+  }
+
+  // A feature is a sketch if an equation has its geometry.
+  void AddEquationSketches(const EquationSketchReader& of_equations,
+                           const std::vector<FeatureClasses>& features,
+                           AllowedClasses& proved) const {
+    for (std::size_t i = 0; i < features.size(); ++i) {
+      const auto& names = features[i].names;
+      if (names.size() < 2) continue;
+      const bool is_plane = std::ranges::count(names, kSketchClass) > 0;
+      const bool is_spatial =
+          std::ranges::count(names, kSpatialSketchClass) > 0;
+      // It has to be clear which kind of sketch it is.
+      if (is_plane == is_spatial) continue;
+      const auto kind = is_plane ? SketchKind::kPlane : SketchKind::kSpatial;
+      if (of_equations.Read(nodes_[i].feature.id, kind).has_geometry)
+        proved[features[i].class_number] = {is_plane ? kSketchClass
+                                                     : kSpatialSketchClass};
+    }
+  }
+
+  std::span<const uint8_t> data_;
+  const std::vector<ClassDeclaration>& declarations_;
+  const std::vector<KnownObject>& objects_;
+  std::vector<ClassDeclaration> earlier_;
+  const std::vector<Node>& nodes_;
+  ResolvedClasses numbers_;
+  AllowedClasses allowed_;
+  // Classes of the other stream, by their number.
+  std::map<uint32_t, std::string_view> earlier_names_;
+};
 
 // Reads the plane sketches. Those that are stored several times must agree.
 //
@@ -1536,10 +1658,14 @@ std::optional<FeatureStream> ReadFeatureStream(
   auto& nodes = named.features;
   if (nodes.empty()) return {};
   const auto objects = CollectObjects(named, declarations);
-  const auto classes = ResolveClassNumbers(data, declarations, objects);
-  for (auto& node : nodes) SetClass(node, declarations, classes.by_number);
   const EquationSketchReader of_equations(configuration_data, nodes);
-  SetSketchClasses(of_equations, nodes);
+  FeatureClassifier classifier(data, declarations, objects, configuration_data,
+                               nodes);
+  classifier.Prove(of_equations);
+  const auto& classes = classifier.numbers();
+  const auto feature_classes = classifier.List();
+  for (std::size_t i = 0; i < nodes.size(); ++i)
+    SetClass(nodes[i], feature_classes[i].names);
 
   FeatureStream result;
   std::vector<DimensionOwner> owners;
@@ -1562,6 +1688,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   }
   MarkSketchesOfSimpleHoles(result.features, stored, extrusion_owners, owners);
   const auto earlier = FindDeclarations(configuration_data);
+  MarkEnds(data, {declarations, classes, earlier}, owners);
   auto dimensions =
       ReadDimensions(data, declarations, classes, earlier, named.parameters,
                      owners, result.features.size());

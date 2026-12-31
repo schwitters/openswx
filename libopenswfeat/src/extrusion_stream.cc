@@ -382,17 +382,12 @@ void ReadAttributes(std::span<const uint8_t> data,
 
 }  // namespace
 
-ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
-                               const StreamClasses& stream_classes,
-                               const FaceReader& faces,
-                               const std::vector<ObjectOwner>& owners,
-                               std::size_t feature_count) {
+std::vector<std::size_t> FindExtrusionEnds(
+    std::span<const uint8_t> data, const StreamClasses& stream_classes) {
   const auto& declarations = stream_classes.declarations;
   const auto& classes = stream_classes.numbers;
-  ExtrusionStream result;
-  result.features.resize(feature_count);
   const auto index = FindDeclaration(declarations, "moEndSpec_c");
-  if (!index) return result;
+  if (!index) return {};
   const auto& declaration = declarations[*index];
   std::vector<std::size_t> positions{declaration.end};
   if (!classes.ranges.empty()) {
@@ -402,10 +397,24 @@ ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
       for (const auto& tag : tags)
         if (tag.number == *number) positions.push_back(tag.end);
   }
+  std::erase_if(positions, [data](std::size_t position) {
+    return !ReadExtrusion(data, position);
+  });
+  return positions;
+}
 
+ExtrusionStream ReadExtrusions(std::span<const uint8_t> data,
+                               const StreamClasses& stream_classes,
+                               const FaceReader& faces,
+                               const std::vector<ObjectOwner>& owners,
+                               std::size_t feature_count) {
+  const auto& declarations = stream_classes.declarations;
+  const auto& classes = stream_classes.numbers;
+  ExtrusionStream result;
+  result.features.resize(feature_count);
   std::set<std::size_t> contradictory;
   std::vector<std::pair<std::size_t, std::size_t>> stored;
-  for (const std::size_t position : positions) {
+  for (const std::size_t position : FindExtrusionEnds(data, stream_classes)) {
     const auto extrusion = ReadExtrusion(data, position);
     if (!extrusion) continue;
     const auto* owner = FindOwner(owners, position);

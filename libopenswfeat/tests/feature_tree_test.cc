@@ -138,16 +138,16 @@ TEST(FeatureStreamTest, FindsTheClassesWithoutTheFirstNumber) {
 
 TEST(FeatureStreamTest, KeepsAllClassesThatAFirstNumberAllows) {
   FeatureWriter in;
-  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moNotesAreaFtrFolder_c", 22, "Notes");
   in.Feature("moProfileFeature_c", 26, "Sketch1");
   in.Feature("moProfileFeature_c", 34, "Sketch2");
   const auto features = internal::ReadFeatureStream(WithoutFirstNumber(in));
   ASSERT_TRUE(features);
   ASSERT_EQ(features->features.size(), 3);
   EXPECT_EQ(features->features[2].class_name, "");
-  EXPECT_EQ(
-      features->features[2].possible_classes,
-      (std::vector<std::string>{"moSensorFolder_c", "moProfileFeature_c"}));
+  EXPECT_EQ(features->features[2].possible_classes,
+            (std::vector<std::string>{"moNotesAreaFtrFolder_c",
+                                      "moProfileFeature_c"}));
 }
 
 TEST(FeatureStreamTest, LeavesTheClassesOpenIfTooManyFirstNumbersFit) {
