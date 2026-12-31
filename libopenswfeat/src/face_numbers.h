@@ -47,9 +47,26 @@ struct FaceList {
   std::set<uint32_t> feature_classes;
 };
 
+/// The numbers that the first object of a block of lists can have.
+struct BlockNumbers {
+  int64_t low = 0;
+  int64_t high = 0;
+  /// Nothing if they were not examined one by one.
+  std::optional<std::vector<int64_t>> possible;
+};
+
+/// Where the object is that has a list.
+struct ListPlace {
+  std::size_t block = 0;  // in KnownNumbers::blocks
+  int64_t offset = 0;     // from the first object of the block
+};
+
 /// What has a number that is certain, with its position.
 struct KnownNumbers {
   std::map<uint32_t, std::size_t> faces;
+  /// By FaceList::begin. Here, the numbers do not need to be certain.
+  std::map<std::size_t, ListPlace> lists;
+  std::vector<BlockNumbers> blocks;
   /// Classes that are declared in the lists.
   std::map<uint32_t, std::size_t> classes;
 };
@@ -63,6 +80,15 @@ struct KnownNumbers {
     const std::vector<ClassDeclaration>& declarations,
     const std::vector<ClassNumberRange>& ranges,
     const std::vector<FaceList>& lists);
+
+/// Finds the numbers of the objects that have the lists of the same block.
+///
+/// @param lists FaceList::begin of each, in ascending order.
+/// @param used Numbers that some of these objects have, among them the last.
+/// @return Nothing if they contradict each other.
+[[nodiscard]] std::optional<std::vector<uint32_t>> FindListNumbers(
+    const KnownNumbers& known, std::span<const std::size_t> lists,
+    std::span<const uint32_t> used);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_FACE_NUMBERS_H_

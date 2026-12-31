@@ -328,6 +328,64 @@ TEST(FeatureJsonTest, FindsTheFacesOfEdges) {
   EXPECT_EQ(sides[1]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesFillets) {
+  openswfeat::FaceStep step;
+  step.feature_id = FeatureId{32};
+  step.numbers = {1, 0};
+  const openswfeat::ParentReference face{.type = openswfeat::ParentType::kFace,
+                                         .feature_id = FeatureId{32},
+                                         .face = {step},
+                                         .edge = {},
+                                         .point = {}};
+  Feature feature;
+  auto& fillet = feature.fillet.emplace();
+  fillet.propagates = true;
+  fillet.radii = {{{0.002, 0.003, std::nullopt}, {{1, std::nullopt}}},
+                  {{0.004, std::nullopt, 0.35}, {{std::nullopt, face}}},
+                  {{0.005, std::nullopt, std::nullopt}, std::nullopt}};
+  fillet.vertices = {{{0.006, std::nullopt, std::nullopt}, {1, 2, 3}}};
+  fillet.control_points = {
+      {{0.007, std::nullopt, std::nullopt}, {0, std::nullopt}, {4, 5, 6}, 0.5}};
+  fillet.face_sets = {{face}, {}};
+  std::vector<ConfigurationFaces> faces{
+      openswx::Result<std::vector<PartFace>>::Ok(
+          {{5, {{{step}, openswfeat::FaceHistoryStatus::kComplete}}}})};
+  const Json written =
+      PartToJson("a", TreeWith(feature), NoDocument(),
+                 faces)["configurations"][0]["features"][0]["fillet"];
+  EXPECT_EQ(written["type"], "constant radius");
+  EXPECT_EQ(written["profile"], "unknown");
+  EXPECT_EQ(written["propagates"], true);
+  ASSERT_EQ(written["radii"].size(), 3);
+  EXPECT_EQ(written["radii"][0]["second_radius"], 0.003);
+  EXPECT_TRUE(written["radii"][0]["conic"].is_null());
+  EXPECT_EQ(written["radii"][0]["selection"]["edge"], 1);
+  EXPECT_TRUE(written["radii"][0]["selection"]["face"].is_null());
+  EXPECT_EQ(written["radii"][1]["selection"]["face"]["nodes"],
+            Json::array({5}));
+  EXPECT_TRUE(written["radii"][2]["selection"].is_null());
+  EXPECT_EQ(written["vertices"][0]["point"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["control_points"][0]["position"], 0.5);
+  EXPECT_EQ(written["control_points"][0]["start"], Json::array({4, 5, 6}));
+  ASSERT_EQ(written["face_sets"].size(), 2);
+  EXPECT_EQ(written["face_sets"][0][0]["nodes"], Json::array({5}));
+}
+
+TEST(FeatureJsonTest, WritesChamfers) {
+  Feature feature;
+  auto& chamfer = feature.chamfer.emplace();
+  chamfer.distances = {0.002};
+  chamfer.angle = 0.5;
+  chamfer.selections = {{{0, std::nullopt}, true}};
+  const Json written = FeatureJson(feature)["chamfer"];
+  EXPECT_EQ(written["mode"], "distance angle");
+  EXPECT_EQ(written["distances"], Json::array({0.002}));
+  EXPECT_EQ(written["angle"], 0.5);
+  EXPECT_TRUE(written["propagates"].is_null());
+  EXPECT_EQ(written["selections"][0]["edge"], 0);
+  EXPECT_EQ(written["selections"][0]["flipped"], true);
+}
+
 TEST(FeatureJsonTest, WritesRepeatedFeatures) {
   Feature feature;
   feature.repeated_features = {{{FeatureId{30}, 0}, {FeatureId{32}, 2}}, 4, 1};

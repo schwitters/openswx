@@ -42,6 +42,14 @@ class ParentReader {
   [[nodiscard]] std::optional<ParentReference> ReadSketchPlane(
       std::span<const Feature> known, std::size_t begin, std::size_t end) const;
 
+  /// What a reference to a part of a body refers to, as far as it is certain.
+  [[nodiscard]] ParentType FindType(const StoredReference& stored) const;
+
+  /// @param known As above.
+  /// @param stored Is known to be a reference to a face.
+  [[nodiscard]] static ParentReference ToFace(std::span<const Feature> known,
+                                              const StoredReference& stored);
+
  private:
   [[nodiscard]] ParentReference ToParent(std::span<const Feature> known,
                                          StoredReference stored,

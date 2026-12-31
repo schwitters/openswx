@@ -75,7 +75,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | End conditions of extruded bosses and cuts | Read for both directions, with the direction and the side that a cut removes |
 | Start conditions of extruded bosses and cuts | Read, with the direction of an offset. Unknown where the fields do not fit |
 | Faces, planes and points that the ends of extrusions, revolutions and hole wizard holes and the starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
-| Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges and count as unreadable, too. Which edges were selected, and the radius of each edge, are not read |
+| Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges |
+| Types and sizes of fillets and chamfers | Read are the type, the profile, the radii with the edge or face of each, the radii at the vertices and points of variable fillets, the face sets, and the mode, distances, angle and flipped edges of chamfers. See [below](#sizes-of-fillets-and-chamfers) for what is missing. What is not certain is absent and reported |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
@@ -269,7 +270,7 @@ The time and the numbers are the same as in the list of this face in the body, s
 | `moDerivedSurfIdRep_c` | 55 | 0, step | | `moSideFace3IntSurfIdRep_c` | 82 | 3 |
 | `moIndirectSurfIdRep_c` | 56 | 0, step | | `moFromSktEnt3IntSurfIdRep_c` | 83 | 3 |
 | `moLPatternSurfIdRep_c` | 57 | 2, step | | `moCirPatternSurfIdRep2_c` | 124 | 2, step |
-| `moMirPatternSurfIdRep_c` | 59 | 0, step | | `moSurfaceIdRep_c` | not known | 0, step |
+| `moMirPatternSurfIdRep_c` | 59 | 0, step | | `moSurfaceIdRep_c` | not known | 0 |
 | `moSimpleCavitySurfIdRep_c` | not known | 1 | | `moSimpleCoreSurfIdRep_c` | not known | 1 |
 
 Classes with "step" have the next step, with the same fields, between the time and their
@@ -334,6 +335,61 @@ References to selected edges can also be in front of the number. They have zero 
 More references to the selected edges follow. They have the same fields behind those
 that all references begin with, or only the number of an edge of the list. References
 of dimensions look the same as those of edges. This is why only the list is used.
+
+## Sizes of fillets and chamfers
+
+`Feature::fillet` and `Feature::chamfer` have the values, `swx_features --json` writes
+them as `fillet` and `chamfer`. An edge is given as its index in `replaced_edges`.
+
+Behind the replaced edges are lists of what the user has selected, first edges and then
+faces: tag, u16 count, references. A reference to an edge continues with u16 version,
+u16 zero (both missing in older files), u8 zero and the number of the object that is the
+replaced edge. The last replaced edge always is a selected one and has the greatest of
+these numbers. The others then follow from the order. The highest bit of the u32 behind
+the tags of the reference tells that the user has flipped the edge.
+
+Each size is an object with one dimension or more and one reference, which is behind
+the first dimension:
+
+| Feature | Dimensions of a size | Reference |
+| --- | --- | --- |
+| Fillet | Radius, second radius if it is asymmetric, rho or radius of a conic | Edge or face |
+| Variable fillet, end of an edge | Radius, second radius if it is asymmetric | Vertex, then u16 version, 6 zeros, u32 one and three f64 |
+| Variable fillet, point on an edge | Radius | Edge, then the end of the edge with its point and an f64 in percent |
+
+The settings of a fillet follow the sizes:
+
+| Size | Contents |
+| --- | --- |
+| 1 | Whether it continues along smooth edges |
+| 7 | Zeros |
+| 3 | u8 two, or zero or one for a face fillet; u8 two; u8 one for edges, two for faces, 32 for an asymmetric face fillet |
+| 5 | Zeros |
+| 1 | Whether there is one size for everything |
+| 4 | Whether the curvature is continuous |
+| 16 | Two f64 1/2 |
+
+The last 12 bytes of the feature are u8 whether it is asymmetric, the u32 profile twice
+and 3 zeros. The profile is 0 for a circle, 1 for a conic with rho, 2 for a conic with a
+radius and 3 for a chamfer that SolidWorks makes like a fillet. A face fillet has a list
+of faces for each of its two sets, a full round fillet one for each side and one for the
+faces between them.
+
+The dimensions of a chamfer tell its mode: a length and an angle, two lengths, one
+length for equal distances, or three lengths from a vertex. Behind them are u8 10 and
+u8 whether it continues along smooth edges.
+
+Not read are
+
+- the profile of variable fillets, their settings and whether the radius changes
+  smoothly or straight,
+- on which side of an edge a second radius or the first distance of a chamfer is, and
+  which edge of a vertex each distance belongs to,
+- setbacks, hold lines and constant widths,
+- fillets and chamfers without dimensions, which some older files have.
+
+All values of 49 fillets and chamfers in seven own parts agree with those that the API
+of SolidWorks 2025 tells.
 
 ## Sketches of features
 

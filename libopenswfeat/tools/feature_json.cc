@@ -29,6 +29,11 @@ Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::ParentReference& parent);
+Json ToJson(const openswfeat::EdgeSelection& selection);
+Json ToJson(const openswfeat::FilletRadius& radius);
+Json ToJson(const openswfeat::FilletVertex& vertex);
+Json ToJson(const openswfeat::FilletControlPoint& point);
+Json ToJson(const openswfeat::ChamferSelection& selected);
 Json ToJson(const openswfeat::Counterbore& counterbore);
 Json ToJson(const openswfeat::Countersink& countersink);
 Json ToJson(const openswfeat::Counterdrill& counterdrill);
@@ -289,6 +294,63 @@ Json ToJson(const openswfeat::ReplacedEdges& replaced) {
           {"unreadable", replaced.unreadable}};
 }
 
+Json ToJson(const openswfeat::EdgeSelection& selection) {
+  return {{"edge", NumberToJson(selection.edge)},
+          {"face", OptionalToJson(selection.face)}};
+}
+
+Json ToJson(const openswfeat::FilletSize& size) {
+  return {{"radius", size.radius},
+          {"second_radius", NumberToJson(size.second_radius)},
+          {"conic", NumberToJson(size.conic)}};
+}
+
+Json ToJson(const openswfeat::FilletRadius& radius) {
+  auto json = ToJson(radius.size);
+  json["selection"] = OptionalToJson(radius.selection);
+  return json;
+}
+
+Json ToJson(const openswfeat::FilletVertex& vertex) {
+  auto json = ToJson(vertex.size);
+  json["point"] = ToJson(vertex.point);
+  return json;
+}
+
+Json ToJson(const openswfeat::FilletControlPoint& point) {
+  auto json = ToJson(point.size);
+  json["selection"] = ToJson(point.selection);
+  json["start"] = ToJson(point.start);
+  json["position"] = point.position;
+  return json;
+}
+
+Json ToJson(const openswfeat::Fillet& fillet) {
+  Json face_sets = Json::array();
+  for (const auto& set : fillet.face_sets) face_sets.push_back(ListToJson(set));
+  return {{"type", ToString(fillet.type)},
+          {"profile", ToString(fillet.profile)},
+          {"propagates", FlagToJson(fillet.propagates)},
+          {"radii", ListToJson(fillet.radii)},
+          {"vertices", ListToJson(fillet.vertices)},
+          {"control_points", ListToJson(fillet.control_points)},
+          {"face_sets", std::move(face_sets)}};
+}
+
+Json ToJson(const openswfeat::ChamferSelection& selected) {
+  auto json = ToJson(selected.selection);
+  json["flipped"] = selected.is_flipped;
+  return json;
+}
+
+Json ToJson(const openswfeat::Chamfer& chamfer) {
+  return {{"mode", ToString(chamfer.mode)},
+          {"distances", chamfer.distances},
+          {"angle", NumberToJson(chamfer.angle)},
+          {"propagates", FlagToJson(chamfer.propagates)},
+          {"selections", ListToJson(chamfer.selections)}};
+}
+
 // Writes the parts of a sketch. The points of a plane sketch have two
 // coordinates, and its curves need no normal.
 class SketchToJson {
@@ -526,6 +588,8 @@ Json ToJson(const Feature& feature) {
   if (feature.revolution) json["revolution"] = ToJson(*feature.revolution);
   if (feature.replaced_edges)
     json["replaced_edges"] = ToJson(*feature.replaced_edges);
+  if (feature.fillet) json["fillet"] = ToJson(*feature.fillet);
+  if (feature.chamfer) json["chamfer"] = ToJson(*feature.chamfer);
   if (feature.reference_plane)
     json["reference_plane"] = ToJson(*feature.reference_plane);
   if (feature.reference_axis)
@@ -617,11 +681,32 @@ void AddNodes(const std::vector<openswfeat::ParentReference>& parents,
     AddNodes(parents[i], faces, json[i]);
 }
 
+void AddNodes(const openswfeat::Fillet& fillet,
+              const std::vector<PartFace>& faces, Json& json) {
+  for (std::size_t i = 0; i < fillet.radii.size(); ++i)
+    if (const auto& selection = fillet.radii[i].selection;
+        selection && selection->face)
+      AddNodes(*selection->face, faces, json["radii"][i]["selection"]["face"]);
+  for (std::size_t i = 0; i < fillet.face_sets.size(); ++i)
+    AddNodes(fillet.face_sets[i], faces, json["face_sets"][i]);
+}
+
+void AddNodes(const openswfeat::Chamfer& chamfer,
+              const std::vector<PartFace>& faces, Json& json) {
+  for (std::size_t i = 0; i < chamfer.selections.size(); ++i)
+    if (const auto& face = chamfer.selections[i].selection.face)
+      AddNodes(*face, faces, json["selections"][i]["face"]);
+}
+
 void AddNodes(const std::vector<Feature>& features,
               const std::vector<PartFace>& faces, Json& json) {
   for (std::size_t i = 0; i < features.size(); ++i) {
     if (const auto& replaced = features[i].replaced_edges)
       AddNodes(*replaced, faces, json[i]["replaced_edges"]);
+    if (features[i].fillet)
+      AddNodes(*features[i].fillet, faces, json[i]["fillet"]);
+    if (features[i].chamfer)
+      AddNodes(*features[i].chamfer, faces, json[i]["chamfer"]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
     if (const auto& hole = features[i].hole) {

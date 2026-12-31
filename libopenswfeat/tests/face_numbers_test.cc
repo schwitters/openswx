@@ -111,5 +111,39 @@ TEST_F(FaceNumbersTest, NothingIfTheNumbersContradictEachOther) {
   EXPECT_EQ(Find({list}), Faces{});
 }
 
+// Three lists in the second block, whose first object has a number up to 130.
+KnownNumbers ThreeLists() {
+  KnownNumbers known;
+  known.lists = {{100, {1, -1}}, {200, {1, 8}}, {300, {1, 17}}, {400, {0, 0}}};
+  known.blocks = {{1, 1, {}}, {121, 130, {}}};
+  return known;
+}
+
+using Numbers = std::vector<uint32_t>;
+
+TEST(ListNumbersTest, TheLastListHasTheGreatestNumberThatIsUsed) {
+  const std::vector<std::size_t> lists{100, 200, 300};
+  EXPECT_EQ(FindListNumbers(ThreeLists(), lists, Numbers{143}),
+            (Numbers{125, 134, 143}));
+  EXPECT_EQ(FindListNumbers(ThreeLists(), lists, Numbers{125, 143}),
+            (Numbers{125, 134, 143}));
+}
+
+TEST(ListNumbersTest, NothingIfTheNumbersContradictEachOther) {
+  const std::vector<std::size_t> lists{100, 200, 300};
+  auto known = ThreeLists();
+  EXPECT_FALSE(FindListNumbers(known, lists, Numbers{}));
+  EXPECT_FALSE(FindListNumbers(known, lists, Numbers{143, 133}));
+  EXPECT_FALSE(FindListNumbers(known, lists, Numbers{137}));  // too small
+  EXPECT_FALSE(FindListNumbers(known, lists, Numbers{148}));  // too large
+  EXPECT_FALSE(FindListNumbers(known, std::vector<std::size_t>{}, Numbers{1}));
+  EXPECT_FALSE(
+      FindListNumbers(known, std::vector<std::size_t>{101}, Numbers{143}));
+  EXPECT_FALSE(
+      FindListNumbers(known, std::vector<std::size_t>{100, 400}, Numbers{143}));
+  known.blocks[1].possible = {121, 127};
+  EXPECT_FALSE(FindListNumbers(known, lists, Numbers{143}));
+}
+
 }  // namespace
 }  // namespace openswfeat::internal

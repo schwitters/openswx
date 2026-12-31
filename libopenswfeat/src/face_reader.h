@@ -81,6 +81,15 @@ class FaceReader {
   /// read for certain. The cursor has no useful position then.
   [[nodiscard]] std::vector<FaceStep> Read(Cursor& in) const;
 
+  /// Finds the numbers of the edges that directly follow each other.
+  ///
+  /// @param marks Position of kFacesMark of each edge.
+  /// @param used Numbers that some of these edges have, among them the last.
+  /// @return Nothing if they contradict each other.
+  [[nodiscard]] std::optional<std::vector<uint32_t>> FindEdgeNumbers(
+      const std::vector<std::size_t>& marks,
+      std::span<const uint32_t> used) const;
+
   /// Reads the faces of an edge that is a curve of a sketch.
   ///
   /// @param in Has the first face at the cursor.

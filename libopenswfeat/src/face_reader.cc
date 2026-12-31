@@ -65,7 +65,7 @@ constexpr std::array<StepClass, 30> kStepClasses{
      {"moSegmRightTrimEdgeIdRep_c", kEdgeKind, 2, false},
      {"moSimpleCavitySurfIdRep_c", kUnknownKind, 1, false},
      {"moSimpleCoreSurfIdRep_c", kUnknownKind, 1, false},
-     {"moSurfaceIdRep_c", kUnknownKind, 0, true}}};
+     {"moSurfaceIdRep_c", kUnknownKind, 0, false}}};
 
 const StepClass* FindStepClass(std::string_view name) {
   const auto found = std::ranges::find(kStepClasses, name, &StepClass::name);
@@ -436,6 +436,15 @@ std::optional<FaceReader::StoredFace> FaceReader::FindStored(
   return StoredFace{this, found->second};
 }
 
+std::optional<std::vector<uint32_t>> FaceReader::FindEdgeNumbers(
+    const std::vector<std::size_t>& marks,
+    std::span<const uint32_t> used) const {
+  std::vector<std::size_t> lists;
+  for (const std::size_t mark : marks)
+    lists.push_back(mark + kFacesMark.size());
+  return FindListNumbers(known_, lists, used);
+}
+
 // A class that is declared later has a greater number.
 void FaceReader::Order() {
   std::optional<std::size_t> least;
@@ -594,7 +603,10 @@ void FaceReader::RemoveUnfit(Candidates& candidates, std::size_t at,
     });
   };
   const bool has_next = IsStep(at);
-  remove([&](const StepClass& step) { return step.has_next != has_next; });
+  // Without numbers, the next face can directly follow the last step.
+  remove([&](const StepClass& step) {
+    return step.has_next != has_next && (step.has_next || step.numbers > 0);
+  });
   const auto is_followed = [&](const StepClass& step) {
     return IsStep(at + kNumberSize * (step.numbers + outer_numbers));
   };

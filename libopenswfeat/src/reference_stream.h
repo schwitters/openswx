@@ -31,6 +31,9 @@ struct StoredReference {
   /// Where the selected point is. Absent if it cannot be read for certain.
   /// Other references than those to points can have a meaningless one.
   std::optional<Point> point;
+  std::size_t point_end = 0;  // only if there is one
+  /// The user has reversed the side of the selected edge.
+  bool is_flipped = false;
   /// Steps of the first face, without FaceStep::feature_index. Empty if they
   /// cannot be read for certain.
   std::vector<FaceStep> face;

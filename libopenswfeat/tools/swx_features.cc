@@ -40,9 +40,11 @@ void PrintUsage(std::ostream& out) {
          "                    [--json[=0|1]] PART.SLDPRT...\n"
          "  --dimensions  Print the dimensions, the start and end conditions "
          "and\n"
-         "                their references, the replaced edges, the repeated "
-         "features\n"
-         "                and the sketches of each feature, too.\n"
+         "                their references, the replaced edges, the sizes of "
+         "fillets\n"
+         "                and chamfers, the repeated features and the sketches "
+         "of each\n"
+         "                feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -376,6 +378,77 @@ void PrintEdges(const Feature& feature) {
               << "\n";
 }
 
+void PrintFlag(const Feature& feature, const char* label,
+               const std::optional<bool>& flag) {
+  if (flag)
+    std::cout << label << "\t" << feature.id.value << "\t"
+              << (*flag ? "yes" : "no") << "\n";
+}
+
+// Prints the first radius, the second one and the value of the conic.
+void PrintFilletSize(const Feature& feature, const char* label,
+                     const openswfeat::FilletSize& size) {
+  std::cout << label << "\t" << feature.id.value << "\t" << size.radius;
+  for (const auto& value : {size.second_radius, size.conic})
+    if (value)
+      std::cout << "\t" << *value;
+    else
+      std::cout << "\t-";
+}
+
+// Prints the index of the edge or the face.
+void PrintSelection(const openswfeat::EdgeSelection& selection) {
+  if (selection.edge)
+    std::cout << "\tedge\t" << *selection.edge;
+  else if (selection.face)
+    std::cout << "\tface\t" << FaceText(selection.face->face);
+  else
+    std::cout << "\tunknown";
+}
+
+void PrintFillet(const Feature& feature) {
+  if (!feature.fillet) return;
+  const auto& fillet = *feature.fillet;
+  std::cout << "fillet\t" << feature.id.value << "\t" << ToString(fillet.type)
+            << "\t" << ToString(fillet.profile) << "\n";
+  PrintFlag(feature, "propagates", fillet.propagates);
+  for (const auto& radius : fillet.radii) {
+    PrintFilletSize(feature, "radius", radius.size);
+    if (radius.selection) PrintSelection(*radius.selection);
+    std::cout << "\n";
+  }
+  for (const auto& vertex : fillet.vertices) {
+    PrintFilletSize(feature, "radius at vertex", vertex.size);
+    std::cout << "\t" << VectorText(vertex.point) << "\n";
+  }
+  for (const auto& point : fillet.control_points) {
+    PrintFilletSize(feature, "radius at point", point.size);
+    PrintSelection(point.selection);
+    std::cout << "\t" << VectorText(point.start) << "\t" << point.position
+              << "\n";
+  }
+  for (std::size_t i = 0; i < fillet.face_sets.size(); ++i)
+    for (const auto& face : fillet.face_sets[i])
+      std::cout << "face of set\t" << feature.id.value << "\t" << i << "\t"
+                << FaceText(face.face) << "\n";
+}
+
+void PrintChamfer(const Feature& feature) {
+  if (!feature.chamfer) return;
+  const auto& chamfer = *feature.chamfer;
+  std::cout << "chamfer\t" << feature.id.value << "\t"
+            << ToString(chamfer.mode);
+  for (const double distance : chamfer.distances) std::cout << "\t" << distance;
+  if (chamfer.angle) std::cout << "\t" << *chamfer.angle;
+  std::cout << "\n";
+  PrintFlag(feature, "propagates", chamfer.propagates);
+  for (const auto& selected : chamfer.selections) {
+    std::cout << "chamfer selection\t" << feature.id.value;
+    PrintSelection(selected.selection);
+    std::cout << (selected.is_flipped ? "\tflipped" : "") << "\n";
+  }
+}
+
 void PrintBodies(const Feature& feature) {
   if (!feature.bodies) return;
   std::cout << "bodies\t" << feature.id.value << "\t"
@@ -603,6 +676,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableThreads ||
          code == LimitationCode::kUnreadableRevolutions ||
          code == LimitationCode::kUnreadableEdges ||
+         code == LimitationCode::kIncompleteFillets ||
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
@@ -634,6 +708,8 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintThread(feature);
     PrintRevolution(feature);
     PrintEdges(feature);
+    PrintFillet(feature);
+    PrintChamfer(feature);
     PrintBodies(feature);
     PrintReferenceGeometry(feature);
     PrintParents(feature);

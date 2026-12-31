@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "class_numbers.h"
 #include "face_reader.h"
@@ -18,13 +19,19 @@ namespace openswfeat::internal {
 /// Whether features of this class replace edges.
 [[nodiscard]] bool ReplacesEdges(std::string_view class_name);
 
+struct StoredEdges {
+  ReplacedEdges replaced;
+  /// Positions of kFacesMark of the edges in `replaced`.
+  std::vector<std::size_t> marks;
+};
+
 /// Reads the edges of one fillet or chamfer.
 ///
 /// @param begin Where the feature begins.
 /// @param end Where the next one begins.
 /// @return The edges without FaceStep::feature_index. Nothing if they are not
 /// where they are expected, as in a face fillet, which has no list of them.
-[[nodiscard]] std::optional<ReplacedEdges> ReadReplacedEdges(
+[[nodiscard]] std::optional<StoredEdges> ReadReplacedEdges(
     std::span<const uint8_t> data, const TagFinder& tags,
     const FaceReader& faces, std::size_t begin, std::size_t end);
 

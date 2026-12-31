@@ -181,6 +181,15 @@ ParentReader::ParentReader(std::span<const uint8_t> data,
       faces_(faces),
       tags_(data, classes.declarations) {}
 
+ParentType ParentReader::FindType(const StoredReference& stored) const {
+  return FindTypeOnBody(data_, classes_, tags_, stored);
+}
+
+ParentReference ParentReader::ToFace(std::span<const Feature> known,
+                                     const StoredReference& stored) {
+  return ToFaceReference(known, stored);
+}
+
 ParentReference ParentReader::ToParent(std::span<const Feature> known,
                                        StoredReference stored,
                                        std::size_t end) const {

@@ -18,6 +18,7 @@
 #include "openswfeat/extrusion.h"
 #include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
+#include "openswfeat/fillet.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/parent_reference.h"
 #include "openswfeat/pattern.h"
@@ -83,9 +84,15 @@ struct Feature {
   /// What a fillet or chamfer replaces. Absent for other features, and for a
   /// fillet or chamfer if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableEdges, also if only some edges are missing.
-  /// Face fillets, full round fillets and chamfers of a vertex are always
-  /// absent, as they do not start from edges.
+  /// Always absent for face fillets, full round fillets and chamfers of a
+  /// vertex, as they do not start from edges.
   std::optional<ReplacedEdges> replaced_edges;
+  /// The type and sizes of a fillet. Absent for other features, and for a
+  /// fillet if they cannot be read for certain. The latter is reported as
+  /// LimitationCode::kIncompleteFillets, also if only some values are missing.
+  std::optional<Fillet> fillet;
+  /// The same for a chamfer.
+  std::optional<Chamfer> chamfer;
   /// What a pattern or a mirror repeats. Absent for other features, and for a
   /// pattern if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kUnreadablePatterns, also if only some features are
@@ -182,6 +189,9 @@ enum class LimitationCode {
   kUnreadableRevolutions,
   /// Some edges of fillets and chamfers of a configuration cannot be read.
   kUnreadableEdges,
+  /// The type or some sizes of fillets and chamfers of a configuration are not
+  /// certain.
+  kIncompleteFillets,
   /// What some patterns and mirrors of a configuration repeat cannot be read.
   kUnreadablePatterns,
   /// Some reference planes, axes, points and coordinate systems of a

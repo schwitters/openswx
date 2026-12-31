@@ -22,6 +22,7 @@
 #include "extrusion_stream.h"
 #include "face_reader.h"
 #include "feature_numbers.h"
+#include "fillet_stream.h"
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
@@ -553,7 +554,9 @@ bool HasAllParents(const Feature& feature) {
   if (const auto& axis = feature.reference_axis)
     count = CountParents(axis->construction);
   return (!count || *count == feature.parents.size()) &&
-         std::ranges::all_of(feature.parents, IsComplete);
+         std::ranges::all_of(
+             feature.parents,
+             [](const ParentReference& parent) { return IsComplete(parent); });
 }
 
 // Reads what the reference geometry refers to. What is stored several times
@@ -707,7 +710,7 @@ void CompleteHoles(std::span<const uint8_t> data, const StreamClasses& classes,
 // replace edges between faces that itself or a feature in front of it has made.
 // Others were not read correctly.
 void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
-                  ReplacedEdges& replaced) {
+                  StoredEdges& stored) {
   const auto known = std::span(features).first(index + 1);
   const auto resolve = [&](std::vector<FaceStep>& face) {
     for (auto& step : face)
@@ -717,29 +720,48 @@ void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
         step.feature_index = static_cast<std::size_t>(found - known.begin());
     return face.front().feature_index.has_value();
   };
-  replaced.unreadable += std::erase_if(replaced.edges, [&](Edge& edge) {
+  StoredEdges resolved{{.edges = {}, .unreadable = stored.replaced.unreadable},
+                       {}};
+  for (std::size_t i = 0; i < stored.marks.size(); ++i) {
+    auto& edge = stored.replaced.edges[i];
     const bool has_first = resolve(edge.first_face);
-    return !resolve(edge.second_face) || !has_first;
-  });
+    if (resolve(edge.second_face) && has_first) {
+      resolved.replaced.edges.push_back(std::move(edge));
+      resolved.marks.push_back(stored.marks[i]);
+    } else {
+      ++resolved.replaced.unreadable;
+    }
+  }
+  stored = std::move(resolved);
 }
+
+// StoredEdges::marks, by the index in the stored features.
+using EdgeMarks = std::map<std::size_t, std::vector<std::size_t>>;
 
 // Reads the edges of fillets and chamfers. Those that are stored several times
 // must agree.
 //
 // @param stored The features in the order of the stream.
-void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
-               const FaceReader& faces,
-               const std::vector<StoredFeature>& stored,
-               FeatureStream& result) {
-  std::set<std::size_t> read, unreadable;
+// @param[out] unreadable The features of which edges are missing.
+EdgeMarks ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
+                    const FaceReader& faces,
+                    const std::vector<StoredFeature>& stored,
+                    std::vector<Feature>& features,
+                    std::set<std::size_t>& unreadable) {
+  EdgeMarks marks;
+  std::set<std::size_t> read;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index, name_text] = stored[i];
-    auto& feature = result.features[index];
+    auto& feature = features[index];
     if (!ReplacesEdges(feature.class_name)) continue;
     const std::size_t end =
         i + 1 < stored.size() ? stored[i + 1].begin : data.size();
-    auto edges = ReadReplacedEdges(data, tags, faces, begin, end);
-    if (edges) ResolveFaces(result.features, index, *edges);
+    std::optional<ReplacedEdges> edges;
+    if (auto found = ReadReplacedEdges(data, tags, faces, begin, end)) {
+      ResolveFaces(features, index, *found);
+      edges = std::move(found->replaced);
+      marks[i] = std::move(found->marks);
+    }
     const bool is_new = read.insert(index).second;
     if (!edges || edges->unreadable > 0 ||
         (!is_new && feature.replaced_edges != edges))
@@ -749,7 +771,55 @@ void ReadEdges(std::span<const uint8_t> data, const TagFinder& tags,
     else if (feature.replaced_edges != edges)
       feature.replaced_edges.reset();
   }
-  result.unreadable_edges = unreadable.size();
+  return marks;
+}
+
+bool StartsFromEdges(const Feature& feature) {
+  if (feature.fillet)
+    return feature.fillet->type == FilletType::kConstantRadius ||
+           feature.fillet->type == FilletType::kVariableRadius;
+  return !feature.chamfer || feature.chamfer->mode != ChamferMode::kVertex;
+}
+
+// Reads the edges, types and sizes of fillets and chamfers. Those that are
+// stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadFillets(std::span<const uint8_t> data, const StreamClasses& classes,
+                 const FaceReader& faces,
+                 const std::vector<Parameter>& parameters,
+                 const std::vector<StoredFeature>& stored,
+                 FeatureStream& result) {
+  const TagFinder tags(data, classes.declarations);
+  const FilletReader reader(data, classes, faces, parameters);
+  std::set<std::size_t> read, incomplete, without_edges;
+  auto marks =
+      ReadEdges(data, tags, faces, stored, result.features, without_edges);
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (!ReplacesEdges(feature.class_name)) continue;
+    const FilletPlace place{
+        stored[i].name_text,
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size(),
+        std::move(marks[i])};
+    const auto features = std::span(result.features).first(index + 1);
+    const bool is_new = read.insert(index).second;
+    const auto keep_same = [&](auto& known, const auto& value) {
+      if (is_new) known = value;
+      if (known != value) known.reset();
+      if (!known || !IsComplete(*known)) incomplete.insert(index);
+    };
+    if (feature.class_name == "Chamfer_c")
+      keep_same(feature.chamfer, reader.ReadChamfer(features, place));
+    else
+      keep_same(feature.fillet, reader.ReadFillet(features, place));
+  }
+  result.incomplete_fillets = incomplete.size();
+  result.unreadable_edges = static_cast<std::size_t>(
+      std::ranges::count_if(without_edges, [&](std::size_t index) {
+        return StartsFromEdges(result.features[index]);
+      }));
 }
 
 std::optional<RepeatedFeatures> ReadRepeatedFeatures(
@@ -889,7 +959,7 @@ std::optional<FeatureStream> ReadFeatureStream(
     result.features[i].unreadable_dimensions = std::move(unreadable);
     Complete(result.features[i]);
   }
-  ReadEdges(data, TagFinder(data, declarations), faces, stored, result);
+  ReadFillets(data, stream_classes, faces, named.parameters, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);

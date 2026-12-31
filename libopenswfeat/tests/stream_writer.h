@@ -651,9 +651,9 @@ struct SharedDimension {
   double value = 0;
 };
 
-class DimensionWriter : public FeatureWriter {
+class DimensionWriter : public EdgeWriter {
  public:
-  using FeatureWriter::FeatureWriter;
+  using EdgeWriter::EdgeWriter;
 
   // Of the parameters that follow. Its meaning is not known.
   uint32_t state = 0;

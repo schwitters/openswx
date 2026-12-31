@@ -95,11 +95,11 @@ bool ReplacesEdges(std::string_view class_name) {
   return std::ranges::find(kNames, class_name) != kNames.end();
 }
 
-std::optional<ReplacedEdges> ReadReplacedEdges(std::span<const uint8_t> data,
-                                               const TagFinder& tags,
-                                               const FaceReader& faces,
-                                               std::size_t begin,
-                                               std::size_t end) {
+std::optional<StoredEdges> ReadReplacedEdges(std::span<const uint8_t> data,
+                                             const TagFinder& tags,
+                                             const FaceReader& faces,
+                                             std::size_t begin,
+                                             std::size_t end) {
   data = data.first(std::min(end, data.size()));
   begin = std::min(begin, data.size());
   auto marks = FindEdges(data.subspan(begin));
@@ -113,12 +113,14 @@ std::optional<ReplacedEdges> ReadReplacedEdges(std::span<const uint8_t> data,
   marks.erase(marks.begin(), first);
   if (marks.empty() || count > marks.size()) return std::nullopt;
   marks.resize(count);
-  ReplacedEdges result;
+  StoredEdges result;
   for (const std::size_t mark : marks) {
-    if (auto edge = ReadEdge(data, faces, begin + mark))
-      result.edges.push_back(std::move(*edge));
-    else
-      ++result.unreadable;
+    if (auto edge = ReadEdge(data, faces, begin + mark)) {
+      result.replaced.edges.push_back(std::move(*edge));
+      result.marks.push_back(begin + mark);
+    } else {
+      ++result.replaced.unreadable;
+    }
   }
   return result;
 }

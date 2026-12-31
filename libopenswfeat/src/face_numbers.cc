@@ -28,22 +28,38 @@ namespace {
 
 constexpr int64_t kUnlimited = std::numeric_limits<int32_t>::max();
 
+// Skips the fields between a list and the edge behind it. Newer files have the
+// version there.
+bool SkipEndOfEdge(Cursor& in, bool has_version, bool has_more) {
+  constexpr uint16_t kMinVersion = 1000;
+  in.Zeros(8);
+  if (has_version) {
+    if (in.U16() < kMinVersion) return false;
+    in.Zeros(6);
+  }
+  if (has_more) in.Zeros(4);
+  return in.ok();
+}
+
 // The number of objects between the end of a list and the beginning of the
 // next one, if there is only the start of an edge between them:
 //
-//   u32 zero, u32 zero, tag, u32 one, u32 zero, u32 number of faces, 8 bytes,
-//   kFacesMark
+//   8 zeros, u16 version and 6 zeros in newer files, 4 zeros in some files,
+//   tag, u32 one, u32 zero, u32 number of faces, 8 bytes, kFacesMark
 std::optional<int64_t> CountObjectsOfEdge(std::span<const uint8_t> data,
                                           std::size_t end, std::size_t begin) {
   constexpr std::size_t kFields = 20;
   if (end > begin || begin > data.size()) return std::nullopt;
-  Cursor in(data.first(begin), end);
-  in.Zeros(8);
-  StoredObjects objects;
-  if (!SkipClass(in, data, &objects) || in.U32() != 1) return std::nullopt;
-  if (!in.ok() || in.at() + kFields - 4 + kFacesMark.size() != begin)
-    return std::nullopt;
-  return objects.count;
+  for (const bool has_version : {false, true})
+    for (const bool has_more : {false, true}) {
+      Cursor in(data.first(begin), end);
+      StoredObjects objects;
+      if (SkipEndOfEdge(in, has_version, has_more) &&
+          SkipClass(in, data, &objects) && in.U32() == 1 && in.ok() &&
+          in.at() + kFields - 4 + kFacesMark.size() == begin)
+        return objects.count;
+    }
+  return std::nullopt;
 }
 
 // The greatest number of objects that can begin in these bytes.
@@ -101,6 +117,11 @@ class FaceNumbers {
     }
     KnownNumbers result;
     for (const auto& part : parts_) {
+      // The object with a list is directly in front of the first one in it.
+      for (const auto& [begin, offset] : part.lists)
+        result.lists[begin] = {result.blocks.size(), offset - 1};
+      if (part.is_block)
+        result.blocks.push_back({part.low, part.high, part.numbers});
       if (part.low != part.high) continue;
       const auto number = [&](int64_t offset) {
         return static_cast<uint32_t>(part.low + offset);
@@ -124,6 +145,8 @@ class FaceNumbers {
     int64_t count = 0;  // of its objects
     std::map<int64_t, std::optional<std::size_t>> steps = {};
     std::vector<StoredObjects::Class> classes = {};
+    /// The first object of each list.
+    std::map<std::size_t, int64_t> lists = {};
     /// Objects between the part before and this one.
     int64_t least_gap = 0, greatest_gap = 0;
     /// Limits for the number of the first object. Both are included.
@@ -141,6 +164,7 @@ class FaceNumbers {
       if (!gap) parts_.push_back({.begin = list.begin, .is_block = true});
       auto& block = parts_.back();
       const int64_t start = block.count + gap.value_or(0);
+      block.lists[list.begin] = start;
       for (const auto& step : list.steps)
         block.steps[start + step.offset] = step.face;
       for (const auto& declared : list.objects.classes)
@@ -291,6 +315,34 @@ KnownNumbers FindFaceNumbers(std::span<const uint8_t> data,
                              const std::vector<FaceList>& lists) {
   if (ranges.size() != declarations.size()) return {};
   return FaceNumbers(data, declarations, ranges, lists).Find();
+}
+
+std::optional<std::vector<uint32_t>> FindListNumbers(
+    const KnownNumbers& known, std::span<const std::size_t> lists,
+    std::span<const uint32_t> used) {
+  std::optional<std::size_t> block;
+  std::vector<int64_t> offsets;
+  for (const std::size_t begin : lists) {
+    const auto found = known.lists.find(begin);
+    if (found == known.lists.end()) return std::nullopt;
+    if (block && *block != found->second.block) return std::nullopt;
+    block = found->second.block;
+    offsets.push_back(found->second.offset);
+  }
+  if (!block || used.empty()) return std::nullopt;
+  const int64_t start = std::ranges::max(used) - offsets.back();
+  const auto& [low, high, possible] = known.blocks[*block];
+  if (start < low || start > high ||
+      (possible && std::ranges::find(*possible, start) == possible->end()))
+    return std::nullopt;
+  std::vector<uint32_t> numbers;
+  for (const int64_t offset : offsets)
+    numbers.push_back(static_cast<uint32_t>(start + offset));
+  const auto is_known = [&](uint32_t number) {
+    return std::ranges::find(numbers, number) != numbers.end();
+  };
+  if (!std::ranges::all_of(used, is_known)) return std::nullopt;
+  return numbers;
 }
 
 }  // namespace openswfeat::internal

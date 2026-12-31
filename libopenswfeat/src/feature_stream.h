@@ -24,6 +24,8 @@ struct FeatureStream {
   std::size_t unreadable_revolutions = 0;
   /// Number of the fillets and chamfers of which edges cannot be read.
   std::size_t unreadable_edges = 0;
+  /// Number of the fillets and chamfers whose type or sizes are not certain.
+  std::size_t incomplete_fillets = 0;
   /// Number of the patterns and mirrors of which features cannot be read.
   std::size_t unreadable_patterns = 0;
   /// Number of the reference planes, axes, points and coordinate systems that
