@@ -58,6 +58,10 @@ Json ToJson(const openswfeat::UsedBend& bend);
 Json ToJson(const openswfeat::ShellWall& wall);
 Json ToJson(const openswfeat::BodyReference& body);
 Json ToJson(const openswfeat::BodyTransform& transform);
+Json ToJson(const openswfeat::ComponentReference& component);
+Json ToJson(const openswfeat::PatternPosition& position);
+Json ToJson(const openswfeat::GeneratedComponent& generated);
+Json ToJson(const openswfeat::ComponentMirror& mirror);
 Json ToJson(const openswfeat::SurfaceOffset& offset);
 Json ToJson(const openswfeat::EquationSymbol& symbol);
 Json ToJson(const openswfeat::Equation& equation);
@@ -423,6 +427,42 @@ Json ToJson(const openswfeat::Mirror& mirror) {
           {"plane", ToJson(mirror.plane)},
           {"merges_bodies", FlagToJson(mirror.merges_bodies)},
           {"copies_geometry", FlagToJson(mirror.copies_geometry)}};
+}
+
+Json ToJson(const openswfeat::ComponentReference& component) {
+  return {{"id", component.id.value}, {"name", component.name}};
+}
+
+Json ToJson(const openswfeat::PatternPosition& position) {
+  return {{"first", position.first}, {"second", NumberToJson(position.second)}};
+}
+
+Json ToJson(const openswfeat::GeneratedComponent& generated) {
+  return {{"component", ToJson(generated.component)},
+          {"seed", OptionalToJson(generated.seed)},
+          {"position", OptionalToJson(generated.position)},
+          {"transform", OptionalToJson(generated.placement)}};
+}
+
+Json ToJson(const openswfeat::ComponentMirror& mirror) {
+  Json orientations = Json::array();
+  for (const auto& orientation : mirror.orientations)
+    orientations.push_back(orientation ? Json(ToString(*orientation))
+                                       : Json(nullptr));
+  return {{"orientations", std::move(orientations)},
+          {"center",
+           mirror.center ? Json(ToString(*mirror.center)) : Json(nullptr)}};
+}
+
+Json ToJson(const openswfeat::RepeatedComponents& repeated) {
+  Json patterns = Json::array();
+  for (const auto& pattern : repeated.seed_patterns)
+    patterns.push_back(pattern.value);
+  return {{"seeds", ListToJson(repeated.seeds)},
+          {"seed_patterns", std::move(patterns)},
+          {"unreadable", repeated.unreadable},
+          {"generated", ListToJson(repeated.generated)},
+          {"mirror", OptionalToJson(repeated.mirror)}};
 }
 
 Json ToJson(const openswfeat::BendAllowance& allowance) {
@@ -866,6 +906,8 @@ Json ToJson(const Feature& feature) {
   if (feature.circular_pattern)
     json["circular_pattern"] = ToJson(*feature.circular_pattern);
   if (feature.mirror) json["mirror"] = ToJson(*feature.mirror);
+  if (feature.repeated_components)
+    json["repeated_components"] = ToJson(*feature.repeated_components);
   if (feature.sheet_metal) json["sheet_metal"] = ToJson(*feature.sheet_metal);
   if (feature.edge_flange) json["edge_flange"] = ToJson(*feature.edge_flange);
   if (feature.hem) json["hem"] = ToJson(*feature.hem);

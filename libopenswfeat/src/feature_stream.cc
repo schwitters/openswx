@@ -17,6 +17,8 @@
 #include "body_operation_stream.h"
 #include "body_stream.h"
 #include "class_numbers.h"
+#include "component_pattern_stream.h"
+#include "component_stream.h"
 #include "contour_stream.h"
 #include "dimension_stream.h"
 #include "edge_stream.h"
@@ -203,6 +205,7 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
   owner.is_sketch = feature.class_name == kSketchClass ||
                     feature.class_name == kSpatialSketchClass;
   owner.is_shell = feature.class_name == kShellClass;
+  owner.is_component_pattern = RepeatsComponents(feature.class_name);
   return owner;
 }
 
@@ -1157,6 +1160,51 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
   result.incomplete_patterns = incomplete.size();
 }
 
+// Reads the patterns and mirrors of an assembly. Those that are stored several
+// times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadComponentPatterns(std::span<const uint8_t> data,
+                           std::span<const uint8_t> configuration_data,
+                           const StreamClasses& classes,
+                           const FaceReader& faces,
+                           const std::vector<Parameter>& parameters,
+                           const std::vector<StoredFeature>& stored,
+                           FeatureStream& result) {
+  std::vector<FeatureId> ids;
+  for (const auto& feature : result.features)
+    if (RepeatsComponents(feature.class_name)) ids.push_back(feature.id);
+  if (ids.empty()) return;
+  const auto components = ReadComponents(configuration_data, ids);
+  const ComponentPatternReader reader(data, classes, faces, parameters,
+                                      components);
+  std::map<std::size_t, ComponentPattern> patterns;
+  std::set<std::size_t> incomplete;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    const auto& name = result.features[index].class_name;
+    if (!RepeatsComponents(name)) continue;
+    const PatternPlace place{stored[i].name_text, i + 1 < stored.size()
+                                                      ? stored[i + 1].begin
+                                                      : data.size()};
+    auto pattern =
+        reader.Read(std::span(result.features).first(index + 1), place);
+    if (!IsComplete(pattern, name)) incomplete.insert(index);
+    const auto [known, is_new] = patterns.try_emplace(index, pattern);
+    if (is_new || known->second == pattern) continue;
+    known->second = {};
+    incomplete.insert(index);
+  }
+  for (auto& [index, pattern] : patterns) {
+    auto& feature = result.features[index];
+    feature.repeated_components = std::move(pattern.components);
+    feature.linear_pattern = std::move(pattern.linear);
+    feature.circular_pattern = std::move(pattern.circular);
+    feature.mirror = std::move(pattern.mirror);
+  }
+  result.incomplete_component_patterns = incomplete.size();
+}
+
 constexpr std::string_view kEdgeFlangeClass = "moEdgeFlange_c";
 constexpr std::string_view kSheetMetalFolderClass = "moTemplateSheetMetal_c";
 constexpr std::string_view kHemClass = "moHem_c";
@@ -1544,6 +1592,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadFillets(data, stream_classes, faces, named.parameters, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
+  ReadComponentPatterns(data, configuration_data, stream_classes, faces,
+                        named.parameters, stored, result);
   ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
   ReadShells(data, stream_classes, faces, named.parameters, stored, result);
   ReadSweeps(data, faces, stored, result);

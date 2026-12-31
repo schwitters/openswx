@@ -31,6 +31,9 @@ struct FeatureStream {
   /// Number of the linear and circular patterns and mirrors of which other
   /// values are not certain.
   std::size_t incomplete_patterns = 0;
+  /// Number of the patterns and mirrors of components of which some values are
+  /// not certain.
+  std::size_t incomplete_component_patterns = 0;
   /// Number of the features of sheet metal of which some values are not
   /// certain.
   std::size_t incomplete_sheet_metal = 0;

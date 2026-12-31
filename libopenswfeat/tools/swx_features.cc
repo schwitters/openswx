@@ -38,16 +38,17 @@ constexpr int kUsage = 2;
 void PrintUsage(std::ostream& out) {
   out << "Usage: swx_features [--dimensions[=0|1]] [--faces[=0|1]] "
          "[--sketches[=0|1]]\n"
-         "                    [--json[=0|1]] PART.SLDPRT...\n"
+         "                    [--json[=0|1]] FILE...\n"
          "  --dimensions  Print the dimensions, the start and end conditions "
          "and\n"
          "                their references, the replaced edges, the sizes of "
          "fillets\n"
          "                and chamfers, the places of patterns and mirrors, "
          "the\n"
-         "                repeated features, the bends of sheet metal and the "
-         "sketches\n"
-         "                of each feature, and the equations, too.\n"
+         "                repeated features and components, the bends of sheet "
+         "metal and\n"
+         "                the sketches of each feature, and the equations, "
+         "too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -790,6 +791,47 @@ void PrintCombineBodies(const Feature& feature) {
   PrintSelectedBodies(feature, "combined body", combine.tools);
 }
 
+void PrintTransform(const openswfeat::BodyTransform& transform) {
+  for (const auto& row : transform.rotation)
+    std::cout << "\t" << VectorText(openswfeat::Point{row[0], row[1], row[2]});
+  std::cout << "\t" << VectorText(transform.translation);
+}
+
+void PrintComponentMirror(const Feature& feature,
+                          const openswfeat::ComponentMirror& mirror) {
+  for (const auto& orientation : mirror.orientations)
+    std::cout << "mirrored component\t" << feature.id.value << "\t"
+              << (orientation ? ToString(*orientation) : "-") << "\n";
+  std::cout << "mirrored center\t" << feature.id.value << "\t"
+            << (mirror.center ? ToString(*mirror.center) : "-") << "\n";
+}
+
+void PrintRepeatedComponents(const Feature& feature) {
+  if (!feature.repeated_components) return;
+  const auto& repeated = *feature.repeated_components;
+  for (const auto& seed : repeated.seeds)
+    std::cout << "repeats component\t" << feature.id.value << "\t"
+              << seed.id.value << "\t" << seed.name << "\n";
+  for (const auto& pattern : repeated.seed_patterns)
+    std::cout << "repeats pattern\t" << feature.id.value << "\t"
+              << pattern.value << "\n";
+  if (repeated.unreadable > 0)
+    std::cout << "unreadable components\t" << feature.id.value << "\t"
+              << repeated.unreadable << "\n";
+  if (repeated.mirror) PrintComponentMirror(feature, *repeated.mirror);
+  for (const auto& [component, seed, position, placement] :
+       repeated.generated) {
+    std::cout << "generated component\t" << feature.id.value << "\t"
+              << component.id.value << "\t" << component.name << "\t"
+              << (seed ? seed->name : "-") << "\t";
+    if (position) std::cout << position->first;
+    if (position && position->second) std::cout << "," << *position->second;
+    if (!position) std::cout << "-";
+    if (placement) PrintTransform(*placement);
+    std::cout << "\n";
+  }
+}
+
 void PrintMoveCopyBodies(const Feature& feature) {
   if (!feature.move_copy_bodies) return;
   const auto& move = *feature.move_copy_bodies;
@@ -797,10 +839,8 @@ void PrintMoveCopyBodies(const Feature& feature) {
     std::cout << (move.copies ? "copy bodies\t" : "move bodies\t")
               << feature.id.value;
     if (move.copies) std::cout << "\t" << *move.copies;
-    for (const auto& row : move.transform->rotation)
-      std::cout << "\t"
-                << VectorText(openswfeat::Point{row[0], row[1], row[2]});
-    std::cout << "\t" << VectorText(move.transform->translation) << "\n";
+    PrintTransform(*move.transform);
+    std::cout << "\n";
   }
   PrintSelectedBodies(feature, "moved body", move.bodies);
 }
@@ -1017,6 +1057,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteFillets ||
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kIncompletePatterns ||
+         code == LimitationCode::kIncompleteComponentPatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
          code == LimitationCode::kIncompleteSweeps ||
@@ -1063,6 +1104,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintLinearPattern(feature);
     PrintCircularPattern(feature);
     PrintMirror(feature);
+    PrintRepeatedComponents(feature);
     PrintSheetMetal(feature);
     PrintShell(feature);
     PrintSweep(feature);

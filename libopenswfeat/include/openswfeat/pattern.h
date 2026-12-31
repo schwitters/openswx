@@ -43,7 +43,8 @@ struct RepeatedFeatures {
 struct SkippedInstance {
   /// Position in the first direction.
   uint32_t first = 0;
-  /// Position in the second direction. Absent for a circular pattern.
+  /// Position in the second direction. Absent for a circular pattern of
+  /// features. PatternPosition tells what it means for components.
   std::optional<uint32_t> second;
   bool operator==(const SkippedInstance&) const = default;
 };
@@ -51,7 +52,7 @@ struct SkippedInstance {
 /// What a pattern has besides its directions.
 struct PatternOptions {
   /// Repeats the faces as they are, without solving each instance ("geometry
-  /// pattern"). Absent if it is not certain.
+  /// pattern"). Absent if it repeats components, and if it is not certain.
   std::optional<bool> copies_geometry;
   /// In the order of the stream. Absent if they are not certain.
   std::optional<std::vector<SkippedInstance>> skipped;
@@ -67,6 +68,8 @@ enum class LinearExtent {
   kUpToReference,
 };
 
+/// Components can also turn from each instance to the next one. This is only
+/// seen in GeneratedComponent::placement.
 struct LinearDirection {
   /// Points from each instance to the next one, with the length one. Absent if
   /// a dimension gives it, and if it is not certain.
@@ -91,7 +94,8 @@ struct LinearPattern {
   LinearDirection first;
   std::optional<LinearDirection> second;
   /// The second direction only repeats the original, and not the instances of
-  /// the first direction.
+  /// the first direction. For components, the instances tell it. If they do
+  /// not, this is false, and the pattern is reported as incomplete.
   bool second_repeats_only_seed = false;
   PatternOptions options;
   bool operator==(const LinearPattern&) const = default;
@@ -107,7 +111,9 @@ enum class CircularSpacing {
 
 struct CircularDirection {
   CircularSpacing spacing = CircularSpacing::kEqual;
-  /// Includes the first instance. Absent if it is not certain.
+  /// Includes the first instance, except in the second direction of a pattern
+  /// of components with steps that is not symmetric. Absent if it is not
+  /// certain.
   std::optional<uint32_t> count;
   /// In radians, see CircularSpacing. Absent if it is not certain.
   std::optional<double> angle;
@@ -138,6 +144,8 @@ enum class MirroredKind {
   kFeatures,
   kFaces,
   kBodies,
+  /// Of an assembly, see Feature::repeated_components.
+  kComponents,
 };
 
 struct Mirror {

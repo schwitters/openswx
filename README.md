@@ -14,7 +14,7 @@ openswx/
 ├── libopenswx/   Pure C++20 library — parses SolidWorks files
 ├── libopenswstep/ C++20 library — exact STEP export using libopenswx/libopenparasolid/libopenswfeat
 ├── libopenbom/   Pure C++20 library — builds hierarchical BOMs (built on libopenswx)
-├── libopenswfeat/ C++20 library — reads the feature tree of parts (built on libopenswx)
+├── libopenswfeat/ C++20 library — reads the feature tree of parts and the patterns of assemblies (built on libopenswx)
 └── asmbox/       HTTP server + CLI tool — built on top of both libraries
 ```
 

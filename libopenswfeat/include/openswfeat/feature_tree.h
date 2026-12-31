@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "openswfeat/body_operation.h"
+#include "openswfeat/component_pattern.h"
 #include "openswfeat/dimension.h"
 #include "openswfeat/edge.h"
 #include "openswfeat/equation.h"
@@ -112,6 +113,12 @@ struct Feature {
   std::optional<LinearPattern> linear_pattern;
   std::optional<CircularPattern> circular_pattern;
   std::optional<Mirror> mirror;
+  /// What a pattern or a mirror of an assembly repeats. Its directions, axis or
+  /// plane are in the three members above, in the coordinates of the assembly.
+  /// Absent for other features, and if it cannot be read for certain. The
+  /// latter is reported as LimitationCode::kIncompleteComponentPatterns, also
+  /// if only some of these values are missing.
+  std::optional<RepeatedComponents> repeated_components;
   /// What a feature of sheet metal has. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSheetMetal, also if only some values are
@@ -244,6 +251,9 @@ enum class LimitationCode {
   /// The directions, sizes or options of some patterns and mirrors of a
   /// configuration are not certain.
   kIncompletePatterns,
+  /// The components, directions, sizes or options of some patterns and mirrors
+  /// of an assembly are not certain.
+  kIncompleteComponentPatterns,
   /// The sizes, edges, faces or bends of some features of sheet metal of a
   /// configuration are not certain.
   kIncompleteSheetMetal,

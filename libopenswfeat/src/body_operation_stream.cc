@@ -3,11 +3,11 @@
 #include "body_operation_stream.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <utility>
 
 #include "object_stream.h"
+#include "vector.h"
 
 namespace openswfeat::internal {
 namespace {
@@ -25,18 +25,6 @@ bool MovesNothing(const BodyTransform& transform) {
   constexpr BodyTransform kNothing{
       .rotation = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}, .translation = {}};
   return transform == kNothing;
-}
-
-bool IsRotation(const std::array<std::array<double, 3>, 3>& rows) {
-  constexpr double kTolerance = 1e-6;
-  for (std::size_t i = 0; i < rows.size(); ++i)
-    for (std::size_t j = 0; j <= i; ++j) {
-      double product = 0;
-      for (std::size_t k = 0; k < rows.size(); ++k)
-        product += rows[i][k] * rows[j][k];
-      if (!(std::abs(product - (i == j ? 1 : 0)) <= kTolerance)) return false;
-    }
-  return true;
 }
 
 // Reads the fields behind the bodies of a feature that moves or copies them:
@@ -65,7 +53,7 @@ std::optional<StoredTransform> ReadTransform(std::span<const uint8_t> data,
     return std::nullopt;
 
   // The stream multiplies the point from the left, so its rows are columns.
-  std::array<std::array<double, 3>, 3> stored{};
+  Rotation stored{};
   in = Cursor(data, at);
   for (auto& row : stored)
     for (double& value : row) value = in.F64();

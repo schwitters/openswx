@@ -153,6 +153,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->incomplete_patterns > 0)
     limitations.push_back(
         {LimitationCode::kIncompletePatterns, configuration.index});
+  if (stream->incomplete_component_patterns > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteComponentPatterns, configuration.index});
   if (stream->incomplete_sheet_metal > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteSheetMetal, configuration.index});
@@ -329,6 +332,9 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable patterns";
     case LimitationCode::kIncompletePatterns:
       return "patterns or mirrors without directions, sizes or options";
+    case LimitationCode::kIncompleteComponentPatterns:
+      return "component patterns without components, directions, sizes or "
+             "options";
     case LimitationCode::kIncompleteSheetMetal:
       return "sheet metal features without sizes, edges, faces or bends";
     case LimitationCode::kIncompleteShells:

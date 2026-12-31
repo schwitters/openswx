@@ -309,7 +309,7 @@ std::optional<std::size_t> FindOwner(const std::vector<DimensionOwner>& owners,
                        });
   if (after == owners.begin()) return {};
   const auto last = after - 1;
-  if (number) {
+  if (number && !last->is_component_pattern) {
     auto next = owners.end();
     for (auto owner = owners.begin(); owner != owners.end(); ++owner)
       if (owner->id.value > *number &&

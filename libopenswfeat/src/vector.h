@@ -17,6 +17,7 @@
 namespace openswfeat::internal {
 
 using Vector = std::array<double, 3>;
+using Rotation = std::array<Vector, 3>;
 
 [[nodiscard]] inline Vector ReadVector(Cursor& in) {
   return {in.F64(), in.F64(), in.F64()};
@@ -49,6 +50,19 @@ using Vector = std::array<double, 3>;
 
 [[nodiscard]] inline bool IsUnit(const Vector& vector) {
   return IsNear(Dot(vector, vector), 1.0);
+}
+
+/// @return Whether the rows are perpendicular and have the length one.
+[[nodiscard]] inline bool IsRotation(const Rotation& rows) {
+  constexpr double kTolerance = 1e-6;
+  for (std::size_t i = 0; i < rows.size(); ++i)
+    for (std::size_t j = 0; j <= i; ++j) {
+      double product = 0;
+      for (std::size_t k = 0; k < rows.size(); ++k)
+        product += rows[i][k] * rows[j][k];
+      if (!(std::abs(product - (i == j ? 1 : 0)) <= kTolerance)) return false;
+    }
+  return true;
 }
 
 [[nodiscard]] inline Point ToPoint(const Vector& vector) {

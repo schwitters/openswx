@@ -637,6 +637,45 @@ TEST(FeatureJsonTest, WritesCircularPatterns) {
   EXPECT_TRUE(written["skipped"].is_null());
 }
 
+TEST(FeatureJsonTest, WritesRepeatedComponents) {
+  openswfeat::Feature feature;
+  const openswfeat::ComponentReference seed{openswfeat::FeatureId{24},
+                                            "bolt-1"};
+  feature.repeated_components = {
+      .seeds = {seed},
+      .seed_patterns = {openswfeat::FeatureId{30}},
+      .unreadable = 1,
+      .generated = {{.component = {openswfeat::FeatureId{25}, "bolt-2"},
+                     .seed = seed,
+                     .position = openswfeat::PatternPosition{2, {}},
+                     .placement =
+                         openswfeat::BodyTransform{
+                             .rotation = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}},
+                             .translation = {4, 5, 6}}},
+                    {.component = {openswfeat::FeatureId{26}, "bolt-3"}}},
+      .mirror = openswfeat::ComponentMirror{
+          {openswfeat::MirroredOrientation::kReversedY, std::nullopt},
+          openswfeat::MirroredCenter::kCenterOfMass}};
+  const auto written = FeatureJson(feature)["repeated_components"];
+  EXPECT_EQ(written["seeds"][0]["id"], 24);
+  EXPECT_EQ(written["seeds"][0]["name"], "bolt-1");
+  EXPECT_EQ(written["seed_patterns"][0], 30);
+  EXPECT_EQ(written["unreadable"], 1);
+  const auto& first = written["generated"][0];
+  EXPECT_EQ(first["component"]["name"], "bolt-2");
+  EXPECT_EQ(first["seed"]["name"], "bolt-1");
+  EXPECT_EQ(first["position"]["first"], 2);
+  EXPECT_TRUE(first["position"]["second"].is_null());
+  EXPECT_EQ(first["transform"][1][3], 5);
+  const auto& second = written["generated"][1];
+  EXPECT_TRUE(second["seed"].is_null());
+  EXPECT_TRUE(second["position"].is_null());
+  EXPECT_TRUE(second["transform"].is_null());
+  EXPECT_EQ(written["mirror"]["orientations"][0], "reversed y");
+  EXPECT_TRUE(written["mirror"]["orientations"][1].is_null());
+  EXPECT_EQ(written["mirror"]["center"], "center of mass");
+}
+
 TEST(FeatureJsonTest, WritesMirrors) {
   Feature feature;
   feature.mirror = {openswfeat::MirroredKind::kBodies,

@@ -53,65 +53,7 @@
 namespace openswfeat::internal {
 namespace {
 
-constexpr std::size_t kNumberSize = 8;  // of a f64
-constexpr std::size_t kVectorSize = 3 * kNumberSize;
-
-struct Line {
-  Vector origin{};
-  Vector direction{};
-  /// Behind the direction.
-  std::size_t end = 0;
-};
-
-// Reads the origin and the direction or normal behind some numbers.
-//
-// @param numbers How many there are.
-std::optional<Line> ReadLine(std::span<const uint8_t> data,
-                             const StoredReference& stored,
-                             std::size_t numbers) {
-  if (!stored.numbers_at) return std::nullopt;
-  Cursor in(data, *stored.numbers_at);
-  in.Skip(numbers * kNumberSize);
-  Line line;
-  line.origin = ReadVector(in);
-  line.direction = ReadVector(in);
-  line.end = in.at();
-  if (!in.ok() || !IsPoint(line.origin) || !IsUnit(line.direction))
-    return std::nullopt;
-  return line;
-}
-
-std::optional<Line> ReadAxis(std::span<const uint8_t> data,
-                             const StoredReference& stored) {
-  constexpr std::size_t kEndsOnLine = 2;
-  return ReadLine(data, stored, kEndsOnLine);
-}
-
-std::optional<Line> ReadPlane(std::span<const uint8_t> data,
-                              const StoredReference& stored) {
-  constexpr std::size_t kSizes = 4;
-  return ReadLine(data, stored, kSizes);
-}
-
-Direction ToPatternDirection(const Vector& vector, bool is_reversed) {
-  if (!is_reversed) return ToDirection(vector);
-  // Adding zero avoids a negative one.
-  return {0.0 - vector[0], 0.0 - vector[1], 0.0 - vector[2]};
-}
-
-std::optional<bool> ToFlag(uint32_t value) {
-  return value > 1 ? std::nullopt : std::optional(value == 1);
-}
-
-template <typename Value>
-const Value* As(const std::optional<DimensionValue>& value) {
-  return value ? std::get_if<Value>(&*value) : nullptr;
-}
-
-std::optional<double> ToLength(const std::optional<DimensionValue>& value) {
-  const auto* length = As<Length>(value);
-  return length == nullptr ? std::nullopt : std::optional(length->metres);
-}
+constexpr std::size_t kVectorSize = 3 * sizeof(double);
 
 // Number and spacing of the first direction, then of the second.
 using LinearSizes = std::array<std::optional<DimensionValue>, 4>;
@@ -159,22 +101,6 @@ std::optional<std::size_t> FindAngleEnd(std::span<const uint8_t> data,
   const auto text = FindLastTextEnd(data, begin, end);
   if (!text || end - *text < kFieldsSize) return std::nullopt;
   return *text + kFieldsSize;
-}
-
-// Finds the tag of the next object that shows a dimension.
-std::optional<std::size_t> FindShownDimension(std::span<const uint8_t> data,
-                                              std::size_t begin,
-                                              std::size_t end) {
-  // Behind the tag are 16 zeros, ffff, u16 zero, u8 and ffffffff.
-  constexpr std::size_t kZeros = 16, kTagSize = 2;
-  constexpr std::array<uint8_t, kZeros + 4> kStart{
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0};
-  if (begin > end) return std::nullopt;
-  const auto found =
-      std::ranges::search(data.subspan(begin, end - begin), kStart);
-  if (found.empty()) return std::nullopt;
-  const auto at = static_cast<std::size_t>(found.begin() - data.begin());
-  return at < begin + kTagSize ? std::nullopt : std::optional(at - kTagSize);
 }
 
 struct CircularFlags {
@@ -276,53 +202,25 @@ PatternReader::PatternReader(std::span<const uint8_t> data,
       parents_(data, classes, faces),
       tags_(data, classes.declarations) {}
 
-std::vector<PatternReader::Size> PatternReader::ReadSizes(
-    const Feature& feature, const PatternPlace& place) const {
-  std::vector<Size> sizes;
-  for (const auto& parameter : parameters_) {
-    if (parameter.object.begin < place.begin ||
-        parameter.object.begin >= place.end)
-      continue;
-    Size size{.value_end = parameter.value_at + kNumberSize, .value = {}};
-    // Two dimensions with the same name could not be told apart.
-    if (std::ranges::count(feature.dimensions, parameter.name,
-                           &Dimension::name) == 1)
-      size.value = std::ranges::find(feature.dimensions, parameter.name,
-                                     &Dimension::name)
-                       ->value;
-    sizes.push_back(size);
-  }
-  return sizes;
-}
-
-std::optional<std::size_t> PatternReader::FindBegin(
-    const StoredReference& stored) const {
-  constexpr int kTags = 3;
-  std::size_t at = stored.fields_end - kReferenceFieldsSize;
-  for (int i = 0; i < kTags; ++i) {
-    const auto object = tags_.EndingAt(at);
-    if (!object) return std::nullopt;
-    at = object->begin;
-  }
-  return at;
-}
-
 bool PatternReader::BeginsAt(const StoredReference& stored,
                              std::size_t at) const {
-  return FindBegin(stored) == at;
+  return FindPatternReferenceBegin(
+             tags_, stored.fields_end - kReferenceFieldsSize) == at;
 }
 
 // Reads what is between the dimensions and the reference of the first
 // direction. If a dimension gives this direction, there is no such reference,
 // and that of the second one does not follow the dimensions.
 std::optional<PatternReader::LinearHead> PatternReader::ReadLinearHead(
-    const StoredReference& reference, std::span<const Size> spacings) const {
+    const StoredReference& reference,
+    std::span<const PatternSize> spacings) const {
   constexpr std::size_t kFlagsSize = 6, kZeros = 4;
   constexpr std::size_t kMaxSizes = std::tuple_size_v<LinearSizes>;
   constexpr std::size_t kNoObjectSize = 2;
   // Behind the last text of a distance, in older and in newer files.
   constexpr std::size_t kOldFieldsSize = 50, kFieldsSize = 54;
-  const auto begin = FindBegin(reference);
+  const auto begin = FindPatternReferenceBegin(
+      tags_, reference.fields_end - kReferenceFieldsSize);
   if (!begin || spacings.empty() || spacings.size() > kMaxSizes)
     return std::nullopt;
   const auto text = FindLastTextEnd(data_, spacings.back().value_end, *begin);
@@ -349,15 +247,16 @@ std::optional<PatternReader::LinearHead> PatternReader::ReadLinearHead(
 std::optional<LinearPattern> PatternReader::ReadLinear(
     std::span<const Feature> features, const PatternPlace& place) const {
   const auto known = features.first(features.size() - 1);
-  const auto sizes = ReadSizes(features.back(), place);
+  const auto sizes = ReadSizes(parameters_, features.back(), place);
   if (sizes.empty()) return std::nullopt;
   const auto references =
       FindReferences(data_, faces_, sizes.front().value_end, place.end);
-  const auto offsets = std::ranges::find_if(sizes, [&](const Size& size) {
-    return !references.empty() &&
-           size.value_end > references.front().fields_end;
-  });
-  const std::span<const Size> spacings(sizes.begin(), offsets);
+  const auto offsets =
+      std::ranges::find_if(sizes, [&](const PatternSize& size) {
+        return !references.empty() &&
+               size.value_end > references.front().fields_end;
+      });
+  const std::span<const PatternSize> spacings(sizes.begin(), offsets);
 
   LinearPattern pattern;
   pattern.options = ToOptions(
@@ -426,8 +325,8 @@ std::optional<LinearPattern> PatternReader::ReadLinear(
 }
 
 std::optional<CircularPattern> PatternReader::ReadCircularTail(
-    std::size_t at, std::size_t end, std::span<const Size> first,
-    std::span<const Size> last) const {
+    std::size_t at, std::size_t end, std::span<const PatternSize> first,
+    std::span<const PatternSize> last) const {
   constexpr std::size_t kNoObjectSize = 2;
   const auto data = data_.first(end);
   const auto sizes = ToCircularSizes(first, last);
@@ -485,7 +384,7 @@ std::optional<CircularPattern> PatternReader::ReadCircularTail(
 std::optional<CircularPattern> PatternReader::ReadCircular(
     std::span<const Feature> features, const PatternPlace& place) const {
   const auto known = features.first(features.size() - 1);
-  const auto sizes = ReadSizes(features.back(), place);
+  const auto sizes = ReadSizes(parameters_, features.back(), place);
   if (sizes.empty()) return std::nullopt;
   const auto references =
       FindReferences(data_, faces_, sizes.front().value_end, place.end);
@@ -493,7 +392,7 @@ std::optional<CircularPattern> PatternReader::ReadCircular(
   const auto& reference = references.front();
   const auto line = ReadAxis(data_, reference);
   if (!line) return std::nullopt;
-  const auto last = std::ranges::find_if(sizes, [&](const Size& size) {
+  const auto last = std::ranges::find_if(sizes, [&](const PatternSize& size) {
     return size.value_end > reference.fields_end;
   });
   auto pattern = ReadCircularTail(line->end, place.end, {sizes.begin(), last},
@@ -527,7 +426,8 @@ std::optional<Mirror> PatternReader::ReadBodyMirror(
       count >= references.size())
     return std::nullopt;
   const auto& plane = references[count];
-  const auto plane_begin = FindBegin(plane);
+  const auto plane_begin =
+      FindPatternReferenceBegin(tags_, plane.fields_end - kReferenceFieldsSize);
   if (!plane_begin) return std::nullopt;
   const auto merges_bodies = ToFlag(U32At(data_, *plane_begin - kFlagSize));
   if (!merges_bodies) return std::nullopt;
@@ -606,6 +506,8 @@ bool IsComplete(const Mirror& mirror) {
       return true;
     case MirroredKind::kBodies:
       return mirror.merges_bodies.has_value();
+    case MirroredKind::kComponents:
+      return true;
   }
   return false;
 }
@@ -640,6 +542,8 @@ const char* ToString(MirroredKind kind) noexcept {
       return "faces";
     case MirroredKind::kBodies:
       return "bodies";
+    case MirroredKind::kComponents:
+      return "components";
   }
   return "unknown";
 }

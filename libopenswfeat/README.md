@@ -1,6 +1,6 @@
 # libopenswfeat
 
-Reads the feature tree of SolidWorks parts. It needs `libopenswx` only.
+Reads the feature tree of SolidWorks parts and the patterns of assemblies. It needs `libopenswx` only.
 
 ```cpp
 #include "openswfeat/feature_tree.h"
@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features and components, the changed bodies, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -84,6 +84,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Types and sizes of fillets and chamfers | Read are the type, the profile, the radii with the edge or face of each, the radii at the vertices and points of variable fillets, the face sets, and the mode, distances, angle and flipped edges of chamfers. See [below](#sizes-of-fillets-and-chamfers) for what is missing. What is not certain is absent and reported |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
 | Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
+| Patterns and mirrors of components in assemblies | Read: the components that they repeat, also through another pattern, what they generate with its seed, position and placement, and the directions, axis or plane like those of features. For mirrors, also how each component is turned and what of it is mirrored. Not read are the component of a reference to something in a component, how far each instance of a linear pattern turns, for which only the placements tell it, and the options of patterns along sketches, curves and other patterns. In older files, it is not known what of a component a mirror shows. What is missing is reported |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
@@ -672,6 +673,53 @@ This was compared with the API of SolidWorks 2025 for 41 synthetic patterns and 
 and the directions, axes and angles also with the transforms of the instances. Only the
 direction that a dimension gives is missing. The parts are in `verification/patterns-001`
 of the test data.
+
+## Patterns and mirrors of components
+
+The classes `moLocalLPattern_c`, `moLocalCirPattern_c`, `moMirrorCompFeat_c`,
+`moLocalSketchPattern_c`, `moLocalCurvePattern_c` and `moDerived…Pattern_c` of an assembly
+repeat components. Here, too, a tag, a u16 number and the numbers of objects tell which
+ones, but these are the object numbers of the components in the stream `Config-N`:
+
+| Contents of a component | Meaning |
+| --- | --- |
+| Text, 4 zeros, 4 bytes, u32 | Name, flags and number of the `FeatureId` |
+| u8 one, u8, 9 f64, 3 f64, f64 one | Placement: whether there is a rotation, the rotation and the translation in metres |
+| Text, u16, u32 | The name again, number of the object, number of the pattern. The last one can have no meaning |
+| `ffffffff`, u32, tag | Number of the pattern that has made the component |
+| u32, u32, 9 zeros, u16 | Position in both directions and object number of the seed |
+| or u32, u16, 8 zeros | The same with only one position |
+
+If one of the numbers is that of another pattern, a second list behind the first one has
+the components of that pattern instead. The skipped instances follow, as in a pattern of
+features. They still have a component in `Config-N`, which is left out.
+
+Each direction has its number and its distance or angle as dimensions. Then follow:
+
+| Contents | Meaning |
+| --- | --- |
+| Reference, 6 f64 | Axis, line, edge, face or plane, with a point and the direction |
+| u8 zero, u32 | Is reversed |
+| The same reference again | |
+| 3 zeros, u32, reference, dimension | Only linear: whether the direction ends at a reference, that reference, and the offset |
+| u32, u32, 8 bytes, f64 | Only circular: whether each direction has equal spacing, and the whole angle, which is a full circle if not |
+| f64, u32 | Only a second circular direction: whole angle, is symmetric |
+
+No mark is known that tells whether the second direction of a linear pattern repeats only
+the seeds. This follows from the positions of the instances.
+
+A second direction of a circular pattern turns the other way. Its instances have zero as
+second position, and those of the first one have none.
+
+A mirror has the reference of its plane, and for each component a u32 with its
+orientation. A mirror image has the wrong hand, so one or all axes of the reflected
+component are reversed: 0 is z, 1 is x, 2 is y, 3 is all. At the end are a u32 with what
+is mirrored (0 the center of mass, 1 the center of the bounding box, 2 the origin), two
+zeros, and a list with the `FeatureId` of each component. Older files end before this list.
+
+This was compared with the API of SolidWorks 2025 for 46 synthetic patterns and mirrors,
+and with the placements of all their instances. The assemblies are in
+`verification/component-patterns-001` of the test data.
 
 ## Sheet metal
 

@@ -19,6 +19,8 @@ add_library(openswfeat STATIC
   src/body_stream.cc
   src/class_numbers.cc
   src/configuration_states.cc
+  src/component_stream.cc
+  src/component_pattern_stream.cc
   src/contour_stream.cc
   src/coordinate_system_stream.cc
   src/dimension_stream.cc
@@ -36,6 +38,7 @@ add_library(openswfeat STATIC
   src/thread_stream.cc
   src/object_search.cc
   src/parent_stream.cc
+  src/pattern_parts.cc
   src/pattern_settings_stream.cc
   src/pattern_stream.cc
   src/reference_geometry_stream.cc
@@ -104,6 +107,7 @@ if(BUILD_TESTING)
   add_executable(libopenswfeat_tests
     tests/body_operation_test.cc
     tests/body_test.cc
+    tests/component_pattern_test.cc
     tests/contour_test.cc
     tests/dimension_test.cc
     tests/edge_test.cc
