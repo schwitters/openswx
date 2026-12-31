@@ -1140,6 +1140,42 @@ TEST(AnalyticRegion, AcceptsLoopsThatComeCloseInPlaces) {
   // A band that is this low all around is no face.
   EXPECT_FALSE(validate(1e-9, 2 * kTolerance).ok());
 }
+TEST(AnalyticRegion, AcceptsEdgesThatCrossWithinTheToleranceOfACorner) {
+  constexpr double kRadius = 2, kTolerance = 1e-5;
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, kRadius, {1, 0, 0}};
+  // The lower circle runs beyond the line at angle one, which starts below it.
+  // A short edge continues the circle, so that not the edges that meet cross.
+  const auto validate = [&](double beyond) {
+    const double turn = beyond * kTolerance / kRadius,
+                 below = beyond * kTolerance;
+    const auto circle = [&](double z) {
+      return CircleGeometry{{0, 0, z}, {0, 0, 1}, {1, 0, 0}, kRadius};
+    };
+    const auto line = [&](double u) {
+      return LineGeometry{{kRadius * std::cos(u), kRadius * std::sin(u), 0},
+                          {0, 0, 1}};
+    };
+    const Loop loop{{circle(0), circle(0), line(1), circle(1), line(0)},
+                    {{0, 1 + turn / 2},
+                     {1 + turn / 2, 1 + turn},
+                     {-below, 1},
+                     {1, 0},
+                     {1, 0}}};
+    const std::vector<std::vector<internal::PlanarCurve>> loops{loop.Curves()};
+    uint64_t checks = 100000000;
+    return internal::ValidateAnalyticRegion(loops, cylinder, true, {},
+                                            kTolerance, checks);
+  };
+  for (const double beyond : {.01, .2, .5}) {
+    const auto region = validate(beyond);
+    ASSERT_TRUE(region.ok()) << beyond << ": " << region.error().message;
+    EXPECT_NEAR(static_cast<double>(region.value().patch.volume6.low),
+                2 * kRadius * kRadius, 1e-3);
+  }
+  // Corners in the parameter plane allow four times the tolerance.
+  for (const double beyond : {4., 10.})
+    EXPECT_FALSE(validate(beyond).ok()) << beyond;
+}
 TEST(AnalyticRegion, AcceptsLoopsWithACommonVertex) {
   constexpr double kRadius = 2, kTolerance = 1e-5;
   const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, kRadius, {1, 0, 0}};

@@ -3682,6 +3682,41 @@ TEST(OpenSwStep, ContinuesSplineSurfacesThatEndBeforeTheirFace) {
   EXPECT_EQ(result.value().statistics.solids, 1);
   CheckReferences(result.value());
 }
+TEST(OpenSwStep, ExportsOffsetsOfSplineSurfaces) {
+  // The side of a cone frustum as the offset of a B-surface further inside.
+  constexpr double kBase = .02, kTop = .005, kHeight = .03, kDistance = .001;
+  const double length = std::hypot(kHeight, kBase - kTop),
+               inwards = kDistance * kHeight / length,
+               down = kDistance * (kBase - kTop) / length;
+  auto f = test::SplineConeQuarter(kTop);
+  constexpr uint32_t kSide = 704, kBasis = 8010;
+  for (auto& node : f.report.nodes) {
+    if (node.index == kSide) node.index = kBasis;
+    if (node.index != 8002) continue;
+    auto& values = node.fields[0].values;
+    for (std::size_t i = 0; i < values.size(); i += 4) {
+      const double w = std::get<double>(values[i + 3]),
+                   radius = i % 8 ? kTop : kBase;
+      for (const std::size_t k : {i, i + 1})
+        values[k] = std::get<double>(values[k]) * (radius - inwards) / radius;
+      values[i + 2] = std::get<double>(values[i + 2]) - down * w;
+    }
+  }
+  const auto with = [&](double distance) {
+    auto out = f;
+    out.Add(60, kSide,
+            {test::Pointer("surface", kBasis, 1006),
+             test::Numbers("offset", {distance}),
+             test::ByteValue("sense", '+', FieldType::kCharacter)});
+    return out;
+  };
+  const auto result = Export(with(kDistance));
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  EXPECT_EQ(result.value().statistics.faces, 5);
+  EXPECT_EQ(result.value().statistics.solids, 1);
+  CheckReferences(result.value());
+  EXPECT_FALSE(Export(with(-kDistance)).ok());
+}
 TEST(OpenSwStep, ExportsRationalSplinesWithEqualWeights) {
   auto f = test::RationalSplineFace();
   test::RemoveNode(f, 8001);

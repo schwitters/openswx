@@ -985,6 +985,21 @@ Result<bool> ValidateLoop(const Surface& s,
     return std::hypot(box[0].high - box[0].low, box[1].high - box[1].low) <=
            kExtent * uv_tolerance;
   };
+  // Tolerant edges can end a little beyond the next one, so that they cross
+  // before the segments that meet. As there, only the part within the tolerance
+  // of the corner is left out.
+  const auto crosses_at_corner = [&](std::size_t from, std::size_t to) {
+    const auto meets = [&](std::size_t before) {
+      const auto a = Scaled(s, segments[before % segments.size()].c),
+                 c = Scaled(s, segments[(before + 1) % segments.size()].a);
+      return CertifySeparate(
+          s, segments[from], segments[to % segments.size()], uv_tolerance,
+          checks,
+          std::array<long double, 2>{std::midpoint(a[0], c[0]),
+                                     std::midpoint(a[1], c[1])});
+    };
+    return meets(from) || meets(to - 1);
+  };
   {
     const auto separate = VisitClosePairs(
         s, tree, tree, 0, 0, uv_tolerance, checks,
@@ -994,12 +1009,13 @@ Result<bool> ValidateLoop(const Surface& s,
           // Next to a sharp corner, the second neighbor is always closer than
           // the tolerance, and so are others if the segments are short. They
           // must not intersect.
-          const bool corner = j == i + 2 ||
-                              (!winds && i + segments.size() == j + 2) ||
-                              near_corner(i, j) ||
-                              (!winds && near_corner(j, i + segments.size()));
+          const bool ahead = j == i + 2 || near_corner(i, j),
+                     behind = !winds && (i + segments.size() == j + 2 ||
+                                         near_corner(j, i + segments.size()));
           if (CertifySeparate(s, segments[i], segments[j],
-                              corner ? 0 : uv_tolerance, checks))
+                              ahead || behind ? 0 : uv_tolerance, checks) ||
+              (ahead && crosses_at_corner(i, j)) ||
+              (behind && crosses_at_corner(j, i + segments.size())))
             return Return::Ok(true);
           return Return::Err(
               checks < 8

@@ -27,9 +27,11 @@
 #include "nurbs_patch.h"
 #include "nurbs_region.h"
 #include "nurbs_wire.h"
+#include "offset_surface.h"
 #include "planar_boundary.h"
 #include "simple_boundary.h"
 #include "sphere_boundary.h"
+#include "spline_intersection.h"
 #include "spline_sweep.h"
 #include "spun_ellipse.h"
 #include "spun_sphere.h"
@@ -37,7 +39,6 @@
 #include "step_writer.h"
 #include "strip_pcurve.h"
 #include "tolerant_circle.h"
-#include "spline_intersection.h"
 #include "tolerant_spline.h"
 #include "torus_boundary.h"
 #include "torus_meridian.h"
@@ -238,6 +239,7 @@ class BodyWriter {
   Result<bool> PrepareExtendedNurbsFace(FaceData& face,
                                         const NurbsSurfaceGeometry& surface);
   Result<bool> PrepareBlendFace(FaceData& face);
+  Result<bool> PrepareOffsetFace(FaceData& face);
   Result<bool> PrepareSweepAsNurbsFace(FaceData& face,
                                        const SweptSurfaceGeometry& sweep);
   Result<bool> PrepareSpunAsNurbsFace(FaceData& face,
@@ -1993,6 +1995,21 @@ Result<bool> BodyWriter::PrepareBlendFace(FaceData& face) {
   // support. The straight continuation is tangential to both there.
   return PrepareExtendedNurbsFace(face, blend.value());
 }
+Result<bool> BodyWriter::PrepareOffsetFace(FaceData& face) {
+  std::vector<PlanarCurve> curves;
+  for (const auto& loop : face.source->loops)
+    for (const auto& fin : loop.fins) {
+      const auto basis = Basis(fin.curve);
+      if (!basis.ok()) return Result<bool>::Err(basis.error());
+      curves.push_back({&basis.value()->payload, fin.start, fin.end});
+    }
+  const auto offset = FitOffsetFace(model_, face.source->surface, curves,
+                                    tolerance_, polygon_checks_remaining_);
+  if (!offset.ok())
+    return Result<bool>::Err(Error(face.source->face, offset.error().code,
+                                   offset.error().message.c_str()));
+  return PrepareNurbsPatchFace(face, offset.value());
+}
 Result<std::vector<std::vector<PlanarCurve>>> BodyWriter::BoundaryCurves(
     const FaceData& face) const {
   using Return = Result<std::vector<std::vector<PlanarCurve>>>;
@@ -2185,6 +2202,7 @@ Result<bool> BodyWriter::PrepareFaces() {
         std::get_if<NurbsSurfaceGeometry>(&surface.value()->payload);
     const bool blend =
         std::holds_alternative<BlendedEdgeGeometry>(surface.value()->payload);
+    const bool offset = IsSplineOffset(model_, source.surface);
     std::optional<SpunTorus> spun_torus;
     std::optional<SpunSphere> spun_sphere;
     std::optional<EllipticRing> ring;
@@ -2239,7 +2257,8 @@ Result<bool> BodyWriter::PrepareFaces() {
       }
     }
     if (!plane && !cylinder && !cone && !torus && !sphere && !spun_torus &&
-        !spun_sphere && !ring && !swept && !nurbs && !blend && !spun_spline)
+        !spun_sphere && !ring && !swept && !nurbs && !blend && !offset &&
+        !spun_spline)
       return Result<bool>::Err(Error(
           source.face, ErrorCode::kUnsupportedFormat,
           "Face export requires PLANE/CYLINDER/CONE/SPHERE, ring TORUS or "
@@ -2330,8 +2349,9 @@ Result<bool> BodyWriter::PrepareFaces() {
       faces_.push_back(std::move(face));
       continue;
     }
-    if (blend) {
-      const auto prepared = PrepareBlendFace(face);
+    if (blend || offset) {
+      const auto prepared =
+          blend ? PrepareBlendFace(face) : PrepareOffsetFace(face);
       if (!prepared.ok()) return prepared;
       faces_.push_back(std::move(face));
       continue;
