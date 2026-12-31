@@ -450,6 +450,24 @@ TEST(FeatureTreeTest, ReportsUnreadableSharedDimensions) {
             1);
 }
 
+TEST(FeatureTreeTest, ReportsUnreadableEquations) {
+  ObjectWriter equations(1);
+  equations.Object("moRelMgr_c");
+  AppendU16(equations.out, 1);
+  const auto result = Read({
+      {"Contents/CMgrHdr2", ConfigurationList({{"A", 3}})},
+      {"Contents/Config-3", equations.out},
+      {"Contents/Config-3-ResolvedFeatures", TwoFeatures(false)},
+  });
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_FALSE(result.value().configurations.at(0).equations);
+  const auto& limitations = result.value().limitations;
+  const auto found = std::ranges::find(
+      limitations, LimitationCode::kUnreadableEquations, &Limitation::code);
+  ASSERT_NE(found, limitations.end());
+  EXPECT_EQ(found->configuration_index, 3);
+}
+
 TEST(FeatureTreeTest, ReportsUnreadableExtrusions) {
   ExtrusionWriter in;
   in.Feature("moSensorFolder_c", 22, "Sensors");

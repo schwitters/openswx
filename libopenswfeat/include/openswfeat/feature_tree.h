@@ -15,6 +15,7 @@
 
 #include "openswfeat/dimension.h"
 #include "openswfeat/edge.h"
+#include "openswfeat/equation.h"
 #include "openswfeat/extrusion.h"
 #include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
@@ -150,7 +151,8 @@ struct Feature {
   /// In the order of the stream. SolidWorks also stores dimensions that it does
   /// not show, such as those of the unused second direction of a pattern. Of a
   /// sketch, only the dimensions with a name other than D1, D2 and so on are
-  /// read, as the hole wizard creates them.
+  /// read, as the hole wizard creates them. Those that an equation sets or uses
+  /// come last, also for sketches. SolidWorks only stores them there.
   std::vector<Dimension> dimensions;
   /// Names of dimensions that are stored but cannot be read for certain.
   std::vector<std::string> unreadable_dimensions;
@@ -178,6 +180,9 @@ struct ConfigurationFeatures {
   /// have a name like D1 are left out, because their use is not known. Also
   /// exists for configurations without `features`.
   std::vector<Dimension> shared_dimensions;
+  /// Also exists for configurations without `features`. Absent if they cannot
+  /// be read, which is reported as LimitationCode::kUnreadableEquations.
+  std::optional<Equations> equations;
   /// The list of the document, in its order. It also exists for configurations
   /// without `features`. Absent if it cannot be read.
   std::optional<std::vector<ObjectState>> states;
@@ -230,6 +235,8 @@ enum class LimitationCode {
   kUnknownFeatureSketches,
   /// The shared dimensions of a configuration are stored, but cannot be read.
   kUnreadableSharedDimensions,
+  /// The equations of a configuration are stored, but cannot be read.
+  kUnreadableEquations,
   /// Some plane sketches of a configuration cannot be read.
   kUnreadableSketches,
   /// The dimensions and relations of some plane sketches of a configuration

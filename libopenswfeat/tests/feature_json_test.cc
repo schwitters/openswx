@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -613,6 +614,46 @@ TEST(FeatureJsonTest, WritesMetadataAndProperties) {
   // And the tree does not know this one.
   ASSERT_EQ(json["unlisted_configurations"].size(), 1);
   EXPECT_EQ(json["unlisted_configurations"][0]["index"], 1);
+}
+
+TEST(FeatureJsonTest, WritesEquations) {
+  using openswfeat::EquationSymbolKind;
+  auto tree = TreeWith({});
+  EXPECT_TRUE(
+      PartToJson("a", tree, NoDocument(), {})["configurations"][0]["equations"]
+          .is_null());
+  auto& equations = tree.configurations[0].equations.emplace();
+  equations.linked_file = "values.txt";
+  equations.equations.resize(2);
+  auto& equation = equations.equations[0];
+  equation.text = "\"D1@Block\" = \"Wide\" / 2 'half";
+  equation.target = {EquationSymbolKind::kDimension, "D1@Block", FeatureId{34}};
+  equation.expression = "\"Wide\" / 2";
+  equation.comment = "half";
+  equation.value = openswfeat::Length{0.5};
+  equation.state = openswfeat::EquationState::kActive;
+  equation.references = {
+      {EquationSymbolKind::kGlobalVariable, "Wide", std::nullopt}};
+  const Json json =
+      PartToJson("a", tree, NoDocument(), {})["configurations"][0]["equations"];
+  EXPECT_EQ(json["linked_file"], "values.txt");
+  ASSERT_EQ(json["equations"].size(), 2);
+  const Json& first = json["equations"][0];
+  EXPECT_EQ(first["text"], equation.text);
+  EXPECT_EQ(first["state"], "active");
+  EXPECT_EQ(
+      first["target"],
+      Json({{"kind", "dimension"}, {"name", "D1@Block"}, {"feature", 34}}));
+  EXPECT_EQ(first["expression"], "\"Wide\" / 2");
+  EXPECT_EQ(first["comment"], "half");
+  EXPECT_EQ(first["value"], 0.5);
+  EXPECT_EQ(first["unit"], "m");
+  EXPECT_EQ(first["linked"], false);
+  EXPECT_EQ(first["references"][0]["kind"], "global variable");
+  EXPECT_TRUE(first["references"][0]["feature"].is_null());
+  EXPECT_TRUE(json["equations"][1]["target"].is_null());
+  EXPECT_TRUE(json["equations"][1]["value"].is_null());
+  EXPECT_TRUE(json["equations"][1]["unit"].is_null());
 }
 
 TEST(FeatureJsonTest, KeepsTheFeaturesIfTheDocumentIsNotRead) {

@@ -54,6 +54,9 @@ Json ToJson(const openswfeat::ThreadPlacement& placement);
 Json ToJson(const openswfeat::BendAllowance& allowance);
 Json ToJson(const openswfeat::BendRelief& relief);
 Json ToJson(const openswfeat::UsedBend& bend);
+Json ToJson(const openswfeat::EquationSymbol& symbol);
+Json ToJson(const openswfeat::Equation& equation);
+Json ToJson(const openswfeat::Equations& equations);
 
 template <typename T>
 Json ListToJson(const std::vector<T>& values) {
@@ -913,6 +916,34 @@ void AddNodes(const std::vector<Feature>& features,
   }
 }
 
+Json ToJson(const openswfeat::EquationSymbol& symbol) {
+  return {{"kind", ToString(symbol.kind)},
+          {"name", symbol.name},
+          {"feature",
+           symbol.feature_id ? Json(symbol.feature_id->value) : Json(nullptr)}};
+}
+
+Json ToJson(const openswfeat::Equation& equation) {
+  Json json{{"text", equation.text},
+            {"state", ToString(equation.state)},
+            {"target", OptionalToJson(equation.target)},
+            {"expression", equation.expression},
+            {"comment", equation.comment},
+            {"value", nullptr},
+            {"unit", nullptr}};
+  if (equation.value) json.update(std::visit(ValueToJson{}, *equation.value));
+  json["linked"] = equation.is_linked;
+  json["references"] = ListToJson(equation.references);
+  return json;
+}
+
+Json ToJson(const openswfeat::Equations& equations) {
+  return {{"linked_file", equations.linked_file.empty()
+                              ? Json(nullptr)
+                              : Json(equations.linked_file)},
+          {"equations", ListToJson(equations.equations)}};
+}
+
 Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
                          const openswx::Configuration* properties,
                          const ConfigurationFaces& faces) {
@@ -920,6 +951,7 @@ Json ConfigurationToJson(const openswfeat::ConfigurationFeatures& configuration,
             {"index", configuration.index}};
   json.update(ConfigurationMembers(properties));
   json["shared_dimensions"] = ListToJson(configuration.shared_dimensions);
+  json["equations"] = OptionalToJson(configuration.equations);
   json["features"] = configuration.features
                          ? ListToJson(*configuration.features)
                          : Json(nullptr);

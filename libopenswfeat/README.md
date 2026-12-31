@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -66,6 +66,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Lights and cameras | Not read. They are stored elsewhere |
 | Features of a face | Read, including those behind patterns, mirrors and shells |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
+| Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
 | Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
@@ -108,6 +109,7 @@ can disagree with the model. All data comes from these streams:
 | --- | --- |
 | `Contents/CMgrHdr2` | Names of the configurations, their order and numbers N |
 | `Contents/Config-N-ResolvedFeatures` | Features of a configuration in the order of the tree, as they were last computed. Often missing for configurations that have never been active |
+| `Contents/Config-N` | What the features of a configuration share, such as equations |
 | `Contents/CnfgObjs` | A list for each configuration with the object number and state (1 = suppressed) |
 
 A configuration can be changed while another one is active. Its features are then
@@ -176,6 +178,38 @@ with a name like `D1`. Their use is not known, so they are left out.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions.
+
+## Equations
+
+The equations of a configuration are in the object `moRelMgr_c` of `Contents/Config-N`:
+their number (u16), the equations, the number of values (u16) with a name and f64 for each
+of them in older files, the path of the linked file, a u32 that is one if there is such a
+file, 12 bytes, and the number (u16) of disabled equations with these equations.
+
+An equation is a `moRelation_c`: its text, u8 with the bits 1 (not solved) and 8 (not in
+this configuration), u8 with the bits 2 (always set), 1 (not in this configuration) and
+4 (disabled), u8 one if it is linked, and three zeros. Then follow the target, the parts of
+the expression and the right side as a text. This last text can be outdated, so everything
+is taken from the text of the equation. The zeros behind the first tag of the target tell
+what it is: four and an object for a dimension, two for a global variable, and six for a
+feature. Without an object, SolidWorks has not found the name.
+
+| Value | Where it comes from |
+| --- | --- |
+| Dimension | f64 in metres or radians, or a number, behind the target. Its type is that of the parameter |
+| Global variable that another equation uses | Text in front of its name in that equation |
+| Global variable that is set to a number | The text of the equation |
+| Other global variables | Not stored, so the value is absent. Nothing is computed |
+
+Numbers without a unit are in the units of the document, which are `length_unit` in the
+JSON. Whether angles are in degrees or radians is not read.
+
+SolidWorks stores a dimension with the first equation that uses it, and not with its
+feature. The dimensions of the features include these. A sketch moves there as a whole, so
+its geometry is not read and counts as missing.
+
+This was compared with the API of SolidWorks 2025 for the synthetic parts in
+`verification/equations-001` of the test data.
 
 ## Extrusions
 

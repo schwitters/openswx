@@ -46,7 +46,7 @@ void PrintUsage(std::ostream& out) {
          "the\n"
          "                repeated features, the bends of sheet metal and the "
          "sketches\n"
-         "                of each feature, too.\n"
+         "                of each feature, and the equations, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -866,6 +866,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
          code == LimitationCode::kUnknownFeatureSketches ||
+         code == LimitationCode::kUnreadableEquations ||
          code == LimitationCode::kUnreadableSharedDimensions;
 }
 
@@ -942,6 +943,19 @@ std::optional<std::string> PrintFaces(
   return std::nullopt;
 }
 
+void PrintEquations(const openswfeat::Equations& equations) {
+  if (!equations.linked_file.empty())
+    std::cout << "equation file\t" << equations.linked_file << "\n";
+  for (const auto& equation : equations.equations) {
+    std::cout << "equation\t" << ToString(equation.state) << "\t"
+              << (equation.target ? ToString(equation.target->kind) : "comment")
+              << "\t" << equation.text;
+    if (equation.value)
+      std::cout << "\t" << std::visit(ValueText{}, *equation.value);
+    std::cout << "\n";
+  }
+}
+
 void PrintLimitation(const openswfeat::Limitation& limitation) {
   std::cout << "limitation\t" << ToString(limitation.code) << "\t";
   if (limitation.configuration_index)
@@ -970,6 +984,8 @@ std::optional<std::string> PrintPart(const std::filesystem::path& path,
         std::cout << "shared dimension\t";
         PrintDimension(dimension);
       }
+    if (options.dimensions && configuration.equations)
+      PrintEquations(*configuration.equations);
     if (configuration.features) {
       PrintFeatures(*configuration.features, options);
       if (!options.faces) continue;

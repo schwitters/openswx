@@ -11,6 +11,7 @@
 
 #include "configuration_states.h"
 #include "dimension_stream.h"
+#include "equation_stream.h"
 #include "feature_stream.h"
 #include "internal/cmgrhdr_reader.h"
 #include "internal/stream_store.h"
@@ -54,6 +55,41 @@ std::vector<ConfigurationFeatures> ReadConfigurations(
   for (auto& [position, configuration] : found)
     result.push_back(std::move(configuration));
   return result;
+}
+
+void AddDimensions(const std::vector<internal::FeatureDimension>& dimensions,
+                   std::vector<Feature>& features) {
+  for (const auto& [id, dimension] : dimensions) {
+    const auto feature = std::ranges::find(features, id, &Feature::id);
+    if (feature == features.end()) continue;
+    const auto& known = feature->dimensions;
+    const auto& unreadable = feature->unreadable_dimensions;
+    if (std::ranges::find(known, dimension.name, &Dimension::name) ==
+            known.end() &&
+        std::ranges::find(unreadable, dimension.name) == unreadable.end())
+      feature->dimensions.push_back(dimension);
+  }
+}
+
+// Has to follow ReadFeatures().
+void ReadEquationsOf(const openswx::ContainerInspection& inspection,
+                     ConfigurationFeatures& configuration,
+                     std::vector<Limitation>& limitations) {
+  const auto* data = FindStream(
+      inspection, "Contents/Config-" + std::to_string(configuration.index));
+  if (data == nullptr) return;
+  auto stream = internal::ReadEquations(
+      *data, configuration.features
+                 ? std::span<const Feature>(*configuration.features)
+                 : std::span<const Feature>());
+  if (!stream) {
+    limitations.push_back(
+        {LimitationCode::kUnreadableEquations, configuration.index});
+    return;
+  }
+  configuration.equations = std::move(stream->equations);
+  if (configuration.features)
+    AddDimensions(stream->dimensions, *configuration.features);
 }
 
 void ReadShared(const openswx::ContainerInspection& inspection,
@@ -184,6 +220,7 @@ openswx::Result<FeatureTree> ReadFeatureTree(
   for (auto& configuration : tree.configurations) {
     ReadFeatures(inspection, configuration, tree.limitations);
     ReadShared(inspection, configuration, tree.limitations);
+    ReadEquationsOf(inspection, configuration, tree.limitations);
     has_features = has_features || configuration.features;
     ApplyStates(configuration);
   }
@@ -290,6 +327,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unknown sketches of features";
     case LimitationCode::kUnreadableSharedDimensions:
       return "unreadable shared dimensions";
+    case LimitationCode::kUnreadableEquations:
+      return "unreadable equations";
     case LimitationCode::kUnreadableSketches:
       return "unreadable sketches";
     case LimitationCode::kUnreadableSketchConstraints:

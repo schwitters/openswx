@@ -90,5 +90,20 @@ struct DimensionStream {
 [[nodiscard]] std::optional<std::vector<Dimension>> ReadSharedDimensions(
     std::span<const uint8_t> configuration_data);
 
+/// A dimension of a feature in the stream `Contents/Config-N`.
+struct PlacedDimension {
+  /// Position of the object with its name.
+  std::size_t name_at = 0;
+  Dimension dimension;
+};
+
+/// Reads the dimensions of features that are stored in a part of the stream
+/// `Contents/Config-N`, because an equation uses them.
+///
+/// @return In the order of the stream. What is not certain is left out.
+[[nodiscard]] std::vector<PlacedDimension> ReadPlacedDimensions(
+    std::span<const uint8_t> configuration_data, std::size_t begin,
+    std::size_t end);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_DIMENSION_STREAM_H_

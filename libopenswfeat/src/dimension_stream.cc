@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string_view>
@@ -369,6 +370,53 @@ std::optional<Quantity> FindSharedQuantity(
   return *quantities.begin();
 }
 
+// Finds the quantities of objects in a stream of which the class numbers are
+// not known. These numbers have the order of the declarations.
+template <typename Class, std::size_t kSize>
+class OrderedClasses {
+ public:
+  OrderedClasses(const std::array<Class, kSize>& known,
+                 const std::vector<ClassDeclaration>& declarations,
+                 const std::vector<KnownObject>& objects)
+      : declarations_(declarations), known_(known) {
+    for (std::size_t i = 0; i < declarations.size(); ++i)
+      if (Find(known, declarations[i].name) != nullptr) used_.push_back(i);
+    for (const auto& object : objects) {
+      if (object.class_number == 0) continue;
+      const auto [first, is_new] =
+          first_objects_.try_emplace(object.class_number, object.begin);
+      if (!is_new) first->second = std::min(first->second, object.begin);
+    }
+  }
+
+  /// @return All that are possible.
+  [[nodiscard]] std::set<Quantity> Of(const KnownObject& object) const {
+    std::set<Quantity> quantities;
+    const auto number = first_objects_.lower_bound(object.class_number);
+    const auto smaller =
+        static_cast<std::size_t>(std::distance(first_objects_.begin(), number));
+    for (std::size_t i = 0; i < used_.size(); ++i) {
+      const auto& declaration = declarations_[used_[i]];
+      // Each smaller and each greater number needs a class as well.
+      const bool is_possible =
+          object.class_number == 0
+              ? used_[i] == object.declaration
+              : declaration.begin < number->second && i >= smaller &&
+                    used_.size() - i >= first_objects_.size() - smaller;
+      if (is_possible)
+        quantities.insert(Find(known_, declaration.name)->quantity);
+    }
+    return quantities;
+  }
+
+ private:
+  const std::vector<ClassDeclaration>& declarations_;
+  const std::array<Class, kSize>& known_;
+  std::vector<std::size_t> used_;
+  /// Where the first object with each number begins.
+  std::map<uint32_t, std::size_t> first_objects_;
+};
+
 }  // namespace
 
 bool IsDimensionClass(std::string_view name) {
@@ -471,6 +519,53 @@ DimensionStream ReadDimensions(
                        !repeated.contains({feature, parameter->name});
     Add(result.features[feature], parameter->name,
         known ? ReadDimension(data, *parameter, value_class) : std::nullopt);
+  }
+  return result;
+}
+
+std::vector<PlacedDimension> ReadPlacedDimensions(
+    std::span<const uint8_t> configuration_data, std::size_t begin,
+    std::size_t end) {
+  const auto declarations = FindDeclarations(configuration_data);
+  const TagFinder tags(configuration_data, declarations);
+  std::vector<Parameter> parameters;
+  std::vector<KnownObject> objects, dimensions;
+  for (std::size_t at = 0; at + kTagSize < configuration_data.size(); ++at) {
+    if (configuration_data[at + kTagSize] != 0xff) continue;
+    auto parameter = ReadParameter(configuration_data, tags, at);
+    if (!parameter) continue;
+    objects.push_back(parameter->object);
+    if (parameter->dimension) dimensions.push_back(*parameter->dimension);
+    parameters.push_back(std::move(*parameter));
+  }
+  const OrderedClasses parameter_classes(kParameterClasses, declarations,
+                                         objects);
+  const OrderedClasses dimension_classes(kDimensionClasses, declarations,
+                                         dimensions);
+  std::vector<PlacedDimension> result;
+  for (const auto& parameter : parameters) {
+    const std::size_t at = *parameter.object.name_object;
+    if (at < begin || at >= end) continue;
+    auto quantities = parameter_classes.Of(parameter.object);
+    ValueClass value_class{ClassStatus::kKnown, Quantity::kLength};
+    if (parameter.dimension) {
+      const auto shown = dimension_classes.Of(*parameter.dimension);
+      std::set<Quantity> both;
+      std::ranges::set_intersection(quantities, shown,
+                                    std::inserter(both, both.end()));
+      // The object in front of a parameter is not always a dimension.
+      if (!both.empty()) quantities = std::move(both);
+      if (parameter.dimension->class_number == 0)
+        if (const auto* shape =
+                Find(kDimensionClasses,
+                     declarations[parameter.dimension->declaration].name))
+          value_class.form = shape->form;
+    }
+    if (quantities.size() != 1) continue;
+    value_class.quantity = *quantities.begin();
+    if (auto dimension =
+            ReadDimension(configuration_data, parameter, value_class))
+      result.push_back({at, std::move(*dimension)});
   }
   return result;
 }
