@@ -88,9 +88,6 @@ class FilletReader {
       const FilletPlace& place) const;
   [[nodiscard]] std::optional<std::size_t> FindEdge(
       const Context& context, const StoredReference& stored) const;
-  /// Where the objects of a reference begin.
-  [[nodiscard]] std::optional<std::size_t> FindBegin(
-      const StoredReference& stored) const;
 
   std::span<const uint8_t> data_;
   const FaceReader& faces_;

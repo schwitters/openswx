@@ -54,6 +54,7 @@ Json ToJson(const openswfeat::ThreadPlacement& placement);
 Json ToJson(const openswfeat::BendAllowance& allowance);
 Json ToJson(const openswfeat::BendRelief& relief);
 Json ToJson(const openswfeat::UsedBend& bend);
+Json ToJson(const openswfeat::ShellWall& wall);
 Json ToJson(const openswfeat::EquationSymbol& symbol);
 Json ToJson(const openswfeat::Equation& equation);
 Json ToJson(const openswfeat::Equations& equations);
@@ -477,6 +478,21 @@ Json ToJson(const openswfeat::FlatPattern& pattern) {
   return {{"fixed_face", ToJson(pattern.fixed_face)}};
 }
 
+Json ToJson(const openswfeat::ShellWall& wall) {
+  return {{"face", ToJson(wall.face)}, {"thickness", wall.thickness}};
+}
+
+Json ToJson(const openswfeat::Shell& shell) {
+  return {
+      {"thickness", NumberToJson(shell.thickness)},
+      {"direction", shell.direction == openswfeat::ShellDirection::kUnknown
+                        ? Json(nullptr)
+                        : Json(ToString(shell.direction))},
+      {"removed_faces",
+       shell.removed_faces ? ListToJson(*shell.removed_faces) : Json(nullptr)},
+      {"walls", shell.walls ? ListToJson(*shell.walls) : Json(nullptr)}};
+}
+
 Json ToJson(const openswfeat::ChamferSelection& selected) {
   auto json = ToJson(selected.selection);
   json["flipped"] = selected.is_flipped;
@@ -755,6 +771,7 @@ Json ToJson(const Feature& feature) {
   if (feature.bend_states) json["bend_states"] = ToJson(*feature.bend_states);
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
+  if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (!feature.sketches.empty())
     json["sketches"] = ListToJson(feature.sketches);
   if (!feature.dimensions.empty())
@@ -880,6 +897,15 @@ void AddSheetMetalNodes(const Feature& feature,
              json["flat_pattern"]["fixed_face"]);
 }
 
+void AddNodes(const openswfeat::Shell& shell,
+              const std::vector<PartFace>& faces, Json& json) {
+  if (shell.removed_faces)
+    AddNodes(*shell.removed_faces, faces, json["removed_faces"]);
+  if (!shell.walls) return;
+  for (std::size_t i = 0; i < shell.walls->size(); ++i)
+    AddNodes((*shell.walls)[i].face, faces, json["walls"][i]["face"]);
+}
+
 void AddNodes(const std::vector<Feature>& features,
               const std::vector<PartFace>& faces, Json& json) {
   for (std::size_t i = 0; i < features.size(); ++i) {
@@ -897,6 +923,8 @@ void AddNodes(const std::vector<Feature>& features,
     if (features[i].mirror)
       AddNodes(features[i].mirror->plane, faces, json[i]["mirror"]["plane"]);
     AddSheetMetalNodes(features[i], faces, json[i]);
+    if (features[i].shell)
+      AddNodes(*features[i].shell, faces, json[i]["shell"]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
     if (const auto& hole = features[i].hole) {

@@ -284,13 +284,6 @@ std::optional<std::vector<FilletReader::Size>> FilletReader::ReadSizes(
   return sizes;
 }
 
-std::optional<std::size_t> FilletReader::FindBegin(
-    const StoredReference& stored) const {
-  const auto last = tags_.EndingAt(stored.fields_end - kReferenceFieldsSize);
-  const auto component = last ? tags_.EndingAt(last->begin) : std::nullopt;
-  return component ? std::optional(component->begin) : std::nullopt;
-}
-
 // The replaced edges are the selected ones and those that follow smoothly. The
 // last one is always a selected one, with the greatest number of these.
 std::vector<uint32_t> FilletReader::FindEdgeNumbers(
@@ -354,7 +347,7 @@ std::vector<std::vector<ParentReference>> FilletReader::ReadFaceSets(
   const auto references = FindReferences(data_, faces_, begin, end);
   std::vector<std::vector<ParentReference>> sets;
   for (std::size_t i = 0; i < references.size();) {
-    const auto first = FindBegin(references[i]);
+    const auto first = FindReferenceBegin(tags_, references[i]);
     if (!first || *first < kCountSize) return {};
     const std::size_t count = U16At(data_, *first - kCountSize);
     if (count == 0 || count > references.size() - i) return {};
@@ -485,7 +478,7 @@ std::optional<Chamfer> FilletReader::ReadChamfer(
 
   if (const auto& references = sizes->back().references; !references.empty()) {
     constexpr uint8_t kMark = 10;
-    const auto begin = FindBegin(references.front());
+    const auto begin = FindReferenceBegin(tags_, references.front());
     if (begin && *begin >= 2 && data_[*begin - 2] == kMark)
       chamfer.propagates = ToFlag(data_[*begin - 1]);
   }

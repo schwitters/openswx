@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -71,6 +71,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
 | Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
+| Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -732,6 +733,25 @@ copy with a face counts, as the ones in front can have the face from before a ch
 This was compared with the API of SolidWorks 2025 for 100 synthetic features. The parts
 are in `verification/sheet-metal-001` of the test data. No bend table was part of that.
 The number 0 follows from the order of the numbers of the API.
+
+## Shells
+
+A shell (`moShell_c`) has these contents behind its name:
+
+| Contents | Meaning |
+| --- | --- |
+| At least 48 zeros, list of faces | The removed faces |
+| Dimension `D1` | Thickness |
+| u8 | Direction: 0 inward. 1 outward, or `ff` if the API has set it |
+| List of faces | The faces with a thickness of their own |
+| List of dimensions | Their thicknesses `D2`, `D3` and so on, in the same order. Older files have a u16 zero instead of an empty list |
+
+A list is the tag of its class, the same for all three, and a u16 number of entries. A
+face is a reference as at the end of an extrusion. A
+removed face is no longer part of the body, but its steps tell which one it was.
+
+This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
+in `verification/shells-001` of the test data.
 
 ## Sketches
 

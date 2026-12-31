@@ -194,4 +194,11 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
   return result;
 }
 
+std::optional<std::size_t> FindReferenceBegin(const TagFinder& tags,
+                                              const StoredReference& stored) {
+  const auto last = tags.EndingAt(stored.fields_end - kReferenceFieldsSize);
+  const auto component = last ? tags.EndingAt(last->begin) : std::nullopt;
+  return component ? std::optional(component->begin) : std::nullopt;
+}
+
 }  // namespace openswfeat::internal

@@ -26,6 +26,7 @@
 #include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/sheet_metal.h"
+#include "openswfeat/shell.h"
 #include "openswfeat/sketch.h"
 #include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
@@ -117,6 +118,10 @@ struct Feature {
   std::optional<SketchedBend> sketched_bend;
   std::optional<BendStates> bend_states;
   std::optional<FlatPattern> flat_pattern;
+  /// The walls of a shell and the faces that it removes. Absent for other
+  /// features. What is not certain is reported as
+  /// LimitationCode::kIncompleteShells.
+  std::optional<Shell> shell;
   /// The sketches that an extrusion, revolution, rib, base flange, sketched
   /// bend, helix, hole, sweep or loft starts from. Empty for other features.
   /// What is not certain is missing and reported as
@@ -224,6 +229,9 @@ enum class LimitationCode {
   /// The sizes, edges, faces or bends of some features of sheet metal of a
   /// configuration are not certain.
   kIncompleteSheetMetal,
+  /// The faces, thicknesses or directions of some shells of a configuration are
+  /// not certain.
+  kIncompleteShells,
   /// Some reference planes, axes, points and coordinate systems of a
   /// configuration cannot be read.
   kUnreadableReferenceGeometry,

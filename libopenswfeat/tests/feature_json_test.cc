@@ -423,6 +423,25 @@ TEST(FeatureJsonTest, WritesLinearPatterns) {
   EXPECT_EQ(written["skipped"], Json::array({{{"first", 1}, {"second", 0}}}));
 }
 
+TEST(FeatureJsonTest, WritesShells) {
+  Feature feature;
+  auto& shell = feature.shell.emplace();
+  EXPECT_EQ(PatternJson(feature)["shell"], (Json{{"thickness", nullptr},
+                                                 {"direction", nullptr},
+                                                 {"removed_faces", nullptr},
+                                                 {"walls", nullptr}}));
+  shell.thickness = 0.002;
+  shell.direction = openswfeat::ShellDirection::kOutward;
+  shell.removed_faces = {PatternFace()};
+  shell.walls = {{PatternFace(), 0.004}};
+  const Json written = PatternJson(feature)["shell"];
+  EXPECT_EQ(written["thickness"], 0.002);
+  EXPECT_EQ(written["direction"], "outward");
+  EXPECT_EQ(written["removed_faces"][0]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["walls"][0]["thickness"], 0.004);
+  EXPECT_EQ(written["walls"][0]["face"]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesParametersOfSheetMetal) {
   Feature feature;
   auto& sheet = feature.sheet_metal.emplace();

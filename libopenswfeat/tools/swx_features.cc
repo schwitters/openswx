@@ -656,6 +656,28 @@ void PrintSheetMetal(const Feature& feature) {
     PrintParent(feature, "fixed face", feature.flat_pattern->fixed_face);
 }
 
+void PrintShell(const Feature& feature) {
+  if (!feature.shell) return;
+  const auto& shell = *feature.shell;
+  std::cout << "shell\t" << feature.id.value << "\t"
+            << ToString(shell.direction);
+  PrintValue(shell.thickness);
+  std::cout << "\n";
+  if (shell.removed_faces)
+    for (const auto& face : *shell.removed_faces)
+      PrintParent(feature, "removed face", face);
+  else
+    std::cout << "unreadable removed faces\t" << feature.id.value << "\n";
+  if (!shell.walls) {
+    std::cout << "unreadable walls\t" << feature.id.value << "\n";
+    return;
+  }
+  for (const auto& wall : *shell.walls) {
+    std::cout << "wall\t" << feature.id.value << "\t" << wall.thickness << "\n";
+    PrintParent(feature, "wall of face", wall.face);
+  }
+}
+
 void PrintUsedSketches(const Feature& feature) {
   for (const auto& sketch : feature.sketches)
     std::cout << "uses sketch\t" << feature.id.value << "\t" << sketch.id.value
@@ -862,6 +884,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kIncompletePatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
+         code == LimitationCode::kIncompleteShells ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
@@ -903,6 +926,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintCircularPattern(feature);
     PrintMirror(feature);
     PrintSheetMetal(feature);
+    PrintShell(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);
   }

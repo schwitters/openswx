@@ -34,6 +34,8 @@ struct FeatureStream {
   /// Number of the features of sheet metal of which some values are not
   /// certain.
   std::size_t incomplete_sheet_metal = 0;
+  /// Number of the shells of which some values are not certain.
+  std::size_t incomplete_shells = 0;
   /// Number of the reference planes, axes, points and coordinate systems that
   /// cannot be read.
   std::size_t unreadable_reference_geometry = 0;

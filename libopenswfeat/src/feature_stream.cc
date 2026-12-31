@@ -33,6 +33,7 @@
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
 #include "sheet_metal_stream.h"
+#include "shell_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
@@ -48,6 +49,7 @@ namespace openswfeat::internal {
 namespace {
 
 constexpr std::string_view kHoleClass = "moHoleWzd_c";
+constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
@@ -193,7 +195,7 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
       feature.is_folder_end || feature.class_name.ends_with("Folder_c");
   owner.is_sketch = feature.class_name == kSketchClass ||
                     feature.class_name == kSpatialSketchClass;
-  owner.is_shell = feature.class_name == "moShell_c";
+  owner.is_shell = feature.class_name == kShellClass;
   return owner;
 }
 
@@ -1256,6 +1258,37 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
       std::ranges::count_if(result.features, LacksSheetMetal));
 }
 
+// Reads the shells. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadShells(std::span<const uint8_t> data, const StreamClasses& classes,
+                const FaceReader& faces,
+                const std::vector<Parameter>& parameters,
+                const std::vector<StoredFeature>& stored,
+                FeatureStream& result) {
+  if (std::ranges::find(result.features, kShellClass, &Feature::class_name) ==
+      result.features.end())
+    return;
+  const ShellReader reader(data, classes, faces, parameters);
+  std::set<std::size_t> incomplete;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (feature.class_name != kShellClass) continue;
+    const ShellPlace place{stored[i].name_text, i + 1 < stored.size()
+                                                    ? stored[i + 1].begin
+                                                    : data.size()};
+    const auto shell =
+        reader.Read(std::span(result.features).first(index + 1), place);
+    if (feature.shell && feature.shell != shell)
+      feature.shell = Shell{};
+    else
+      feature.shell = shell;
+    if (!IsComplete(*feature.shell)) incomplete.insert(index);
+  }
+  result.incomplete_shells = incomplete.size();
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -1324,6 +1357,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
   ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
+  ReadShells(data, stream_classes, faces, named.parameters, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);

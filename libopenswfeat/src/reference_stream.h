@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "class_numbers.h"
 #include "face_reader.h"
 #include "openswfeat/extrusion.h"
 
@@ -57,6 +58,10 @@ struct StoredReference {
 [[nodiscard]] std::vector<StoredReference> FindReferences(
     std::span<const uint8_t> data, const FaceReader& reader, std::size_t begin,
     std::size_t end);
+
+/// Where the objects of a reference to a part of a body begin.
+[[nodiscard]] std::optional<std::size_t> FindReferenceBegin(
+    const TagFinder& tags, const StoredReference& stored);
 
 /// Finds where the common fields of the references end.
 [[nodiscard]] std::vector<std::size_t> FindReferenceEnds(
