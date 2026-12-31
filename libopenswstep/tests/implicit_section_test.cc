@@ -2002,5 +2002,66 @@ TEST(AnalyticRegion, AcceptsLoopsThatTouchACircleWithTheirTangent) {
   // The window crosses the circle.
   EXPECT_FALSE(validate(-1e-3, true).ok());
 }
+// A strip that runs around the cylinder of radius 2 like a thread.
+struct ThreadStrip {
+  std::vector<GeometryPayload> geometry;
+  std::vector<std::vector<internal::PlanarCurve>> loops;
+};
+ThreadStrip Thread(double turns, double pitch, double width) {
+  constexpr unsigned kPointsPerTurn = 200;
+  const auto count = static_cast<unsigned>(turns * kPointsPerTurn);
+  const double sweep = turns * 2 * std::numbers::pi, rise = turns * pitch;
+  std::vector<std::array<double, 2>> lower, upper;
+  for (unsigned i = 0; i <= count; ++i) {
+    const double t = static_cast<double>(i) / count;
+    lower.push_back({t * sweep, t * rise});
+    upper.push_back({t * sweep, t * rise + width});
+  }
+  ThreadStrip out;
+  out.geometry = {
+      OnMantle(lower),
+      LineGeometry{{2 * std::cos(sweep), 2 * std::sin(sweep), rise}, {0, 0, 1}},
+      OnMantle(upper), LineGeometry{{2, 0, 0}, {0, 0, 1}}};
+  const double end = count;
+  out.loops = {{{&out.geometry[0], 0, end},
+                {&out.geometry[1], 0, width},
+                {&out.geometry[2], end, 0},
+                {&out.geometry[3], width, 0}}};
+  return out;
+}
+TEST(AnalyticRegion, BoundsThreadsOfSeveralTurns) {
+  const CylinderGeometry cylinder{{0, 0, 0}, {0, 0, 1}, 2, {1, 0, 0}};
+  constexpr double kPitch = .5;
+  for (const double turns : {1.5, 2.5, 4.25}) {
+    SCOPED_TRACE(turns);
+    constexpr double kWidth = .3;
+    const auto strip = Thread(turns, kPitch, kWidth);
+    // Twice the flux of the position vector: the radius times the area.
+    const double expected = 2 * 2 * (2 * turns * 2 * std::numbers::pi * kWidth);
+    uint64_t checks = 100000000;
+    const auto region = internal::ValidateAnalyticRegion(
+        strip.loops, cylinder, true, {}, 1e-6, checks);
+    ASSERT_TRUE(region.ok()) << region.error().message;
+    EXPECT_EQ(region.value().outer_loop, 0u);
+    EXPECT_LE(region.value().patch.volume6.low, expected + 1e-3);
+    EXPECT_GE(region.value().patch.volume6.high, expected - 1e-3);
+    checks = 100000000;
+    const auto patch = internal::ValidateAnalyticPatch(strip.loops[0], cylinder,
+                                                       true, {}, 1e-6, checks);
+    ASSERT_TRUE(patch.ok()) << patch.error().message;
+    EXPECT_LE(patch.value().volume6.low, expected + 1e-3);
+    EXPECT_GE(patch.value().volume6.high, expected - 1e-3);
+    // The strip is wider than its pitch and covers itself.
+    const auto wide = Thread(turns, kPitch, kPitch + .1);
+    checks = 100000000;
+    EXPECT_FALSE(internal::ValidateAnalyticRegion(wide.loops, cylinder, true,
+                                                  {}, 1e-6, checks)
+                     .ok());
+    checks = 100000000;
+    EXPECT_FALSE(internal::ValidateAnalyticPatch(wide.loops[0], cylinder, true,
+                                                 {}, 1e-6, checks)
+                     .ok());
+  }
+}
 }  // namespace
 }  // namespace openswstep

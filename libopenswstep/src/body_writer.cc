@@ -1660,9 +1660,9 @@ void MoveOrigin(ConeGeometry& cone, double level) {
                  cone.origin.z + level * n.z};
   cone.radius += level * cone.sin_half_angle / cone.cos_half_angle;
 }
-// If edges meet at the apex of the cone, moves its origin to their end that is
-// farthest from it. The origin can be the apex, and the certificate needs one
-// with a radius.
+// If edges meet at the apex of the cone or its origin is the apex, moves the
+// origin to the end of an edge that is farthest from it. The certificate needs
+// an origin with a radius.
 Result<bool> MoveFromApex(std::span<const std::vector<PlanarCurve>> loops,
                           double tolerance, ConeGeometry& cone) {
   const double apex = -cone.radius * cone.cos_half_angle / cone.sin_half_angle;
@@ -1680,7 +1680,7 @@ Result<bool> MoveFromApex(std::span<const std::vector<PlanarCurve>> loops,
                           d.z - apex * cone.axis.z) <= tolerance;
       if (std::abs(level - apex) > std::abs(farthest - apex)) farthest = level;
     }
-  if (corner) MoveOrigin(cone, farthest);
+  if (corner || cone.radius <= tolerance) MoveOrigin(cone, farthest);
   return Result<bool>::Ok(corner);
 }
 Result<bool> BodyWriter::PrepareAnalyticRegionFace(

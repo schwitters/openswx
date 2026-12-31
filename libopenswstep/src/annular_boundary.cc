@@ -98,7 +98,7 @@ Result<AnnularBoundary> ValidateAnnularSector(
     if (!circle) {
       const auto length = Length({q.x - p.x, q.y - p.y});
       if (!std::isfinite(length) || length <= tolerance)
-        return Return::Err(Invalid("Annular sector radial edge is degenerate"));
+        return Return::Err(Unsupported("Annular sector radial edge is short"));
       area2 += Cross(p, q);
       perimeter += length;
       continue;

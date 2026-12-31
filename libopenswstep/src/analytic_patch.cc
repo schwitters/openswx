@@ -1008,22 +1008,24 @@ Result<bool> ValidateLoop(const Surface& s,
                         "Analytic trim bounds intersect in parameter space"));
         });
     if (!separate.ok()) return separate;
-    for (int shift_u = -1; shift_u <= 1; ++shift_u)
-      for (int shift_v = (s.kind == Surface::Kind::kTorus ? -1 : 0);
-           shift_v <= (s.kind == Surface::Kind::kTorus ? 1 : 0); ++shift_v) {
+    I global_u = segments.front().uv.box[0],
+      global_v = segments.front().uv.box[1];
+    for (const auto& p : segments) {
+      global_u = Hull(global_u, p.uv.box[0]);
+      global_v = Hull(global_v, p.uv.box[1]);
+    }
+    // Threads run around the axis several times: compare all copies in reach.
+    const auto reach = [&](I range, double scale) {
+      return static_cast<int>(std::floor(
+          (range.high - range.low + uv_tolerance / scale) / (2 * kPi)));
+    };
+    const int reach_u = reach(global_u, s.u_scale),
+              reach_v = s.kind == Surface::Kind::kTorus
+                            ? reach(global_v, s.v_scale)
+                            : 0;
+    for (int shift_u = -reach_u; shift_u <= reach_u; ++shift_u)
+      for (int shift_v = -reach_v; shift_v <= reach_v; ++shift_v) {
         if (shift_u == 0 && shift_v == 0) continue;
-        I global_u = segments.front().uv.box[0],
-          global_v = segments.front().uv.box[1];
-        for (const auto& p : segments) {
-          global_u = Hull(global_u, p.uv.box[0]);
-          global_v = Hull(global_v, p.uv.box[1]);
-        }
-        if ((shift_u &&
-             global_u.high - global_u.low + uv_tolerance / s.u_scale <
-                 2 * kPi) ||
-            (shift_v &&
-             global_v.high - global_v.low + uv_tolerance / s.v_scale < 2 * kPi))
-          continue;
         const auto copies = VisitClosePairs(
             s, tree, tree, shift_u, shift_v, uv_tolerance, checks,
             [&](std::size_t i, std::size_t j) -> Result<bool> {
@@ -1691,10 +1693,6 @@ Result<AnalyticRegion> ValidateRegion(
       }
       loop.segments = std::move(refined);
     }
-    if (loop.box[0].high - loop.box[0].low >= 4 * kPi ||
-        (torus && loop.box[1].high - loop.box[1].low >= 4 * kPi))
-      return Return::Err(
-          Failure("Analytic region exceeds the periodic comparison domain"));
     if (s.kind == Surface::Kind::kCone &&
         b::Add(b::Exact(s.radius), b::Mul(b::Exact(s.slope), loop.box[1]))
                 .low <= tolerance)
@@ -2103,10 +2101,6 @@ Result<AnalyticPatch> ValidateAnalyticPatch(std::span<const PlanarCurve> curves,
     error += 2 * (p.uv.box[0].high - p.uv.box[0].low) *
              (p.uv.box[1].high - p.uv.box[1].low);
   }
-  if (urange.high - urange.low >= 4 * kPi ||
-      (s.kind == Surface::Kind::kTorus && vrange.high - vrange.low >= 4 * kPi))
-    return Return::Err(
-        Failure("Analytic trim exceeds the periodic comparison domain"));
   if (s.kind == Surface::Kind::kCone &&
       b::Add(b::Exact(s.radius), b::Mul(b::Exact(s.slope), vrange)).low <=
           tolerance)

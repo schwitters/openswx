@@ -3007,6 +3007,44 @@ TEST(OpenSwStep, BoundsAnnularChecksAndRejectsInconsistentRadialGeometry) {
       Export(test::AnnularSector(std::numbers::pi / 2, false, 0, 0, 3 - 1e-7))
           .ok());
 }
+// The face between a circle and its tangent, from this height above the point
+// where they touch.
+test::ModelFixture WedgeAtATangent(double height) {
+  constexpr double kTop = .5;
+  auto f = test::Polyhedron({{std::sqrt(1 - height * height), height, 0},
+                             {1, height, 0},
+                             {1, kTop, 0},
+                             {std::sqrt(1 - kTop * kTop), kTop, 0}},
+                            {{0, 1, 2, 3}});
+  test::Set(f, 300, "sense", '+');
+  for (auto& node : f.report.nodes)
+    if (node.index == 700) {
+      node.fields[0].values = {0., 0., 0.};
+      node.fields[1].values = {0., 0., 1.};
+      node.fields[2].values = {1., 0., 0.};
+    }
+  for (const auto& node : f.report.nodes) {
+    if (node.node_type != 16) continue;
+    const auto fin = test::PointerValue(f, node.index, "halfedge"),
+               other = test::PointerValue(f, fin, "other");
+    if (test::PointerValue(f, other, "vertex") != 200 ||
+        test::PointerValue(f, fin, "vertex") != 203)
+      continue;
+    test::CircleBasis(f, test::PointerValue(f, node.index, "curve"), {0, 0, 0});
+    break;
+  }
+  return f;
+}
+TEST(OpenSwStep, ExportsFacesWithAReversedArcAndAShortEdge) {
+  // The shortest edge is 45 nm long, less than the tolerance of 100 nm.
+  for (const double height : {.1, 3e-4}) {
+    const auto result = Export(WedgeAtATangent(height));
+    ASSERT_TRUE(result.ok()) << height << ": " << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.edges, 4u);
+    CheckReferences(result.value());
+  }
+}
 TEST(OpenSwStep, PreservesAnnularSourceSenseAndRejectsInvertedSolids) {
   auto negative = test::AnnularSector();
   test::Set(negative, 300, "sense", '-');
@@ -5618,6 +5656,47 @@ TEST(OpenSwStep, ExportsConeFacesWithACornerAtTheApex) {
       }
   // The edges meet beside the apex and leave the cone.
   EXPECT_FALSE(Export(ConeTip(std::numbers::pi, false, false, 1e-3)).ok());
+}
+// A cone face between the circle z = 1 and the plane z = x / 4 + 3 / 2. The
+// origin of the cone is its apex, which the face does not reach.
+test::ModelFixture ObliqueCutCone() {
+  constexpr double kTurn = 1.2, kSlope = .25, kLevel = 1.5;
+  const double x = std::cos(kTurn), y = std::sin(kTurn);
+  // The axis passes a focus of the ellipse, seen along the axis.
+  const double top = kLevel / (1 - kSlope * x), front = kLevel / (1 - kSlope),
+               major = kLevel / (1 - kSlope * kSlope),
+               minor = kLevel / std::sqrt(1 - kSlope * kSlope),
+               middle = major * kSlope, length = std::hypot(1., kSlope);
+  auto f = test::Polyhedron(
+      {{1, 0, 1}, {x, y, 1}, {top * x, top * y, top}, {front, 0, front}},
+      {{0, 1, 2, 3}});
+  test::ConeBasis(f, 700, 1);
+  for (auto& node : f.report.nodes)
+    if (node.index == 700) node.fields[2].values = {0.};
+  test::Set(f, 300, "sense", '+');
+  test::CircleBasis(f, 4000, {0, 0, 1});
+  test::RemoveNode(f, 4002);
+  f.Add(32, 4002,
+        {test::Numbers("center", {middle, 0, kLevel + middle * kSlope},
+                       FieldType::kVector),
+         test::Numbers("normal", {-kSlope / length, 0, 1 / length},
+                       FieldType::kVector),
+         test::Numbers("x_axis", {1 / length, 0, kSlope / length},
+                       FieldType::kVector),
+         test::Numbers("major_radius", {major * length}),
+         test::Numbers("minor_radius", {minor}),
+         test::ByteValue("sense", '-', FieldType::kCharacter)});
+  return f;
+}
+TEST(OpenSwStep, ExportsObliqueCutConesWithTheirOriginAtTheApex) {
+  const auto fixture = ObliqueCutCone();
+  for (const auto& source : {fixture, test::RotateAndTranslate(fixture)}) {
+    const auto result = Export(source);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(result.value().statistics.faces, 1u);
+    EXPECT_EQ(result.value().statistics.edges, 4u);
+    CheckReferences(result.value());
+  }
 }
 Result<internal::BodyShape> Shape(const test::ModelFixture& f, double tolerance,
                                   double fine_tolerance) {
