@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features, the changed bodies, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -95,6 +95,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
 | End conditions of hole wizard holes | Read |
 | End conditions of revolved bosses and cuts | Read, with the direction. The direction is unknown for some of them. The angles are among the dimensions |
+| Sweeps | Read: the profile orientation, twist, direction, circular profile, path edge, tangency at both ends, thin wall, whether the result is merged, and the further options. The path alignment is only known if there is none or a minimum twist. See [Sweeps and lofts](#sweeps-and-lofts) |
+| Lofts | Read: the tangency at both ends, the influence of the guide curves, whether the loft is closed, the thin wall, whether the result is merged, and the smoothing. See [Sweeps and lofts](#sweeps-and-lofts) |
 | Simple holes | Read: the diameter, end condition, depth, end reference, offset and draft. What is not certain is absent and reported. See [Simple holes](#simple-holes) |
 | Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. Copies without a text refer to their original. What is not certain is counted as unreadable |
 | Assemblies and drawings | Not supported |
@@ -251,7 +253,7 @@ The drafts are between both objects, too:
 | 12 | u8 zero, u8 one, u16 zero, f64 |
 | 8 | u32 for each direction, 1 if it has a draft |
 | 8 | u32 for each direction, 1 if the draft is outward. The section then becomes larger away from the sketch |
-| 4 | u32, 1 or 0 for an offset from a surface, see below |
+| 4 | u32, 1 if the surface is translated for an offset from it, see below |
 | 4 | Not known |
 | | For each direction the object that shows the angle, or a u16 zero |
 
@@ -261,9 +263,10 @@ draft has been switched off. The angles are the dimensions D3 and D4 of the feat
 angle is absent if this dimension has another name or does not exist.
 
 An offset from a surface can be reversed, and the surface can be translated instead of
-taking the same distance everywhere. If both are chosen, the u32 above and the one that
-begins 32 bytes in front of the `moFromEndSpec_c` are 1. It has not been examined which
-one belongs to which option. The options are thus only known if both are the same.
+taking the same distance everywhere. The latter is the u32 above. The offset is reversed
+if the u32 that begins 32 bytes in front of the `moFromEndSpec_c` is 1. This was compared
+with the API of SolidWorks 2025 for 3 simple holes, and with the options that 4 cuts were
+created with. The part is in `verification/sweep-options-001` of the test data.
 
 A thin feature has an object `moThinSpec_c` behind the `moFromEndSpec_c`, or behind the
 `moRevEndSpec_c` of a [revolution](#revolutions). It begins with two objects that show
@@ -456,11 +459,13 @@ the profile meets the path, and then the path, which can also be a curve such as
 Without a profile, the section is a circle with a dimension. A loft has the number of its
 sections and then the sections in their order. The XML summary does not name these
 sketches. Where the inputs of the feature could be resolved, they are the same sketches.
-In two parts made for this purpose, they agree with the API of SolidWorks 2025. A sweep
-along an edge has no path that is a feature and is reported as uncertain, like one
-along a selection of several curves.
+In parts made for this purpose, they agree with the API of SolidWorks 2025. A sweep
+along an edge has no path that is a feature, but the edge itself, see
+[Sweeps and lofts](#sweeps-and-lofts). A path of several curves or edges is reported as
+uncertain, like a loft that starts at a face.
 
-The number of guide curves follows behind the path or the last section. If it does not
+The number of guide curves follows behind the path or the last section. In a loft without
+guide curves, the number of centre lines is behind it. If it does not
 agree with the references behind it, for example because a guide curve is an edge, this
 is reported as well.
 
@@ -759,6 +764,61 @@ removed face is no longer part of the body, but its steps tell which one it was.
 
 This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
 in `verification/shells-001` of the test data.
+
+## Sweeps and lofts
+
+The options are behind the last reference of the feature, which ends with three times the
+i32 -12345. Some older files do not have this mark. Then the options are only used if
+their fields fit at a single place. The fields of a sweep (`moSweep_c`, `moSweepCut_c`)
+are:
+
+| Offset | Contents |
+| --- | --- |
+| 0 | u8, 1 if the path goes on along tangent edges |
+| 1 | u8, 1 if the sweep is aligned with the end faces |
+| 2 | u32 profile orientation: 0 follow path, 1 keep normal, 2 follow the first guide curve, 3 follow two guide curves, 8 twist along the path, 9 the same while keeping the normal |
+| 6 | f64 1.0 |
+| 14 | u8 keep tangency, u8 advanced smoothing |
+| 16 | u32 tangency at the start, u32 at the end: 0 none, 1 along the path |
+| 24 | 4 zeros and an unknown u32 |
+| 32 | u8, 2 if smooth faces are not merged |
+| 33 | u8, 1 if the sweep is thin, two f64 without a known meaning, u32 type of the wall |
+| 54 | u32, 1 if the result is merged |
+| 58 | u32 direction: 2 first, 3 second, 4 both, 0 or 1 if none was chosen |
+| 62 | f64 twist angle, f64, 4 zeros, u8 1 if the twist is reversed |
+| 83 | u8, 1 for a minimum twist |
+| 84 | u32, 1 for a circular profile, and f64 its diameter |
+| 96 | An object, seen with a direction vector, otherwise u16 zero |
+| 100 | u8, 1 if there is no path alignment |
+
+The last byte is zero in most files, also in those of older versions. The alignment is
+then unknown, unless it is a minimum twist. This alone is not reported. Alignment with a
+direction vector or with adjacent faces is not recognised.
+
+The fields of a loft (`moBlend_c`, `moBlendCut_c`) are:
+
+| Offset | Contents |
+| --- | --- |
+| 0 | 4 zeros |
+| 4 | u8, 1 if the loft is closed |
+| 5 | u8 keep tangency |
+| 6 | u8 flags: 1 advanced smoothing, `10` influence of the guide curves up to the next sharp corner, `20` global, `40` up to the next edge. Without the latter three up to the next guide curve |
+| 7 | f64 1.0 |
+| 15 | u8 tangency at the start: 0 none, 1 normal to the profile, 2 direction vector, 3 adjacent faces; u8 1 if it is reversed, u16 zero |
+| 19 | The same for the end |
+| 23 | 4 zeros and a u32 zero. Some older files have other values. Then the tangency is unknown |
+| 31 | f64 length of the tangency at the start, f64 at the end |
+| 47 | u8, 1 if the loft is thin, two f64 without a known meaning, u32 type of the wall |
+| 68 | u32, 1 if the result is merged |
+
+The API calls a tangency reversed if this flag is 0. A loft whose ends have a direction
+vector has other fields and is reported. The thicknesses of a wall are the dimensions
+`D1` and `D2`. The diameter of a circular profile is also the dimension `D3` and the twist
+angle `D4`. A value that contradicts its dimension is absent and reported.
+
+This was compared with the API of SolidWorks 2025 for 62 synthetic sweeps and lofts.
+The parts are in `verification/sweeps-and-lofts-001` and
+`verification/sweep-options-001` of the test data.
 
 ## Simple holes
 

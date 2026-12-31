@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -700,6 +701,73 @@ void PrintShell(const Feature& feature) {
   }
 }
 
+// Names of the options that are set.
+std::string OptionsText(
+    std::initializer_list<std::pair<bool, const char*>> options) {
+  std::string text;
+  for (const auto& [is_set, name] : options) {
+    if (!is_set) continue;
+    if (!text.empty()) text += ", ";
+    text += name;
+  }
+  return text.empty() ? "-" : text;
+}
+
+void PrintSweep(const Feature& feature) {
+  if (!feature.sweep) return;
+  const auto& sweep = *feature.sweep;
+  std::cout << "sweep\t" << feature.id.value << "\t"
+            << ToString(sweep.orientation) << "\t"
+            << OptionalText(sweep.twist_angle) << "\t"
+            << ToString(sweep.path_alignment) << "\t"
+            << ToString(sweep.direction) << "\t"
+            << ToString(sweep.start_tangency) << "\t"
+            << ToString(sweep.end_tangency) << "\t"
+            << OptionsText(
+                   {{sweep.is_twist_reversed, "twist reversed"},
+                    {sweep.propagates_along_tangent_edges, "tangent edges"},
+                    {sweep.aligns_with_end_faces, "end faces"},
+                    {sweep.keeps_tangency, "keep tangency"},
+                    {sweep.uses_advanced_smoothing, "advanced smoothing"},
+                    {sweep.merges_smooth_faces, "merge smooth faces"}})
+            << "\n";
+  if (sweep.has_circular_profile)
+    std::cout << "circular profile\t" << feature.id.value << "\t"
+              << OptionalText(sweep.circular_profile_diameter) << "\n";
+  if (sweep.path_edge)
+    std::cout << "path edge\t" << feature.id.value << "\t"
+              << FaceText(sweep.path_edge->first_face) << "\t"
+              << FaceText(sweep.path_edge->second_face) << "\n";
+  PrintMerge(feature, sweep.merges_result);
+  PrintWall(feature, sweep.wall);
+}
+
+void PrintLoftEnd(const Feature& feature, const char* label,
+                  const std::optional<openswfeat::LoftEnd>& end) {
+  std::cout << label << "\t" << feature.id.value;
+  if (end)
+    std::cout << "\t" << ToString(end->tangency) << "\t" << end->length << "\t"
+              << (end->is_reversed ? "reversed" : "-") << "\n";
+  else
+    std::cout << "\tunknown\n";
+}
+
+void PrintLoft(const Feature& feature) {
+  if (!feature.loft) return;
+  const auto& loft = *feature.loft;
+  std::cout << "loft\t" << feature.id.value << "\t"
+            << ToString(loft.guide_influence) << "\t"
+            << OptionsText(
+                   {{loft.is_closed, "closed"},
+                    {loft.keeps_tangency, "keep tangency"},
+                    {loft.uses_advanced_smoothing, "advanced smoothing"}})
+            << "\n";
+  PrintLoftEnd(feature, "loft start", loft.start);
+  PrintLoftEnd(feature, "loft end", loft.end);
+  PrintMerge(feature, loft.merges_result);
+  PrintWall(feature, loft.wall);
+}
+
 void PrintSelectedBodies(const Feature& feature, const char* label,
                          const openswfeat::SelectedBodies& selected) {
   for (const auto& body : selected.bodies)
@@ -951,6 +1019,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompletePatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
+         code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
          code == LimitationCode::kUnreadableBodies ||
@@ -996,6 +1065,8 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintMirror(feature);
     PrintSheetMetal(feature);
     PrintShell(feature);
+    PrintSweep(feature);
+    PrintLoft(feature);
     PrintCombineBodies(feature);
     PrintMoveCopyBodies(feature);
     PrintDeleteBodies(feature);

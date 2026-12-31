@@ -22,6 +22,7 @@
 #include "openswfeat/feature_id.h"
 #include "openswfeat/fillet.h"
 #include "openswfeat/hole.h"
+#include "openswfeat/loft.h"
 #include "openswfeat/parent_reference.h"
 #include "openswfeat/pattern.h"
 #include "openswfeat/reference_geometry.h"
@@ -30,6 +31,7 @@
 #include "openswfeat/shell.h"
 #include "openswfeat/simple_hole.h"
 #include "openswfeat/sketch.h"
+#include "openswfeat/sweep.h"
 #include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
 #include "openswx/container.h"
@@ -124,6 +126,11 @@ struct Feature {
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
   std::optional<Shell> shell;
+  /// The options of a sweep or a loft. Each is absent for other features, and
+  /// if it cannot be read for certain. The latter is reported as
+  /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
+  std::optional<Sweep> sweep;
+  std::optional<Loft> loft;
   /// Only for simple holes. What is not certain is reported as
   /// LimitationCode::kIncompleteSimpleHoles.
   std::optional<SimpleHole> simple_hole;
@@ -137,7 +144,7 @@ struct Feature {
   /// bend, helix, hole, sweep or loft starts from. Empty for other features.
   /// What is not certain is missing and reported as
   /// LimitationCode::kUnknownFeatureSketches. A sweep has no profile if its
-  /// section is a circle without a sketch.
+  /// section is a circle without a sketch, and no path if this is an edge.
   std::vector<UsedSketch> sketches;
   /// The bodies that the feature makes and changes. Absent if SolidWorks has
   /// not listed them, as for suppressed features and most fillets, or if they
@@ -243,6 +250,9 @@ enum class LimitationCode {
   /// The faces, thicknesses or directions of some shells of a configuration are
   /// not certain.
   kIncompleteShells,
+  /// The options, the sizes or the path of some sweeps, or the options or sizes
+  /// of some lofts of a configuration are not certain.
+  kIncompleteSweeps,
   /// The ends, sizes or drafts of some simple holes are not certain.
   kIncompleteSimpleHoles,
   /// The bodies, transforms or operations of some features that combine, move,

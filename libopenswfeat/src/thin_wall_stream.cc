@@ -58,22 +58,9 @@ std::optional<ThinWall> ReadFields(std::span<const uint8_t> data,
       !(cap_thickness >= kMinThickness && cap_thickness <= kMaxThickness))
     return std::nullopt;
   ThinWall result;
-  switch (type) {
-    case 0:
-      result.type = WallType::kOneSide;
-      break;
-    case 1:
-      result.type = WallType::kOtherSide;
-      break;
-    case 2:
-      result.type = WallType::kMidPlane;
-      break;
-    case 3:
-      result.type = WallType::kBothSides;
-      break;
-    default:
-      return std::nullopt;
-  }
+  const auto wall_type = ToWallType(type);
+  if (!wall_type) return std::nullopt;
+  result.type = *wall_type;
   if (has_caps == 1) result.cap_thickness = cap_thickness;
   return result;
 }
@@ -105,6 +92,21 @@ std::vector<std::size_t> FindWalls(std::span<const uint8_t> data,
 }
 
 }  // namespace
+
+std::optional<WallType> ToWallType(uint32_t value) {
+  switch (value) {
+    case 0:
+      return WallType::kOneSide;
+    case 1:
+      return WallType::kOtherSide;
+    case 2:
+      return WallType::kMidPlane;
+    case 3:
+      return WallType::kBothSides;
+    default:
+      return std::nullopt;
+  }
+}
 
 bool StartsDimension(std::span<const uint8_t> data, std::size_t at) {
   constexpr std::size_t kUnknownSize = 16;

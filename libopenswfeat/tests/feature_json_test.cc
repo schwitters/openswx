@@ -442,6 +442,54 @@ TEST(FeatureJsonTest, WritesShells) {
   EXPECT_EQ(written["walls"][0]["face"]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesSweeps) {
+  Feature feature;
+  auto& sweep = feature.sweep.emplace();
+  const Json unknown = PatternJson(feature)["sweep"];
+  for (const char* key : {"orientation", "twist_angle", "path_alignment",
+                          "direction", "circular_profile_diameter", "path_edge",
+                          "start_tangency", "end_tangency"})
+    EXPECT_TRUE(unknown[key].is_null()) << key;
+  EXPECT_FALSE(PatternJson(feature).contains("loft"));
+  sweep.orientation = openswfeat::ProfileOrientation::kTwistAlongPath;
+  sweep.twist_angle = 0.5;
+  sweep.is_twist_reversed = true;
+  sweep.path_alignment = openswfeat::PathAlignment::kMinimumTwist;
+  sweep.direction = openswfeat::SweepDirection::kBoth;
+  sweep.has_circular_profile = true;
+  sweep.circular_profile_diameter = 0.004;
+  sweep.path_edge = {PatternFace().face, PatternFace().face};
+  sweep.start_tangency = openswfeat::EndTangency::kNormalToProfile;
+  sweep.merges_result = true;
+  const Json written = PatternJson(feature)["sweep"];
+  EXPECT_EQ(written["orientation"], "twist along path");
+  EXPECT_EQ(written["twist_angle"], 0.5);
+  EXPECT_EQ(written["twist_reversed"], true);
+  EXPECT_EQ(written["path_alignment"], "minimum twist");
+  EXPECT_EQ(written["direction"], "both");
+  EXPECT_EQ(written["circular_profile"], true);
+  EXPECT_EQ(written["circular_profile_diameter"], 0.004);
+  EXPECT_EQ(written["path_edge"]["faces"][1]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["start_tangency"], "normal to profile");
+  EXPECT_EQ(written["merges_result"], true);
+}
+
+TEST(FeatureJsonTest, WritesLofts) {
+  Feature feature;
+  auto& loft = feature.loft.emplace();
+  EXPECT_TRUE(PatternJson(feature)["loft"]["start"].is_null());
+  loft.end = {openswfeat::EndTangency::kAdjacentFaces, 1.5, true};
+  loft.is_closed = true;
+  loft.guide_influence = openswfeat::GuideInfluence::kGlobal;
+  const Json written = PatternJson(feature)["loft"];
+  EXPECT_EQ(written["end"], (Json{{"tangency", "adjacent faces"},
+                                  {"length", 1.5},
+                                  {"reversed", true}}));
+  EXPECT_EQ(written["closed"], true);
+  EXPECT_EQ(written["guide_influence"], "global");
+  EXPECT_EQ(written["merges_result"], false);
+}
+
 TEST(FeatureJsonTest, WritesSimpleHoles) {
   Feature feature;
   auto& hole = feature.simple_hole.emplace();

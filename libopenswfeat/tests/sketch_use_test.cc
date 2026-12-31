@@ -232,7 +232,7 @@ class ReferenceWriter : public SketchUseWriter {
   enum class Behind { kNumber, kBodyAndNumber, kUnknown };
 
   void Reference(uint32_t id, uint16_t guides = 0,
-                 Behind behind = Behind::kNumber) {
+                 Behind behind = Behind::kNumber, uint16_t center_lines = 0) {
     constexpr uint32_t kTime = 0x5f000000, kMark = 0xffffcfc7;
     AppendU32(out, id);
     AppendU32(out, kTime);
@@ -257,6 +257,7 @@ class ReferenceWriter : public SketchUseWriter {
     out.insert(out.end(), 8, 0xff);
     AppendZeros(out, 6);
     AppendU16(out, guides);
+    if (guides == 0) AppendU16(out, center_lines);
   }
   void Contact() {
     AppendZeros(out, 3 * sizeof(double));
@@ -344,7 +345,7 @@ TEST(UsedSketchTest, LoftsHaveTheirSectionsInOrder) {
     in.SectionCount(2);
     in.Reference(31);
     in.Reference(30);
-    in.Reference(32);  // neither a section nor a guide curve
+    in.Reference(32);  // such as the direction of an end
     const auto stream = internal::ReadFeatureStream(in.out);
     ASSERT_TRUE(stream);
     EXPECT_EQ(Uses(*stream, 4),
@@ -438,6 +439,28 @@ TEST(UsedSketchTest, LoftsCanHaveGuideCurves) {
   }
 }
 
+TEST(UsedSketchTest, LoftsCanHaveACenterLine) {
+  // Number of center lines and the feature of the first one, which can be
+  // unknown
+  for (const auto& [count, line] : {std::pair{1, 32}, {1, 99}, {2, 32}}) {
+    ReferenceWriter in;
+    for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
+    in.Add("moBlend_c", 33);
+    in.SectionCount(2);
+    in.Reference(30);
+    in.Reference(31, 0, Behind::kNumber, static_cast<uint16_t>(count));
+    in.Reference(static_cast<uint32_t>(line));
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const bool is_known = count == 1 && line == 32;
+    std::vector<Use> expected{{SketchRole::kProfile, 30, 1},
+                              {SketchRole::kProfile, 31, 2}};
+    if (is_known) expected.push_back({SketchRole::kCenterLine, 32, 3});
+    EXPECT_EQ(Uses(*stream, 4), expected) << count << ' ' << line;
+    EXPECT_EQ(stream->unreadable_sketch_uses, is_known ? 0 : 1);
+  }
+}
+
 TEST(UsedSketchTest, GuideCurvesSurviveTruncation) {
   ReferenceWriter in;
   for (const uint32_t id : {30, 31, 32}) in.Add(kSketch, id);
@@ -479,6 +502,7 @@ TEST(UsedSketchTest, RolesHaveNames) {
   EXPECT_STREQ(ToString(SketchRole::kProfile), "profile");
   EXPECT_STREQ(ToString(SketchRole::kPosition), "position");
   EXPECT_STREQ(ToString(SketchRole::kPath), "path");
+  EXPECT_STREQ(ToString(SketchRole::kCenterLine), "center line");
 }
 
 }  // namespace

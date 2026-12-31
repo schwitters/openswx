@@ -29,6 +29,7 @@ Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::ParentReference& parent);
+Json ToJson(const openswfeat::LoftEnd& end);
 Json ToJson(const openswfeat::EdgeSelection& selection);
 Json ToJson(const openswfeat::FilletRadius& radius);
 Json ToJson(const openswfeat::FilletVertex& vertex);
@@ -502,6 +503,51 @@ Json ToJson(const openswfeat::ShellWall& wall) {
   return {{"face", ToJson(wall.face)}, {"thickness", wall.thickness}};
 }
 
+// Null if the value was not read for certain.
+template <typename Enum>
+Json KnownToJson(Enum value) {
+  return value == Enum::kUnknown ? Json(nullptr) : Json(ToString(value));
+}
+
+Json ToJson(const openswfeat::Sweep& sweep) {
+  return {
+      {"orientation", KnownToJson(sweep.orientation)},
+      {"twist_angle", NumberToJson(sweep.twist_angle)},
+      {"twist_reversed", sweep.is_twist_reversed},
+      {"path_alignment", KnownToJson(sweep.path_alignment)},
+      {"direction", KnownToJson(sweep.direction)},
+      {"circular_profile", sweep.has_circular_profile},
+      {"circular_profile_diameter",
+       NumberToJson(sweep.circular_profile_diameter)},
+      {"path_edge", OptionalToJson(sweep.path_edge)},
+      {"propagates_along_tangent_edges", sweep.propagates_along_tangent_edges},
+      {"aligns_with_end_faces", sweep.aligns_with_end_faces},
+      {"keeps_tangency", sweep.keeps_tangency},
+      {"advanced_smoothing", sweep.uses_advanced_smoothing},
+      {"merges_smooth_faces", sweep.merges_smooth_faces},
+      {"start_tangency", KnownToJson(sweep.start_tangency)},
+      {"end_tangency", KnownToJson(sweep.end_tangency)},
+      {"merges_result", sweep.merges_result},
+      {"thin_wall", ToJson(sweep.wall)}};
+}
+
+Json ToJson(const openswfeat::LoftEnd& end) {
+  return {{"tangency", KnownToJson(end.tangency)},
+          {"length", end.length},
+          {"reversed", end.is_reversed}};
+}
+
+Json ToJson(const openswfeat::Loft& loft) {
+  return {{"start", OptionalToJson(loft.start)},
+          {"end", OptionalToJson(loft.end)},
+          {"guide_influence", ToString(loft.guide_influence)},
+          {"closed", loft.is_closed},
+          {"keeps_tangency", loft.keeps_tangency},
+          {"advanced_smoothing", loft.uses_advanced_smoothing},
+          {"merges_result", loft.merges_result},
+          {"thin_wall", ToJson(loft.wall)}};
+}
+
 Json ToJson(const openswfeat::Shell& shell) {
   return {
       {"thickness", NumberToJson(shell.thickness)},
@@ -744,12 +790,6 @@ Json ToJson(const openswfeat::SelectedBodies& selected) {
           {"unreadable", selected.unreadable}};
 }
 
-// Null if the mode or operation is not certain.
-template <typename T>
-Json KnownToJson(T value) {
-  return value == T::kUnknown ? Json(nullptr) : Json(ToString(value));
-}
-
 Json ToJson(const openswfeat::CombineBodies& combine) {
   return {{"operation", KnownToJson(combine.operation)},
           {"target", OptionalToJson(combine.target)},
@@ -835,6 +875,8 @@ Json ToJson(const Feature& feature) {
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
+  if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
+  if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);
   if (feature.combine_bodies)
     json["combine_bodies"] = ToJson(*feature.combine_bodies);
@@ -993,6 +1035,9 @@ void AddNodes(const std::vector<Feature>& features,
     if (features[i].mirror)
       AddNodes(features[i].mirror->plane, faces, json[i]["mirror"]["plane"]);
     AddSheetMetalNodes(features[i], faces, json[i]);
+    if (features[i].sweep && features[i].sweep->path_edge)
+      AddNodes(*features[i].sweep->path_edge, faces,
+               json[i]["sweep"]["path_edge"]);
     if (features[i].shell)
       AddNodes(*features[i].shell, faces, json[i]["shell"]);
     if (!features[i].parents.empty())

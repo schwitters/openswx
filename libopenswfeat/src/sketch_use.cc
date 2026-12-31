@@ -7,6 +7,7 @@
 #include <cmath>
 #include <optional>
 
+#include "face_reader.h"
 #include "object_stream.h"
 
 // The inputs of a feature are behind its name. Each is either the number of an
@@ -28,6 +29,10 @@
 //
 //   up to 36 bytes, f64 one, u8 that is one if a body follows, u32 ffffffff
 //   twice, 6 zeros, u16 number of guide curves
+//
+// If a loft has no guide curves, the number of its centre lines follows as u16,
+// which is zero or one, and then the centre line. The path of a sweep can also
+// be an edge of a body, which has a list of faces instead of the FeatureId.
 //
 // Such a body has u8 zero, u32 size and its data. In sweeps, the guide curves
 // are only references. In lofts, each has a contact in front of its reference.
@@ -129,10 +134,16 @@ std::vector<std::size_t> FindContacts(std::span<const uint8_t> data,
   return result;
 }
 
-// Reads the number of guide curves behind the reference to the path or to the
-// last section.
-std::optional<std::size_t> ReadGuideCount(std::span<const uint8_t> data,
-                                          std::size_t reference) {
+struct CurveCounts {
+  std::size_t guides = 0;
+  /// Only has a meaning for a loft without guide curves.
+  std::size_t center_lines = 0;
+};
+
+// Reads the numbers of curves behind the reference to the path or to the last
+// section.
+std::optional<CurveCounts> ReadCurveCounts(std::span<const uint8_t> data,
+                                           std::size_t reference) {
   constexpr std::size_t kReferenceSize = 40, kMaxUnknown = 48, kZeros = 6;
   constexpr uint32_t kNone = 0xffffffff;
   const std::size_t begin = reference + kReferenceSize;
@@ -147,10 +158,25 @@ std::optional<std::size_t> ReadGuideCount(std::span<const uint8_t> data,
     }
     if (in.U32() != kNone || in.U32() != kNone) continue;
     in.Zeros(kZeros);
-    const std::size_t count = in.U16();
-    if (in.ok()) return count;
+    CurveCounts counts;
+    counts.guides = in.U16();
+    if (!in.ok()) continue;
+    counts.center_lines = in.U16();
+    return counts;
   }
   return std::nullopt;
+}
+
+std::vector<std::size_t> FindEdges(std::span<const uint8_t> data,
+                                   std::size_t begin, std::size_t end) {
+  std::vector<std::size_t> result;
+  const auto part = data.first(end);
+  for (std::size_t at = begin;;) {
+    const auto found = std::ranges::search(part.subspan(at), kFacesMark);
+    if (found.empty()) return result;
+    result.push_back(static_cast<std::size_t>(found.begin() - part.begin()));
+    at = result.back() + kFacesMark.size();
+  }
 }
 
 // Where the sections of a loft begin.
@@ -224,19 +250,24 @@ UsedSketches ReadSweep(std::span<const uint8_t> data, std::size_t begin,
   if (path != references.begin())
     add(references.front().id, SketchRole::kProfile);
   if (path == references.end()) {
+    result.is_incomplete = !FindPathEdge(data.subspan(begin));
+    return result;
+  }
+  // The path is an edge, and the reference belongs to a guide curve.
+  if (!FindEdges(data, contacts.front(), path->begin).empty()) {
     result.is_incomplete = true;
     return result;
   }
   const auto guides = std::ranges::subrange(path + 1, references.end());
   // Without the number, the path can consist of several curves.
-  const auto count = ReadGuideCount(data, path->begin);
-  if (!count) {
+  const auto counts = ReadCurveCounts(data, path->begin);
+  if (!counts) {
     result.is_incomplete = true;
     return result;
   }
   add(path->id, SketchRole::kPath);
   // Edges are no references to features.
-  if (guides.size() != *count) {
+  if (guides.size() != counts->guides) {
     result.is_incomplete = true;
     return result;
   }
@@ -244,16 +275,27 @@ UsedSketches ReadSweep(std::span<const uint8_t> data, std::size_t begin,
   return result;
 }
 
-// Adds the guide curves of a loft.
+// Adds the guide curves or the centre line of a loft.
 //
 // @param last The reference to the last section.
-void ReadLoftGuides(std::span<const uint8_t> data,
+void ReadLoftCurves(std::span<const uint8_t> data,
                     const std::vector<Reference>& references, std::size_t last,
                     const ReferencedFeatures& features, UsedSketches& result) {
   const auto contacts = FindContacts(data, references[last].begin);
-  const auto count = ReadGuideCount(data, references[last].begin);
-  if (count != contacts.size()) {
+  const auto counts = ReadCurveCounts(data, references[last].begin);
+  if (!counts || counts->guides != contacts.size()) {
     result.is_incomplete = true;
+    return;
+  }
+  if (counts->guides == 0 && counts->center_lines != 0) {
+    const auto used =
+        counts->center_lines == 1 && last + 2 == references.size()
+            ? features.Find(references[last + 1].id, SketchRole::kCenterLine)
+            : std::nullopt;
+    if (used)
+      result.sketches.push_back(*used);
+    else
+      result.is_incomplete = true;
     return;
   }
   for (std::size_t i = 0; i < contacts.size(); ++i) {
@@ -290,7 +332,7 @@ UsedSketches ReadLoft(std::span<const uint8_t> data, std::size_t begin,
       return unknown;
     result.sketches.push_back(*used);
   }
-  ReadLoftGuides(data, references, sections->count - 1, features, result);
+  ReadLoftCurves(data, references, sections->count - 1, features, result);
   return result;
 }
 
@@ -306,6 +348,16 @@ bool UsesSketches(std::string_view class_name) {
       kSketchedBendClass};
   return std::ranges::find(kNames, class_name) != kNames.end() ||
          IsSweep(class_name) || IsLoft(class_name);
+}
+
+std::optional<std::size_t> FindPathEdge(std::span<const uint8_t> feature) {
+  const auto contacts = FindContacts(feature, 0);
+  if (contacts.size() != 1) return std::nullopt;
+  const std::size_t begin = contacts.front();
+  if (!FindReferences(feature, begin).empty()) return std::nullopt;
+  const auto edges = FindEdges(feature, begin, feature.size());
+  if (edges.size() != 1) return std::nullopt;
+  return edges.front();
 }
 
 UsedSketches ReadUsedSketches(std::span<const uint8_t> data,

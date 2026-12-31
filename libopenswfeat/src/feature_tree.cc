@@ -159,6 +159,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->incomplete_shells > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteShells, configuration.index});
+  if (stream->incomplete_sweeps > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteSweeps, configuration.index});
   if (stream->incomplete_simple_holes > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteSimpleHoles, configuration.index});
@@ -272,6 +275,8 @@ const char* ToString(SketchRole role) noexcept {
       return "path";
     case SketchRole::kBendLines:
       return "bend lines";
+    case SketchRole::kCenterLine:
+      return "center line";
     case SketchRole::kGuide:
       return "guide";
   }
@@ -328,6 +333,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "sheet metal features without sizes, edges, faces or bends";
     case LimitationCode::kIncompleteShells:
       return "shells without faces, thicknesses or direction";
+    case LimitationCode::kIncompleteSweeps:
+      return "sweeps or lofts without options, sizes or path";
     case LimitationCode::kIncompleteSimpleHoles:
       return "simple holes without end, diameter or draft";
     case LimitationCode::kIncompleteBodyOperations:

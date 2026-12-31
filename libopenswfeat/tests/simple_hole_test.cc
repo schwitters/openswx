@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../src/simple_hole.h"
@@ -96,23 +97,25 @@ TEST(SimpleHoleTest, ReportsAHoleWithoutASketch) {
 }
 
 TEST(SimpleHoleTest, ReadsTheReferenceAndTheOffset) {
-  for (const uint32_t flag : {0U, 1U}) {
+  for (const auto& [translates, reversed] :
+       {std::pair{0U, 0U}, {0U, 1U}, {1U, 0U}, {1U, 1U}}) {
     const auto result =
         Read({.end = 5,
               .start = 0,
               .end_references = {{.feature = kBlockId}},
-              .drafts = StoredDrafts{.offset = flag, .moved_surface = flag}});
+              .drafts = StoredDrafts{.translates_surface = translates,
+                                     .offset_reversed = reversed}});
     ASSERT_TRUE(result);
     const auto& hole = *result->feature.simple_hole;
     ASSERT_TRUE(hole.end_reference);
     EXPECT_EQ(hole.end_reference->feature_id, FeatureId{kBlockId});
-    EXPECT_EQ(hole.offset, (SurfaceOffset{flag == 1, flag == 1}));
+    EXPECT_EQ(hole.offset, (SurfaceOffset{reversed == 1, translates == 1}));
   }
 }
 
 TEST(SimpleHoleTest, DoesNotGuessTheOptionsOfAnOffset) {
-  const std::vector<StoredDrafts> uncertain{
-      {.offset = 1}, {.moved_surface = 1}, {.offset = 2, .moved_surface = 2}};
+  const std::vector<StoredDrafts> uncertain{{.translates_surface = 2},
+                                            {.offset_reversed = 2}};
   for (const auto& drafts : uncertain) {
     const auto result = Read({.end = 5,
                               .start = 0,

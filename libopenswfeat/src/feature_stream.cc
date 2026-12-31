@@ -39,6 +39,7 @@
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
+#include "sweep_stream.h"
 #include "thread_copies.h"
 #include "thread_stream.h"
 
@@ -1405,6 +1406,76 @@ void ReadShells(std::span<const uint8_t> data, const StreamClasses& classes,
   result.incomplete_shells = incomplete.size();
 }
 
+bool IsSweepClass(std::string_view name) {
+  return name == "moSweep_c" || name == "moSweepCut_c";
+}
+bool IsLoftClass(std::string_view name) {
+  return name == "moBlend_c" || name == "moBlendCut_c";
+}
+
+// @param data Up to the next feature.
+// @param begin Where the name of the sweep is.
+// @param known The features up to the sweep, which has its sketches already.
+std::optional<Sweep> ReadSweep(std::span<const uint8_t> data, std::size_t begin,
+                               const FaceReader& faces,
+                               std::span<const Feature> known) {
+  const auto feature = data.subspan(begin);
+  auto sweep = ReadSweepOptions(feature, known.back().dimensions);
+  if (!sweep) return std::nullopt;
+  const auto mark = FindPathEdge(feature);
+  if (!mark) return sweep;
+  // The faces depend on the position in the whole stream.
+  sweep->path_edge = ReadEdge(data, faces, begin + *mark);
+  if (sweep->path_edge && !ResolveFaces(known, *sweep->path_edge))
+    sweep->path_edge.reset();
+  return sweep;
+}
+
+// Whether a sweep or a loft lacks something.
+bool LacksSweepOptions(const Feature& feature) {
+  if (IsLoftClass(feature.class_name))
+    return !feature.loft || !IsComplete(*feature.loft);
+  if (!IsSweepClass(feature.class_name)) return false;
+  return !feature.sweep || !IsComplete(*feature.sweep) ||
+         (!feature.sweep->path_edge &&
+          std::ranges::find(feature.sketches, SketchRole::kPath,
+                            &UsedSketch::role) == feature.sketches.end());
+}
+
+// Reads the options of sweeps and lofts. Those that are stored several times
+// must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadSweeps(std::span<const uint8_t> data, const FaceReader& faces,
+                const std::vector<StoredFeature>& stored,
+                FeatureStream& result) {
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    const bool is_sweep = IsSweepClass(feature.class_name);
+    if (!is_sweep && !IsLoftClass(feature.class_name)) continue;
+    const std::size_t begin = stored[i].name_text;
+    const auto part =
+        data.first(i + 1 < stored.size() ? stored[i + 1].begin : data.size());
+    const auto keep_same = [&](auto& known, const auto& value) {
+      if (read.insert(index).second)
+        known = value;
+      else if (known != value)
+        known.reset();
+    };
+    if (is_sweep)
+      keep_same(feature.sweep,
+                ReadSweep(part, begin, faces,
+                          std::span(result.features).first(index + 1)));
+    else
+      keep_same(feature.loft,
+                ReadLoftOptions(part.subspan(begin), feature.dimensions));
+  }
+  result.incomplete_sweeps = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, LacksSweepOptions));
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -1475,6 +1546,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
   ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
   ReadShells(data, stream_classes, faces, named.parameters, stored, result);
+  ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);

@@ -30,6 +30,7 @@ add_library(openswfeat STATIC
   src/fillet_stream.cc
   src/hole_specification.cc
   src/hole_stream.cc
+  src/sweep_stream.cc
   src/thin_wall_stream.cc
   src/thread_copies.cc
   src/thread_stream.cc
@@ -114,6 +115,7 @@ if(BUILD_TESTING)
     tests/feature_tree_test.cc
     tests/hole_specification_test.cc
     tests/hole_test.cc
+    tests/sweep_test.cc
     tests/thread_test.cc
     tests/options_test.cc
     tests/parent_test.cc

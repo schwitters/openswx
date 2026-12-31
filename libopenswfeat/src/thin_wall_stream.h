@@ -16,6 +16,9 @@
 
 namespace openswfeat::internal {
 
+/// @return Nothing if the value is not known.
+[[nodiscard]] std::optional<WallType> ToWallType(uint32_t value);
+
 /// Whether an object that shows a dimension begins here.
 [[nodiscard]] bool StartsDimension(std::span<const uint8_t> data,
                                    std::size_t at);

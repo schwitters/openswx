@@ -309,16 +309,16 @@ std::optional<std::size_t> FindDrafts(std::span<const uint8_t> data,
 //   u32 at the end of the fields of the drafts, and
 //   u32 at 32 bytes in front of the moFromEndSpec_c
 //
-// Both are one if the offset is reversed and the surface is translated. It is
-// not proved which one belongs to which option, so they must be the same.
+// The first one is one if the surface is translated, and the second one if the
+// offset is reversed.
 std::optional<SurfaceOffset> ReadOffset(std::span<const uint8_t> data,
                                         std::size_t drafts, std::size_t start) {
   constexpr std::size_t kSizeBefore = 32;
-  const uint32_t first = U32At(data, drafts + kOffsetFlag);
-  const uint32_t second = U32At(data, start - kSizeBefore);
-  if (first > 1 || first != second) return std::nullopt;
-  return SurfaceOffset{.is_reversed = first == 1,
-                       .translates_surface = first == 1};
+  const uint32_t translates = U32At(data, drafts + kOffsetFlag);
+  const uint32_t is_reversed = U32At(data, start - kSizeBefore);
+  if (is_reversed > 1 || translates > 1) return std::nullopt;
+  return SurfaceOffset{.is_reversed = is_reversed == 1,
+                       .translates_surface = translates == 1};
 }
 
 // Whether the result is merged, from the fields in front of a moFromEndSpec_c.
