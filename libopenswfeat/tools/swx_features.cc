@@ -478,7 +478,11 @@ void PrintChamfer(const Feature& feature) {
 // Prints the path as the number and the name of each component.
 void PrintAffectedComponents(const Feature& feature) {
   if (!feature.affected_components) return;
-  for (const auto& component : *feature.affected_components) {
+  PrintFlag(feature, "can change all components",
+            feature.affected_components->includes_all);
+  PrintFlag(feature, "propagates to parts",
+            feature.affected_components->propagates_to_parts);
+  for (const auto& component : feature.affected_components->components) {
     std::cout << (component.can_change ? "can change component\t"
                                        : "leaves component\t")
               << feature.id.value;

@@ -9,6 +9,8 @@
 //   moChainComponent_c, see component_chain.h
 //   tag of a list, u16 zero, tag of a list, u16 count, for each: u16 zero if
 //   the feature leaves the component as it is, else one
+//   u32 zero if it can change all components, else one, u32 one if it is
+//   propagated to the parts, else zero
 
 #include <cstddef>
 #include <cstdint>
@@ -28,11 +30,11 @@ namespace openswfeat::internal {
 
 struct AffectedList {
   std::size_t begin = 0;
-  /// Absent if one of them is not certain.
-  std::optional<std::vector<AffectedComponent>> components;
+  /// Absent if one of the components is not certain.
+  std::optional<AffectedComponents> affected;
 };
 
-/// Finds the lists that are not empty.
+/// Finds the lists. Those of some patterns are empty and mean nothing.
 ///
 /// @param configuration The stream `Contents/Config-N`.
 /// @param features The stream behind it.

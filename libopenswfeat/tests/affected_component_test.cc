@@ -66,12 +66,15 @@ class AssemblyWriter : public FeatureWriter {
     AppendU16(out, number);
     AppendU32(out, 205);
   }
-  void EndList(const std::vector<uint32_t>& changed) {
+  void EndList(const std::vector<uint32_t>& changed, uint32_t is_limited = 1,
+               uint32_t propagates = 0) {
     Tag(kListTag);
     AppendU16(out, 0);
     Tag(kListTag);
     AppendU16(out, changed.size());
     for (const uint32_t value : changed) AppendU16(out, value);
+    AppendU32(out, is_limited);
+    AppendU32(out, propagates);
     AppendZeros(out, 20);
   }
   /// Number of the last step that was stored.
@@ -123,6 +126,7 @@ AffectedComponent Affected(const std::vector<Step>& steps, bool can_change) {
 using Affecteds = std::optional<std::vector<AffectedComponent>>;
 
 struct ReadResult {
+  std::vector<std::optional<AffectedComponents>> scopes;
   std::vector<Affecteds> features;
   std::size_t unreadable = 0;
 };
@@ -132,8 +136,13 @@ ReadResult Read(const AssemblyWriter& in) {
   EXPECT_TRUE(stream);
   if (!stream) return result;
   result.unreadable = stream->unreadable_affected_components;
-  for (const auto& feature : stream->features)
-    result.features.push_back(feature.affected_components);
+  for (const auto& feature : stream->features) {
+    result.scopes.push_back(feature.affected_components);
+    result.features.push_back(
+        feature.affected_components
+            ? Affecteds(feature.affected_components->components)
+            : std::nullopt);
+  }
   return result;
 }
 
@@ -261,6 +270,59 @@ TEST(AffectedComponentStreamTest, KeepsRemovedComponents) {
   EXPECT_EQ(result.unreadable, 0);
   EXPECT_EQ(result.features[1],
             (std::vector{Affected({{24, ""}, {31, "part-1"}}, true)}));
+}
+
+TEST(AffectedComponentStreamTest, ReadsTheOptions) {
+  for (const uint32_t is_limited : {0, 1, 2})
+    for (const uint32_t propagates : {0, 1, 2}) {
+      AssemblyWriter in;
+      in.Feature("moSensorFolder_c", 22, "Sensors");
+      in.Feature("moCut_c", 40, "Cut1");
+      in.BeginList(1);
+      in.Chain({kPlate});
+      in.EndList({1}, is_limited, propagates);
+      const auto scope = Read(in).scopes[1];
+      ASSERT_EQ(scope.has_value(), is_limited < 2 && propagates < 2);
+      if (!scope) continue;
+      EXPECT_EQ(scope->includes_all, is_limited == 0);
+      EXPECT_EQ(scope->propagates_to_parts, propagates == 1);
+    }
+}
+
+// The user can select no component. A pattern with an empty list does what the
+// feature does that it repeats.
+TEST(AffectedComponentStreamTest, ReadsEmptyLists) {
+  for (const bool is_first : {true, false}) {
+    AssemblyWriter in;
+    in.Feature("moSensorFolder_c", 22, "Sensors");
+    if (!is_first) {
+      in.Feature("moCut_c", 39, "Cut0");
+      in.BeginList(1);
+      in.Chain({kPlate});
+      in.EndList({1});
+    }
+    in.Feature("moCut_c", 40, "Cut1");
+    in.BeginList(0);
+    in.EndList({});
+    in.Feature("moLPattern_c", 41, "Pattern");
+    in.BeginList(0);
+    in.EndList({}, 0);
+    const auto result = Read(in);
+    EXPECT_EQ(result.unreadable, 0);
+    EXPECT_EQ(result.scopes[result.scopes.size() - 2], AffectedComponents{});
+    EXPECT_FALSE(result.scopes.back());
+  }
+}
+
+// In a pattern, zero does not mean that the component stays as it is.
+TEST(AffectedComponentStreamTest, DoesNotKnowWhatPatternsLeave) {
+  AssemblyWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  in.Feature("moSketchPattern_c", 40, "Pattern");
+  in.BeginList(1);
+  in.Chain({kPlate});
+  in.EndList({0});
+  EXPECT_EQ(Read(in).features[1], (std::vector{Affected({kPlate}, true)}));
 }
 
 TEST(AffectedComponentStreamTest, PartsHaveNone) {

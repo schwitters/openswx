@@ -805,6 +805,10 @@ void ReadComponentsOfFeatures(const NumberedStream& stream,
     while (next != stored.begin()) {
       const auto& feature = result.features[(--next)->feature_index];
       if (IsStoredInHole(feature.class_name)) continue;
+      // Some patterns have an empty list, but change components.
+      if (!ChangesComponents(feature.class_name) && list.affected &&
+          list.affected->components.empty())
+        break;
       by_feature[next->feature_index].push_back(&list);
       break;
     }
@@ -817,14 +821,18 @@ void ReadComponentsOfFeatures(const NumberedStream& stream,
         ++result.unreadable_affected_components;
       continue;
     }
-    const auto& first = found->second.front()->components;
+    const auto& first = found->second.front()->affected;
     // A feature that is stored several times has the same list.
     if (first && std::ranges::all_of(found->second, [&](const auto* list) {
-          return list->components == first;
+          return list->affected == first;
         }))
       feature.affected_components = first;
     else
       ++result.unreadable_affected_components;
+    // What the value means for a pattern is not known.
+    if (feature.affected_components && !ChangesComponents(feature.class_name))
+      for (auto& component : feature.affected_components->components)
+        component.can_change = true;
   }
 }
 

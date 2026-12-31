@@ -58,9 +58,14 @@ TEST(FeatureJsonTest, WritesThreads) {
 TEST(FeatureJsonTest, WritesAffectedComponents) {
   Feature feature;
   EXPECT_FALSE(FeatureJson(feature).contains("affected_components"));
-  feature.affected_components = {
-      {{{FeatureId{24}, "unit-1"}, {FeatureId{25}, ""}}, true}};
-  const Json json = FeatureJson(feature)["affected_components"];
+  feature.affected_components = openswfeat::AffectedComponents{
+      .includes_all = true,
+      .propagates_to_parts = false,
+      .components = {{{{FeatureId{24}, "unit-1"}, {FeatureId{25}, ""}}, true}}};
+  const Json affected = FeatureJson(feature)["affected_components"];
+  EXPECT_EQ(affected["includes_all"], true);
+  EXPECT_EQ(affected["propagates_to_parts"], false);
+  const Json& json = affected["components"];
   ASSERT_EQ(json.size(), 1);
   EXPECT_EQ(json[0]["can_change"], true);
   ASSERT_EQ(json[0]["path"].size(), 2);

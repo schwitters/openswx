@@ -876,6 +876,11 @@ Json ToJson(const openswfeat::AffectedComponent& component) {
   return {{"path", ListToJson(component.path)},
           {"can_change", component.can_change}};
 }
+Json ToJson(const openswfeat::AffectedComponents& affected) {
+  return {{"includes_all", affected.includes_all},
+          {"propagates_to_parts", affected.propagates_to_parts},
+          {"components", ListToJson(affected.components)}};
+}
 
 // As in "#ff8000".
 Json ColourToJson(const std::optional<openswfeat::Colour>& colour) {
@@ -920,7 +925,7 @@ Json ToJson(const Feature& feature) {
   if (!feature.parents.empty()) json["parents"] = ListToJson(feature.parents);
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.affected_components)
-    json["affected_components"] = ListToJson(*feature.affected_components);
+    json["affected_components"] = ToJson(*feature.affected_components);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
   if (feature.linear_pattern)

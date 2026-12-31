@@ -84,7 +84,7 @@ struct Feature {
   /// change, in the order of the stream. Absent in a part, for features without
   /// such a list, and if one of the components is not certain. The latter is
   /// reported as LimitationCode::kUnreadableAffectedComponents.
-  std::optional<std::vector<AffectedComponent>> affected_components;
+  std::optional<AffectedComponents> affected_components;
   /// How far an extruded boss or cut reaches. Absent for other features, and
   /// for an extrusion if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableExtrusions.

@@ -48,8 +48,9 @@ std::optional<Place> ReadPlace(const NumberedStream& stream, std::size_t index,
   if (in.U32() != 1) return std::nullopt;
   SkipAnyTag(in, stream.data);
   Place place{.begin = at, .entries = 0, .count = in.U16(), .chain_class = 0};
-  if (!in.ok() || place.count == 0) return std::nullopt;
+  if (!in.ok()) return std::nullopt;
   place.entries = in.at();
+  if (place.count == 0) return place;
   const auto chain = ReadClassTag(in);
   if (chain) {
     place.chain_class = *chain;
@@ -66,8 +67,8 @@ std::optional<uint32_t> DeclaredChainClass(const NumberedStream& stream,
                                            const std::vector<Place>& places) {
   const auto& declaration = stream.declarations[index];
   const auto& range = stream.classes.ranges[index];
-  if (places.empty() || places.front().begin != declaration.begin ||
-      range.low != range.high)
+  if (places.empty() || places.front().count == 0 ||
+      places.front().begin != declaration.begin || range.low != range.high)
     return std::nullopt;
   const bool is_list_declared =
       U16At(stream.data, declaration.end + sizeof(uint32_t)) == kNewClass;
@@ -82,7 +83,7 @@ std::optional<uint32_t> FindChainClass(const NumberedStream& stream,
                                        const std::vector<Place>& places) {
   std::map<uint32_t, std::size_t> uses;
   for (const auto& place : places)
-    if (place.chain_class != 0) ++uses[place.chain_class];
+    if (place.count > 0 && place.chain_class != 0) ++uses[place.chain_class];
   if (uses.empty()) return DeclaredChainClass(stream, index, places);
   return std::ranges::max_element(uses, {},
                                   [](const auto& use) { return use.second; })
@@ -90,27 +91,33 @@ std::optional<uint32_t> FindChainClass(const NumberedStream& stream,
 }
 
 // Fails unless everything behind the entries is as expected, too.
-bool ReadEntries(const NumberedStream& stream, const ComponentChains& chains,
+//
+// @param chains Null if nothing refers to a component.
+bool ReadEntries(const NumberedStream& stream, const ComponentChains* chains,
                  const Place& place, AffectedList& list) {
+  if (place.count > 0 && chains == nullptr) return false;
   Cursor in(stream.data, place.entries);
-  std::vector<AffectedComponent> components;
+  AffectedComponents affected;
   bool is_certain = true;
   for (uint32_t i = 0; i < place.count && in.ok(); ++i) {
-    auto path = chains.Read(in);
+    auto path = chains->Read(in);
     if (!path) is_certain = false;
-    components.push_back({path.value_or(ComponentPath{}), false});
+    affected.components.push_back({path.value_or(ComponentPath{}), false});
   }
   SkipAnyTag(in, stream.data);
   in.Zeros(2);
   SkipAnyTag(in, stream.data);
   if (in.U16() != place.count) return false;
-  for (auto& component : components) {
+  for (auto& component : affected.components) {
     const uint32_t can_change = in.U16();
     if (can_change > 1) return false;
     component.can_change = can_change == 1;
   }
-  if (!in.ok()) return false;
-  if (is_certain) list.components = std::move(components);
+  const uint32_t is_limited = in.U32(), propagates = in.U32();
+  if (!in.ok() || is_limited > 1 || propagates > 1) return false;
+  affected.includes_all = is_limited == 0;
+  affected.propagates_to_parts = propagates == 1;
+  if (is_certain) list.affected = std::move(affected);
   return true;
 }
 
@@ -137,13 +144,13 @@ std::vector<AffectedList> ReadAffectedComponents(
     if (const auto place = ReadPlace(features, index, at))
       places.push_back(*place);
   const auto chain_class = FindChainClass(features, index, places);
-  if (!chain_class) return {};
-  const ComponentChains chains(configuration, features, components,
-                               *chain_class);
+  std::optional<ComponentChains> chains;
+  if (chain_class)
+    chains.emplace(configuration, features, components, *chain_class);
   std::vector<AffectedList> result;
   for (const auto& place : places) {
-    AffectedList list{.begin = place.begin, .components = {}};
-    if (ReadEntries(features, chains, place, list))
+    AffectedList list{.begin = place.begin, .affected = {}};
+    if (ReadEntries(features, chains ? &*chains : nullptr, place, list))
       result.push_back(std::move(list));
   }
   return result;
