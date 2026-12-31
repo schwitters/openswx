@@ -23,6 +23,10 @@ namespace {
 constexpr std::string_view kClass = "moDetailCircle_c";
 constexpr std::array<uint8_t, 3> kStringMark = {0xFF, 0xFE, 0xFF};
 constexpr uint16_t kClassMark = 0xFFFF;
+/// The mark, the version and the length of the name.
+constexpr std::size_t kClassHeaderBytes = 6u;
+/// The class of all later objects.
+constexpr std::size_t kTokenBytes = 2u;
 
 uint16_t ReadU16(std::span<const uint8_t> data, std::size_t offset) {
   return static_cast<uint16_t>(data[offset] | data[offset + 1u] << 8u);
@@ -443,6 +447,58 @@ std::optional<DetailOutline> FindInBrokenView(
   return found;
 }
 
+// Reads the rotation of the sketch, which precedes the class of the outline. A
+// mark tells whether there is one.
+std::optional<std::array<double, 9>> ReadRotation(
+    std::span<const uint8_t> definition, std::size_t outline_class) {
+  constexpr std::size_t kDistance = 135u;
+  constexpr double kTolerance = 1e-9;
+  if (outline_class <= kDistance ||
+      definition[outline_class - kDistance - 1u] != 1u)
+    return std::nullopt;
+  std::array<double, 9> rotation{};
+  for (std::size_t index = 0; index < rotation.size(); ++index)
+    rotation[index] =
+        ReadF64(definition, outline_class - kDistance + index * sizeof(double));
+  for (std::size_t row = 0; row < rotation.size(); row += 3u) {
+    const double length =
+        std::hypot(rotation[row], rotation[row + 1u], rotation[row + 2u]);
+    if (!(std::abs(length - 1.0) < kTolerance)) return std::nullopt;
+  }
+  return rotation;
+}
+
+// The outline as the view shows it. Only quarter turns are known.
+DetailOutline TurnToView(DetailOutline outline,
+                         const DrawingViewPlacement& placement) {
+  constexpr double kTolerance = 1e-6;
+  if (!outline.rotation) return outline;
+  const std::array<double, 9>& sketch = *outline.rotation;
+  const auto& view = placement.model_to_view;
+  std::array<double, 9> by_model{};
+  for (std::size_t row = 0; row < 3u; ++row)
+    for (std::size_t column = 0; column < 3u; ++column)
+      for (std::size_t index = 0; index < 3u; ++index)
+        by_model[3u * row + column] +=
+            view[3u * index + row] * sketch[3u * index + column];
+  for (const std::array<double, 9>& turn : {by_model, sketch}) {
+    const double cosine = turn[0];
+    const double sine = turn[3];
+    if (std::abs(turn[8] - 1.0) > kTolerance) continue;
+    const bool is_quarter = std::abs(cosine) < kTolerance;
+    if (!is_quarter && std::abs(sine) > kTolerance) return outline;
+    const auto rotate = [&](const Vec2& point) {
+      return Vec2{cosine * point.x - sine * point.y,
+                  sine * point.x + cosine * point.y};
+    };
+    outline.center = rotate(outline.center);
+    for (Vec2& corner : outline.corners) corner = rotate(corner);
+    if (is_quarter) std::swap(outline.half_width, outline.half_height);
+    return outline;
+  }
+  return outline;
+}
+
 // Returns the view that contains the outline. Its name precedes the outline.
 std::optional<std::size_t> FindOwner(
     const DetailOutline& outline,
@@ -498,6 +554,10 @@ std::vector<DetailOutline> ReadDetailOutlines(
         if (auto outline = FindOutline(sketch, *shape)) {
           outline->cropped = shape->cropped;
           outline->offset = offset;
+          outline->rotation = ReadRotation(
+              definition,
+              offset - (offset == first ? kClassHeaderBytes + kClass.size()
+                                        : kTokenBytes));
           outlines.push_back(*outline);
           break;
         }
@@ -524,10 +584,11 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
   std::vector<std::optional<DetailOutline>> found(placements.size());
   std::vector<std::size_t> counts(placements.size());
   std::vector<bool> is_too_small(placements.size(), false);
-  for (const DetailOutline& outline : outlines) {
-    if (!outline.cropped) continue;
-    const auto owner = FindOwner(outline, placements);
+  for (const DetailOutline& sketched : outlines) {
+    if (!sketched.cropped) continue;
+    const auto owner = FindOwner(sketched, placements);
     if (!owner) continue;
+    const DetailOutline outline = TurnToView(sketched, placements[*owner]);
     const Rect2& clip = placements[*owner].clip_bounds;
     const Rect2 bounds = OutlineBounds(outline, placements[*owner]);
     // The model can end on some sides before a rectangle does.

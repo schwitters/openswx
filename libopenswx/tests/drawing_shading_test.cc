@@ -1067,6 +1067,52 @@ TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {
   EXPECT_FALSE(shade(2.0));
 }
 
+// The rectangle of a view can be larger than its model.
+TEST(DrawingShadingTest, ShadesModelWithinTheView) {
+  constexpr std::string_view kKeywords =
+      "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+      "<View Name=\"View1\" Description=\"Closed\">C:\\models\\asm.SLDASM"
+      "</View></Sheet></Keywords>";
+  const auto is_shaded = [&](Vec3 place, bool is_section) {
+    const std::array components = {
+        Component{"part-1@asm", {}, place, 1.0, {}, "Closed"}};
+    Bytes cache = AssemblyCache(components, {});
+    // The edge belongs to another view with another scale.
+    Bytes name;
+    AppendString(name, "asm@View1");
+    const auto found =
+        std::search(cache.begin(), cache.end(), name.begin(), name.end());
+    EXPECT_NE(found, cache.end());
+    *(found + static_cast<std::ptrdiff_t>(name.size()) - 2) = '2';
+    const double scale = 20.0;
+    constexpr std::size_t kScaleOffset = 10u + 14u + 4u * sizeof(double);
+    std::memcpy(cache.data() + kScaleOffset, &scale, sizeof(scale));
+    Bytes definition = Definition(DrawingDisplayMode::kShaded, kIdentity);
+    constexpr std::size_t kIdOffset = 24u;
+    constexpr uint8_t kId = 7u;
+    definition[kIdOffset] = kId;
+    if (is_section) {
+      // The history: the assembly, its eight entries and its view.
+      for (int entry = 0; entry < 10; ++entry) {
+        AppendString(definition, "Created");
+        Append(definition, uint32_t{entry == 9 ? kId : 99u});
+        AppendString(definition,
+                     entry == 0 ? "asm-SectionAssembly-1" : "Entry");
+      }
+    }
+    const auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(kKeywords.data()), kKeywords.size()},
+        definition, cache, {}, "List1");
+    // A sheet without any geometry is an error.
+    return sheet.ok() && ColourAt(sheet.value(), place.x + 0.5, place.y + 0.5);
+  };
+  EXPECT_TRUE(is_shaded({0.2, 0.1, 0}, false));
+  // A part of the model is outside.
+  EXPECT_FALSE(is_shaded({1.9, 0.1, 0}, false));
+  // A section does not show the whole model.
+  EXPECT_FALSE(is_shaded({0.2, 0.1, 0}, true));
+}
+
 TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFillWithOldMargin) {
   // The view shows 3.1 x 2.4 of the model around (0.85, 0.4).
   const auto shade = [](double enlargement, double empty_size) {

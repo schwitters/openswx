@@ -9,6 +9,7 @@
 // the model does. The outline is a moDetailCircle_c in Contents/Definition: a
 // circle, a sketched rectangle, a closed chain of lines or a closed spline.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -46,6 +47,10 @@ struct DetailOutline {
   /// relative to `center`. The rectangle around a spline is only roughly that
   /// of the other members.
   std::vector<Vec2> corners = {};
+  /// The rotation of the sketch if it is not that of the view, by rows. It
+  /// leads to the view or, as `DrawingViewPlacement::model_to_view` does, to
+  /// the model.
+  std::optional<std::array<double, 9>> rotation = std::nullopt;
 };
 
 /// Reads the outlines whose center, corners or curve are in the sketch. Leaves

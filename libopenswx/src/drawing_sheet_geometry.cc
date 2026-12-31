@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <numeric>
+#include <optional>
+#include <pugixml.hpp>
+#include <set>
+#include <string_view>
+
 #include "drawing_area_fill.h"
 #include "drawing_broken_view.h"
 #include "drawing_detail_outline.h"
@@ -13,22 +27,8 @@
 #include "drawing_section_views.h"
 #include "drawing_sheet_lists.h"
 #include "drawing_view_documents.h"
+#include "drawing_view_order.h"
 #include "openswx/drawing_geometry.h"
-
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstring>
-#include <iterator>
-#include <limits>
-#include <map>
-#include <numbers>
-#include <numeric>
-#include <optional>
-#include <set>
-#include <string_view>
-
-#include <pugixml.hpp>
 
 namespace openswx {
 namespace {
@@ -1693,10 +1693,9 @@ FacesOfOnlyState(std::span<const FaceTessellation> faces,
   return PlaceFaces(found, faces, components);
 }
 
-// Whether the faces reach beyond every side of the clip rectangle, as those in
-// a cropped view do.
-bool SurroundClipBounds(const DrawingViewPlacement &placement,
-                        std::span<const FaceTessellation> faces) {
+// The rectangle around the faces on the sheet.
+Rect2 BoundsOnSheet(const DrawingViewPlacement& placement,
+                    std::span<const FaceTessellation> faces) {
   Rect2 bounds{{1e9, 1e9}, {-1e9, -1e9}};
   for (const FaceTessellation &face : faces) {
     for (const Vec3 &vertex : face.vertices) {
@@ -1710,9 +1709,28 @@ bool SurroundClipBounds(const DrawingViewPlacement &placement,
       bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y)};
     }
   }
+  return bounds;
+}
+
+// Whether the faces reach beyond every side of the clip rectangle, as those in
+// a cropped view do.
+bool SurroundClipBounds(const DrawingViewPlacement& placement,
+                        std::span<const FaceTessellation> faces) {
+  const Rect2 bounds = BoundsOnSheet(placement, faces);
   const Rect2 &clip = placement.clip_bounds;
   return bounds.min.x <= clip.min.x && bounds.min.y <= clip.min.y &&
          bounds.max.x >= clip.max.x && bounds.max.y >= clip.max.y;
+}
+
+bool IsWithinClipBounds(const DrawingViewPlacement& placement,
+                        std::span<const FaceTessellation> faces) {
+  constexpr double kToleranceM = 1e-4;
+  const Rect2 bounds = BoundsOnSheet(placement, faces);
+  const Rect2& clip = placement.clip_bounds;
+  return !faces.empty() && bounds.min.x >= clip.min.x - kToleranceM &&
+         bounds.min.y >= clip.min.y - kToleranceM &&
+         bounds.max.x <= clip.max.x + kToleranceM &&
+         bounds.max.y <= clip.max.y + kToleranceM;
 }
 
 // The faces of an assembly in one configuration, for a view whose cached edges
@@ -2011,6 +2029,19 @@ FacesOfOnlyPart(std::span<const FaceTessellation> faces,
     found.push_back(face);
   }
   return found;
+}
+
+// Whether the view shows a section assembly. Its faces are not those of the
+// model.
+bool ShowsSectionAssembly(std::span<const uint8_t> definition,
+                          const DrawingViewPlacement& placement) {
+  const auto id = internal::FindViewId(definition, placement);
+  if (!id) return false;
+  const auto sections = internal::ReadSectionViews(definition);
+  return std::any_of(sections.begin(), sections.end(),
+                     [&](const internal::SectionView& section) {
+                       return section.view_id == *id || section.next_id == id;
+                     });
 }
 
 // Whether another shaded view of the same configuration shows more parts.
@@ -2988,13 +3019,17 @@ bool CanBeCroppedOnSheet(const DrawingViewPlacement &view,
          (fit->cut_sides >= 3 || fit->detail_sides >= 2);
 }
 
+bool HasSameScale(const DrawingViewPlacement& view,
+                  const CachedDrawingView& bucket) {
+  return std::abs(view.scale * bucket.scale_denominator - 1.0) < 1e-7;
+}
+
 // The buckets of some cropped views have the default direction instead of that
 // of the view, and all edges of the model.
 bool CanBeCropped(const DrawingViewPlacement &view,
                   const CachedDrawingView &bucket) {
   return !bucket.source_lines.empty() && !IsFlat(bucket) &&
-         bucket.direction.z == 1.0 &&
-         std::abs(view.scale * bucket.scale_denominator - 1.0) < 1e-7 &&
+         bucket.direction.z == 1.0 && HasSameScale(view, bucket) &&
          !MatchesScaleAndDirection(view, bucket) && ReachesInto(view, bucket);
 }
 
@@ -3036,6 +3071,10 @@ bool HasDefaultScale(const DrawingViewPlacement &view,
          FillsClipBounds(view, scaled);
 }
 
+bool IsSection(std::string_view name) {
+  return name.find("-SectionAssembly-") != std::string_view::npos;
+}
+
 // The buckets have the order of the IDs, which is that in which the views were
 // created. Returns the place of each view in it, or in the order of Definition
 // if a view has no ID.
@@ -3057,6 +3096,115 @@ RankViews(std::span<const uint8_t> definition,
   for (std::size_t rank = 0u; rank < views.size(); ++rank)
     ranks[views[rank]] = rank;
   return ranks;
+}
+
+// Gives the bucket to the view.
+void AssignBucket(const DrawingViewPlacement& view,
+                  const KeywordViews& keywords, CachedDrawingView& bucket) {
+  if (CanBeCropped(view, bucket)) KeepModelEdges(bucket);
+  if (!MatchesViewSignature(view, bucket) && CanBeCroppedOnSheet(view, bucket))
+    bucket.on_sheet = true;
+  bucket.name = view.name;
+  bucket.geometry.name = view.name;
+  if (const auto document = keywords.documents.find(view.name);
+      document != keywords.documents.end())
+    bucket.referenced_document = document->second;
+}
+
+// Whether the bucket can have the edges of the view.
+bool CanBelongTo(const DrawingViewPlacement& view,
+                 const CachedDrawingView& bucket) {
+  return MatchesViewSignature(view, bucket) || CanBeCropped(view, bucket) ||
+         CanBeCroppedOnSheet(view, bucket) ||
+         (!IsFlat(bucket) && MatchesScaleAndDirection(view, bucket) &&
+          ReachesInto(view, bucket)) ||
+         HasDefaultScale(view, bucket);
+}
+
+// The class of the alternate positions.
+constexpr std::string_view kOverlayClass = "moOverlayView";
+
+// Puts all alternate positions in front of their view.
+void CollectAlternatePositions(std::span<const uint8_t> definition,
+                               std::vector<DrawingViewPlacement>& placements) {
+  if (std::search(definition.begin(), definition.end(), kOverlayClass.begin(),
+                  kOverlayClass.end()) == definition.end())
+    return;
+  std::vector<std::optional<uint32_t>> ids;
+  for (const DrawingViewPlacement& placement : placements)
+    ids.push_back(internal::FindViewId(definition, placement));
+  internal::MoveAlternatePositions(ids, placements);
+}
+
+// Names the buckets of a cache that has one entry for each view, so that their
+// order tells the view. All edges have to fit then. The sections are left out:
+// their buckets tell the number of the section, and their views have no ID.
+void NameBucketsByOrder(std::span<const std::optional<uint64_t>> entries,
+                        std::span<const uint8_t> definition,
+                        const std::vector<DrawingViewPlacement>& placements,
+                        const KeywordViews& keywords,
+                        std::vector<CachedDrawingView>& buckets) {
+  std::vector<CachedDrawingView*> open_buckets;
+  std::set<std::string> sections;
+  for (const auto& entry : entries) {
+    const auto bucket = std::find_if(
+        buckets.begin(), buckets.end(), [&](const CachedDrawingView& item) {
+          return entry && item.source_offset == *entry;
+        });
+    if (bucket != buckets.end() && IsSection(bucket->name)) {
+      if (!sections.insert(bucket->name).second) return;
+      continue;
+    }
+    open_buckets.push_back(bucket == buckets.end() ? nullptr : &*bucket);
+  }
+  std::vector<DrawingViewPlacement> views;
+  std::vector<std::optional<uint32_t>> ids;
+  for (const DrawingViewPlacement& placement : placements) {
+    if (sections.contains(placement.name)) continue;
+    if (IsSection(placement.name)) return;
+    views.push_back(placement);
+    ids.push_back(internal::FindViewId(definition, placement));
+  }
+  // Without any ID, the order of the views is not known.
+  if (views.size() != open_buckets.size() ||
+      std::none_of(ids.begin(), ids.end(),
+                   [](const auto& id) { return id.value_or(0u) != 0u; }))
+    return;
+
+  std::vector<std::size_t> best;
+  std::size_t most = 0u;
+  for (const auto order :
+       {internal::ViewOrder::kId, internal::ViewOrder::kDefinition}) {
+    const auto sorted = internal::SortViews(views, ids, order);
+    if (!sorted) return;
+    std::size_t matches = 0u;
+    bool fits = true;
+    for (std::size_t i = 0u; i < sorted->size(); ++i) {
+      const CachedDrawingView* const bucket = open_buckets[i];
+      if (bucket == nullptr || bucket->source_lines.empty()) continue;
+      const DrawingViewPlacement& view = views[(*sorted)[i]];
+      fits &= CanBelongTo(view, *bucket) ||
+              (IsFlat(*bucket) && HasSameScale(view, *bucket));
+      matches += MatchesViewSignature(view, *bucket) ? 1u : 0u;
+    }
+    if (fits && (best.empty() || matches > most)) {
+      best = *sorted;
+      most = matches;
+    }
+  }
+  for (std::size_t i = 0u; i < best.size(); ++i) {
+    CachedDrawingView* const bucket = open_buckets[i];
+    if (bucket == nullptr) continue;
+    const DrawingViewPlacement& view = views[best[i]];
+    if (IsFlat(*bucket)) {
+      // Flat edges are those of a flat model, or on the sheet. If both are
+      // possible or none, the other views have to tell.
+      const bool is_on_sheet = FitOnSheet(view, *bucket).has_value();
+      if (is_on_sheet == MatchesViewSignature(view, *bucket)) continue;
+      bucket->on_sheet = is_on_sheet;
+    }
+    AssignBucket(view, keywords, *bucket);
+  }
 }
 
 // The known views that have to confirm the order of the others.
@@ -3117,13 +3265,7 @@ MatchBetweenKnownViews(const std::vector<CachedDrawingView> &buckets,
     const auto fits = [&](std::size_t bucket, std::size_t view) {
       return !is_left_out(buckets[bucket]) &&
              !buckets[bucket].source_lines.empty() &&
-             (MatchesViewSignature(placements[view], buckets[bucket]) ||
-              CanBeCropped(placements[view], buckets[bucket]) ||
-              CanBeCroppedOnSheet(placements[view], buckets[bucket]) ||
-              (!IsFlat(buckets[bucket]) &&
-               MatchesScaleAndDirection(placements[view], buckets[bucket]) &&
-               ReachesInto(placements[view], buckets[bucket])) ||
-              HasDefaultScale(placements[view], buckets[bucket]));
+             CanBelongTo(placements[view], buckets[bucket]);
     };
     // Hidden views have no bucket, and shaded ones can lack it.
     std::vector<std::size_t> open;
@@ -3271,19 +3413,8 @@ ResolveViewBuckets(std::span<const uint8_t> definition,
   std::vector<std::string> by_order;
   for (const ViewMatch &match : matches) {
     CachedDrawingView &bucket = buckets[match.bucket];
-    const std::string &name = placements[match.view].name;
-    if (CanBeCropped(placements[match.view], bucket))
-      KeepModelEdges(bucket);
-    if (!MatchesViewSignature(placements[match.view], bucket) &&
-        CanBeCroppedOnSheet(placements[match.view], bucket))
-      bucket.on_sheet = true;
-    bucket.name = name;
-    bucket.geometry.name = name;
-    if (const auto document = keywords.documents.find(name);
-        document != keywords.documents.end())
-      bucket.referenced_document = document->second;
-    if (match.by_order)
-      by_order.push_back(name);
+    AssignBucket(placements[match.view], keywords, bucket);
+    if (match.by_order) by_order.push_back(bucket.name);
   }
   return by_order;
 }
@@ -3645,7 +3776,6 @@ DrawingGeometryReader::ReadViewPlacements(
 
   // An alternate position is an object within the view that it belongs to. The
   // placement of that view follows those of its alternate positions.
-  constexpr std::string_view kOverlayClass = "moOverlayView";
   const auto overlay_class =
       std::search(definition.begin(), definition.end(), kOverlayClass.begin(),
                   kOverlayClass.end());
@@ -3885,6 +4015,12 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     }
     placements = std::move(parsed_placements).value();
     internal::ResolveSectionBuckets(definition, placements, buckets);
+    const auto entries = internal::FindViewEntries(vb_lists);
+    if (entries.size() == placements.size()) {
+      CollectAlternatePositions(definition, placements);
+      NameBucketsByOrder(entries, definition, placements, *keyword_views,
+                         buckets);
+    }
     NamePiecesByComponents(buckets, placements);
     NameModelsByComponents(buckets, placements);
     views_by_order =
@@ -4153,6 +4289,24 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
             std::string_view(file).substr(0u, file.rfind('.')));
         if (SurroundClipBounds(placement, cropped))
           model_faces = std::move(cropped);
+      }
+      // The rectangle can be larger than the model: it also includes the
+      // alternate positions and, in some versions, hidden components.
+      if (model_faces.empty() && !has_edges &&
+          placement.display_mode == DrawingDisplayMode::kShaded &&
+          outlined == outlined_views.end() &&
+          !ShowsSectionAssembly(definition, placement) &&
+          !HidesParts(definition, placements, placement,
+                      keyword_views->documents,
+                      keyword_views->configurations)) {
+        const std::string_view file =
+            ValueOfView(keyword_views->documents, placement);
+        std::vector<FaceTessellation> only = FacesOfConfiguration(
+            face_tessellations, components, file,
+            ValueOfView(keyword_views->configurations, placement),
+            has_one_configuration(file));
+        if (IsWithinClipBounds(*whole_view, only))
+          model_faces = std::move(only);
       }
       // Which parts a view hides is not known.
       if (!has_edges && !placement.clip_polygon.empty() &&

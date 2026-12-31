@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
-#include "openswx/drawing_geometry.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,6 +9,8 @@
 #include <optional>
 #include <set>
 #include <string_view>
+
+#include "drawing_view_order.h"
 
 namespace openswx {
 namespace {
@@ -435,6 +435,22 @@ std::optional<std::size_t> FindFirstClass(std::span<const uint8_t> data) {
   return std::nullopt;
 }
 
+// Finds the buckets behind the declaration of their class.
+std::vector<std::size_t> FindBucketStarts(std::span<const uint8_t> data,
+                                          std::size_t first) {
+  std::vector<std::size_t> starts = {first};
+  const auto repeated_class = FindRepeatedClassToken(data, first);
+  for (std::size_t offset = first; offset + 44u <= data.size(); ++offset) {
+    if (data[offset] == repeated_class[0] &&
+        data[offset + 1u] == repeated_class[1] &&
+        ValidBucketHeader(data, offset + 2u)) {
+      starts.push_back(offset + 2u);
+      ++offset;
+    }
+  }
+  return starts;
+}
+
 Vec3 Cross(Vec3 left, Vec3 right) {
   return {left.y * right.z - left.z * right.y,
           left.z * right.x - left.x * right.z,
@@ -457,6 +473,21 @@ Vec2 Project(Vec3 point, Vec3 horizontal, Vec3 vertical, double scale) {
 
 } // namespace
 
+std::vector<std::optional<uint64_t>> internal::FindViewEntries(
+    std::span<const uint8_t> vb_lists) {
+  constexpr std::size_t kCountBytes = 4u, kEmptyBytes = 2u;
+  const auto first_class = FindFirstClass(vb_lists);
+  if (!first_class) return {};
+  std::vector<std::optional<uint64_t>> entries((*first_class - kCountBytes) /
+                                               kEmptyBytes);
+  const std::size_t first =
+      *first_class + kClassMarker.size() + 2u +
+      ReadU16Le(vb_lists, *first_class + kClassMarker.size());
+  for (const std::size_t start : FindBucketStarts(vb_lists, first))
+    entries.emplace_back(start);
+  return entries;
+}
+
 Result<std::vector<CachedDrawingView>>
 DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
   const auto first_class = FindFirstClass(data);
@@ -474,17 +505,8 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
         "VBLists does not declare uiViewBucket_c first");
   }
 
-  std::vector<std::size_t> starts = {name_offset + class_length};
-  const auto repeated_class = FindRepeatedClassToken(data, starts.front());
-  for (std::size_t offset = starts.front(); offset + 44u <= data.size();
-       ++offset) {
-    if (data[offset] == repeated_class[0] &&
-        data[offset + 1u] == repeated_class[1] &&
-        ValidBucketHeader(data, offset + 2u)) {
-      starts.push_back(offset + 2u);
-      ++offset;
-    }
-  }
+  const std::vector<std::size_t> starts =
+      FindBucketStarts(data, name_offset + class_length);
   if (!ValidBucketHeader(data, starts.front())) {
     return Result<std::vector<CachedDrawingView>>::Err(
         "First uiViewBucket_c header is invalid");

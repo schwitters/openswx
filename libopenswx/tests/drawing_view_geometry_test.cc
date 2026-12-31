@@ -3949,6 +3949,36 @@ bool HasLineFrom(const DrawingSheetGeometry &sheet, double x) {
                      });
 }
 
+// The entries of the cache have the order of the IDs, not that of the views.
+TEST(DrawingViewGeometryTest, NamesEntriesByIdIfEachViewHasOne) {
+  constexpr std::size_t kIdOffset = 16u;
+  constexpr std::array<double, 9> kFront = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  auto definition = PlacementFixture("V", kFront, 0.1);
+  auto other = PlacementFixture("W", kFront, 0.5);
+  definition[kIdOffset] = 20u;
+  other[kIdOffset] = 10u;
+  definition.insert(definition.end(), other.begin(), other.end());
+  auto cache = UnnamedBucketFixture();
+  AppendUnnamedBucket(cache, 0.5, 0.6);
+  const auto draw = [&] {
+    return DrawingGeometryReader::ReadCachedSheet(
+        XmlBytes(std::string(kTwoViews)), definition, cache, {}, "A");
+  };
+  const auto result = draw();
+  ASSERT_TRUE(result.ok()) << result.error();
+  EXPECT_TRUE(result.value().views_without_edges.empty());
+  EXPECT_TRUE(result.value().views_matched_by_order.empty());
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.15));
+  EXPECT_TRUE(HasLineFrom(result.value(), 0.52));
+
+  // An entry that no view can have disproves the order.
+  AppendUnnamedBucket(cache, 0.5, 0.6, 3.0);
+  const auto more = draw();
+  ASSERT_TRUE(more.ok()) << more.error();
+  EXPECT_FALSE(more.value().views_matched_by_order.empty() &&
+               more.value().views_without_edges.empty());
+}
+
 TEST(DrawingViewGeometryTest, MatchesEqualViewsInTheOrderOfTheirIds) {
   constexpr std::size_t kIdOffset = 16u;
   auto definition = PlacementFixture("V", {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0.1);

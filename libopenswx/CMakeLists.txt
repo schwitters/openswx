@@ -59,6 +59,7 @@ add_library(openswx STATIC
   src/drawing_sheet_geometry.cc
   src/drawing_sheet_lists.cc
   src/drawing_view_geometry.cc
+  src/drawing_view_order.cc
   src/drawing_weldment_table_geometry.cc
   src/drawing_section_hatch.cc
   src/drawing_probe.cc
@@ -132,6 +133,7 @@ if(BUILD_TESTING)
     tests/drawing_section_hatch_test.cc
     tests/drawing_shading_test.cc
     tests/drawing_view_geometry_test.cc
+    tests/drawing_view_order_test.cc
     tests/dimension_references_test.cc
     tests/mates_test.cc
     tests/modern_parser_test.cc
