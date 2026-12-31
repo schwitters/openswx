@@ -121,6 +121,28 @@ bool ReadEntries(const NumberedStream& stream, const ComponentChains* chains,
   return true;
 }
 
+struct Lists {
+  /// That of their class among the declarations.
+  std::size_t index = 0;
+  std::vector<Place> places;
+};
+
+// @return Nothing if there is no such class or if its number is not known.
+std::optional<Lists> FindLists(const NumberedStream& stream) {
+  const auto declared = std::ranges::find(stream.declarations, kListClass,
+                                          &ClassDeclaration::name);
+  if (declared == stream.declarations.end() || stream.classes.ranges.empty())
+    return std::nullopt;
+  Lists lists{
+      .index = static_cast<std::size_t>(declared - stream.declarations.begin()),
+      .places = {}};
+  for (std::size_t at = declared->begin; at + kTagSize < stream.data.size();
+       ++at)
+    if (const auto place = ReadPlace(stream, lists.index, at))
+      lists.places.push_back(*place);
+  return lists;
+}
+
 }  // namespace
 
 bool ChangesComponents(std::string_view class_name) {
@@ -128,29 +150,20 @@ bool ChangesComponents(std::string_view class_name) {
          class_name == "moRevCut_c" || class_name == "moHoleWzd_c";
 }
 
+std::optional<uint32_t> FindChainClass(const NumberedStream& features) {
+  const auto lists = FindLists(features);
+  return lists ? FindChainClass(features, lists->index, lists->places)
+               : std::nullopt;
+}
+
 std::vector<AffectedList> ReadAffectedComponents(
-    const NumberedStream& configuration, const NumberedStream& features,
-    const std::vector<StoredComponent>& components) {
-  const auto declared = std::ranges::find(features.declarations, kListClass,
-                                          &ClassDeclaration::name);
-  if (declared == features.declarations.end() ||
-      features.classes.ranges.empty())
-    return {};
-  const auto index =
-      static_cast<std::size_t>(declared - features.declarations.begin());
-  std::vector<Place> places;
-  for (std::size_t at = declared->begin; at + kTagSize < features.data.size();
-       ++at)
-    if (const auto place = ReadPlace(features, index, at))
-      places.push_back(*place);
-  const auto chain_class = FindChainClass(features, index, places);
-  std::optional<ComponentChains> chains;
-  if (chain_class)
-    chains.emplace(configuration, features, components, *chain_class);
+    const NumberedStream& features, const ComponentChains* chains) {
   std::vector<AffectedList> result;
-  for (const auto& place : places) {
+  const auto lists = FindLists(features);
+  if (!lists) return result;
+  for (const auto& place : lists->places) {
     AffectedList list{.begin = place.begin, .affected = {}};
-    if (ReadEntries(features, chains ? &*chains : nullptr, place, list))
+    if (ReadEntries(features, chains, place, list))
       result.push_back(std::move(list));
   }
   return result;

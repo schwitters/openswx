@@ -24,8 +24,11 @@ namespace openswfeat::internal {
 class ParentReader {
  public:
   /// The parameters have to outlive the reader.
+  ///
+  /// @param chains Of an assembly, or null.
   ParentReader(std::span<const uint8_t> data, const StreamClasses& classes,
-               const FaceReader& faces);
+               const FaceReader& faces,
+               const ComponentChains* chains = nullptr);
 
   /// @param known The features in front of this one. It cannot refer to others.
   /// @param begin Where the text with the name of the feature is.
@@ -34,7 +37,8 @@ class ParentReader {
   [[nodiscard]] std::vector<ParentReference> Read(
       std::span<const Feature> known, std::size_t begin, std::size_t end) const;
 
-  /// Reads the face or plane that a plane sketch is on.
+  /// Reads the face or plane that a plane sketch is on. In an assembly, it can
+  /// be in a component.
   ///
   /// @param known, begin, end As above.
   /// @return Nothing if it cannot be read for certain. ParentReference::face is
@@ -57,9 +61,14 @@ class ParentReader {
                                          std::size_t end) const;
 
  private:
+  [[nodiscard]] std::optional<ParentReference> ToPlaneOfComponent(
+      std::span<const Feature> known, StoredReference stored,
+      bool is_face) const;
+
   std::span<const uint8_t> data_;
   const StreamClasses& classes_;
   const FaceReader& faces_;
+  const ComponentChains* chains_;
   TagFinder tags_;
 };
 

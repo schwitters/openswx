@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 #include "class_numbers.h"
 #include "object_stream.h"
@@ -16,6 +17,10 @@
 //   39 bytes, 16 bytes 0xff, 20 zeros
 //
 // The highest bit of the u32 is set for an edge whose side is reversed.
+//
+// A reference to something in a component of an assembly has a
+// moChainComponent_c, see component_chain.h, and 40 bytes instead of the tag,
+// the u32 and the 39 bytes.
 //
 // Newer files continue with u16 version, u16 zero. A reference to a feature
 // then has its number and time. One to a part of a body has a list of faces
@@ -145,15 +150,68 @@ std::vector<std::size_t> FindReferenceEnds(std::span<const uint8_t> data) {
   return result;
 }
 
+namespace {
+
+bool HasOnesAndZeros(Cursor in) {
+  constexpr std::size_t kOnes = 4, kZeros = 20;
+  for (std::size_t i = 0; i < kOnes; ++i)
+    if (in.U32() != 0xffffffff) return false;
+  in.Zeros(kZeros);
+  return in.ok();
+}
+
+// The end of the fields that all references have, and what is in front of it.
+struct FoundFields {
+  std::size_t end = 0;
+  bool is_flipped = false;
+  bool is_in_component = false;
+  std::optional<ComponentPath> component;
+  std::size_t component_at = 0;
+};
+
+// Finds the fields of the references to something in a component.
+void FindFieldsInComponents(std::span<const uint8_t> stream, std::size_t begin,
+                            const ComponentChains& chains,
+                            std::vector<FoundFields>& result) {
+  constexpr std::size_t kFieldsSize = 40, kOnesAndZerosSize = 36;
+  for (std::size_t at = begin; at + kTagSize < stream.size(); ++at) {
+    Cursor in(stream, at);
+    auto component = chains.Read(in);
+    in.Skip(kFieldsSize);
+    if (!in.ok() || !HasOnesAndZeros(in)) continue;
+    result.push_back({.end = in.at() + kOnesAndZerosSize - begin,
+                      .is_flipped = false,
+                      .is_in_component = true,
+                      .component = std::move(component),
+                      .component_at = at});
+  }
+}
+
+}  // namespace
+
 std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
                                             const FaceReader& reader,
-                                            std::size_t begin,
-                                            std::size_t end) {
+                                            std::size_t begin, std::size_t end,
+                                            const ComponentChains* chains) {
   constexpr std::size_t kMaxFacesOffset = 100;
   const auto stream = data.first(std::min(end, data.size()));
   begin = std::min(begin, stream.size());
   data = stream.subspan(begin);
-  const auto ends = FindReferenceEnds(data);
+  std::vector<FoundFields> found;
+  for (const std::size_t fields_end : FindReferenceEnds(data))
+    found.push_back(
+        {.end = fields_end,
+         .is_flipped =
+             (U32At(data, fields_end - kReferenceFieldsSize) & kFlipped) != 0,
+         .is_in_component = false,
+         .component = {},
+         .component_at = 0});
+  if (chains != nullptr) {
+    FindFieldsInComponents(stream, begin, *chains, found);
+    std::ranges::sort(found, {}, &FoundFields::end);
+  }
+  std::vector<std::size_t> ends;
+  for (const auto& fields : found) ends.push_back(fields.end);
   std::vector<StoredReference> result;
   for (std::size_t i = 0; i < ends.size(); ++i) {
     // Fields of the next reference must not be taken.
@@ -187,9 +245,11 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
         reference.point_end = reference.fields_end + stored->end;
       }
     }
-    reference.is_flipped =
-        (U32At(data, ends[i] - kReferenceFieldsSize) & kFlipped) != 0;
-    result.push_back(reference);
+    reference.is_flipped = found[i].is_flipped;
+    reference.is_in_component = found[i].is_in_component;
+    reference.component = std::move(found[i].component);
+    reference.component_at = found[i].component_at;
+    result.push_back(std::move(reference));
   }
   return result;
 }

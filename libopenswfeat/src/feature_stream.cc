@@ -765,13 +765,60 @@ ConfigurationObjects ReadConfigurationObjects(std::span<const uint8_t> data) {
   return result;
 }
 
+// What is needed to read the components that an assembly refers to.
+class AssemblyObjects {
+ public:
+  /// The parameters have to outlive the object.
+  ///
+  /// @param name_tag That of the objects with a name.
+  AssemblyObjects(const NumberedStream& features,
+                  std::span<const uint8_t> configuration_data,
+                  uint32_t name_tag);
+  AssemblyObjects(const AssemblyObjects&) = delete;
+  AssemblyObjects& operator=(const AssemblyObjects&) = delete;
+
+  /// Null in a part, and if nothing is known about them.
+  [[nodiscard]] const ComponentChains* chains() const {
+    return chains_ ? &*chains_ : nullptr;
+  }
+
+ private:
+  std::vector<ClassDeclaration> declarations_;
+  ResolvedClasses classes_;
+  std::vector<StoredComponent> components_;
+  std::optional<ComponentChains> chains_;
+};
+
+AssemblyObjects::AssemblyObjects(const NumberedStream& features,
+                                 std::span<const uint8_t> configuration_data,
+                                 uint32_t name_tag) {
+  const auto chain_class = FindChainClass(features);
+  if (!chain_class) return;
+  declarations_ = FindDeclarations(configuration_data);
+  const auto named =
+      std::ranges::find(declarations_, "moNodeName_c", &ClassDeclaration::name);
+  // Each class in front of that of the names has one object.
+  const auto before = 2 * (named - declarations_.begin());
+  const uint32_t name_class = name_tag & ~kClassFlag;
+  if (named != declarations_.end() && name_class > before) {
+    const TagFinder tags(configuration_data, declarations_);
+    const auto objects = CollectObjects(
+        FindNamedObjects(configuration_data, tags, name_tag), declarations_);
+    classes_ =
+        ResolveConfigurationClasses(configuration_data, declarations_, objects,
+                                    static_cast<uint32_t>(name_class - before));
+  }
+  components_ = ReadComponents(configuration_data, {});
+  chains_.emplace(NumberedStream{configuration_data, declarations_, classes_},
+                  features, components_, *chain_class);
+}
+
 // Finds what the features of an assembly change.
 //
-// @param name_tag That of the objects with a name.
+// @param chains Null if nothing refers to a component.
 // @param stored The features in the order of the stream.
 void ReadComponentsOfFeatures(const NumberedStream& stream,
-                              std::span<const uint8_t> configuration_data,
-                              uint32_t name_tag,
+                              const ComponentChains* chains,
                               const std::vector<StoredFeature>& stored,
                               FeatureStream& result) {
   // Parts do not have it.
@@ -779,24 +826,7 @@ void ReadComponentsOfFeatures(const NumberedStream& stream,
         return declaration.name == "moAsmFeatData_c";
       }))
     return;
-  auto declarations = FindDeclarations(configuration_data);
-  const auto named =
-      std::ranges::find(declarations, "moNodeName_c", &ClassDeclaration::name);
-  ResolvedClasses classes;
-  // Each class in front of that of the names has one object.
-  const auto before = 2 * (named - declarations.begin());
-  const uint32_t name_class = name_tag & ~kClassFlag;
-  if (named != declarations.end() && name_class > before) {
-    const TagFinder tags(configuration_data, declarations);
-    const auto objects = CollectObjects(
-        FindNamedObjects(configuration_data, tags, name_tag), declarations);
-    classes =
-        ResolveConfigurationClasses(configuration_data, declarations, objects,
-                                    static_cast<uint32_t>(name_class - before));
-  }
-  const auto lists =
-      ReadAffectedComponents({configuration_data, declarations, classes},
-                             stream, ReadComponents(configuration_data, {}));
+  const auto lists = ReadAffectedComponents(stream, chains);
   std::map<std::size_t, std::vector<const AffectedList*>> by_feature;
   for (const auto& list : lists) {
     auto next =
@@ -1088,9 +1118,10 @@ void CompleteSimpleHoles(FeatureStream& result) {
 void CompleteHoles(std::span<const uint8_t> data, const StreamClasses& classes,
                    const FaceReader& faces,
                    const HoleSpecifications& specifications,
+                   const ComponentChains* chains,
                    const std::vector<StoredFeature>& stored,
                    FeatureStream& result) {
-  const ParentReader reader(data, classes, faces);
+  const ParentReader reader(data, classes, faces, chains);
   for (std::size_t index = 0; index < result.features.size(); ++index) {
     auto& feature = result.features[index];
     if (!feature.hole) continue;
@@ -1812,10 +1843,12 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadParents(data, stream_classes, faces, stored, result);
   ReadSketches(data, stream_classes, faces, named.parameters, stored,
                of_equations, result);
-  CompleteHoles(data, stream_classes, faces, specifications, stored, result);
+  const NumberedStream numbered{data, declarations, classes};
+  const AssemblyObjects assembly(numbered, configuration_data, *name_tag);
+  ReadComponentsOfFeatures(numbered, assembly.chains(), stored, result);
+  CompleteHoles(data, stream_classes, faces, specifications, assembly.chains(),
+                stored, result);
   CompleteSimpleHoles(result);
-  ReadComponentsOfFeatures({data, declarations, classes}, configuration_data,
-                           *name_tag, stored, result);
   return result;
 }
 

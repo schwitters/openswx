@@ -110,6 +110,7 @@ if(BUILD_TESTING)
   find_package(ZLIB REQUIRED)
   add_executable(libopenswfeat_tests
     tests/affected_component_test.cc
+    tests/component_reference_test.cc
     tests/body_operation_test.cc
     tests/body_test.cc
     tests/class_proof_test.cc

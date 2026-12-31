@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <iterator>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 
+#include "affected_component_stream.h"
 #include "edge_stream.h"
 #include "reference_stream.h"
 
@@ -87,6 +90,9 @@ ParentTypes Common(const ParentTypes& a, const ParentTypes& b) {
 ParentTypes FindTypesByComponent(const StreamClasses& classes,
                                  const TagFinder& tags,
                                  const StoredReference& stored) {
+  if (stored.is_in_component)
+    return FindTypes(classes, tags.EndingAt(stored.component_at),
+                     kComponentClasses, IsComponentClass);
   const auto last = tags.EndingAt(stored.fields_end - kReferenceFieldsSize);
   const auto component = last ? tags.EndingAt(last->begin) : std::nullopt;
   return FindTypes(classes, component, kComponentClasses, IsComponentClass);
@@ -123,6 +129,55 @@ bool ResolveFace(std::span<const Feature> known, std::vector<FaceStep>& face) {
     if (const auto* feature = FindFeature(known, step.feature_id))
       step.feature_index = static_cast<std::size_t>(feature - known.data());
   return !face.empty() && face.front().feature_index.has_value();
+}
+
+enum class FeatureOwner { kUnknown, kAssembly, kComponent };
+
+// Whether steps of faces have the number of this feature with another time. In
+// front of the number is that of the document.
+bool HasOtherTime(std::span<const uint8_t> data, const FaceStep& step) {
+  constexpr std::size_t kTagAndDocument = 4;
+  constexpr std::chrono::sys_seconds kFirst =
+      std::chrono::sys_days{std::chrono::year{1993} / 1 / 1};
+  constexpr std::chrono::sys_seconds kLast =
+      std::chrono::sys_days{std::chrono::year{2100} / 1 / 1};
+  for (std::size_t at = 0; at + kTagAndDocument < data.size(); ++at) {
+    Cursor in(data, at);
+    const uint32_t tag = in.U16(), document = in.U16();
+    if (tag <= kClassFlag || tag == kNewClass || document == 0 ||
+        document > kClassFlag || in.U32() != step.feature_id.value)
+      continue;
+    const std::chrono::sys_seconds time{std::chrono::seconds{in.U32()}};
+    if (in.ok() && time >= kFirst && time < kLast && time != step.time)
+      return true;
+  }
+  return false;
+}
+
+// Finds out whose feature has made a face of a component. The number does not
+// tell it, because both documents count their own features. The assembly has
+// only made the face if it can change the component.
+FeatureOwner FindOwner(std::span<const uint8_t> data,
+                       std::span<const Feature> known, const FaceStep& step,
+                       const ComponentPath& component) {
+  const auto* feature = FindFeature(known, step.feature_id);
+  if (feature == nullptr) return FeatureOwner::kComponent;
+  if (!feature->affected_components) {
+    const auto& name = feature->class_name;
+    const bool can_change = name.empty() || ChangesComponents(name) ||
+                            name.find("Pattern") != std::string::npos;
+    return can_change ? FeatureOwner::kUnknown : FeatureOwner::kComponent;
+  }
+  const bool is_in_scope = std::ranges::any_of(
+      feature->affected_components->components,
+      [&component](const AffectedComponent& affected) {
+        return affected.path.size() <= component.size() &&
+               std::equal(affected.path.begin(), affected.path.end(),
+                          component.begin());
+      });
+  if (!is_in_scope) return FeatureOwner::kComponent;
+  return HasOtherTime(data, step) ? FeatureOwner::kUnknown
+                                  : FeatureOwner::kAssembly;
 }
 
 // The types that the class of a feature allows.
@@ -180,10 +235,12 @@ bool HasParents(std::string_view class_name) {
 
 ParentReader::ParentReader(std::span<const uint8_t> data,
                            const StreamClasses& classes,
-                           const FaceReader& faces)
+                           const FaceReader& faces,
+                           const ComponentChains* chains)
     : data_(data),
       classes_(classes),
       faces_(faces),
+      chains_(chains),
       tags_(data, classes.declarations) {}
 
 ParentType ParentReader::FindType(const StoredReference& stored) const {
@@ -226,12 +283,43 @@ std::vector<ParentReference> ParentReader::Read(std::span<const Feature> known,
   return result;
 }
 
+// The features of a component are not known here. So a face needs its steps,
+// and a plane the class of its reference.
+std::optional<ParentReference> ParentReader::ToPlaneOfComponent(
+    std::span<const Feature> known, StoredReference stored,
+    bool is_face) const {
+  if (!stored.component || stored.component->empty()) return {};
+  ParentReference result;
+  if (is_face) {
+    if (stored.face.empty()) return {};
+    const auto owner =
+        FindOwner(data_, known, stored.face.front(), *stored.component);
+    if (owner == FeatureOwner::kUnknown) return {};
+    if (owner == FeatureOwner::kAssembly && !ResolveFace(known, stored.face))
+      return {};
+    result.type = ParentType::kFace;
+    result.is_feature_in_component = owner == FeatureOwner::kComponent;
+    result.feature_id = stored.face.front().feature_id;
+    result.face = std::move(stored.face);
+  } else {
+    if (stored.is_on_body || !stored.feature_number ||
+        OnlyType(FindTypesByComponent(classes_, tags_, stored)) !=
+            ParentType::kFeature)
+      return {};
+    result.type = ParentType::kFeature;
+    result.is_feature_in_component = true;
+    result.feature_id = FeatureId{*stored.feature_number};
+  }
+  result.component = std::move(*stored.component);
+  return result;
+}
+
 // The references of a sketch to other geometry come first. A sketch on a face
 // then has one without a feature and one to the face. One on a plane has only
 // that to the plane.
 std::optional<ParentReference> ParentReader::ReadSketchPlane(
     std::span<const Feature> known, std::size_t begin, std::size_t end) const {
-  auto references = FindReferences(data_, faces_, begin, end);
+  auto references = FindReferences(data_, faces_, begin, end, chains_);
   if (references.empty()) return {};
   auto& last = references.back();
   const auto is_mark = [](const StoredReference& reference) {
@@ -239,11 +327,24 @@ std::optional<ParentReference> ParentReader::ReadSketchPlane(
     return !reference.is_on_body &&
            reference.feature_number.value_or(kNoFeature) == kNoFeature;
   };
-  if (references.size() > 1 && is_mark(references[references.size() - 2])) {
+  const auto* mark =
+      references.size() > 1 && is_mark(references[references.size() - 2])
+          ? &references[references.size() - 2]
+          : nullptr;
+  if (mark != nullptr) {
     if (!last.is_on_body) return {};
     // Of a body, only a face can have a sketch. The type is often not certain.
     const auto type = FindTypeOnBody(data_, classes_, tags_, last);
     if (type != ParentType::kFace && type != ParentType::kUnknown) return {};
+  }
+  if (last.is_in_component) {
+    // The mark can be for the assembly.
+    if (mark != nullptr && mark->is_in_component &&
+        mark->component != last.component)
+      return {};
+    return ToPlaneOfComponent(known, std::move(last), mark != nullptr);
+  }
+  if (mark != nullptr) {
     auto face = ToFaceReference(known, std::move(last));
     if (!face.feature_id) return {};
     return face;

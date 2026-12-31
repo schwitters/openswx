@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "class_numbers.h"
+#include "component_chain.h"
 #include "face_reader.h"
 #include "openswfeat/extrusion.h"
 
@@ -41,6 +42,13 @@ struct StoredReference {
   /// Steps of the first face, without FaceStep::feature_index. Empty if they
   /// cannot be read for certain.
   std::vector<FaceStep> face;
+  /// It refers to something in a component of the assembly. The features are
+  /// those of its document then, and `is_flipped` is not known.
+  bool is_in_component = false;
+  /// Absent if it is not certain, and if there is none.
+  std::optional<ComponentPath> component;
+  /// Where the moChainComponent_c is. Only if there is a component.
+  std::size_t component_at = 0;
 };
 
 /// Whether a feature with this end has a reference.
@@ -55,9 +63,12 @@ struct StoredReference {
     const StoredReference& stored, EndCondition condition);
 
 /// Finds the references in a part of the stream, in their order.
+///
+/// @param chains Of an assembly. Without them, references to something in a
+/// component are missing.
 [[nodiscard]] std::vector<StoredReference> FindReferences(
     std::span<const uint8_t> data, const FaceReader& reader, std::size_t begin,
-    std::size_t end);
+    std::size_t end, const ComponentChains* chains = nullptr);
 
 /// Where the objects of a reference to a part of a body begin.
 [[nodiscard]] std::optional<std::size_t> FindReferenceBegin(

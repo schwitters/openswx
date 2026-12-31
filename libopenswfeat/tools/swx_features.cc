@@ -315,6 +315,11 @@ void PrintParent(const Feature& feature, const char* label,
     std::cout << "\t" << FaceText(parent.edge->first_face) << "\t"
               << FaceText(parent.edge->second_face);
   if (const auto& point = parent.point) std::cout << "\t" << VectorText(*point);
+  if (!parent.component.empty()) {
+    std::cout << (parent.is_feature_in_component ? "\tin " : "\ton ");
+    for (std::size_t i = 0; i < parent.component.size(); ++i)
+      std::cout << (i > 0 ? "/" : "") << parent.component[i].name;
+  }
   std::cout << "\n";
 }
 

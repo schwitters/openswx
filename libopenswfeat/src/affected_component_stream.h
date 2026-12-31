@@ -39,8 +39,12 @@ struct AffectedList {
 /// @param configuration The stream `Contents/Config-N`.
 /// @param features The stream behind it.
 [[nodiscard]] std::vector<AffectedList> ReadAffectedComponents(
-    const NumberedStream& configuration, const NumberedStream& features,
-    const std::vector<StoredComponent>& components);
+    const NumberedStream& features, const ComponentChains* chains);
+
+/// @return Number of the class moChainComponent_c. Nothing if no list has a
+/// component.
+[[nodiscard]] std::optional<uint32_t> FindChainClass(
+    const NumberedStream& features);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_AFFECTED_COMPONENT_STREAM_H_

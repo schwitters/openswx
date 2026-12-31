@@ -318,13 +318,18 @@ Json ToJson(const openswfeat::Edge& edge) {
 
 // Has the same members for all types.
 Json ToJson(const openswfeat::ParentReference& parent) {
-  return {
+  Json json{
       {"type", ToString(parent.type)},
       {"feature",
        parent.feature_id ? Json(parent.feature_id->value) : Json(nullptr)},
       {"face", parent.face.empty() ? Json(nullptr) : ListToJson(parent.face)},
       {"edge", OptionalToJson(parent.edge)},
       {"point", OptionalToJson(parent.point)}};
+  if (!parent.component.empty()) {
+    json["component"] = ListToJson(parent.component);
+    json["feature_in_component"] = parent.is_feature_in_component;
+  }
+  return json;
 }
 
 Json ToJson(const openswfeat::ReplacedEdges& replaced) {
@@ -1044,6 +1049,8 @@ void AddNodes(const openswfeat::ReplacedEdges& replaced,
 
 void AddNodes(const openswfeat::ParentReference& parent,
               const std::vector<PartFace>& faces, Json& json) {
+  // The faces are those of this document.
+  if (!parent.component.empty()) return;
   if (!parent.face.empty()) AddNodes(parent.face, faces, json);
   if (parent.edge) AddNodes(*parent.edge, faces, json["edge"]);
 }

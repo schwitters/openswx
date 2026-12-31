@@ -201,6 +201,7 @@ TEST(FeatureJsonTest, WritesHoles) {
   EXPECT_EQ(json["size"], "M6");
   EXPECT_EQ(json["end"], "through all");
   EXPECT_EQ(json["start"]["feature"], 7);
+  EXPECT_FALSE(json["start"].contains("component"));
   const Json& dimensions = json["dimensions"];
   EXPECT_EQ(dimensions["diameter"], 0.5);
   EXPECT_TRUE(dimensions["depth"].is_null());
@@ -208,6 +209,20 @@ TEST(FeatureJsonTest, WritesHoles) {
             Json({{"diameter", 1.0}, {"depth", 0.25}}));
   EXPECT_EQ(dimensions["head_clearance"]["included"], true);
   EXPECT_TRUE(dimensions["slot_length"].is_null());
+}
+
+TEST(FeatureJsonTest, WritesTheComponentOfAReference) {
+  Feature feature;
+  feature.hole = openswfeat::Hole{};
+  feature.hole->start =
+      openswfeat::ParentReference{.type = openswfeat::ParentType::kFeature,
+                                  .feature_id = FeatureId{7},
+                                  .component = {{FeatureId{24}, "plate-1"}},
+                                  .is_feature_in_component = true};
+  const Json json = FeatureJson(feature)["hole"]["start"];
+  EXPECT_EQ(json["component"],
+            Json::parse(R"([{"id": 24, "name": "plate-1"}])"));
+  EXPECT_EQ(json["feature_in_component"], true);
 }
 
 TEST(FeatureJsonTest, WritesParents) {

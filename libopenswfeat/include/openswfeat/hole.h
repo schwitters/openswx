@@ -108,6 +108,7 @@ struct Hole {
   /// sketch with SketchRole::kPosition. Absent if it cannot be read for certain
   /// or if this is a 3D sketch, whose points can be on several faces.
   /// ParentReference::face is empty if only the feature of the face is known.
+  /// In an assembly, it is usually on a component.
   std::optional<ParentReference> start = std::nullopt;
   bool operator==(const Hole&) const = default;
 };

@@ -9,22 +9,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <vector>
 
 #include "openswfeat/body_operation.h"
+#include "openswfeat/component_reference.h"
 #include "openswfeat/feature_id.h"
 
 namespace openswfeat {
-
-/// A part or subassembly that is directly in the assembly. Its number is unique
-/// among the features and components of the assembly.
-struct ComponentReference {
-  FeatureId id;
-  /// Such as "bolt-3".
-  std::string name;
-  bool operator==(const ComponentReference&) const = default;
-};
 
 /// The place of an instance in a pattern. That of the original is zero.
 struct PatternPosition {

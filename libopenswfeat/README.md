@@ -77,7 +77,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
-| Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches, and in assemblies, where it is on a component. The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
+| Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
 | Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
@@ -1186,9 +1186,10 @@ The sketches, threads and alignment groups of a hole are stored inside it.
 
 In an assembly, the components that the hole can change are in front of the end, see
 [Features of assemblies](#features-of-assemblies). Their last two options are the first
-8 of the 18 bytes and can be one. The reference has the number of a component behind its
-second tag. Newer files also keep a packed copy of the shape of the face in it. Neither
-is read, nor is the reference to what a hole in an assembly reaches or starts from.
+8 of the 18 bytes and can be one. The reference has a `moChainComponent_c` with the
+component behind its first tag. Newer files also keep a packed copy of the shape of the
+face in it, which is not read. Nor is the reference to what a hole in an assembly
+reaches: none of 60 ends at something.
 
 The category is what the user chooses first in the hole wizard: 0 hole, 1 counterbore,
 2 countersink, 3 straight tap, 4 tapered tap, 5 legacy, 7 counterbore slot,
@@ -1223,6 +1224,15 @@ the countersink already contains it.
 The position sketch ends with the reference to the face where the hole starts. In front
 of it is one to a plane with the feature `ffffffff`. If the sketch is on a reference
 plane, there is only the reference to that plane.
+
+In an assembly, the last reference is mostly to a face of a component. Its steps have the
+numbers of the features that made it. These are features of the component, or cuts of the
+assembly. Both documents count their features from one, so the number belongs to the
+assembly only if the hole follows a feature with it that can change the component. If the
+file has this number with two times, both have it, and the start is absent. The start of
+58 of 60 holes can be read. For 38 of them, the feature was looked up in both documents.
+The faces of 6 holes were compared with `ISketch::GetReferenceEntity` in SolidWorks 2025:
+4 agree, and 2 with the same number in both documents are absent.
 
 All dimensions of 55 holes in parts and 7 in assemblies agree with
 `IWizardHoleFeatureData2` in SolidWorks 2025. In the other parts, the sketch lies in the start face for all holes of the configuration

@@ -150,6 +150,7 @@ struct StoredStep {
   std::vector<uint32_t> numbers;
   StoredDocument document = StoredDocument::kNumber;
   uint16_t object = 0;
+  uint32_t time = 0x6b33861f;
 };
 
 struct StoredReferenceFields {
@@ -166,6 +167,8 @@ struct StoredReferenceFields {
   /// Class and number in front of the list of faces.
   std::string list_class = {};
   uint32_t list_number = 0;
+  /// The number of a component is in front of the fields.
+  bool is_in_component = false;
 };
 
 /// The fields of the drafts in front of the start of an extrusion.
@@ -220,7 +223,7 @@ class ExtrusionWriter : public FeatureWriter {
       Tag(kFeatureTag);
       Document(step.document);
       AppendU32(out, step.feature);
-      AppendU32(out, 0x6b33861f);
+      AppendU32(out, step.time);
     }
     for (auto step = steps.rbegin(); step != steps.rend(); ++step)
       for (const uint32_t number : step->numbers) AppendU32(out, number);
@@ -274,8 +277,12 @@ class ExtrusionWriter : public FeatureWriter {
       AppendU32(out, 0x6b33861f);
       AppendU32(out, 1);
     };
-    AppendU32(out, 2);
-    AppendZeros(out, 39);
+    if (reference.is_in_component) {
+      AppendZeros(out, 40);
+    } else {
+      AppendU32(out, 2);
+      AppendZeros(out, 39);
+    }
     out.insert(out.end(), 16, 0xff);
     AppendZeros(out, 20);
     if (reference.version != 0) {
