@@ -37,10 +37,13 @@ bool IsAnalytic(const Model& model, NodeId id) {
          As<ConeGeometry>(model, id) || As<SphereGeometry>(model, id) ||
          As<TorusGeometry>(model, id);
 }
-// Whether a B-curve is spun around an axis. Its face becomes a B-surface.
+// Whether a B-curve or a part of an ellipse is spun around an axis. Its face
+// becomes a B-surface.
 bool IsSpunSpline(const Model& model, NodeId id) {
   const auto* spun = As<SpunSurfaceGeometry>(model, id);
-  return spun && As<NurbsCurveGeometry>(model, spun->profile);
+  return spun && (As<NurbsCurveGeometry>(model, spun->profile) ||
+                  (As<EllipseGeometry>(model, spun->profile) &&
+                   spun->start_parameter && spun->end_parameter));
 }
 // The curve below its trims, which keep its parameters.
 const GeometryObject* Untrimmed(const Model& model, NodeId id) {
@@ -106,7 +109,13 @@ Result<IntersectionCurveRecovery> Recover(
   const auto same = [&](const BoundFinGeometry& use, unsigned i) {
     return SameSupport(model, use.surface, surfaces[i]);
   };
-  if (!(same(x, 0) && same(y, 1)) && !(same(x, 1) && same(y, 0)))
+  // Imported faces can have a flat B-surface where the intersection names a
+  // plane. The other face then still has exactly the surface of its side.
+  const auto exact = [&](const BoundFinGeometry& use) {
+    return use.surface == surfaces[0] || use.surface == surfaces[1];
+  };
+  if (!(same(x, 0) && same(y, 1)) && !(same(x, 1) && same(y, 0)) && !exact(x) &&
+      !exact(y))
     return Return::Err(Failure("Blend edge supports disagree with its faces"));
   const auto options = *x.intersection;
   const auto chart = EvaluateIntersectionChart(

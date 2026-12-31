@@ -82,10 +82,13 @@ Vector3 PointAt(Kind kind, double t) {
 }
 Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
     Kind kind, double gap = 0, bool swap = false, bool skip = false,
-    bool trimmed = false) {
+    bool trimmed = false, bool flat = false) {
   using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
   ModelFixture f;
-  Patch(f, 10, 0);
+  if (flat)
+    Plane(f, 10, {}, {0, 0, 1}, {1, 0, 0});
+  else
+    Patch(f, 10, 0);
   Plane(f, 11, {}, {1, 0, 0}, {0, 1, 0});
   Plane(f, 12, {0, 3, 0}, {0, .8, .6}, {1, 0, 0});
   Patch(f, 13, gap);
@@ -166,12 +169,13 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
                                                options.chart_tolerance,
                                                options.solve_tolerance);
   // The order of the surfaces determines the direction of the chart.
-  if (!chart.ok() && !swap) return Recover(kind, gap, true, skip, trimmed);
+  if (!chart.ok() && !swap)
+    return Recover(kind, gap, true, skip, trimmed, flat);
   if (!chart.ok()) return Return::Err(chart.error());
   auto t = chart.value().parameterization.parameters;
   if (trimmed) {
     // The trim ends a rounding error behind a point of the chart.
-    if (t.size() < 3) return Recover(kind, gap, swap, skip);
+    if (t.size() < 3) return Recover(kind, gap, swap, skip, false, flat);
     t.pop_back();
     t.back() = std::nextafter(t.back(), 1e9);
     std::array<Vector3, 2> ends;
@@ -216,6 +220,19 @@ Result<std::vector<internal::IntersectionCurveRecovery>> Recover(
   return internal::RecoverBlendEdges(
       model.value(), body, kTolerance, checks,
       skip ? std::set<uint32_t>{70} : std::set<uint32_t>{});
+}
+TEST(BlendEdge, AcceptsAFlatBSurfaceForAPlane) {
+  const auto result = Recover(Kind::kContact, 0, false, false, false, true);
+  ASSERT_TRUE(result.ok()) << result.error().message;
+  ASSERT_EQ(result.value().size(), 1u);
+  const auto& edge = result.value().front();
+  for (const double t : {0., .3, 1.}) {
+    const auto at = EvaluateCurve(
+        edge.geometry, std::lerp(edge.uses[0].start, edge.uses[0].end, t));
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    EXPECT_NEAR(at.value().position.x, kRadius, kTolerance);
+    EXPECT_NEAR(at.value().position.z, 0, kTolerance);
+  }
 }
 TEST(BlendEdge, FollowsContactLinesAndSections) {
   for (const Kind kind : {Kind::kContact, Kind::kOblique, Kind::kSpun}) {

@@ -652,6 +652,13 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
   // Part of the tolerance for curves that are not exact.
   const double allowance = tolerance / (trace ? 64 : 1024);
   const bool coarse = limit > tolerance;
+  // The curves of a tolerant edge run in a tube. A vertex may be as far from
+  // their ends as the tube is wide, also with a smaller tolerance of its own.
+  const auto reach = [&](NodeId vertex) {
+    return std::max(
+        coarse ? limit : tolerance,
+        VertexTolerance(model, vertex, tolerance, max_vertex_tolerance));
+  };
   std::vector<Use> uses;
   for (const auto* fin : fins) {
     auto use = Lift(model, *fin, allowance, checks);
@@ -720,8 +727,7 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
         const auto point = EvaluateCurve(m.geometry, parameter);
         if (!point.ok()) return Return::Err(point.error());
         if (found == vertices.end() ||
-            Length(point.value().position, found->second) >
-                VertexTolerance(model, vertex, tolerance, max_vertex_tolerance))
+            Length(point.value().position, found->second) > reach(vertex))
           error = {ErrorCode::kUnsupportedFormat, 0,
                    "Tolerant spline edge misses its vertices"};
       }
@@ -739,8 +745,7 @@ Result<std::optional<IntersectionCurveRecovery>> Recover(
         const auto point = EvaluateCurve(own.value()->geometry, parameter);
         if (!point.ok()) return Return::Err(point.error());
         if (found == vertices.end() ||
-            Length(point.value().position, found->second) >
-                VertexTolerance(model, vertex, tolerance, max_vertex_tolerance))
+            Length(point.value().position, found->second) > reach(vertex))
           error = {ErrorCode::kUnsupportedFormat, 0,
                    "Tolerant spline edge misses its vertices"};
       }

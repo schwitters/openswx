@@ -25,11 +25,13 @@ struct IntersectionCurveRecovery {
 };
 // Recognizes complete sphere/plane rings and supported polynomial swept/plane
 // intersections. Source supports determine the curve; no points are fitted.
-// `skipped_edges` already have a curve.
+// `skipped_edges` already have a curve. Traced curves may miss their vertices
+// by the tolerances of these up to `max_vertex_tolerance`.
 [[nodiscard]] openparasolid::Result<std::vector<IntersectionCurveRecovery>>
 RecoverIntersectionCurves(const openparasolid::Model& model,
                           const openparasolid::BodyGeometryBinding& body,
                           double tolerance, uint64_t& remaining_checks,
-                          const std::set<uint32_t>& skipped_edges = {});
+                          const std::set<uint32_t>& skipped_edges = {},
+                          double max_vertex_tolerance = 0);
 }  // namespace openswstep::internal
 #endif  // OPENSWSTEP_SRC_INTERSECTION_CIRCLE_H_

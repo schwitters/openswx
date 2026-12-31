@@ -266,9 +266,20 @@ Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
         range = {std::min(range[0], u), std::max(range[1], u)};
       }
   }
+  // Where the arc has no length, the blend ends in a point. Behind it, it opens
+  // again, but the face needs a surface with this point as one side.
+  const auto is_tip = [&](double u) {
+    const auto first = EvaluateSurface(model, blend, u, 0),
+               last = EvaluateSurface(model, blend, u, 1);
+    return first.ok() && last.ok() &&
+           Distance(first.value().position, last.value().position) <=
+               tolerance / 1024;
+  };
   // Curves may bulge between the samples. A spine can end at the face, though.
   const double size = range[1] - range[0];
-  for (unsigned end = 0; end < 2; ++end)
+  for (unsigned end = 0; end < 2; ++end) {
+    if (!b::Spend(checks, 1024)) return Return::Err(Limit());
+    if (is_tip(range[end])) continue;
     for (double margin = size / 64; margin > size * 1e-6; margin /= 4) {
       const double u = range[end] + (end ? margin : -margin);
       if (!b::Spend(checks, 512)) return Return::Err(Limit());
@@ -276,6 +287,7 @@ Result<NurbsSurfaceGeometry> FitBlendFace(const Model& model, NodeId blend,
       range[end] = u;
       break;
     }
+  }
   return FitBlendSurface(model, blend, range, tolerance / 4, checks);
 }
 }  // namespace openswstep::internal

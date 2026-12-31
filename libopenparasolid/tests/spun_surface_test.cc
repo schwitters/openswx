@@ -402,6 +402,53 @@ TEST(ParasolidSpunSurface, RejectsAmbiguousOrNonmeridionalSphericalProfiles) {
     EXPECT_EQ(rejected.error().code, ErrorCode::kUnsupportedFormat);
   }
 }
+TEST(ParasolidSpunSurface, InvertsHalfEllipsesSpunAboutTheirAxis) {
+  constexpr double kPi = std::numbers::pi;
+  // The profile runs from pole to pole on either side of the axis.
+  for (const double side : {1., -1.})
+    for (const double beside : {0., 1e-9}) {
+      SCOPED_TRACE(::testing::Message() << side << ' ' << beside);
+      const auto build = [&](bool bounded) {
+        ModelFixture f;
+        const auto bound = [&](double u) {
+          return bounded ? std::optional{u} : std::nullopt;
+        };
+        Spun(f, 1, bound(-kPi / 2), bound(kPi / 2));
+        f.Add(32, 1,
+              {Numbers("center", {beside, 0, 0}, FieldType::kVector),
+               Numbers("normal", {0, 1, 0}, FieldType::kVector),
+               Numbers("x_axis", {side, 0, 0}, FieldType::kVector),
+               Numbers("major_radius", {3}), Numbers("minor_radius", {1}),
+               ByteValue("sense", '+', FieldType::kCharacter)});
+        return ModelBuilder::Build(f.report);
+      };
+      const auto model = build(true);
+      ASSERT_TRUE(model.ok()) << model.error().message;
+      for (const double u : {-kPi / 2, -1.2, 0., .7, kPi / 2})
+        for (const double v : {-3., 0., 2.}) {
+          SCOPED_TRACE(::testing::Message() << u << ", " << v);
+          const auto at = EvaluateSurface(model.value(), NodeId{20}, u, v);
+          ASSERT_TRUE(at.ok()) << at.error().message;
+          const auto p = at.value().position;
+          EXPECT_NEAR((p.x * p.x + p.y * p.y) / 9 + p.z * p.z, 1, 1e-8);
+          const auto uv = InvertSurface(model.value(), NodeId{20}, p, 1e-8);
+          ASSERT_TRUE(uv.ok()) << uv.error().message;
+          EXPECT_NEAR(uv.value().u, u, 1e-7);
+          if (std::abs(u) < 1.5) {
+            EXPECT_NEAR(std::remainder(uv.value().v - v, 2 * kPi), 0, 1e-7);
+          }
+        }
+      EXPECT_FALSE(
+          InvertSurface(model.value(), NodeId{20}, {3.1, 0, 0}, 1e-8).ok());
+      // Without bounds, each point has two pairs of parameters.
+      const auto whole = build(false);
+      ASSERT_TRUE(whole.ok()) << whole.error().message;
+      const auto rejected =
+          InvertSurface(whole.value(), NodeId{20}, {3, 0, 0}, 1e-8);
+      ASSERT_FALSE(rejected.ok());
+      EXPECT_EQ(rejected.error().code, ErrorCode::kUnsupportedFormat);
+    }
+}
 TEST(ParasolidSpunSurface, InversionRestrictsProfilesToRegularMeridianRings) {
   for (int kind = 0; kind < 4; ++kind) {
     ModelFixture f;

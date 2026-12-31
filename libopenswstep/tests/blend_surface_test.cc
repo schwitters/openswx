@@ -169,6 +169,64 @@ TEST(BlendSurface, CoversAndProvesATrimmedFace) {
         << (region.ok() ? "" : region.error().message);
   }
 }
+// A ball on two crossed cylinders along X and Y with the same radius. Its
+// center moves in the plane x = y. On top, where the cylinders touch, both
+// contacts are the same point.
+Result<Model> CrossedCylinders() {
+  ModelFixture f;
+  const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+  for (const uint32_t id : {10u, 11u})
+    f.Add(51, id,
+          {Triple("origin", {}),
+           Triple("axis", id == 10 ? Vector3{1, 0, 0} : Vector3{0, 1, 0}),
+           Triple("x_axis", {0, 0, 1}), Numbers("radius", {kCylinder}), sense});
+  constexpr double kHalf = std::numbers::sqrt2 / 2;
+  f.Add(32, 20,
+        {Triple("center", {}), Triple("normal", {kHalf, -kHalf, 0}),
+         Triple("x_axis", {kHalf, kHalf, 0}),
+         Numbers("major_radius", {std::numbers::sqrt2 * (kCylinder + kRadius)}),
+         Numbers("minor_radius", {kCylinder + kRadius}), sense});
+  f.Add(56, 30,
+        {ByteValue("blend_type", 'R', FieldType::kCharacter),
+         {{"surface", FieldType::kPointer, 1006, 2, true},
+          {uint64_t{10}, uint64_t{11}}},
+         Pointer("spine", 20, 1008),
+         {{"range", FieldType::kDouble, 0, 2, true}, {kRadius, kRadius}},
+         Pointer("start", 0, 1008),
+         Pointer("end", 0, 1008),
+         sense});
+  return ModelBuilder::Build(f.report);
+}
+TEST(BlendSurface, EndsInThePointWhereTheSupportsTouch) {
+  const auto model = CrossedCylinders();
+  ASSERT_TRUE(model.ok()) << model.error().message;
+  // The spine parameters of the face, whose tip is at a quarter turn.
+  constexpr double kTip = kPi / 2, kOther = .9;
+  const auto on = [&](double u, double v) {
+    const auto at = EvaluateSurface(model.value(), kBlend, u, v);
+    EXPECT_TRUE(at.ok());
+    return at.ok() ? at.value().position : Vector3{};
+  };
+  const std::vector<GeometryPayload> edges{
+      Spline([&](double t) { return on(std::lerp(kTip, kOther, t), 0); }),
+      Spline([&](double t) { return on(kOther, t); }),
+      Spline([&](double t) { return on(std::lerp(kOther, kTip, t), 1); })};
+  uint64_t checks = 1000000000;
+  const auto surface = internal::FitBlendFace(
+      model.value(), kBlend, Curves(edges), kTolerance, checks);
+  ASSERT_TRUE(surface.ok()) << surface.error().message;
+  const auto& knots = surface.value().u.knots;
+  EXPECT_NEAR(knots.back(), kTip, 1e-8);
+  // The other end has some room.
+  EXPECT_LT(knots.front(), kOther - 1e-3);
+  for (const double v : {0., .5, 1.}) {
+    const auto tip =
+        EvaluateSurface(GeometryPayload{surface.value()}, knots.back(), v);
+    ASSERT_TRUE(tip.ok()) << tip.error().message;
+    const auto p = tip.value().position;
+    EXPECT_LT(std::hypot(p.x, p.y, p.z - kCylinder), 1e-6);
+  }
+}
 TEST(BlendSurface, RejectsOtherSurfacesAndRanges) {
   const auto model = Fillet();
   ASSERT_TRUE(model.ok()) << model.error().message;

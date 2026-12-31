@@ -205,6 +205,8 @@ Result<SurfaceParameterSeed> Start(const SpunSurfaceGeometry& spun,
 }
 // An ellipse whose plane is parallel to the axis. The plane may miss the axis:
 // the distance to the axis then combines the in-plane distance and this offset.
+// An ellipse that reaches the axis needs bounds. They tell the side of the
+// axis.
 Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
                                            const EllipseGeometry& ellipse,
                                            Vector3 point) {
@@ -232,7 +234,9 @@ Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
   }
   const auto offset = Dot(center, normal), height = Dot(center, axis);
   const auto extent = std::hypot(a * Dot(x, side), b * Dot(y, side));
-  if (!std::isfinite(major) || !(a > 0) || !(b > 0) || major <= extent)
+  const bool ring = major > extent,
+             bounded = spun.start_parameter && spun.end_parameter;
+  if (!std::isfinite(major) || !(a > 0) || !(b > 0) || (!ring && !bounded))
     return Return::Err(Error("Spun inversion requires a regular elliptic ring",
                              ErrorCode::kUnsupportedFormat));
   const Vector relative{static_cast<long double>(point.x) - spun.base.x,
@@ -243,14 +247,9 @@ Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
   const auto inside =
       std::sqrt(std::max(0.L, (radius - offset) * (radius + offset)));
   const auto axial = Dot(relative, axis) - height;
-  Vector local{};
-  for (std::size_t i = 0; i < 3; ++i)
-    local[i] = (inside - major) * side[i] + axial * axis[i];
-  auto u = std::atan2(Dot(local, y) / b, Dot(local, x) / a);
   // The spin angle turns the profile point, not its plane, to the point.
-  const auto from = std::atan2(Dot(Cross(side, normal), axis) * offset, inside);
-  const auto to = std::atan2(Dot(Cross(side, normal), axis) * out, across);
-  const auto v = std::remainder(to - from, kTurn);
+  const auto hand = Dot(Cross(side, normal), axis);
+  const auto to = std::atan2(hand * out, across);
   long double target = 0;
   if (spun.start_parameter && spun.end_parameter)
     target = std::midpoint(static_cast<long double>(*spun.start_parameter),
@@ -259,7 +258,23 @@ Result<SurfaceParameterSeed> EllipticStart(const SpunSurfaceGeometry& spun,
     target = static_cast<long double>(*spun.start_parameter) + kTurn / 2;
   else if (spun.end_parameter)
     target = static_cast<long double>(*spun.end_parameter) - kTurn / 2;
-  u += std::round((target - u) / kTurn) * kTurn;
+  // The parameters of the profile point at a signed distance along the side.
+  const auto start = [&](long double distance) {
+    Vector local{};
+    for (std::size_t i = 0; i < 3; ++i)
+      local[i] = (distance - major) * side[i] + axial * axis[i];
+    auto u = std::atan2(Dot(local, y) / b, Dot(local, x) / a);
+    u += std::round((target - u) / kTurn) * kTurn;
+    const auto from = std::atan2(hand * offset, distance);
+    return std::array{u, std::remainder(to - from, kTurn)};
+  };
+  auto found = start(inside);
+  if (!ring) {
+    const auto other = start(-inside);
+    if (std::abs(other[0] - target) < std::abs(found[0] - target))
+      found = other;
+  }
+  const auto [u, v] = found;
   if (!Representable(u) || !Representable(v))
     return Return::Err(Error("Spun inverse parameters are not representable"));
   return Return::Ok(

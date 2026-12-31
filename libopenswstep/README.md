@@ -53,7 +53,7 @@ graph and complete body geometry binding. It has no CAD-kernel dependency. The c
 | SPUN_SURF with an unbounded circular generator in an axial meridian plane of a regular ring torus | Equivalent analytic `TOROIDAL_SURFACE`, preserving source normal orientation and boundary edges |
 | SPUN_SURF with a centered circular pole-to-pole half-meridian | Equivalent analytic `SPHERICAL_SURFACE`; complete circular cuts may be oblique to the source spin axis |
 | SPUN_SURF with an elliptic generator parallel to the spin axis, also beside it | Exact `SURFACE_OF_REVOLUTION` of the ellipse; the same interval checks as for ring tori |
-| Other SPUN_SURF faces with a B_CURVE profile | Exact rational B-spline surface of the part around the face, then checked like a B_SURF face |
+| Other SPUN_SURF faces with a B_CURVE profile or a bounded part of an ELLIPSE, also from pole to pole | Exact rational B-spline surface of the part around the face, then checked like a B_SURF face |
 | Edges with splines above the third degree, and rational ones around planes | Cubic B-splines within a small part of the tolerance, only if the body cannot be exported otherwise |
 | B_SURF patches whose four edges run along parameter lines, or three edges and an apex | Exact B-spline surface restricted to the patch, rational or not; certified edges, regularity, simplicity and volume |
 | B_SURF faces inside other loops, with or without holes, whose edges are lines, circles, ellipses or splines up to degree three | Exact B-spline surface; every edge is proven to follow it within the tolerance, the loops to be simple and separate in the parameter plane, the surface to be regular and free of self-intersections around them |

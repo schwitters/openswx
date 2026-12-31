@@ -284,6 +284,28 @@ Result<std::vector<internal::IntersectionCurveRecovery>> TraceUnevenLine(
   return internal::RecoverTolerantSplines(model.value(), fixture.body,
                                           kTolerance, checks, &edges);
 }
+TEST(TolerantSplines, ReachVerticesWithinTheTubeOfTheEdge) {
+  constexpr double kStored = 1e-5, kMaximum = 5e-5;
+  const auto recover = [&](double miss, double stored) {
+    auto fixture = Strip(Kind::kTolerant);
+    for (auto& node : fixture.f.report.nodes)
+      if (node.index == 20) node.fields[0].values = {stored};
+    fixture.body.vertices[1].position.z += miss;
+    const auto model = ModelBuilder::Build(fixture.f.report);
+    EXPECT_TRUE(model.ok());
+    uint64_t checks = 100000000;
+    const std::set<uint32_t> edges{20};
+    return internal::RecoverTolerantSplines(
+        model.value(), fixture.body, kTolerance, checks, &edges, kMaximum);
+  };
+  const auto near = recover(1.5 * kStored, kStored);
+  ASSERT_TRUE(near.ok()) << near.error().message;
+  ASSERT_EQ(near.value().size(), 1u);
+  // The tube of the result contains the vertex.
+  EXPECT_GE(near.value()[0].tolerance, 1.5 * kStored);
+  EXPECT_FALSE(recover(6 * kStored, kStored).ok());
+  EXPECT_FALSE(recover(1.5 * kStored, kTolerance / 2).ok());
+}
 TEST(TolerantSplines, TraceCurvesWhoseSpeedJumpsAtAKnot) {
   const auto result = TraceUnevenLine(1);
   ASSERT_TRUE(result.ok()) << result.error().message;

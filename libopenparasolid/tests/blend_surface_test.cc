@@ -798,18 +798,39 @@ TEST(ParasolidBlendSurface, RejectsOtherCliffEdges) {
                           : "Blend center is not at its radius");
   }
 }
+TEST(ParasolidBlendSurface, LimitsOfTheSpineDoNotChangeTheSurface) {
+  std::array<Vector3, 2> points;
+  for (const bool limited : {false, true}) {
+    ModelFixture f;
+    Plane(f, 10, {0, 0, 1}, {1, 0, 0});
+    Plane(f, 11, {1, 0, 0}, {0, 1, 0});
+    SpineLine(f);
+    BlendFields fields;
+    fields.limit = limited ? 21 : 0;
+    f.Add(41, 21,
+          {ByteValue("type", 'L', FieldType::kCharacter),
+           Array("positions", FieldType::kIntersectionPoint,
+                 {kRadius, 0., kRadius})});
+    Blend(f, fields);
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    const auto at = EvaluateSurface(model.value(), kBlend, 1, .3);
+    ASSERT_TRUE(at.ok()) << at.error().message;
+    points[limited] = at.value().position;
+    CheckAt(model.value(), kBlend, 1, .3);
+  }
+  Near(points[1], points[0], 0);
+}
 TEST(ParasolidBlendSurface, RejectsUnsupportedBlends) {
   struct Case {
     BlendFields fields;
     std::string message;
   };
-  std::vector<Case> cases(6);
+  std::vector<Case> cases(5);
   cases[0].fields.type = 'E';
   cases[0].message = "Blend type does not match its number of cliff edges";
-  cases[5].fields.type = 'X';
-  cases[5].message = "Only rolling ball and cliff edge blends are supported";
-  cases[1].fields.limit = 20;
-  cases[1].message = "Blends with limits are not supported";
+  cases[1].fields.type = 'X';
+  cases[1].message = "Only rolling ball and cliff edge blends are supported";
   cases[2].fields.ranges[1] = 3;
   cases[2].message = "Blends require one nonzero constant radius";
   cases[3].fields.ranges[0] = cases[3].fields.ranges[1] = 0;

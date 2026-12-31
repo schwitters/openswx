@@ -420,6 +420,41 @@ Result<NurbsSurfaceGeometry> SweepAsNurbs(
   }
   return Return::Ok(std::move(out));
 }
+namespace {
+// A part of an ellipse as a rational B-curve in the same direction.
+std::optional<NurbsCurveGeometry> EllipticArc(const EllipseGeometry& ellipse,
+                                              double first, double last) {
+  constexpr double kPi = std::numbers::pi, kRounding = 1e-9;
+  if (!(first < last) || !(last - first <= 2 * kPi + kRounding))
+    return std::nullopt;
+  const auto &c = ellipse.center, &n = ellipse.normal, &x = ellipse.x_axis;
+  const Vector3 y{n.y * x.z - n.z * x.y, n.z * x.x - n.x * x.z,
+                  n.x * x.y - n.y * x.x};
+  // Arcs up to a quarter, each with the corner of its tangents.
+  const auto arcs =
+      static_cast<uint32_t>(std::ceil((last - first) / (kPi / 2) - kRounding));
+  const double half = (last - first) / arcs / 2, weight = std::cos(half);
+  NurbsCurveGeometry out;
+  out.axis.degree = 2;
+  out.axis.control_count = 2 * arcs + 1;
+  for (uint32_t i = 0; i <= arcs; ++i) {
+    out.axis.knots.push_back(i == arcs ? last : first + 2 * i * half);
+    out.axis.multiplicities.push_back(i == 0 || i == arcs ? 3 : 2);
+  }
+  out.controls.dimension = 4;
+  out.controls.rational = true;
+  for (uint32_t i = 0; i < out.axis.control_count; ++i) {
+    const double angle = first + i * half, w = i % 2 ? weight : 1,
+                 p = ellipse.major_radius * std::cos(angle),
+                 q = ellipse.minor_radius * std::sin(angle);
+    out.controls.values.insert(
+        out.controls.values.end(),
+        {w * c.x + p * x.x + q * y.x, w * c.y + p * x.y + q * y.y,
+         w * c.z + p * x.z + q * y.z, w});
+  }
+  return out;
+}
+}  // namespace
 Result<NurbsSurfaceGeometry> SpunAsNurbs(
     const SpunSurfaceGeometry& spun, const GeometryPayload& profile,
     std::span<const std::vector<PlanarCurve>> loops, double tolerance) {
@@ -429,7 +464,13 @@ Result<NurbsSurfaceGeometry> SpunAsNurbs(
     return Return::Err({ErrorCode::kUnsupportedFormat, 0, message});
   };
   const auto* curve = std::get_if<NurbsCurveGeometry>(&profile);
-  if (!curve) return failure("Spun profile is no B-spline");
+  std::optional<NurbsCurveGeometry> arc;
+  if (const auto* ellipse = std::get_if<EllipseGeometry>(&profile);
+      ellipse && spun.start_parameter && spun.end_parameter) {
+    arc = EllipticArc(*ellipse, *spun.start_parameter, *spun.end_parameter);
+    if (arc) curve = &*arc;
+  }
+  if (!curve) return failure("Spun profile has no B-spline form");
   const std::size_t dimension = curve->controls.dimension,
                     count = curve->axis.control_count;
   if (dimension != (curve->controls.rational ? 4u : 3u) ||
@@ -478,8 +519,8 @@ Result<NurbsSurfaceGeometry> SpunAsNurbs(
   };
   std::array<double, 2> own{kInfinity, -kInfinity}, bounds = own;
   std::optional<double> previous;
-  if (!angles(profile, curve->axis.knots.front(), curve->axis.knots.back(),
-              previous, own) ||
+  if (!angles(GeometryPayload{*curve}, curve->axis.knots.front(),
+              curve->axis.knots.back(), previous, own) ||
       !frame)
     return failure("Spun profile cannot be evaluated");
   previous.reset();

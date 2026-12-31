@@ -586,8 +586,18 @@ Result<IntersectionCurveRecovery> RecoverImplicitPlaneSection(
   return Return::Ok(std::move(result));
 }
 namespace {
+// Not for B-curves and parts of ellipses that are spun: their faces become
+// B-surfaces.
 bool IsImplicitSupport(const Model& model, NodeId id) {
   const auto* g = Geometry(model, id);
+  const auto* spun =
+      g ? std::get_if<SpunSurfaceGeometry>(&g->payload) : nullptr;
+  if (const auto* profile = spun ? Geometry(model, spun->profile) : nullptr;
+      profile &&
+      (std::holds_alternative<NurbsCurveGeometry>(profile->payload) ||
+       (std::holds_alternative<EllipseGeometry>(profile->payload) &&
+        spun->start_parameter && spun->end_parameter)))
+    return false;
   return g && (std::holds_alternative<PlaneGeometry>(g->payload) ||
                std::holds_alternative<CylinderGeometry>(g->payload) ||
                std::holds_alternative<ConeGeometry>(g->payload) ||

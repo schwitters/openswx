@@ -401,6 +401,53 @@ Result<std::vector<internal::IntersectionCurveRecovery>> SphereSection(
   return internal::RecoverIntersectionCurves(model.value(), body, 1e-7, checks,
                                              {46});
 }
+TEST(ImplicitSection, LeavesSpunProfilesThatBecomeBSurfacesOut) {
+  enum class Profile { kEllipse, kHalfEllipse, kSpline };
+  for (const auto kind :
+       {Profile::kEllipse, Profile::kHalfEllipse, Profile::kSpline}) {
+    ModelFixture f;
+    const auto sense = ByteValue("sense", '+', FieldType::kCharacter);
+    const auto null_vector = [](const char* name) -> ModelField {
+      return {{name, FieldType::kVector},
+              {std::monostate{}, std::monostate{}, std::monostate{}}};
+    };
+    const auto bound = [&](const char* name, double value) -> ModelField {
+      if (kind == Profile::kHalfEllipse) return Numbers(name, {value});
+      return {{name, FieldType::kDouble}, {std::monostate{}}};
+    };
+    f.Spline();
+    f.Add(32, 10,
+          {Numbers("center", {5, 0, 0}, FieldType::kVector),
+           Numbers("normal", {0, 1, 0}, FieldType::kVector),
+           Numbers("x_axis", {1, 0, 0}, FieldType::kVector),
+           Numbers("major_radius", {2}), Numbers("minor_radius", {1}), sense});
+    f.Add(68, 20,
+          {Pointer("profile", kind == Profile::kSpline ? 1 : 10, 1008),
+           Numbers("base", {0, 0, 0}, FieldType::kVector),
+           Numbers("axis", {0, 0, 1}, FieldType::kVector),
+           null_vector("start"),
+           null_vector("end"),
+           null_vector("x_axis"),
+           bound("start_param", 0),
+           bound("end_param", 1),
+           {{"scale", FieldType::kDouble}, {std::monostate{}}},
+           sense});
+    f.Add(
+        51, 21,
+        {Numbers("origin", {5, 0, 0}, FieldType::kVector),
+         Numbers("axis", {0, 0, 1}, FieldType::kVector), Numbers("radius", {1}),
+         Numbers("x_axis", {1, 0, 0}, FieldType::kVector), sense});
+    const auto model = ModelBuilder::Build(f.report);
+    ASSERT_TRUE(model.ok()) << model.error().message;
+    IntersectionCurveGeometry curve;
+    curve.surfaces = {NodeId{20}, NodeId{21}};
+    curve.start.type = curve.end.type = 'H';
+    GeometryObject object;
+    object.payload = curve;
+    EXPECT_EQ(internal::IsImplicitIntersection(model.value(), object),
+              kind == Profile::kEllipse);
+  }
+}
 TEST(ImplicitSection, FollowsSpheresAndCirclesJustBesideTheirAxis) {
   for (const auto offset :
        {std::optional<double>{}, std::optional{0.}, std::optional{1e-9}})

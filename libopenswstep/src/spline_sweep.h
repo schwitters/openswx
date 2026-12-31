@@ -56,8 +56,9 @@ struct SplineSweepPatch {
 SweepAsNurbs(const openparasolid::SweptSurfaceGeometry& sweep,
              const openparasolid::GeometryPayload& section,
              std::span<const std::vector<PlanarCurve>> loops, double tolerance);
-// The same for a surface of revolution with a B-spline as its profile. V runs
-// around the axis. Boundaries all around the axis get a closed surface.
+// The same for a surface of revolution with a B-spline or the part of an
+// ellipse between the bounds as its profile. V runs around the axis. Boundaries
+// all around the axis get a closed surface.
 [[nodiscard]] openparasolid::Result<openparasolid::NurbsSurfaceGeometry>
 SpunAsNurbs(const openparasolid::SpunSurfaceGeometry& spun,
             const openparasolid::GeometryPayload& profile,

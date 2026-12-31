@@ -2180,7 +2180,8 @@ Result<bool> BodyWriter::PrepareFaces() {
       const auto* ellipse =
           std::get_if<EllipseGeometry>(&profile.value()->payload);
       if (std::holds_alternative<NurbsCurveGeometry>(
-              profile.value()->payload)) {
+              profile.value()->payload) ||
+          (ellipse && spun->start_parameter && spun->end_parameter)) {
         spun_spline = spun;
       } else if (!circle && !ellipse) {
         return Result<bool>::Err(
@@ -3554,8 +3555,9 @@ Result<BodyShape> BuildBodyOnce(const Model& model,
   if (!blend_edges.ok()) return Result<BodyShape>::Err(blend_edges.error());
   for (const auto& edge : blend_edges.value())
     knot_edges.insert(edge.edge.value);
-  auto intersections = RecoverIntersectionCurves(
-      model, body, options.tolerance, remaining, knot_edges);
+  auto intersections =
+      RecoverIntersectionCurves(model, body, options.tolerance, remaining,
+                                knot_edges, max_edge_tolerance);
   if (!intersections.ok())
     return Result<BodyShape>::Err(intersections.error());
   auto curves = std::move(intersections).value();

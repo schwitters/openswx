@@ -525,7 +525,8 @@ once and keeps it, also for its copies; this is safe for concurrent use. A spine
 may extend past the edge of a B-surface; the surface is then continued in
 straight lines along its derivative at the end. So is the profile of a spun
 surface without stored bounds, up to four lengths of its domain. A blend may end
-in a point where its supports touch.
+in a point where its supports touch. Stored limits of the spine only tell where
+it ends and do not change the surface.
 
 Cliff edge blends (type `E`) roll along an edge instead of one support. That
 support is a blend with the radius zero whose spine is the edge; the edge must be

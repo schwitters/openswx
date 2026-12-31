@@ -343,8 +343,6 @@ Result<Blend> ReadBlend(const Model& model, NodeId id) {
   if (source->type != 'R' && source->type != 'E')
     return Return::Err(
         Unsupported("Only rolling ball and cliff edge blends are supported"));
-  if (source->limits[0].value || source->limits[1].value)
-    return Return::Err(Unsupported("Blends with limits are not supported"));
   Blend out;
   out.range = source->ranges;
   out.radius = std::abs(out.range[0]);

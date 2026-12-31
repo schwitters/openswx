@@ -272,7 +272,8 @@ TEST(OpenSwStepSweptIntersection, RejectsParallelAndUnrepresentablePlaneCuts) {
 // Two faces with the only edge of the fixture, y = x^2 and z = 2 + x. The
 // second surface is the plane, or a straight sweep in the same place.
 Result<std::vector<internal::IntersectionCurveRecovery>> RecoverInBody(
-    bool two_spans, bool straight_sweep, double end = 1) {
+    bool two_spans, bool straight_sweep, double end = 1,
+    double vertex_tolerance = 0, double max_vertex_tolerance = 0) {
   using Return = Result<std::vector<internal::IntersectionCurveRecovery>>;
   auto f = SweptPlaneFixture();
   if (two_spans) {
@@ -310,6 +311,7 @@ Result<std::vector<internal::IntersectionCurveRecovery>> RecoverInBody(
            Numbers("sweep", {0, 1, 0}, FieldType::kVector),
            ByteValue("sense", '+', FieldType::kCharacter)});
   }
+  f.Add(18, 61, {Numbers("tolerance", {vertex_tolerance})});
   const auto model = ModelBuilder::Build(f.report);
   if (!model.ok()) return Return::Err(model.error());
   const IntersectionEvaluationOptions options{1e-7, 1e-10};
@@ -343,7 +345,8 @@ Result<std::vector<internal::IntersectionCurveRecovery>> RecoverInBody(
         {fin.face, fin.surface, '+', {{NodeId{80}, {fin, other}, {}}}});
   }
   uint64_t checks = 1000000;
-  return internal::RecoverIntersectionCurves(model.value(), body, 1e-6, checks);
+  return internal::RecoverIntersectionCurves(model.value(), body, 1e-6, checks,
+                                             {}, max_vertex_tolerance);
 }
 TEST(OpenSwStepSweptIntersection, TracesOpenIntersectionsOfOtherSurfaces) {
   for (const auto& [two_spans, straight_sweep] :
@@ -367,6 +370,14 @@ TEST(OpenSwStepSweptIntersection, TracesOpenIntersectionsOfOtherSurfaces) {
     }
     // A vertex is beside the end of the curve.
     EXPECT_FALSE(RecoverInBody(two_spans, straight_sweep, 1.001).ok());
+    // Only the tolerance of the vertex allows this, and only up to the maximum.
+    const auto recover = [&](double tolerance, double maximum) {
+      return RecoverInBody(two_spans, straight_sweep, 1.001, tolerance, maximum)
+          .ok();
+    };
+    EXPECT_TRUE(recover(.002, .005));
+    EXPECT_FALSE(recover(.0005, .005));
+    EXPECT_FALSE(recover(.002, .0015));
   }
 }
 // A complete ring without vertices between two faces: a cylinder along Y with
@@ -562,6 +573,39 @@ TEST(OpenSwStepSweptIntersection, ClosesSurfacesOfCompleteTurns) {
     EXPECT_EQ(std::equal(c.begin(), c.begin() + 4, c.begin() + row - 4),
               closed);
   }
+}
+TEST(OpenSwStepSweptIntersection, WritesSpunPartsOfEllipsesExactly) {
+  constexpr double kPi = std::numbers::pi;
+  // x^2 + y^2 = 9 (1 - z^2), from the pole at z = 1 downwards.
+  const EllipseGeometry profile{{}, {0, 1, 0}, {1, 0, 0}, 3, 1};
+  SpunSurfaceGeometry spun;
+  spun.axis = {0, 0, 1};
+  const GeometryPayload edge = CircleGeometry{{}, {0, 0, 1}, {1, 0, 0}, 3};
+  const std::vector<std::vector<internal::PlanarCurve>> loops{
+      {{&edge, 0, 2 * kPi}}};
+  EXPECT_FALSE(internal::SpunAsNurbs(spun, profile, loops, 1e-6).ok());
+  for (const double last : {.4, kPi / 2}) {
+    spun.start_parameter = -kPi / 2;
+    spun.end_parameter = last;
+    const auto surface = internal::SpunAsNurbs(spun, profile, loops, 1e-6);
+    ASSERT_TRUE(surface.ok()) << surface.error().message;
+    const auto &u = surface.value().u.knots, &v = surface.value().v.knots;
+    for (unsigned i = 0; i <= 20; ++i)
+      for (unsigned j = 0; j <= 20; ++j) {
+        const auto at =
+            EvaluateSurface(GeometryPayload{surface.value()},
+                            std::lerp(u.front(), u.back(), i / 20.),
+                            std::lerp(v.front(), v.back(), j / 20.));
+        ASSERT_TRUE(at.ok());
+        const auto& p = at.value().position;
+        EXPECT_NEAR((p.x * p.x + p.y * p.y) / 9 + p.z * p.z, 1, 1e-12);
+        if (i == 0) EXPECT_NEAR(p.z, 1, 1e-12);
+        if (i == 20) EXPECT_NEAR(p.z, -std::sin(last), 1e-12);
+      }
+  }
+  // More than a complete ellipse.
+  spun.end_parameter = 2 * kPi;
+  EXPECT_FALSE(internal::SpunAsNurbs(spun, profile, loops, 1e-6).ok());
 }
 TEST(OpenSwStepSweptIntersection, WritesSweepsAsExactBSurfaces) {
   for (const bool ellipse : {false, true}) {
