@@ -77,7 +77,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Faces, planes and points that the ends of extrusions, revolutions and hole wizard holes and the starts of extrusions refer to | Read as the feature that made the face, the plane, or the sketch with the point. Points have their coordinates. Absent if this is not certain. A face also has the steps that find it in the body, if the class of its steps is certain |
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges |
 | Types and sizes of fillets and chamfers | Read are the type, the profile, the radii with the edge or face of each, the radii at the vertices and points of variable fillets, the face sets, and the mode, distances, angle and flipped edges of chamfers. See [below](#sizes-of-fillets-and-chamfers) for what is missing. What is not certain is absent and reported |
-| Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. Skipped instances are not read. The numbers and distances are among the dimensions |
+| Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
+| Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
@@ -562,6 +563,62 @@ have the steps of both.
 If a pattern repeats bodies, this list is empty. After the same tag come a u16 zero,
 u32 one, u16 zero, u16 one or two and three zero bytes, and then a list of the same kind
 with the bodies.
+
+The options follow the list of features or bodies:
+
+| Contents | Meaning |
+| --- | --- |
+| Tag, u16 zero, u32 one | End of the list |
+| Object or u16 zero | `suObArray` with the skipped instances: u16 number, and for each one a tag, two u32 with its position and nine zeros. A circular pattern has `ffffffff` as second position |
+| u32 | 2 if only the geometry is copied, else 1 |
+| u8 zero, the same tag | |
+
+A linear pattern continues with the dimensions number and distance of the first
+direction and then of the second one. A missing dimension is a u16 zero. Then follow:
+
+| Contents | Meaning |
+| --- | --- |
+| u8, u8 | Whether each direction is reversed |
+| 4 zeros | |
+| Reference, u8 zero | First direction |
+| Reference and u8 zero, or u16 zero | Second direction |
+| u8 | The second direction only repeats the original |
+| u32, u32 | 1 for each direction that ends at a reference |
+| References | These ends. The dimensions of their offsets are further behind |
+
+If a direction ends at a reference, the number and the distance are those that
+SolidWorks has calculated. If a dimension gives the first direction, the reference is
+missing, and the pattern has no direction in the result.
+
+A circular pattern has the dimensions number and step of the first direction and then
+of the second one, and behind them:
+
+| Contents | Meaning |
+| --- | --- |
+| Reference, u8 zero | Axis |
+| u8 | Is reversed |
+| 52 zeros | Only in some files |
+| Dimension or u16 zero, u8 | Whole angle of the first direction, and whether the instances share it |
+| Dimension or u16 zero, u8 | The same for the second direction |
+| u8, u8 | Whether each direction has steps. In older files, the first one is always 1 |
+| u8, u8 | Is symmetric, has a second direction |
+
+The instances of a full circle are a whole angle divided by their number apart, all
+others a whole angle divided by their number less one. They turn counterclockwise about
+the axis, and those of the second direction the other way.
+
+The references are those of the parents of reference geometry. Behind the mark
+`c7cfffff`, which is there three times, the reference of a direction or axis has the
+start and the end on its line, a point and the direction (8 f64). The reference of a
+plane has four f64 with its size, a point and the normal (10 f64). It is the last
+reference of a mirror. A mirror of bodies has a point, the normal, u16 zero and the
+number of the bodies (u16) in front of their references, and then a u32 that is 1 if
+the bodies are merged, in front of the reference of the plane.
+
+This was compared with the API of SolidWorks 2025 for 41 synthetic patterns and mirrors,
+and the directions, axes and angles also with the transforms of the instances. Only the
+direction that a dimension gives is missing. The parts are in `verification/patterns-001`
+of the test data.
 
 ## Sketches
 

@@ -27,6 +27,7 @@
 #include "object_search.h"
 #include "object_stream.h"
 #include "parent_stream.h"
+#include "pattern_settings_stream.h"
 #include "pattern_stream.h"
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
@@ -897,6 +898,41 @@ void ReadUsedFeatures(std::span<const uint8_t> data,
   result.unreadable_sketch_uses = users.size();
 }
 
+// Reads where patterns and mirrors repeat features. Those that are stored
+// several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
+                  const FaceReader& faces,
+                  const std::vector<Parameter>& parameters,
+                  const std::vector<StoredFeature>& stored,
+                  FeatureStream& result) {
+  const PatternReader reader(data, classes, faces, parameters);
+  std::set<std::size_t> read, incomplete;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    const PatternPlace place{stored[i].name_text, i + 1 < stored.size()
+                                                      ? stored[i + 1].begin
+                                                      : data.size()};
+    const auto features = std::span(result.features).first(index + 1);
+    const auto keep_same = [&](auto& known, const auto& value) {
+      const bool is_new = read.insert(index).second;
+      if (is_new) known = value;
+      if (known != value) known.reset();
+      if (!known || !IsComplete(*known)) incomplete.insert(index);
+    };
+    if (feature.class_name == "moLPattern_c")
+      keep_same(feature.linear_pattern, reader.ReadLinear(features, place));
+    else if (feature.class_name == "moCirPattern_c")
+      keep_same(feature.circular_pattern, reader.ReadCircular(features, place));
+    else if (feature.class_name == "moMirrorPattern_c" ||
+             feature.class_name == kBodyMirrorClass)
+      keep_same(feature.mirror, reader.ReadMirror(features, place));
+  }
+  result.incomplete_patterns = incomplete.size();
+}
+
 }  // namespace
 
 std::optional<FeatureStream> ReadFeatureStream(
@@ -961,6 +997,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   }
   ReadFillets(data, stream_classes, faces, named.parameters, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
+  ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);

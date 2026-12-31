@@ -371,6 +371,94 @@ TEST(FeatureJsonTest, WritesFillets) {
   EXPECT_EQ(written["face_sets"][0][0]["nodes"], Json::array({5}));
 }
 
+// A face with the node 5 in PatternJson().
+openswfeat::ParentReference PatternFace() {
+  openswfeat::FaceStep step;
+  step.feature_id = FeatureId{32};
+  return {.type = openswfeat::ParentType::kFace,
+          .feature_id = FeatureId{32},
+          .face = {step},
+          .edge = {},
+          .point = {}};
+}
+
+Json PatternJson(const Feature& feature) {
+  std::vector<ConfigurationFaces> faces{
+      openswx::Result<std::vector<PartFace>>::Ok(
+          {{5,
+            {{PatternFace().face,
+              openswfeat::FaceHistoryStatus::kComplete}}}})};
+  return PartToJson("a", TreeWith(feature), NoDocument(),
+                    faces)["configurations"][0]["features"][0];
+}
+
+TEST(FeatureJsonTest, WritesLinearPatterns) {
+  Feature feature;
+  auto& pattern = feature.linear_pattern.emplace();
+  pattern.first.direction = openswfeat::Direction{0, 0, 1};
+  pattern.first.reference = PatternFace();
+  pattern.first.count = 4;
+  pattern.first.spacing = 0.006;
+  auto& second = pattern.second.emplace();
+  second.extent = openswfeat::LinearExtent::kUpToReference;
+  second.end_reference = PatternFace();
+  second.end_offset = 0.001;
+  pattern.options = {true, {{{1, 0}}}};
+  const Json written = PatternJson(feature)["linear_pattern"];
+  EXPECT_EQ(written["first"]["direction"], Json::array({0, 0, 1}));
+  EXPECT_EQ(written["first"]["reversed"], false);
+  EXPECT_EQ(written["first"]["reference"]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["first"]["count"], 4);
+  EXPECT_EQ(written["first"]["spacing"], 0.006);
+  EXPECT_EQ(written["first"]["extent"], "spacing");
+  EXPECT_TRUE(written["first"]["end_reference"].is_null());
+  EXPECT_TRUE(written["second"]["direction"].is_null());
+  EXPECT_TRUE(written["second"]["count"].is_null());
+  EXPECT_EQ(written["second"]["extent"], "up to reference");
+  EXPECT_EQ(written["second"]["end_reference"]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["second"]["end_offset"], 0.001);
+  EXPECT_EQ(written["second_repeats_only_seed"], false);
+  EXPECT_EQ(written["copies_geometry"], true);
+  EXPECT_EQ(written["skipped"], Json::array({{{"first", 1}, {"second", 0}}}));
+}
+
+TEST(FeatureJsonTest, WritesCircularPatterns) {
+  Feature feature;
+  auto& pattern = feature.circular_pattern.emplace();
+  pattern.origin = {1, 2, 3};
+  pattern.axis = {0, 0, 1};
+  pattern.reference = PatternFace();
+  pattern.first = {openswfeat::CircularSpacing::kStep, 6, 0.5};
+  const Json written = PatternJson(feature)["circular_pattern"];
+  EXPECT_EQ(written["origin"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["axis"], Json::array({0, 0, 1}));
+  EXPECT_EQ(written["reversed"], false);
+  EXPECT_EQ(written["reference"]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["first"],
+            (Json{{"spacing", "step"}, {"count", 6}, {"angle", 0.5}}));
+  EXPECT_TRUE(written["second"].is_null());
+  EXPECT_EQ(written["symmetric"], false);
+  EXPECT_TRUE(written["copies_geometry"].is_null());
+  EXPECT_TRUE(written["skipped"].is_null());
+}
+
+TEST(FeatureJsonTest, WritesMirrors) {
+  Feature feature;
+  feature.mirror = {openswfeat::MirroredKind::kBodies,
+                    {1, 2, 3},
+                    {0, 1, 0},
+                    PatternFace(),
+                    true,
+                    std::nullopt};
+  const Json written = PatternJson(feature)["mirror"];
+  EXPECT_EQ(written["kind"], "bodies");
+  EXPECT_EQ(written["origin"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["normal"], Json::array({0, 1, 0}));
+  EXPECT_EQ(written["plane"]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["merges_bodies"], true);
+  EXPECT_TRUE(written["copies_geometry"].is_null());
+}
+
 TEST(FeatureJsonTest, WritesChamfers) {
   Feature feature;
   auto& chamfer = feature.chamfer.emplace();

@@ -50,11 +50,13 @@ class ParentReader {
   [[nodiscard]] static ParentReference ToFace(std::span<const Feature> known,
                                               const StoredReference& stored);
 
- private:
+  /// @param known As above.
+  /// @param end Where the next feature begins.
   [[nodiscard]] ParentReference ToParent(std::span<const Feature> known,
                                          StoredReference stored,
                                          std::size_t end) const;
 
+ private:
   std::span<const uint8_t> data_;
   const StreamClasses& classes_;
   const FaceReader& faces_;

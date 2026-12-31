@@ -34,6 +34,10 @@ Json ToJson(const openswfeat::FilletRadius& radius);
 Json ToJson(const openswfeat::FilletVertex& vertex);
 Json ToJson(const openswfeat::FilletControlPoint& point);
 Json ToJson(const openswfeat::ChamferSelection& selected);
+Json ToJson(const openswfeat::SkippedInstance& instance);
+Json ToJson(const openswfeat::LinearDirection& direction);
+Json ToJson(const openswfeat::CircularDirection& direction);
+Json ToJson(const openswfeat::Direction& direction);
 Json ToJson(const openswfeat::Counterbore& counterbore);
 Json ToJson(const openswfeat::Countersink& countersink);
 Json ToJson(const openswfeat::Counterdrill& counterdrill);
@@ -337,6 +341,62 @@ Json ToJson(const openswfeat::Fillet& fillet) {
           {"face_sets", std::move(face_sets)}};
 }
 
+Json ToJson(const openswfeat::SkippedInstance& instance) {
+  return {{"first", instance.first}, {"second", NumberToJson(instance.second)}};
+}
+
+void AddOptions(const openswfeat::PatternOptions& options, Json& json) {
+  json["copies_geometry"] = FlagToJson(options.copies_geometry);
+  json["skipped"] =
+      options.skipped ? ListToJson(*options.skipped) : Json(nullptr);
+}
+
+Json ToJson(const openswfeat::LinearDirection& direction) {
+  return {{"direction", OptionalToJson(direction.direction)},
+          {"reversed", direction.is_reversed},
+          {"reference", ToJson(direction.reference)},
+          {"count", NumberToJson(direction.count)},
+          {"spacing", NumberToJson(direction.spacing)},
+          {"extent", ToString(direction.extent)},
+          {"end_reference", OptionalToJson(direction.end_reference)},
+          {"end_offset", NumberToJson(direction.end_offset)}};
+}
+
+Json ToJson(const openswfeat::LinearPattern& pattern) {
+  Json json{{"first", ToJson(pattern.first)},
+            {"second", OptionalToJson(pattern.second)},
+            {"second_repeats_only_seed", pattern.second_repeats_only_seed}};
+  AddOptions(pattern.options, json);
+  return json;
+}
+
+Json ToJson(const openswfeat::CircularDirection& direction) {
+  return {{"spacing", ToString(direction.spacing)},
+          {"count", NumberToJson(direction.count)},
+          {"angle", NumberToJson(direction.angle)}};
+}
+
+Json ToJson(const openswfeat::CircularPattern& pattern) {
+  Json json{{"origin", ToJson(pattern.origin)},
+            {"axis", ToJson(pattern.axis)},
+            {"reversed", pattern.is_reversed},
+            {"reference", ToJson(pattern.reference)},
+            {"first", ToJson(pattern.first)},
+            {"second", OptionalToJson(pattern.second)},
+            {"symmetric", pattern.is_symmetric}};
+  AddOptions(pattern.options, json);
+  return json;
+}
+
+Json ToJson(const openswfeat::Mirror& mirror) {
+  return {{"kind", ToString(mirror.kind)},
+          {"origin", ToJson(mirror.origin)},
+          {"normal", ToJson(mirror.normal)},
+          {"plane", ToJson(mirror.plane)},
+          {"merges_bodies", FlagToJson(mirror.merges_bodies)},
+          {"copies_geometry", FlagToJson(mirror.copies_geometry)}};
+}
+
 Json ToJson(const openswfeat::ChamferSelection& selected) {
   auto json = ToJson(selected.selection);
   json["flipped"] = selected.is_flipped;
@@ -602,6 +662,11 @@ Json ToJson(const Feature& feature) {
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
+  if (feature.linear_pattern)
+    json["linear_pattern"] = ToJson(*feature.linear_pattern);
+  if (feature.circular_pattern)
+    json["circular_pattern"] = ToJson(*feature.circular_pattern);
+  if (feature.mirror) json["mirror"] = ToJson(*feature.mirror);
   if (!feature.sketches.empty())
     json["sketches"] = ListToJson(feature.sketches);
   if (!feature.dimensions.empty())
@@ -681,6 +746,19 @@ void AddNodes(const std::vector<openswfeat::ParentReference>& parents,
     AddNodes(parents[i], faces, json[i]);
 }
 
+void AddNodes(const openswfeat::LinearDirection& direction,
+              const std::vector<PartFace>& faces, Json& json) {
+  AddNodes(direction.reference, faces, json["reference"]);
+  if (direction.end_reference)
+    AddNodes(*direction.end_reference, faces, json["end_reference"]);
+}
+
+void AddNodes(const openswfeat::LinearPattern& pattern,
+              const std::vector<PartFace>& faces, Json& json) {
+  AddNodes(pattern.first, faces, json["first"]);
+  if (pattern.second) AddNodes(*pattern.second, faces, json["second"]);
+}
+
 void AddNodes(const openswfeat::Fillet& fillet,
               const std::vector<PartFace>& faces, Json& json) {
   for (std::size_t i = 0; i < fillet.radii.size(); ++i)
@@ -707,6 +785,13 @@ void AddNodes(const std::vector<Feature>& features,
       AddNodes(*features[i].fillet, faces, json[i]["fillet"]);
     if (features[i].chamfer)
       AddNodes(*features[i].chamfer, faces, json[i]["chamfer"]);
+    if (features[i].linear_pattern)
+      AddNodes(*features[i].linear_pattern, faces, json[i]["linear_pattern"]);
+    if (features[i].circular_pattern)
+      AddNodes(features[i].circular_pattern->reference, faces,
+               json[i]["circular_pattern"]["reference"]);
+    if (features[i].mirror)
+      AddNodes(features[i].mirror->plane, faces, json[i]["mirror"]["plane"]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
     if (const auto& hole = features[i].hole) {

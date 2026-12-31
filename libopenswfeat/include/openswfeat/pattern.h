@@ -4,11 +4,17 @@
 #define OPENSWFEAT_PATTERN_H_
 
 /// @file
-/// @brief The features that patterns and mirrors repeat.
+/// @brief The features that patterns and mirrors repeat, and where they do.
+/// All places are in the coordinates of the part.
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
+#include "openswfeat/extrusion.h"
 #include "openswfeat/feature_id.h"
+#include "openswfeat/parent_reference.h"
+#include "openswfeat/sketch.h"
 
 namespace openswfeat {
 
@@ -31,6 +37,134 @@ struct RepeatedFeatures {
   std::size_t unreadable = 0;
   bool operator==(const RepeatedFeatures&) const = default;
 };
+
+/// An instance that the user has removed from a pattern. The first instance has
+/// the position zero.
+struct SkippedInstance {
+  /// Position in the first direction.
+  uint32_t first = 0;
+  /// Position in the second direction. Absent for a circular pattern.
+  std::optional<uint32_t> second;
+  bool operator==(const SkippedInstance&) const = default;
+};
+
+/// What a pattern has besides its directions.
+struct PatternOptions {
+  /// Repeats the faces as they are, without solving each instance ("geometry
+  /// pattern"). Absent if it is not certain.
+  std::optional<bool> copies_geometry;
+  /// In the order of the stream. Absent if they are not certain.
+  std::optional<std::vector<SkippedInstance>> skipped;
+  bool operator==(const PatternOptions&) const = default;
+};
+
+/// How the number of instances in a direction is given.
+enum class LinearExtent {
+  /// By their distance and number.
+  kSpacing,
+  /// They reach up to something. SolidWorks has calculated their distance or
+  /// number.
+  kUpToReference,
+};
+
+struct LinearDirection {
+  /// Points from each instance to the next one, with the length one. Absent if
+  /// a dimension gives it, and if it is not certain.
+  std::optional<Direction> direction;
+  /// `direction` is the reverse of that of the reference.
+  bool is_reversed = false;
+  /// What gives the direction. ParentType::kUnknown if it is not certain.
+  ParentReference reference;
+  /// Includes the first instance. Absent if it is not certain.
+  std::optional<uint32_t> count;
+  /// In metres, from each instance to the next one. Absent if it is not
+  /// certain.
+  std::optional<double> spacing;
+  LinearExtent extent = LinearExtent::kSpacing;
+  /// Only for LinearExtent::kUpToReference. Absent if they are not certain.
+  std::optional<ParentReference> end_reference;
+  std::optional<double> end_offset;  // metres
+  bool operator==(const LinearDirection&) const = default;
+};
+
+struct LinearPattern {
+  LinearDirection first;
+  std::optional<LinearDirection> second;
+  /// The second direction only repeats the original, and not the instances of
+  /// the first direction.
+  bool second_repeats_only_seed = false;
+  PatternOptions options;
+  bool operator==(const LinearPattern&) const = default;
+};
+
+enum class CircularSpacing {
+  /// `angle` is the whole angle. All instances share a full circle. Of a
+  /// smaller angle, the last instance is at the end.
+  kEqual,
+  /// `angle` is that from each instance to the next one.
+  kStep,
+};
+
+struct CircularDirection {
+  CircularSpacing spacing = CircularSpacing::kEqual;
+  /// Includes the first instance. Absent if it is not certain.
+  std::optional<uint32_t> count;
+  /// In radians, see CircularSpacing. Absent if it is not certain.
+  std::optional<double> angle;
+  bool operator==(const CircularDirection&) const = default;
+};
+
+struct CircularPattern {
+  /// A point on the axis.
+  Point origin;
+  /// The first direction turns counterclockwise if this points to the viewer.
+  Direction axis;
+  /// `axis` is the reverse of that of the reference.
+  bool is_reversed = false;
+  /// What gives the axis. ParentType::kUnknown if it is not certain.
+  ParentReference reference;
+  CircularDirection first;
+  /// Turns the other way.
+  std::optional<CircularDirection> second;
+  /// The second direction always has the values of the first one.
+  bool is_symmetric = false;
+  PatternOptions options;
+  bool operator==(const CircularPattern&) const = default;
+};
+
+enum class MirroredKind {
+  /// Not certain.
+  kUnknown,
+  kFeatures,
+  kFaces,
+  kBodies,
+};
+
+struct Mirror {
+  MirroredKind kind = MirroredKind::kUnknown;
+  /// A point on the plane.
+  Point origin;
+  Direction normal;
+  /// The plane or face. ParentType::kUnknown if it is not certain.
+  ParentReference plane;
+  /// Whether the new bodies become one with those that they touch. Absent if
+  /// it does not mirror bodies.
+  std::optional<bool> merges_bodies;
+  /// See PatternOptions. Absent if it does not mirror features, and if it is
+  /// not certain.
+  std::optional<bool> copies_geometry;
+  bool operator==(const Mirror&) const = default;
+};
+
+/// Whether everything that a pattern of this kind has could be read, except for
+/// the references that give a direction, an axis or a plane.
+[[nodiscard]] bool IsComplete(const LinearPattern& pattern);
+[[nodiscard]] bool IsComplete(const CircularPattern& pattern);
+[[nodiscard]] bool IsComplete(const Mirror& mirror);
+
+[[nodiscard]] const char* ToString(LinearExtent extent) noexcept;
+[[nodiscard]] const char* ToString(CircularSpacing spacing) noexcept;
+[[nodiscard]] const char* ToString(MirroredKind kind) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_PATTERN_H_

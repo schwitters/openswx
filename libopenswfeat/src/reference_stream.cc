@@ -63,12 +63,13 @@ std::optional<uint32_t> ReadFeature(std::span<const uint8_t> data,
 
 constexpr uint32_t kFlipped = 0x80000000;
 
-struct StoredPoint {
-  Point point;
-  std::size_t end = 0;
+struct StoredNumbers {
+  std::size_t begin = 0;
+  /// In older files, it is not known what the numbers of vertices mean.
+  bool is_current = false;
 };
 
-std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data) {
+std::optional<StoredNumbers> FindNumbers(std::span<const uint8_t> data) {
   constexpr std::array<uint8_t, 12> kMark{0xc7, 0xcf, 0xff, 0xff, 0xc7, 0xcf,
                                           0xff, 0xff, 0xc7, 0xcf, 0xff, 0xff};
   const auto mark = std::ranges::search(data, kMark);
@@ -77,9 +78,20 @@ std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data) {
   in.Zeros(4);
   const uint16_t version = in.U16();
   in.Zeros(14);
-  if (!in.ok() || version < kMinVersion) return std::nullopt;
+  if (!in.ok()) return std::nullopt;
   const auto rest = data.subspan(in.at());
   if (rest.size() >= 4 && U32At(rest, 0) == 0xffffffff) in.Skip(4);
+  return StoredNumbers{in.at(), version >= kMinVersion};
+}
+
+struct StoredPoint {
+  Point point;
+  std::size_t end = 0;
+};
+
+std::optional<StoredPoint> ReadPoint(std::span<const uint8_t> data,
+                                     std::size_t at) {
+  Cursor in(data, at);
   Point point;
   point.x = in.F64();
   point.y = in.F64();
@@ -165,9 +177,15 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
     } else {
       reference.feature_number = ReadFeature(fields, 0);
     }
-    if (const auto stored = ReadPoint(fields)) {
-      reference.point = stored->point;
-      reference.point_end = reference.fields_end + stored->end;
+    if (const auto numbers = FindNumbers(fields)) {
+      reference.numbers_at = reference.fields_end + numbers->begin;
+      const auto stored = numbers->is_current
+                              ? ReadPoint(fields, numbers->begin)
+                              : std::nullopt;
+      if (stored) {
+        reference.point = stored->point;
+        reference.point_end = reference.fields_end + stored->end;
+      }
     }
     reference.is_flipped =
         (U32At(data, ends[i] - kReferenceFieldsSize) & kFlipped) != 0;

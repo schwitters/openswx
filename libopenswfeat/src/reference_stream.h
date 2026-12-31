@@ -32,6 +32,9 @@ struct StoredReference {
   /// Other references than those to points can have a meaningless one.
   std::optional<Point> point;
   std::size_t point_end = 0;  // only if there is one
+  /// Where the f64 behind the faces or the feature begin. They are a point, a
+  /// line or a plane. Also known for older files, which have no `point`.
+  std::optional<std::size_t> numbers_at;
   /// The user has reversed the side of the selected edge.
   bool is_flipped = false;
   /// Steps of the first face, without FaceStep::feature_index. Empty if they

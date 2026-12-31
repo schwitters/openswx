@@ -42,9 +42,10 @@ void PrintUsage(std::ostream& out) {
          "and\n"
          "                their references, the replaced edges, the sizes of "
          "fillets\n"
-         "                and chamfers, the repeated features and the sketches "
-         "of each\n"
-         "                feature, too.\n"
+         "                and chamfers, the places of patterns and mirrors, "
+         "the "
+         "repeated\n"
+         "                features and the sketches of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -474,6 +475,89 @@ void PrintRepeatedFeatures(const Feature& feature) {
               << "\n";
 }
 
+template <typename T>
+void PrintValue(const std::optional<T>& value) {
+  if (value)
+    std::cout << "\t" << *value;
+  else
+    std::cout << "\t-";
+}
+
+void PrintPatternOptions(const Feature& feature,
+                         const openswfeat::PatternOptions& options) {
+  PrintFlag(feature, "copies geometry", options.copies_geometry);
+  if (!options.skipped) return;
+  for (const auto& instance : *options.skipped) {
+    std::cout << "skipped instance\t" << feature.id.value << "\t"
+              << instance.first;
+    if (instance.second) std::cout << "\t" << *instance.second;
+    std::cout << "\n";
+  }
+}
+
+void PrintLinearDirection(const Feature& feature,
+                          const openswfeat::LinearDirection& direction) {
+  std::cout << "linear direction\t" << feature.id.value << "\t"
+            << (direction.direction ? VectorText(*direction.direction) : "-")
+            << (direction.is_reversed ? "\treversed" : "\t-");
+  PrintValue(direction.count);
+  PrintValue(direction.spacing);
+  std::cout << "\t" << ToString(direction.extent) << "\n";
+  PrintParent(feature, "direction from", direction.reference);
+  if (direction.end_reference)
+    PrintParent(feature, "up to", *direction.end_reference);
+  if (direction.end_offset)
+    std::cout << "end offset\t" << feature.id.value << "\t"
+              << *direction.end_offset << "\n";
+}
+
+void PrintLinearPattern(const Feature& feature) {
+  if (!feature.linear_pattern) return;
+  const auto& pattern = *feature.linear_pattern;
+  PrintLinearDirection(feature, pattern.first);
+  if (pattern.second) {
+    PrintLinearDirection(feature, *pattern.second);
+    PrintFlag(feature, "second repeats only seed",
+              pattern.second_repeats_only_seed);
+  }
+  PrintPatternOptions(feature, pattern.options);
+}
+
+void PrintCircularDirection(const Feature& feature,
+                            const openswfeat::CircularDirection& direction) {
+  std::cout << "circular direction\t" << feature.id.value << "\t"
+            << ToString(direction.spacing);
+  PrintValue(direction.count);
+  PrintValue(direction.angle);
+  std::cout << "\n";
+}
+
+void PrintCircularPattern(const Feature& feature) {
+  if (!feature.circular_pattern) return;
+  const auto& pattern = *feature.circular_pattern;
+  std::cout << "circular pattern\t" << feature.id.value << "\t"
+            << VectorText(pattern.origin) << "\t" << VectorText(pattern.axis)
+            << (pattern.is_reversed ? "\treversed" : "\t-") << "\n";
+  PrintParent(feature, "axis from", pattern.reference);
+  PrintCircularDirection(feature, pattern.first);
+  if (pattern.second) {
+    PrintCircularDirection(feature, *pattern.second);
+    PrintFlag(feature, "symmetric", pattern.is_symmetric);
+  }
+  PrintPatternOptions(feature, pattern.options);
+}
+
+void PrintMirror(const Feature& feature) {
+  if (!feature.mirror) return;
+  const auto& mirror = *feature.mirror;
+  std::cout << "mirror\t" << feature.id.value << "\t" << ToString(mirror.kind)
+            << "\t" << VectorText(mirror.origin) << "\t"
+            << VectorText(mirror.normal) << "\n";
+  PrintParent(feature, "mirror plane", mirror.plane);
+  PrintFlag(feature, "merges bodies", mirror.merges_bodies);
+  PrintFlag(feature, "copies geometry", mirror.copies_geometry);
+}
+
 void PrintUsedSketches(const Feature& feature) {
   for (const auto& sketch : feature.sketches)
     std::cout << "uses sketch\t" << feature.id.value << "\t" << sketch.id.value
@@ -678,6 +762,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kUnreadableEdges ||
          code == LimitationCode::kIncompleteFillets ||
          code == LimitationCode::kUnreadablePatterns ||
+         code == LimitationCode::kIncompletePatterns ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
@@ -714,6 +799,9 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintReferenceGeometry(feature);
     PrintParents(feature);
     PrintRepeatedFeatures(feature);
+    PrintLinearPattern(feature);
+    PrintCircularPattern(feature);
+    PrintMirror(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);
   }

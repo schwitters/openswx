@@ -98,6 +98,13 @@ struct Feature {
   /// LimitationCode::kUnreadablePatterns, also if only some features are
   /// missing.
   std::optional<RepeatedFeatures> repeated_features;
+  /// Where a linear pattern, a circular pattern or a mirror repeats them. Each
+  /// is absent for other features, and if it cannot be read for certain. The
+  /// latter is reported as LimitationCode::kIncompletePatterns, also if only
+  /// some values are missing.
+  std::optional<LinearPattern> linear_pattern;
+  std::optional<CircularPattern> circular_pattern;
+  std::optional<Mirror> mirror;
   /// The sketches that an extrusion, revolution, rib, base flange, helix, hole,
   /// sweep or loft starts from. Empty for other features. What is not certain
   /// is missing and reported as LimitationCode::kUnknownFeatureSketches. A
@@ -194,6 +201,9 @@ enum class LimitationCode {
   kIncompleteFillets,
   /// What some patterns and mirrors of a configuration repeat cannot be read.
   kUnreadablePatterns,
+  /// The directions, sizes or options of some patterns and mirrors of a
+  /// configuration are not certain.
+  kIncompletePatterns,
   /// Some reference planes, axes, points and coordinate systems of a
   /// configuration cannot be read.
   kUnreadableReferenceGeometry,
