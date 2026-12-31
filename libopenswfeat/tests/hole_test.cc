@@ -192,6 +192,71 @@ TEST(HoleReferenceTest, AbsentIfStoredWithDifferentOnes) {
   }
 }
 
+// An assembly with a hole that can change one component.
+HoleWriter HoleInAssembly(const StoredHole& hole) {
+  constexpr uint32_t kListTag = 8;
+  auto in = Start();
+  in.Feature(kHole, 30, "Hole");
+  in.Object("moAsmFeatData_c");
+  AppendU32(in.out, 1);
+  in.Tag(kListTag);
+  AppendU16(in.out, 0);
+  in.Hole(hole);
+  return in;
+}
+
+TEST(HoleInAssemblyTest, ReadsTheEndBehindTheComponents) {
+  for (const uint32_t is_limited : {0, 1})
+    for (const uint32_t propagates : {0, 1})
+      for (const auto reference :
+           {StoredReference::kNone, StoredReference::kFace,
+            StoredReference::kVertex}) {
+        const auto in = HoleInAssembly({.end = 1,
+                                        .reference = reference,
+                                        .component = 129,
+                                        .options = {{is_limited, propagates}}});
+        const auto stream = internal::ReadFeatureStream(in.out);
+        ASSERT_TRUE(stream);
+        EXPECT_EQ(stream->unreadable_holes, 0);
+        EXPECT_EQ(stream->features.at(1).hole, Hole{EndCondition::kThroughAll});
+      }
+}
+
+TEST(HoleInAssemblyTest, SkipsALargePackedShape) {
+  const auto in = HoleInAssembly({.end = 1,
+                                  .reference = StoredReference::kFace,
+                                  .component = 129,
+                                  .options = {{1, 0}},
+                                  .packed_size = 5000});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->features.at(1).hole, Hole{EndCondition::kThroughAll});
+}
+
+TEST(HoleInAssemblyTest, NeedsKnownOptions) {
+  const auto in = HoleInAssembly({.end = 1, .options = {{2, 0}}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_FALSE(stream->features.at(1).hole);
+  EXPECT_EQ(stream->unreadable_holes, 1);
+}
+
+// Without components, the same bytes are not the end of a hole.
+TEST(HoleInAssemblyTest, PartsHaveNoComponents) {
+  for (const StoredHole& hole :
+       {StoredHole{.end = 1, .options = {{1, 0}}},
+        StoredHole{
+            .end = 1, .reference = StoredReference::kFace, .component = 129}}) {
+    auto in = Start();
+    in.Feature(kHole, 30, "Hole");
+    in.Hole(hole);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_FALSE(stream->features.at(1).hole);
+    EXPECT_EQ(stream->unreadable_holes, 1);
+  }
+}
+
 TEST(HoleTest, DamagedStreams) {
   auto in = Start();
   in.Feature(kHole, 30, "First");

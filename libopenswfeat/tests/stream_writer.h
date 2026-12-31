@@ -559,6 +559,12 @@ struct StoredHole {
   std::optional<StoredReferenceFields> fields = {};
   /// What follows behind the type.
   Bytes specification = Bytes(8);
+  /// In an assembly, the number of the component with the reference.
+  std::optional<uint16_t> component = {};
+  /// In an assembly, the options of the components in front of the end.
+  std::optional<std::pair<uint32_t, uint32_t>> options = {};
+  /// Size of the packed shape in the reference.
+  std::size_t packed_size = 0;
 };
 
 class HoleWriter : public ExtrusionWriter {
@@ -567,7 +573,13 @@ class HoleWriter : public ExtrusionWriter {
 
   void Hole(const StoredHole& hole) {
     AppendU16(out, 1);
-    AppendZeros(out, hole.zeros);
+    if (hole.options) {
+      AppendU32(out, hole.options->first);
+      AppendU32(out, hole.options->second);
+      AppendZeros(out, 10);
+    } else {
+      AppendZeros(out, hole.zeros);
+    }
     AppendU32(out, hole.end);
     switch (hole.reference) {
       case StoredReference::kNone:
@@ -599,8 +611,11 @@ class HoleWriter : public ExtrusionWriter {
       ReferenceFields(*hole.fields);
       return;
     }
-    AppendU32(out, 2);
+    AppendU16(out, 2);
+    AppendU16(out, hole.component.value_or(0));
+    if (hole.component) AppendU32(out, 205);
     out.insert(out.end(), 40, 0xff);
+    out.insert(out.end(), hole.packed_size, 0xab);
     AppendZeros(out, 8);
   }
 };
