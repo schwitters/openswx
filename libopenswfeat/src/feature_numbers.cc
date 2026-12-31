@@ -3,6 +3,7 @@
 #include "feature_numbers.h"
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <utility>
 
@@ -56,6 +57,12 @@ bool IsSketch(std::string_view class_name) {
          class_name != "moOriginProfileFeature_c";
 }
 
+bool IsBend(std::string_view class_name) {
+  constexpr std::array<std::string_view, 3> kNames{
+      "moOneBend_c", "moSketchBend_c", "moUiBend_c"};
+  return std::ranges::find(kNames, class_name) != kNames.end();
+}
+
 }  // namespace
 
 FeaturePlace ToFeaturePlace(const Feature& feature) {
@@ -69,6 +76,8 @@ FeaturePlace ToFeaturePlace(const Feature& feature) {
   place.can_be_sketch =
       !feature.is_folder_end &&
       (classes.empty() || std::ranges::any_of(classes, IsSketch));
+  place.can_be_bend = !feature.is_folder_end &&
+                      (classes.empty() || std::ranges::any_of(classes, IsBend));
   place.has_own_parts = !feature.is_folder_end && !classes.empty() &&
                         std::ranges::all_of(classes, IsRepeatable);
   return place;
@@ -85,14 +94,14 @@ FeatureNumbers::FeatureNumbers(
   for (std::size_t i = 0; i < declarations.size(); ++i) {
     const auto& [low, high] = classes.ranges[i];
     if (low != high) continue;
-    points_.push_back({declarations[i].begin, low});
+    points_.push_back({declarations[i].begin, low, false});
     declaring_objects_[static_cast<uint32_t>(low + 1)] = declarations[i].begin;
   }
   CollectOwnNumbers(data);
   RemoveContradictions();
   for (const auto& [number, owners] : own_numbers_)
     if (owners.size() == 1)
-      points_.push_back({places_[*owners.begin()].begin, number});
+      points_.push_back({places_[*owners.begin()].begin, number, false});
 }
 
 // Other bytes can look like the number of a feature by chance. They are then
@@ -103,7 +112,7 @@ void FeatureNumbers::RemoveContradictions() {
            (a.position > b.position && a.number <= b.number);
   };
   const auto point = [this](uint32_t number, std::size_t place) {
-    return Point{places_[place].begin, number};
+    return Point{places_[place].begin, number, false};
   };
   std::erase_if(own_numbers_, [&](auto& entry) {
     std::erase_if(entry.second, [&](std::size_t place) {
@@ -135,8 +144,9 @@ void FeatureNumbers::CollectOwnNumbers(std::span<const uint8_t> data) {
   }
 }
 
-std::optional<std::size_t> FeatureNumbers::Find(
-    uint32_t number, std::size_t position, bool FeaturePlace::* can_be) const {
+std::optional<std::size_t> FeatureNumbers::Find(uint32_t number,
+                                                std::size_t position,
+                                                bool FeaturePlace::* can_be) {
   if (number <= first_number_) return std::nullopt;
   std::set<std::size_t> found;
   if (const auto own = own_numbers_.find(number); own != own_numbers_.end()) {
@@ -158,16 +168,29 @@ std::optional<std::size_t> FeatureNumbers::Find(
   // Limits that are not included.
   std::size_t low = 0, high = position;
   for (const auto& point : points_) {
-    if (point.number == number) return std::nullopt;  // a class
+    if (point.number == number) {
+      const auto place = std::ranges::find_if(places_, [&](const auto& known) {
+        return known.begin == point.position && point.is_found;
+      });
+      if (place == places_.end() || !((*place).*can_be) ||
+          place->begin >= position)
+        return std::nullopt;  // a class or something else
+      return place->feature_index;
+    }
     if (point.number < number)
       low = std::max(low, point.position);
     else
       high = std::min(high, point.position);
   }
+  std::vector<std::size_t> begins;
   for (const auto& place : places_)
-    if (place.*can_be && place.begin > low && place.begin < high)
+    if (place.*can_be && place.begin > low && place.begin < high) {
       found.insert(place.feature_index);
+      begins.push_back(place.begin);
+    }
   if (found.size() != 1) return std::nullopt;
+  if (begins.size() == 1)
+    points_.push_back({begins.front(), number, /*is_found=*/true});
   return *found.begin();
 }
 

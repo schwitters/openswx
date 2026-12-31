@@ -38,6 +38,7 @@ add_library(openswfeat STATIC
   src/reference_geometry_stream.cc
   src/reference_stream.cc
   src/revolution_stream.cc
+  src/sheet_metal_stream.cc
   src/sketch_curve_stream.cc
   src/sketch_relation_stream.cc
   src/sketch_stream.cc
@@ -114,6 +115,7 @@ if(BUILD_TESTING)
     tests/pattern_test.cc
     tests/reference_geometry_test.cc
     tests/revolution_test.cc
+    tests/sheet_metal_test.cc
     tests/sketch_curve_test.cc
     tests/sketch_relation_test.cc
     tests/sketch_test.cc

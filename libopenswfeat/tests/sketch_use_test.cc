@@ -106,6 +106,23 @@ TEST(UsedSketchTest, CanBeUsedAgain) {
             (std::vector<Use>{{SketchRole::kProfile, 30, 1}}));
 }
 
+TEST(UsedSketchTest, SketchesThatWereFoundHelpToFindOthers) {
+  SketchUseWriter in;
+  const uint32_t first = in.Add(kSketch, 30);
+  in.Add("moICE_c", 31, InputNumber(first));
+  const uint32_t second = in.Add(kSketch, 32);
+  in.Add("moICE_c", 33, InputNumber(second));
+  const uint32_t third = in.Add(kSketch, 34);
+  in.Add("moICE_c", 35, InputNumber(third));
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 4),
+            (std::vector<Use>{{SketchRole::kProfile, 32, 3}}));
+  EXPECT_EQ(Uses(*stream, 6),
+            (std::vector<Use>{{SketchRole::kProfile, 34, 5}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+}
+
 TEST(UsedSketchTest, AbsentIfItIsNotCertain) {
   SketchUseWriter in;
   in.Add(kSketch, 30);

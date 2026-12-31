@@ -24,6 +24,7 @@
 #include "openswfeat/pattern.h"
 #include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
+#include "openswfeat/sheet_metal.h"
 #include "openswfeat/sketch.h"
 #include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
@@ -105,10 +106,21 @@ struct Feature {
   std::optional<LinearPattern> linear_pattern;
   std::optional<CircularPattern> circular_pattern;
   std::optional<Mirror> mirror;
-  /// The sketches that an extrusion, revolution, rib, base flange, helix, hole,
-  /// sweep or loft starts from. Empty for other features. What is not certain
-  /// is missing and reported as LimitationCode::kUnknownFeatureSketches. A
-  /// sweep has no profile if its section is a circle without a sketch.
+  /// What a feature of sheet metal has. Each is absent for other features, and
+  /// if it cannot be read for certain. The latter is reported as
+  /// LimitationCode::kIncompleteSheetMetal, also if only some values are
+  /// missing.
+  std::optional<SheetMetalParameters> sheet_metal;
+  std::optional<EdgeFlange> edge_flange;
+  std::optional<Hem> hem;
+  std::optional<SketchedBend> sketched_bend;
+  std::optional<BendStates> bend_states;
+  std::optional<FlatPattern> flat_pattern;
+  /// The sketches that an extrusion, revolution, rib, base flange, sketched
+  /// bend, helix, hole, sweep or loft starts from. Empty for other features.
+  /// What is not certain is missing and reported as
+  /// LimitationCode::kUnknownFeatureSketches. A sweep has no profile if its
+  /// section is a circle without a sketch.
   std::vector<UsedSketch> sketches;
   /// The bodies that the feature makes and changes. Absent if SolidWorks has
   /// not listed them, as for suppressed features and most fillets, or if they
@@ -204,6 +216,9 @@ enum class LimitationCode {
   /// The directions, sizes or options of some patterns and mirrors of a
   /// configuration are not certain.
   kIncompletePatterns,
+  /// The sizes, edges, faces or bends of some features of sheet metal of a
+  /// configuration are not certain.
+  kIncompleteSheetMetal,
   /// Some reference planes, axes, points and coordinate systems of a
   /// configuration cannot be read.
   kUnreadableReferenceGeometry,

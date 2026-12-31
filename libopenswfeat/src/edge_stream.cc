@@ -43,10 +43,21 @@ bool IsEdge(std::span<const uint8_t> data, std::size_t mark) {
          U32At(data, mark - kCountOffset) >= kMinFaces;
 }
 
-// The marks of the lists of faces of the edges, from the first one that does
-// not belong to a reference. Selected edges can be in front of it and behind
-// the replaced ones.
 std::vector<std::size_t> FindEdges(std::span<const uint8_t> data) {
+  std::vector<std::size_t> result;
+  for (std::size_t at = 0;;) {
+    const auto found = std::ranges::search(data.subspan(at), kFacesMark);
+    if (found.empty()) return result;
+    const auto mark = static_cast<std::size_t>(found.begin() - data.begin());
+    at = mark + kFacesMark.size();
+    if (IsEdge(data, mark)) result.push_back(mark);
+  }
+}
+
+// Removes the edges in front of the first one that does not belong to a
+// reference. Selected edges can be in front of it and behind the replaced ones.
+void RemoveReferences(std::span<const uint8_t> data,
+                      std::vector<std::size_t>& marks) {
   constexpr std::size_t kMaxReferenceFields = 60;
   const auto references = FindReferenceEnds(data);
   const auto is_reference = [&](std::size_t mark) {
@@ -54,15 +65,7 @@ std::vector<std::size_t> FindEdges(std::span<const uint8_t> data) {
     return next != references.begin() &&
            mark - *std::prev(next) < kMaxReferenceFields;
   };
-  std::vector<std::size_t> result;
-  for (std::size_t at = 0;;) {
-    const auto found = std::ranges::search(data.subspan(at), kFacesMark);
-    if (found.empty()) return result;
-    const auto mark = static_cast<std::size_t>(found.begin() - data.begin());
-    at = mark + kFacesMark.size();
-    if (IsEdge(data, mark) && (!result.empty() || !is_reference(mark)))
-      result.push_back(mark);
-  }
+  marks.erase(marks.begin(), std::ranges::find_if_not(marks, is_reference));
 }
 
 // The number of replaced edges, which is in front of the first one.
@@ -74,6 +77,34 @@ std::size_t CountAt(std::span<const uint8_t> data, const TagFinder& tags,
   const auto edge = tags.EndingAt(mark - kOneOffset);
   if (!edge || edge->begin < kCountSize) return 0;
   return U16At(data, edge->begin - kCountSize);
+}
+
+// Reads as many edges as the number in front of the first one says.
+//
+// @param marks Those of the edges, relative to `begin`.
+std::optional<StoredEdges> ReadEdges(std::span<const uint8_t> data,
+                                     const TagFinder& tags,
+                                     const FaceReader& faces, std::size_t begin,
+                                     std::vector<std::size_t> marks) {
+  // Selected edges can come first. They have zero in front of them.
+  std::size_t count = 0;
+  const auto first = std::ranges::find_if(marks, [&](std::size_t mark) {
+    count = CountAt(data, tags, begin + mark);
+    return count != 0;
+  });
+  marks.erase(marks.begin(), first);
+  if (marks.empty() || count > marks.size()) return std::nullopt;
+  marks.resize(count);
+  StoredEdges result;
+  for (const std::size_t mark : marks) {
+    if (auto edge = ReadEdge(data, faces, begin + mark)) {
+      result.replaced.edges.push_back(std::move(*edge));
+      result.marks.push_back(begin + mark);
+    } else {
+      ++result.replaced.unreadable;
+    }
+  }
+  return result;
 }
 
 }  // namespace
@@ -103,26 +134,17 @@ std::optional<StoredEdges> ReadReplacedEdges(std::span<const uint8_t> data,
   data = data.first(std::min(end, data.size()));
   begin = std::min(begin, data.size());
   auto marks = FindEdges(data.subspan(begin));
-  if (marks.empty()) return std::nullopt;
-  // Selected edges can come first. They have zero in front of them.
-  std::size_t count = 0;
-  const auto first = std::ranges::find_if(marks, [&](std::size_t mark) {
-    count = CountAt(data, tags, begin + mark);
-    return count != 0;
-  });
-  marks.erase(marks.begin(), first);
-  if (marks.empty() || count > marks.size()) return std::nullopt;
-  marks.resize(count);
-  StoredEdges result;
-  for (const std::size_t mark : marks) {
-    if (auto edge = ReadEdge(data, faces, begin + mark)) {
-      result.replaced.edges.push_back(std::move(*edge));
-      result.marks.push_back(begin + mark);
-    } else {
-      ++result.replaced.unreadable;
-    }
-  }
-  return result;
+  RemoveReferences(data.subspan(begin), marks);
+  return ReadEdges(data, tags, faces, begin, std::move(marks));
+}
+
+std::optional<StoredEdges> ReadEdgeList(std::span<const uint8_t> data,
+                                        const TagFinder& tags,
+                                        const FaceReader& faces,
+                                        std::size_t begin, std::size_t end) {
+  data = data.first(std::min(end, data.size()));
+  begin = std::min(begin, data.size());
+  return ReadEdges(data, tags, faces, begin, FindEdges(data.subspan(begin)));
 }
 
 std::optional<Edge> ReadFirstEdge(std::span<const uint8_t> data,

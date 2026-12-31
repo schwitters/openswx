@@ -30,6 +30,8 @@ struct FeaturePlace {
   bool can_be_repeated = false;
   /// False only if it is known that it is no sketch that others can use.
   bool can_be_sketch = false;
+  /// False only if it is known that it is no bend of sheet metal.
+  bool can_be_bend = false;
   /// Whether parts that are stored behind it are its own for certain.
   /// Sketches and threads can be stored inside the feature that they belong
   /// to. Its other parts then follow them.
@@ -50,18 +52,21 @@ class FeatureNumbers {
                  std::vector<FeaturePlace> places);
 
   /// @param position Only features in front of it are found.
-  /// @param can_be Either FeaturePlace::can_be_repeated or
-  /// FeaturePlace::can_be_sketch. Others are not found.
+  /// @param can_be One of the members of FeaturePlace with such a name. Others
+  /// are not found.
   /// @return Index of the feature in the result, or nothing if it is not
-  /// certain.
-  [[nodiscard]] std::optional<std::size_t> Find(
-      uint32_t number, std::size_t position, bool FeaturePlace::* can_be) const;
+  /// certain. What is found helps to find others.
+  [[nodiscard]] std::optional<std::size_t> Find(uint32_t number,
+                                                std::size_t position,
+                                                bool FeaturePlace::* can_be);
 
  private:
   /// The number of an object with a known position.
   struct Point {
     std::size_t position = 0;
     int64_t number = 0;
+    /// It is a feature that Find has found.
+    bool is_found = false;
   };
 
   void CollectOwnNumbers(std::span<const uint8_t> data);

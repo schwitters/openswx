@@ -28,7 +28,7 @@ struct UsedSketches {
 [[nodiscard]] UsedSketches ReadUsedSketches(
     std::span<const uint8_t> data, const std::vector<Feature>& features,
     const std::vector<FeaturePlace>& places, std::size_t position,
-    const FeatureNumbers& numbers);
+    FeatureNumbers& numbers);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_SKETCH_USE_H_

@@ -43,9 +43,10 @@ void PrintUsage(std::ostream& out) {
          "                their references, the replaced edges, the sizes of "
          "fillets\n"
          "                and chamfers, the places of patterns and mirrors, "
-         "the "
-         "repeated\n"
-         "                features and the sketches of each feature, too.\n"
+         "the\n"
+         "                repeated features, the bends of sheet metal and the "
+         "sketches\n"
+         "                of each feature, too.\n"
          "  --faces       Print the features of each face, too.\n"
          "  --sketches    Print the geometry of each sketch, too.\n"
          "  --json        Print everything as indented JSON, also the "
@@ -368,13 +369,13 @@ void PrintHole(const Feature& feature) {
   if (hole.start) PrintParent(feature, "hole start", *hole.start);
 }
 
-void PrintEdges(const Feature& feature) {
-  if (!feature.replaced_edges) return;
-  for (const auto& edge : feature.replaced_edges->edges)
+void PrintEdges(const Feature& feature,
+                const openswfeat::ReplacedEdges& edges) {
+  for (const auto& edge : edges.edges)
     std::cout << "edge\t" << feature.id.value << "\t"
               << FaceText(edge.first_face) << "\t" << FaceText(edge.second_face)
               << "\n";
-  if (const auto count = feature.replaced_edges->unreadable; count > 0)
+  if (const auto count = edges.unreadable; count > 0)
     std::cout << "unreadable edges\t" << feature.id.value << "\t" << count
               << "\n";
 }
@@ -556,6 +557,103 @@ void PrintMirror(const Feature& feature) {
   PrintParent(feature, "mirror plane", mirror.plane);
   PrintFlag(feature, "merges bodies", mirror.merges_bodies);
   PrintFlag(feature, "copies geometry", mirror.copies_geometry);
+}
+
+void PrintAllowance(const Feature& feature,
+                    const openswfeat::BendAllowance& allowance) {
+  std::cout << "bend allowance\t" << feature.id.value << "\t"
+            << ToString(allowance.type);
+  PrintValue(allowance.value);
+  std::cout << "\n";
+}
+
+// Prints the ratio, or the width and the depth.
+void PrintRelief(const Feature& feature, const openswfeat::BendRelief& relief) {
+  std::cout << "bend relief\t" << feature.id.value << "\t"
+            << ToString(relief.type);
+  PrintValue(relief.ratio);
+  PrintValue(relief.width);
+  PrintValue(relief.depth);
+  if (relief.extends_sheet)
+    std::cout << (*relief.extends_sheet ? "\textended" : "\tripped");
+  std::cout << "\n";
+}
+
+void PrintOverrides(const Feature& feature,
+                    const openswfeat::BendOverrides& overrides) {
+  if (overrides.radius)
+    std::cout << "own bend radius\t" << feature.id.value << "\t"
+              << *overrides.radius << "\n";
+  if (overrides.allowance) PrintAllowance(feature, *overrides.allowance);
+  if (overrides.relief) PrintRelief(feature, *overrides.relief);
+}
+
+void PrintSheetMetalParameters(const Feature& feature,
+                               const openswfeat::SheetMetalParameters& sheet) {
+  std::cout << "sheet metal\t" << feature.id.value;
+  PrintValue(sheet.bend_radius);
+  PrintValue(sheet.thickness);
+  std::cout << "\n";
+  if (sheet.allowance) PrintAllowance(feature, *sheet.allowance);
+  if (sheet.relief) PrintRelief(feature, *sheet.relief);
+}
+
+void PrintEdgeFlange(const Feature& feature,
+                     const openswfeat::EdgeFlange& flange) {
+  std::cout << "edge flange\t" << feature.id.value << "\t" << flange.angle;
+  PrintValue(flange.length);
+  std::cout << "\t" << ToString(flange.length_start) << "\t"
+            << (flange.is_length_reversed ? "reversed" : "-") << "\t"
+            << ToString(flange.position);
+  PrintValue(flange.position_offset);
+  PrintValue(flange.gap);
+  std::cout << "\n";
+  PrintFlag(feature, "trims side bends", flange.trims_side_bends);
+  PrintEdges(feature, flange.edges);
+  PrintOverrides(feature, flange.overrides);
+}
+
+void PrintHem(const Feature& feature, const openswfeat::Hem& hem) {
+  std::cout << "hem\t" << feature.id.value << "\t" << ToString(hem.type) << "\t"
+            << ToString(hem.position) << "\t"
+            << (hem.is_reversed ? "reversed" : "-");
+  for (const auto& size :
+       {hem.length, hem.gap, hem.angle, hem.radius, hem.miter_gap})
+    PrintValue(size);
+  std::cout << "\n";
+  PrintEdges(feature, hem.edges);
+  PrintOverrides(feature, hem.overrides);
+}
+
+void PrintSketchedBend(const Feature& feature,
+                       const openswfeat::SketchedBend& bend) {
+  std::cout << "sketched bend\t" << feature.id.value << "\t" << bend.angle
+            << "\t" << ToString(bend.position) << "\t"
+            << (bend.is_reversed ? "reversed" : "-") << "\t"
+            << VectorText(bend.fixed_point) << "\n";
+  PrintParent(feature, "fixed face", bend.fixed_face);
+  PrintOverrides(feature, bend.overrides);
+}
+
+void PrintBendStates(const Feature& feature,
+                     const openswfeat::BendStates& states) {
+  PrintParent(feature, "fixed face", states.fixed_face);
+  for (const auto& bend : states.bends)
+    std::cout << "bend\t" << feature.id.value << "\t" << bend.id.value << "\n";
+  if (states.unreadable > 0)
+    std::cout << "unreadable bends\t" << feature.id.value << "\t"
+              << states.unreadable << "\n";
+}
+
+void PrintSheetMetal(const Feature& feature) {
+  if (feature.sheet_metal)
+    PrintSheetMetalParameters(feature, *feature.sheet_metal);
+  if (feature.edge_flange) PrintEdgeFlange(feature, *feature.edge_flange);
+  if (feature.hem) PrintHem(feature, *feature.hem);
+  if (feature.sketched_bend) PrintSketchedBend(feature, *feature.sketched_bend);
+  if (feature.bend_states) PrintBendStates(feature, *feature.bend_states);
+  if (feature.flat_pattern)
+    PrintParent(feature, "fixed face", feature.flat_pattern->fixed_face);
 }
 
 void PrintUsedSketches(const Feature& feature) {
@@ -763,6 +861,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteFillets ||
          code == LimitationCode::kUnreadablePatterns ||
          code == LimitationCode::kIncompletePatterns ||
+         code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kUnreadableBodies ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
@@ -792,7 +891,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintHole(feature);
     PrintThread(feature);
     PrintRevolution(feature);
-    PrintEdges(feature);
+    if (feature.replaced_edges) PrintEdges(feature, *feature.replaced_edges);
     PrintFillet(feature);
     PrintChamfer(feature);
     PrintBodies(feature);
@@ -802,6 +901,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintLinearPattern(feature);
     PrintCircularPattern(feature);
     PrintMirror(feature);
+    PrintSheetMetal(feature);
     PrintUsedSketches(feature);
     PrintDimensions(feature);
   }

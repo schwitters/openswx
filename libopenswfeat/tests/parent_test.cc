@@ -99,6 +99,16 @@ TEST(ParentTest, ReadsFaces) {
   EXPECT_TRUE(IsComplete(parents[0]));
 }
 
+TEST(ParentTest, ReadsFacesThatStoreTheirDocument) {
+  StoredParent parent = Face();
+  parent.fields.face.front().document = StoredDocument::kNew;
+  const auto parents = Read({parent});
+  ASSERT_EQ(parents.size(), 1);
+  EXPECT_EQ(parents[0].type, ParentType::kFace);
+  EXPECT_EQ(parents[0].feature_id, FeatureId{kBlockId});
+  EXPECT_TRUE(IsComplete(parents[0]));
+}
+
 TEST(ParentTest, ReadsEdges) {
   const auto parents = Read({EdgeOfBlock()});
   ASSERT_EQ(parents.size(), 1);

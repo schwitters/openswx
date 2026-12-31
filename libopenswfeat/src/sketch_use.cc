@@ -46,6 +46,7 @@ constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
 constexpr std::string_view kWizardHoleClass = "moHoleWzd_c";
 constexpr std::string_view kSimpleHoleClass = "moSketchHole";
+constexpr std::string_view kSketchedBendClass = "moSM3dBend_c";
 
 struct FirstInput {
   std::size_t count = 0;  // of all inputs
@@ -296,12 +297,13 @@ UsedSketches ReadLoft(std::span<const uint8_t> data, std::size_t begin,
 }  // namespace
 
 bool UsesSketches(std::string_view class_name) {
-  constexpr std::array<std::string_view, 15> kNames{
-      "moExtrusion_c", "moExtruThin_c",  "moBoss_c",
-      "moBossThin_c",  "moCut_c",        "moCutThin_c",
-      "moICE_c",       "moRevolution_c", "moRevolutionThin_c",
-      "moRevCut_c",    "moRib_c",        "moSMBaseFlange_c",
-      "moHelix_c",     kWizardHoleClass, kSimpleHoleClass};
+  constexpr std::array<std::string_view, 16> kNames{
+      "moExtrusion_c",   "moExtruThin_c",  "moBoss_c",
+      "moBossThin_c",    "moCut_c",        "moCutThin_c",
+      "moICE_c",         "moRevolution_c", "moRevolutionThin_c",
+      "moRevCut_c",      "moRib_c",        "moSMBaseFlange_c",
+      "moHelix_c",       kWizardHoleClass, kSimpleHoleClass,
+      kSketchedBendClass};
   return std::ranges::find(kNames, class_name) != kNames.end() ||
          IsSweep(class_name) || IsLoft(class_name);
 }
@@ -309,8 +311,7 @@ bool UsesSketches(std::string_view class_name) {
 UsedSketches ReadUsedSketches(std::span<const uint8_t> data,
                               const std::vector<Feature>& features,
                               const std::vector<FeaturePlace>& places,
-                              std::size_t position,
-                              const FeatureNumbers& numbers) {
+                              std::size_t position, FeatureNumbers& numbers) {
   const auto& place = places[position];
   const auto& feature = features[place.feature_index];
   const UsedSketches unknown{{}, true};
@@ -330,7 +331,10 @@ UsedSketches ReadUsedSketches(std::span<const uint8_t> data,
     const auto index =
         numbers.Find(*input->number, place.begin, &FeaturePlace::can_be_sketch);
     if (!index) return unknown;
-    return {{used(SketchRole::kProfile, *index)}};
+    return {
+        {used(feature.class_name == kSketchedBendClass ? SketchRole::kBendLines
+                                                       : SketchRole::kProfile,
+              *index)}};
   }
   // The sketch is the next feature if it is stored here.
   const auto sketch_at = [&](std::size_t i) -> std::optional<std::size_t> {

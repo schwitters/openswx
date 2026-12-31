@@ -67,6 +67,9 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Features of a face | Read, including those behind patterns, mirrors and shells |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
 | Thickness of sheet metal | Read for each configuration, but not which features use it |
+| Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
+| Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
+| Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -79,7 +82,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Types and sizes of fillets and chamfers | Read are the type, the profile, the radii with the edge or face of each, the radii at the vertices and points of variable fillets, the face sets, and the mode, distances, angle and flipped edges of chamfers. See [below](#sizes-of-fillets-and-chamfers) for what is missing. What is not certain is absent and reported |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
 | Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
-| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
@@ -619,6 +622,79 @@ This was compared with the API of SolidWorks 2025 for 41 synthetic patterns and 
 and the directions, axes and angles also with the transforms of the instances. Only the
 direction that a dimension gives is missing. The parts are in `verification/patterns-001`
 of the test data.
+
+## Sheet metal
+
+The classes are `moTemplateSheetMetal_c` for the folder of the sheet metal,
+`moSheetMetal_c` for each body, `moEdgeFlange_c`, `moHem_c`, `moSM3dBend_c` for sketched
+bends, `moUnFold_c`, `moFold_c` and `moFlatPattern_c`. Sketches and bends
+(`moOneBend_c`) are often stored inside such a feature, in either order. Its own fields
+are behind the last of them. All but the last three classes begin with:
+
+| Contents | Meaning |
+| --- | --- |
+| Dimension `D1` | Bend radius |
+| u32 one, u8 | 0 table, 1 K-factor, 2 bend allowance, 3 bend deduction. In front of the next dimension |
+| Dimension `D2` | K-factor |
+| Dimension `D3` | Bend allowance or bend deduction |
+| 58 or 62 bytes, four texts | |
+
+The folder and the bodies continue with:
+
+| Contents | Meaning |
+| --- | --- |
+| 26 zeros, u32, 8 zeros, f64 | Thickness, or -1 |
+| u16 zero, or a dimension | Thickness again |
+| u32 | Has a relief |
+| Dimension `D6` or u16 zero | Ratio of the relief |
+| u16 zero, u32 | Type of the relief: 0 rectangular, 1 tear, 2 obround |
+| u32 zero, text, 16 zeros, u32, u32 | The last one is 1 for a body that uses the parameters of the folder |
+
+Such a body has copies of the radius and the allowance, but its relief can be outdated.
+The result then has the relief of the folder. If the folder has none, the relief of the
+body counts. If a relief has a width and a depth instead of a ratio, they are only
+stored in the flanges.
+
+An edge flange has 8 zeros and two u32 that are 1 if it uses the allowance and the
+radius of the body, and then the dimension `D6` with the offset of its position. In front
+of the dimension `D7` with its length are:
+
+| Contents | Meaning |
+| --- | --- |
+| u32 | The offset is reversed |
+| f64 | Pi minus the angle |
+| f64, f64, f64 | Ratio, width and depth of the relief |
+| u32 | The relief has a ratio |
+| u32 | The length is reversed |
+| u32 | Position: 1 material inside, 2 material outside, 3 bend outside, 6 virtual sharp, 7 tangent |
+| u32 | Type of the relief, as above |
+| 4 u32 | Zero. Others, such as in flanges that end at a vertex, are not read |
+| u32 | Start of the length: 0 inner virtual sharp, 1 outer virtual sharp, 2 tangent |
+| u32, u32, u32 | Has an offset, rips the sheet, trims side bends |
+| u32 | Uses the relief of the body |
+
+The edges are behind it in a list like that of a [fillet](#edges-of-fillets-and-chamfers).
+With several edges, the dimension `D8` has the gap between the flanges.
+
+A hem has the list of its edges in front of the dimensions `D7` with its length and `D8`
+with its gap. Then follow the angle (f64), whether it is reversed, its type (1 open,
+2 closed, 3 tear drop, 4 rolled) and its position (0 material inside, 1 bend outside), and
+the dimension `D9` with the gap between hems. The API calls the position 1 inside, but
+the sheet is only shortened for 0. A relief of its own is a `moReliefData_c` behind that.
+
+A sketched bend has its angle (f64), whether it is reversed (u32) and the selected point
+(3 f64) in front of a list of bends (u16 number, then a number for each) and the reference
+to the fixed face. In front of the next reference are u32 zero, a flag, the position
+(0 centerline, 1 material inside, 2 material outside, 3 bend outside) and u32 zero.
+
+An unfold or a fold has the same list of bends and the reference to the fixed face. The
+numbers count the objects of the stream as those of [patterns](#patterns-and-mirrors). A
+flat pattern has the reference in its last part. It can be stored several times. The last
+copy with a face counts, as the ones in front can have the face from before a change.
+
+This was compared with the API of SolidWorks 2025 for 100 synthetic features. The parts
+are in `verification/sheet-metal-001` of the test data. No bend table was part of that.
+The number 0 follows from the order of the numbers of the API.
 
 ## Sketches
 

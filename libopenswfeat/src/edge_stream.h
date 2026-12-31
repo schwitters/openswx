@@ -35,6 +35,16 @@ struct StoredEdges {
     std::span<const uint8_t> data, const TagFinder& tags,
     const FaceReader& faces, std::size_t begin, std::size_t end);
 
+/// Reads a list of edges that starts behind a reference.
+///
+/// @param begin Where the fields in front of the list begin. They must not have
+/// selected edges.
+/// @param end Where the fields behind it begin.
+/// @return As above.
+[[nodiscard]] std::optional<StoredEdges> ReadEdgeList(
+    std::span<const uint8_t> data, const TagFinder& tags,
+    const FaceReader& faces, std::size_t begin, std::size_t end);
+
 /// Reads the two faces that an edge is between.
 ///
 /// @param mark Position of kFacesMark of the edge.

@@ -31,6 +31,7 @@
 #include "pattern_stream.h"
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
+#include "sheet_metal_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
@@ -707,12 +708,10 @@ void CompleteHoles(std::span<const uint8_t> data, const StreamClasses& classes,
   }
 }
 
-// Sets FaceStep::feature_index of the steps of the edges. A feature can only
-// replace edges between faces that itself or a feature in front of it has made.
-// Others were not read correctly.
-void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
-                  StoredEdges& stored) {
-  const auto known = std::span(features).first(index + 1);
+// Sets FaceStep::feature_index of the steps of both faces.
+//
+// @return Whether `known` has the features that made the faces.
+bool ResolveFaces(std::span<const Feature> known, Edge& edge) {
   const auto resolve = [&](std::vector<FaceStep>& face) {
     for (auto& step : face)
       if (const auto found =
@@ -721,12 +720,20 @@ void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
         step.feature_index = static_cast<std::size_t>(found - known.begin());
     return face.front().feature_index.has_value();
   };
+  const bool has_first = resolve(edge.first_face);
+  return resolve(edge.second_face) && has_first;
+}
+
+// The same for all edges. A feature can only replace edges between faces that
+// itself or a feature in front of it has made. Others were not read correctly.
+void ResolveFaces(const std::vector<Feature>& features, std::size_t index,
+                  StoredEdges& stored) {
+  const auto known = std::span(features).first(index + 1);
   StoredEdges resolved{{.edges = {}, .unreadable = stored.replaced.unreadable},
                        {}};
   for (std::size_t i = 0; i < stored.marks.size(); ++i) {
     auto& edge = stored.replaced.edges[i];
-    const bool has_first = resolve(edge.first_face);
-    if (resolve(edge.second_face) && has_first) {
+    if (ResolveFaces(known, edge)) {
       resolved.replaced.edges.push_back(std::move(edge));
       resolved.marks.push_back(stored.marks[i]);
     } else {
@@ -825,7 +832,7 @@ void ReadFillets(std::span<const uint8_t> data, const StreamClasses& classes,
 
 std::optional<RepeatedFeatures> ReadRepeatedFeatures(
     std::span<const uint8_t> data, const std::vector<Feature>& features,
-    const FeaturePlace& place, const FeatureNumbers& numbers) {
+    const FeaturePlace& place, FeatureNumbers& numbers) {
   const auto pattern = data.subspan(place.begin, place.end - place.begin);
   RepeatedFeatures result;
   const auto list = ReadRepeatedNumbers(pattern);
@@ -846,6 +853,22 @@ std::optional<RepeatedFeatures> ReadRepeatedFeatures(
   return result;
 }
 
+std::vector<FeaturePlace> ToPlaces(std::span<const uint8_t> data,
+                                   const std::vector<StoredFeature>& stored,
+                                   const std::vector<Feature>& features) {
+  std::vector<FeaturePlace> places;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index, name_text] = stored[i];
+    auto place = ToFeaturePlace(features[index]);
+    place.begin = begin;
+    place.end = i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    place.name_text = name_text;
+    place.feature_index = index;
+    places.push_back(place);
+  }
+  return places;
+}
+
 // Reads which features and sketches others use. Features that are stored
 // several times must agree.
 //
@@ -860,17 +883,8 @@ void ReadUsedFeatures(std::span<const uint8_t> data,
                UsesSketches(feature.class_name);
       }))
     return;
-  std::vector<FeaturePlace> places;
-  for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index, name_text] = stored[i];
-    auto place = ToFeaturePlace(result.features[index]);
-    place.begin = begin;
-    place.end = i + 1 < stored.size() ? stored[i + 1].begin : data.size();
-    place.name_text = name_text;
-    place.feature_index = index;
-    places.push_back(place);
-  }
-  const FeatureNumbers numbers(data, declarations, classes, places);
+  const auto places = ToPlaces(data, stored, result.features);
+  FeatureNumbers numbers(data, declarations, classes, places);
   std::set<std::size_t> read, patterns, users;  // the last two are unreadable
   for (std::size_t i = 0; i < places.size(); ++i) {
     const std::size_t index = places[i].feature_index;
@@ -931,6 +945,224 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
       keep_same(feature.mirror, reader.ReadMirror(features, place));
   }
   result.incomplete_patterns = incomplete.size();
+}
+
+constexpr std::string_view kEdgeFlangeClass = "moEdgeFlange_c";
+constexpr std::string_view kSheetMetalFolderClass = "moTemplateSheetMetal_c";
+constexpr std::string_view kHemClass = "moHem_c";
+constexpr std::string_view kSketchedBendClass = "moSM3dBend_c";
+constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
+
+bool HasBendStates(std::string_view class_name) {
+  return class_name == "moUnFold_c" || class_name == "moFold_c";
+}
+
+bool HasSheetMetalParameters(std::string_view class_name) {
+  return class_name == "moSheetMetal_c" || class_name == kSheetMetalFolderClass;
+}
+
+bool IsOfSheetMetal(const Feature& feature) {
+  const std::string_view name = feature.class_name;
+  return !feature.is_folder_end &&
+         (HasSheetMetalParameters(name) || HasBendStates(name) ||
+          name == kEdgeFlangeClass || name == kHemClass ||
+          name == kSketchedBendClass || name == kFlatPatternClass);
+}
+
+bool CanHaveClass(const Feature& feature, bool (*is_class)(std::string_view)) {
+  return is_class(feature.class_name) ||
+         std::ranges::any_of(feature.possible_classes, is_class);
+}
+
+// Finds the last of the sketches and bends that are stored inside a feature of
+// sheet metal. The next feature can have sketches as well. The feature thus has
+// them only if a bend or a folder follows, which has its number of sketches.
+//
+// @param position Of the feature.
+// @return `position` if there are none.
+std::size_t FindLastPart(std::span<const uint8_t> data,
+                         const std::vector<StoredFeature>& stored,
+                         const std::vector<Feature>& features,
+                         const std::vector<Parameter>& parameters,
+                         std::size_t position) {
+  constexpr std::size_t kFieldsBehindName = 16;
+  const auto is_sketch = [](std::string_view name) {
+    return name == kSketchClass || name == kSpatialSketchClass ||
+           name == "moAlignGroup_c" || name == "moUiBend_c";
+  };
+  const auto is_bend = [](std::string_view name) {
+    return name == "moOneBend_c" || name == "moSketchBend_c";
+  };
+  const auto is_folder = [](std::string_view name) {
+    return name == "moFoldUpDownSketchFolder_c";
+  };
+  const auto is_at = [&](std::size_t i, bool (*is_class)(std::string_view)) {
+    return i < stored.size() &&
+           CanHaveClass(features[stored[i].feature_index], is_class);
+  };
+  // Bends have no allowance.
+  const auto has_own_dimensions = [&](std::size_t i) {
+    constexpr std::string_view kAllowance = "D3";
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    return std::ranges::any_of(parameters, [&](const Parameter& parameter) {
+      return parameter.dimension && parameter.name == kAllowance &&
+             parameter.object.begin >= stored[i].begin &&
+             parameter.object.begin < end;
+    });
+  };
+  std::size_t next = position + 1;
+  while (is_at(next, is_sketch)) ++next;
+  // If the class of the folder is not certain, it can also pass for a sketch.
+  if (!is_at(next, is_folder) && !is_at(next, is_bend) && next > position + 1 &&
+      is_at(next - 1, is_folder))
+    --next;
+  if (is_at(next, is_folder)) {
+    Cursor in(data, stored[next].name_text);
+    static_cast<void>(in.Text());
+    in.Skip(kFieldsBehindName);
+    auto sketches = ReadInputCount(in).value_or(0);
+    for (++next; sketches > 0 && is_at(next, is_sketch); ++next)
+      if (features[stored[next].feature_index].class_name != "moAlignGroup_c")
+        --sketches;
+  } else if (!is_at(next, is_bend)) {
+    return position;
+  }
+  while (is_at(next, is_bend)) ++next;
+  // An edge flange can have its sketches behind its bends. Its own dimensions
+  // are always behind the last part.
+  std::size_t last = next - 1;
+  while (is_at(last + 1, is_sketch) && !has_own_dimensions(last)) ++last;
+  return has_own_dimensions(last) ? last : next - 1;
+}
+
+// A body can use the relief of the folder of the sheet metal.
+//
+// @param known The features in front of the body.
+SheetMetalParameters ToSheetMetal(const StoredSheetMetal& stored,
+                                  std::span<const Feature> known) {
+  SheetMetalParameters result = stored.parameters;
+  const auto folder =
+      std::ranges::find(known, kSheetMetalFolderClass, &Feature::class_name);
+  if (folder == known.end() || stored.follows_folder == false ||
+      result.relief_use == BendReliefUse::kNone)
+    return result;
+  const auto use = folder->sheet_metal ? folder->sheet_metal->relief_use
+                                       : BendReliefUse::kUnknown;
+  if (stored.follows_folder && use == BendReliefUse::kLeftToBodies)
+    return result;
+  result.relief.reset();
+  result.relief_use = BendReliefUse::kUnknown;
+  if (stored.follows_folder && use == BendReliefUse::kOwn) {
+    result.relief = folder->sheet_metal->relief;
+    result.relief_use = use;
+  }
+  return result;
+}
+
+// Sets FaceStep::feature_index of the edges at which a feature starts.
+void ResolveEdges(std::span<const Feature> known, ReplacedEdges& edges) {
+  edges.unreadable += std::erase_if(
+      edges.edges, [&](Edge& edge) { return !ResolveFaces(known, edge); });
+}
+
+// @param numbers Finds the bends.
+// @param position Where the feature begins.
+BendStates ToBendStates(const StoredBendStates& stored,
+                        const std::vector<Feature>& features,
+                        FeatureNumbers& numbers, std::size_t position) {
+  BendStates result;
+  result.fixed_face = stored.fixed_face;
+  if (!stored.bends) return result;
+  std::set<std::size_t> found;
+  for (const uint32_t number : *stored.bends) {
+    const auto index =
+        numbers.Find(number, position, &FeaturePlace::can_be_bend);
+    // Each bend is only there once.
+    if (index && found.insert(*index).second)
+      result.bends.push_back({features[*index].id, *index});
+    else
+      ++result.unreadable;
+  }
+  return result;
+}
+
+// Whether some values of a feature of sheet metal are not certain.
+bool LacksSheetMetal(const Feature& feature) {
+  const auto is_complete = [](const auto& value) {
+    return value && IsComplete(*value);
+  };
+  const std::string_view name = feature.class_name;
+  if (!IsOfSheetMetal(feature)) return false;
+  if (HasSheetMetalParameters(name)) return !is_complete(feature.sheet_metal);
+  if (HasBendStates(name)) return !is_complete(feature.bend_states);
+  if (name == kEdgeFlangeClass) return !is_complete(feature.edge_flange);
+  if (name == kHemClass) return !is_complete(feature.hem);
+  if (name == kSketchedBendClass) return !is_complete(feature.sketched_bend);
+  return !is_complete(feature.flat_pattern);
+}
+
+// Reads the features of sheet metal. Those that are stored several times must
+// agree.
+//
+// @param stored The features in the order of the stream.
+void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
+                    const FaceReader& faces,
+                    const std::vector<Parameter>& parameters,
+                    const std::vector<StoredFeature>& stored,
+                    FeatureStream& result) {
+  if (std::ranges::none_of(result.features, IsOfSheetMetal)) return;
+  const SheetMetalReader reader(data, classes, faces, parameters);
+  FeatureNumbers numbers(data, classes.declarations, classes.numbers,
+                         ToPlaces(data, stored, result.features));
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (!IsOfSheetMetal(feature)) continue;
+    const std::size_t last =
+        FindLastPart(data, stored, result.features, parameters, i);
+    const SheetMetalPlace place{
+        stored[i].name_text,
+        last == i ? stored[i].name_text : stored[last].begin,
+        last + 1 < stored.size() ? stored[last + 1].begin : data.size()};
+    const auto known = std::span(result.features).first(index);
+    const auto keep_same = [&](auto& before, const auto& value) {
+      const bool is_new = read.insert(index).second;
+      if (is_new) before = value;
+      if (before != value) before.reset();
+    };
+    const std::string_view name = feature.class_name;
+    if (HasSheetMetalParameters(name)) {
+      std::optional<SheetMetalParameters> sheet;
+      if (const auto found = reader.ReadParameters(name, place))
+        sheet = name == kSheetMetalFolderClass ? found->parameters
+                                               : ToSheetMetal(*found, known);
+      keep_same(feature.sheet_metal, sheet);
+    } else if (name == kEdgeFlangeClass) {
+      auto flange = reader.ReadEdgeFlange(place);
+      if (flange) ResolveEdges(known, flange->edges);
+      keep_same(feature.edge_flange, flange);
+    } else if (name == kHemClass) {
+      auto hem = reader.ReadHem(place);
+      if (hem) ResolveEdges(known, hem->edges);
+      keep_same(feature.hem, hem);
+    } else if (name == kSketchedBendClass) {
+      keep_same(feature.sketched_bend, reader.ReadSketchedBend(known, place));
+    } else if (HasBendStates(name)) {
+      keep_same(feature.bend_states,
+                std::optional(ToBendStates(reader.ReadBendStates(known, place),
+                                           result.features, numbers,
+                                           stored[i].begin)));
+    } else {
+      // The copies in front can have a fixed face that was replaced later.
+      const auto pattern = reader.ReadFlatPattern(known, place);
+      if (!feature.flat_pattern || IsComplete(pattern))
+        feature.flat_pattern = pattern;
+    }
+  }
+  result.incomplete_sheet_metal = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, LacksSheetMetal));
 }
 
 }  // namespace
@@ -998,6 +1230,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadFillets(data, stream_classes, faces, named.parameters, stored, result);
   ReadUsedFeatures(data, declarations, classes, stored, result);
   ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
+  ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
   ReadThreads(data, faces, stored, result);

@@ -51,6 +51,9 @@ Json ToJson(const openswfeat::ObjectState& state);
 Json ToJson(const openswfeat::UsedSketch& sketch);
 Json ToJson(const openswfeat::SelectedContour& contour);
 Json ToJson(const openswfeat::ThreadPlacement& placement);
+Json ToJson(const openswfeat::BendAllowance& allowance);
+Json ToJson(const openswfeat::BendRelief& relief);
+Json ToJson(const openswfeat::UsedBend& bend);
 
 template <typename T>
 Json ListToJson(const std::vector<T>& values) {
@@ -397,6 +400,80 @@ Json ToJson(const openswfeat::Mirror& mirror) {
           {"copies_geometry", FlagToJson(mirror.copies_geometry)}};
 }
 
+Json ToJson(const openswfeat::BendAllowance& allowance) {
+  return {{"type", ToString(allowance.type)},
+          {"value", NumberToJson(allowance.value)}};
+}
+
+Json ToJson(const openswfeat::BendRelief& relief) {
+  return {{"type", ToString(relief.type)},
+          {"ratio", NumberToJson(relief.ratio)},
+          {"width", NumberToJson(relief.width)},
+          {"depth", NumberToJson(relief.depth)},
+          {"extends_sheet", FlagToJson(relief.extends_sheet)}};
+}
+
+Json ToJson(const openswfeat::SheetMetalParameters& parameters) {
+  return {{"bend_radius", NumberToJson(parameters.bend_radius)},
+          {"thickness", NumberToJson(parameters.thickness)},
+          {"allowance", OptionalToJson(parameters.allowance)},
+          {"relief", OptionalToJson(parameters.relief)},
+          {"relief_use", ToString(parameters.relief_use)}};
+}
+
+Json ToJson(const openswfeat::BendOverrides& overrides) {
+  return {{"radius", NumberToJson(overrides.radius)},
+          {"allowance", OptionalToJson(overrides.allowance)},
+          {"relief", OptionalToJson(overrides.relief)}};
+}
+
+Json ToJson(const openswfeat::EdgeFlange& flange) {
+  return {{"edges", ToJson(flange.edges)},
+          {"angle", flange.angle},
+          {"length", NumberToJson(flange.length)},
+          {"length_reversed", flange.is_length_reversed},
+          {"length_start", ToString(flange.length_start)},
+          {"position", ToString(flange.position)},
+          {"position_offset", NumberToJson(flange.position_offset)},
+          {"trims_side_bends", flange.trims_side_bends},
+          {"gap", NumberToJson(flange.gap)},
+          {"overrides", ToJson(flange.overrides)}};
+}
+
+Json ToJson(const openswfeat::Hem& hem) {
+  return {{"type", ToString(hem.type)},
+          {"position", ToString(hem.position)},
+          {"reversed", hem.is_reversed},
+          {"edges", ToJson(hem.edges)},
+          {"length", NumberToJson(hem.length)},
+          {"gap", NumberToJson(hem.gap)},
+          {"angle", NumberToJson(hem.angle)},
+          {"radius", NumberToJson(hem.radius)},
+          {"miter_gap", NumberToJson(hem.miter_gap)},
+          {"overrides", ToJson(hem.overrides)}};
+}
+
+Json ToJson(const openswfeat::SketchedBend& bend) {
+  return {{"angle", bend.angle},
+          {"position", ToString(bend.position)},
+          {"reversed", bend.is_reversed},
+          {"fixed_face", ToJson(bend.fixed_face)},
+          {"fixed_point", ToJson(bend.fixed_point)},
+          {"overrides", ToJson(bend.overrides)}};
+}
+
+Json ToJson(const openswfeat::UsedBend& bend) { return bend.id.value; }
+
+Json ToJson(const openswfeat::BendStates& states) {
+  return {{"fixed_face", ToJson(states.fixed_face)},
+          {"bends", ListToJson(states.bends)},
+          {"unreadable", states.unreadable}};
+}
+
+Json ToJson(const openswfeat::FlatPattern& pattern) {
+  return {{"fixed_face", ToJson(pattern.fixed_face)}};
+}
+
 Json ToJson(const openswfeat::ChamferSelection& selected) {
   auto json = ToJson(selected.selection);
   json["flipped"] = selected.is_flipped;
@@ -667,6 +744,14 @@ Json ToJson(const Feature& feature) {
   if (feature.circular_pattern)
     json["circular_pattern"] = ToJson(*feature.circular_pattern);
   if (feature.mirror) json["mirror"] = ToJson(*feature.mirror);
+  if (feature.sheet_metal) json["sheet_metal"] = ToJson(*feature.sheet_metal);
+  if (feature.edge_flange) json["edge_flange"] = ToJson(*feature.edge_flange);
+  if (feature.hem) json["hem"] = ToJson(*feature.hem);
+  if (feature.sketched_bend)
+    json["sketched_bend"] = ToJson(*feature.sketched_bend);
+  if (feature.bend_states) json["bend_states"] = ToJson(*feature.bend_states);
+  if (feature.flat_pattern)
+    json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (!feature.sketches.empty())
     json["sketches"] = ListToJson(feature.sketches);
   if (!feature.dimensions.empty())
@@ -776,6 +861,22 @@ void AddNodes(const openswfeat::Chamfer& chamfer,
       AddNodes(*face, faces, json["selections"][i]["face"]);
 }
 
+void AddSheetMetalNodes(const Feature& feature,
+                        const std::vector<PartFace>& faces, Json& json) {
+  if (feature.edge_flange)
+    AddNodes(feature.edge_flange->edges, faces, json["edge_flange"]["edges"]);
+  if (feature.hem) AddNodes(feature.hem->edges, faces, json["hem"]["edges"]);
+  if (feature.sketched_bend)
+    AddNodes(feature.sketched_bend->fixed_face, faces,
+             json["sketched_bend"]["fixed_face"]);
+  if (feature.bend_states)
+    AddNodes(feature.bend_states->fixed_face, faces,
+             json["bend_states"]["fixed_face"]);
+  if (feature.flat_pattern)
+    AddNodes(feature.flat_pattern->fixed_face, faces,
+             json["flat_pattern"]["fixed_face"]);
+}
+
 void AddNodes(const std::vector<Feature>& features,
               const std::vector<PartFace>& faces, Json& json) {
   for (std::size_t i = 0; i < features.size(); ++i) {
@@ -792,6 +893,7 @@ void AddNodes(const std::vector<Feature>& features,
                json[i]["circular_pattern"]["reference"]);
     if (features[i].mirror)
       AddNodes(features[i].mirror->plane, faces, json[i]["mirror"]["plane"]);
+    AddSheetMetalNodes(features[i], faces, json[i]);
     if (!features[i].parents.empty())
       AddNodes(features[i].parents, faces, json[i]["parents"]);
     if (const auto& hole = features[i].hole) {

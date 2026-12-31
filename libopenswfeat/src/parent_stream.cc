@@ -161,7 +161,12 @@ ParentReference ToFaceReference(std::span<const Feature> known,
     if (const auto* feature =
             FindFeature(known, FeatureId{*stored.feature_number}))
       result.feature_id = feature->id;
-  if (ResolveFace(known, stored.face)) result.face = std::move(stored.face);
+  if (ResolveFace(known, stored.face)) {
+    // The number is further behind if the document of the feature is stored
+    // here. The first step always has the same one.
+    if (!result.feature_id) result.feature_id = stored.face.front().feature_id;
+    result.face = std::move(stored.face);
+  }
   return result;
 }
 

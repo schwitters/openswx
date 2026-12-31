@@ -24,6 +24,8 @@ enum class SketchRole {
   /// What the outline of a sweep or loft follows, in their order. This can
   /// also be a curve.
   kGuide,
+  /// The lines at which a sketched bend is.
+  kBendLines,
 };
 
 [[nodiscard]] const char* ToString(SketchRole role) noexcept;

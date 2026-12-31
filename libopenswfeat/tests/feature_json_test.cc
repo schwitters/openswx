@@ -422,6 +422,71 @@ TEST(FeatureJsonTest, WritesLinearPatterns) {
   EXPECT_EQ(written["skipped"], Json::array({{{"first", 1}, {"second", 0}}}));
 }
 
+TEST(FeatureJsonTest, WritesParametersOfSheetMetal) {
+  Feature feature;
+  auto& sheet = feature.sheet_metal.emplace();
+  sheet.bend_radius = 0.0015;
+  sheet.allowance = {openswfeat::BendAllowanceType::kKFactor, 0.42};
+  sheet.relief_use = openswfeat::BendReliefUse::kOwn;
+  sheet.relief.emplace().ratio = 0.5;
+  const Json written = PatternJson(feature)["sheet_metal"];
+  EXPECT_EQ(written["bend_radius"], 0.0015);
+  EXPECT_TRUE(written["thickness"].is_null());
+  EXPECT_EQ(written["allowance"],
+            (Json{{"type", "k-factor"}, {"value", 0.42}}));
+  EXPECT_EQ(written["relief_use"], "own");
+  EXPECT_EQ(written["relief"]["type"], "rectangular");
+  EXPECT_EQ(written["relief"]["ratio"], 0.5);
+  EXPECT_TRUE(written["relief"]["extends_sheet"].is_null());
+}
+
+TEST(FeatureJsonTest, WritesFlangesAndHems) {
+  Feature feature;
+  auto& flange = feature.edge_flange.emplace();
+  flange.edges.edges.push_back({PatternFace().face, {}});
+  flange.angle = 1.5;
+  flange.length = 0.02;
+  flange.position = openswfeat::BendPosition::kBendOutside;
+  flange.overrides.radius = 0.003;
+  auto& hem = feature.hem.emplace();
+  hem.type = openswfeat::HemType::kTearDrop;
+  hem.edges.edges.push_back({{}, PatternFace().face});
+  hem.angle = 4;
+  const Json written = PatternJson(feature);
+  const Json& edges = written["edge_flange"]["edges"]["edges"];
+  EXPECT_EQ(edges[0]["faces"][0]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["edge_flange"]["angle"], 1.5);
+  EXPECT_EQ(written["edge_flange"]["length"], 0.02);
+  EXPECT_EQ(written["edge_flange"]["length_start"], "outer virtual sharp");
+  EXPECT_EQ(written["edge_flange"]["position"], "bend outside");
+  EXPECT_TRUE(written["edge_flange"]["position_offset"].is_null());
+  EXPECT_EQ(written["edge_flange"]["overrides"]["radius"], 0.003);
+  EXPECT_TRUE(written["edge_flange"]["overrides"]["relief"].is_null());
+  EXPECT_EQ(written["hem"]["type"], "tear drop");
+  EXPECT_EQ(written["hem"]["edges"]["edges"][0]["faces"][1]["nodes"],
+            Json::array({5}));
+  EXPECT_EQ(written["hem"]["angle"], 4);
+  EXPECT_TRUE(written["hem"]["length"].is_null());
+}
+
+TEST(FeatureJsonTest, WritesBendsWithTheirFixedFace) {
+  Feature feature;
+  auto& bend = feature.sketched_bend.emplace();
+  bend.angle = 0.5;
+  bend.fixed_face = PatternFace();
+  bend.fixed_point = {1, 2, 3};
+  feature.bend_states = {PatternFace(), {{FeatureId{7}, 1}}, 2};
+  feature.flat_pattern.emplace().fixed_face = PatternFace();
+  const Json written = PatternJson(feature);
+  EXPECT_EQ(written["sketched_bend"]["angle"], 0.5);
+  EXPECT_EQ(written["sketched_bend"]["position"], "bend centerline");
+  EXPECT_EQ(written["sketched_bend"]["fixed_point"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["bend_states"]["bends"], Json::array({7}));
+  EXPECT_EQ(written["bend_states"]["unreadable"], 2);
+  for (const char* name : {"sketched_bend", "bend_states", "flat_pattern"})
+    EXPECT_EQ(written[name]["fixed_face"]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesCircularPatterns) {
   Feature feature;
   auto& pattern = feature.circular_pattern.emplace();
