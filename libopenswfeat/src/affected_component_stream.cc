@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 openswx contributors
+#include "affected_component_stream.h"
+
+#include <algorithm>
+#include <map>
+#include <span>
+#include <utility>
+
+#include "object_stream.h"
+
+namespace openswfeat::internal {
+namespace {
+
+constexpr std::string_view kListClass = "moAsmFeatData_c";
+
+struct Place {
+  std::size_t begin = 0;
+  std::size_t entries = 0;
+  uint32_t count = 0;
+  /// Class number of the first entry. Zero if it declares its class.
+  uint32_t chain_class = 0;
+};
+
+// Skips the tag of an object, also if it declares its class.
+void SkipAnyTag(Cursor& in, std::span<const uint8_t> data) {
+  constexpr std::size_t kHeader = 6;
+  if (in.at() + kHeader <= data.size() && U16At(data, in.at()) == kNewClass)
+    in.Skip(kHeader + U16At(data, in.at() + 4));
+  else if (!ReadClassTag(in))
+    in.Fail();
+}
+
+// Reads the start of the list at a position.
+std::optional<Place> ReadPlace(const NumberedStream& stream, std::size_t index,
+                               std::size_t at) {
+  const auto& declaration = stream.declarations[index];
+  Cursor in(stream.data, at);
+  if (at == declaration.begin) {
+    in.Skip(declaration.end - declaration.begin);
+  } else {
+    const auto number = ReadClassTag(in);
+    const auto& range = stream.classes.ranges[index];
+    if (at < declaration.begin || !number || *number < range.low ||
+        *number > range.high)
+      return std::nullopt;
+  }
+  if (in.U32() != 1) return std::nullopt;
+  SkipAnyTag(in, stream.data);
+  Place place{.begin = at, .entries = 0, .count = in.U16(), .chain_class = 0};
+  if (!in.ok() || place.count == 0) return std::nullopt;
+  place.entries = in.at();
+  const auto chain = ReadClassTag(in);
+  if (chain) {
+    place.chain_class = *chain;
+  } else if (U16At(stream.data, place.entries) != kNewClass) {
+    return std::nullopt;
+  }
+  return place;
+}
+
+// The class of the lists, the first one of them, its list, which can declare
+// its class, and the class of the first entry follow each other.
+std::optional<uint32_t> DeclaredChainClass(const NumberedStream& stream,
+                                           std::size_t index,
+                                           const std::vector<Place>& places) {
+  const auto& declaration = stream.declarations[index];
+  const auto& range = stream.classes.ranges[index];
+  if (places.empty() || places.front().begin != declaration.begin ||
+      range.low != range.high)
+    return std::nullopt;
+  const bool is_list_declared =
+      U16At(stream.data, declaration.end + sizeof(uint32_t)) == kNewClass;
+  return static_cast<uint32_t>(range.low + (is_list_declared ? 4 : 3));
+}
+
+// Some places only look like a list, so most of them decide.
+//
+// @param index That of the class of the lists.
+std::optional<uint32_t> FindChainClass(const NumberedStream& stream,
+                                       std::size_t index,
+                                       const std::vector<Place>& places) {
+  std::map<uint32_t, std::size_t> uses;
+  for (const auto& place : places)
+    if (place.chain_class != 0) ++uses[place.chain_class];
+  if (uses.empty()) return DeclaredChainClass(stream, index, places);
+  return std::ranges::max_element(uses, {},
+                                  [](const auto& use) { return use.second; })
+      ->first;
+}
+
+// Fails unless everything behind the entries is as expected, too.
+bool ReadEntries(const NumberedStream& stream, const ComponentChains& chains,
+                 const Place& place, AffectedList& list) {
+  Cursor in(stream.data, place.entries);
+  std::vector<AffectedComponent> components;
+  bool is_certain = true;
+  for (uint32_t i = 0; i < place.count && in.ok(); ++i) {
+    auto path = chains.Read(in);
+    if (!path) is_certain = false;
+    components.push_back({path.value_or(ComponentPath{}), false});
+  }
+  SkipAnyTag(in, stream.data);
+  in.Zeros(2);
+  SkipAnyTag(in, stream.data);
+  if (in.U16() != place.count) return false;
+  for (auto& component : components) {
+    const uint32_t can_change = in.U16();
+    if (can_change > 1) return false;
+    component.can_change = can_change == 1;
+  }
+  if (!in.ok()) return false;
+  if (is_certain) list.components = std::move(components);
+  return true;
+}
+
+}  // namespace
+
+bool ChangesComponents(std::string_view class_name) {
+  return class_name == "moCut_c" || class_name == "moCutThin_c" ||
+         class_name == "moRevCut_c" || class_name == "moHoleWzd_c";
+}
+
+std::vector<AffectedList> ReadAffectedComponents(
+    const NumberedStream& configuration, const NumberedStream& features,
+    const std::vector<StoredComponent>& components) {
+  const auto declared = std::ranges::find(features.declarations, kListClass,
+                                          &ClassDeclaration::name);
+  if (declared == features.declarations.end() ||
+      features.classes.ranges.empty())
+    return {};
+  const auto index =
+      static_cast<std::size_t>(declared - features.declarations.begin());
+  std::vector<Place> places;
+  for (std::size_t at = declared->begin; at + kTagSize < features.data.size();
+       ++at)
+    if (const auto place = ReadPlace(features, index, at))
+      places.push_back(*place);
+  const auto chain_class = FindChainClass(features, index, places);
+  if (!chain_class) return {};
+  const ComponentChains chains(configuration, features, components,
+                               *chain_class);
+  std::vector<AffectedList> result;
+  for (const auto& place : places) {
+    AffectedList list{.begin = place.begin, .components = {}};
+    if (ReadEntries(features, chains, place, list))
+      result.push_back(std::move(list));
+  }
+  return result;
+}
+
+}  // namespace openswfeat::internal

@@ -15,6 +15,7 @@
 #include <utility>
 #include <variant>
 
+#include "affected_component_stream.h"
 #include "body_operation_stream.h"
 #include "body_stream.h"
 #include "class_numbers.h"
@@ -76,6 +77,13 @@ struct StoredFeature {
   std::size_t feature_index = 0;  // in the result
   std::size_t name_text = 0;
 };
+
+// Whether such features can be between a hole and its other parts.
+bool IsStoredInHole(std::string_view class_name) {
+  return class_name == kSketchClass || class_name == kSpatialSketchClass ||
+         class_name == "moAlignGroup_c" ||
+         class_name.ends_with("CosmeticThread_c");
+}
 
 struct NamedObjects {
   std::vector<Node> features;
@@ -755,6 +763,69 @@ ConfigurationObjects ReadConfigurationObjects(std::span<const uint8_t> data) {
       ResolveConfigurationClasses(data, result.declarations, objects);
   result.parameters = std::move(named.parameters);
   return result;
+}
+
+// Finds what the features of an assembly change.
+//
+// @param name_tag That of the objects with a name.
+// @param stored The features in the order of the stream.
+void ReadComponentsOfFeatures(const NumberedStream& stream,
+                              std::span<const uint8_t> configuration_data,
+                              uint32_t name_tag,
+                              const std::vector<StoredFeature>& stored,
+                              FeatureStream& result) {
+  // Parts do not have it.
+  if (std::ranges::none_of(stream.declarations, [](const auto& declaration) {
+        return declaration.name == "moAsmFeatData_c";
+      }))
+    return;
+  auto declarations = FindDeclarations(configuration_data);
+  const auto named =
+      std::ranges::find(declarations, "moNodeName_c", &ClassDeclaration::name);
+  ResolvedClasses classes;
+  // Each class in front of that of the names has one object.
+  const auto before = 2 * (named - declarations.begin());
+  const uint32_t name_class = name_tag & ~kClassFlag;
+  if (named != declarations.end() && name_class > before) {
+    const TagFinder tags(configuration_data, declarations);
+    const auto objects = CollectObjects(
+        FindNamedObjects(configuration_data, tags, name_tag), declarations);
+    classes =
+        ResolveConfigurationClasses(configuration_data, declarations, objects,
+                                    static_cast<uint32_t>(name_class - before));
+  }
+  const auto lists =
+      ReadAffectedComponents({configuration_data, declarations, classes},
+                             stream, ReadComponents(configuration_data, {}));
+  std::map<std::size_t, std::vector<const AffectedList*>> by_feature;
+  for (const auto& list : lists) {
+    auto next =
+        std::ranges::upper_bound(stored, list.begin, {}, &StoredFeature::begin);
+    // The sketches and threads of a hole are stored inside it.
+    while (next != stored.begin()) {
+      const auto& feature = result.features[(--next)->feature_index];
+      if (IsStoredInHole(feature.class_name)) continue;
+      by_feature[next->feature_index].push_back(&list);
+      break;
+    }
+  }
+  for (std::size_t i = 0; i < result.features.size(); ++i) {
+    auto& feature = result.features[i];
+    const auto found = by_feature.find(i);
+    if (found == by_feature.end()) {
+      if (ChangesComponents(feature.class_name))
+        ++result.unreadable_affected_components;
+      continue;
+    }
+    const auto& first = found->second.front()->components;
+    // A feature that is stored several times has the same list.
+    if (first && std::ranges::all_of(found->second, [&](const auto* list) {
+          return list->components == first;
+        }))
+      feature.affected_components = first;
+    else
+      ++result.unreadable_affected_components;
+  }
 }
 
 // Reads the sketches that SolidWorks stores with the equations.
@@ -1735,6 +1806,8 @@ std::optional<FeatureStream> ReadFeatureStream(
                of_equations, result);
   CompleteHoles(data, stream_classes, faces, specifications, stored, result);
   CompleteSimpleHoles(result);
+  ReadComponentsOfFeatures({data, declarations, classes}, configuration_data,
+                           *name_tag, stored, result);
   return result;
 }
 

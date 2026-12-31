@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "openswfeat/affected_component.h"
 #include "openswfeat/body_operation.h"
 #include "openswfeat/colour.h"
 #include "openswfeat/component_pattern.h"
@@ -79,6 +80,11 @@ struct Feature {
   /// configuration cannot be read for certain, this is reported as
   /// LimitationCode::kUnreadableColours.
   std::optional<Colour> colour;
+  /// The components that a cut, a hole or another feature of an assembly can
+  /// change, in the order of the stream. Absent in a part, for features without
+  /// such a list, and if one of the components is not certain. The latter is
+  /// reported as LimitationCode::kUnreadableAffectedComponents.
+  std::optional<std::vector<AffectedComponent>> affected_components;
   /// How far an extruded boss or cut reaches. Absent for other features, and
   /// for an extrusion if it cannot be read for certain. The latter is reported
   /// as LimitationCode::kUnreadableExtrusions.
@@ -303,6 +309,8 @@ enum class LimitationCode {
   kSketchesWithoutGeometry,
   /// The colours of the features of a configuration cannot be read.
   kUnreadableColours,
+  /// The components that some features of an assembly change are not certain.
+  kUnreadableAffectedComponents,
 };
 
 /// Something that could not be read.

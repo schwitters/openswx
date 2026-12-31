@@ -53,6 +53,9 @@ struct FeatureStream {
   std::size_t unreadable_parents = 0;
   /// Number of the features of which the bodies are not certain.
   std::size_t unreadable_bodies = 0;
+  /// Number of the features of an assembly of which the components that they
+  /// change are not certain.
+  std::size_t unreadable_affected_components = 0;
   /// Number of the features of which the sketches are not certain.
   std::size_t unreadable_sketch_uses = 0;
   /// Number of the holes of the hole wizard that cannot be read.

@@ -475,6 +475,19 @@ void PrintChamfer(const Feature& feature) {
   }
 }
 
+// Prints the path as the number and the name of each component.
+void PrintAffectedComponents(const Feature& feature) {
+  if (!feature.affected_components) return;
+  for (const auto& component : *feature.affected_components) {
+    std::cout << (component.can_change ? "can change component\t"
+                                       : "leaves component\t")
+              << feature.id.value;
+    for (const auto& step : component.path)
+      std::cout << "\t" << step.id.value << "\t" << step.name;
+    std::cout << "\n";
+  }
+}
+
 void PrintBodies(const Feature& feature) {
   if (!feature.bodies) return;
   std::cout << "bodies\t" << feature.id.value << "\t"
@@ -1064,6 +1077,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
          code == LimitationCode::kUnreadableBodies ||
+         code == LimitationCode::kUnreadableAffectedComponents ||
          code == LimitationCode::kUnreadableReferenceGeometry ||
          code == LimitationCode::kUnreadableParents ||
          code == LimitationCode::kUnknownFeatureSketches ||
@@ -1098,6 +1112,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintFillet(feature);
     PrintChamfer(feature);
     PrintBodies(feature);
+    PrintAffectedComponents(feature);
     PrintReferenceGeometry(feature);
     PrintParents(feature);
     PrintRepeatedFeatures(feature);

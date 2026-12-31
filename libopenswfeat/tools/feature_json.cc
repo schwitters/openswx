@@ -60,6 +60,7 @@ Json ToJson(const openswfeat::ShellWall& wall);
 Json ToJson(const openswfeat::BodyReference& body);
 Json ToJson(const openswfeat::BodyTransform& transform);
 Json ToJson(const openswfeat::ComponentReference& component);
+Json ToJson(const openswfeat::AffectedComponent& component);
 Json ToJson(const openswfeat::PatternPosition& position);
 Json ToJson(const openswfeat::GeneratedComponent& generated);
 Json ToJson(const openswfeat::ComponentMirror& mirror);
@@ -871,6 +872,11 @@ Json ToJson(const openswfeat::RepeatedFeatures& repeated) {
           {"unreadable", repeated.unreadable}};
 }
 
+Json ToJson(const openswfeat::AffectedComponent& component) {
+  return {{"path", ListToJson(component.path)},
+          {"can_change", component.can_change}};
+}
+
 // As in "#ff8000".
 Json ColourToJson(const std::optional<openswfeat::Colour>& colour) {
   if (!colour) return nullptr;
@@ -913,6 +919,8 @@ Json ToJson(const Feature& feature) {
     json["coordinate_system"] = ToJson(*feature.coordinate_system);
   if (!feature.parents.empty()) json["parents"] = ListToJson(feature.parents);
   if (feature.bodies) json["bodies"] = ToJson(*feature.bodies);
+  if (feature.affected_components)
+    json["affected_components"] = ListToJson(*feature.affected_components);
   if (feature.repeated_features)
     json["repeated_features"] = ToJson(*feature.repeated_features);
   if (feature.linear_pattern)

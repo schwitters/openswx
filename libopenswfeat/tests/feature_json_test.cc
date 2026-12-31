@@ -55,6 +55,19 @@ TEST(FeatureJsonTest, WritesThreads) {
   EXPECT_FALSE(FeatureJson(Feature{}).contains("thread"));
 }
 
+TEST(FeatureJsonTest, WritesAffectedComponents) {
+  Feature feature;
+  EXPECT_FALSE(FeatureJson(feature).contains("affected_components"));
+  feature.affected_components = {
+      {{{FeatureId{24}, "unit-1"}, {FeatureId{25}, ""}}, true}};
+  const Json json = FeatureJson(feature)["affected_components"];
+  ASSERT_EQ(json.size(), 1);
+  EXPECT_EQ(json[0]["can_change"], true);
+  ASSERT_EQ(json[0]["path"].size(), 2);
+  EXPECT_EQ(json[0]["path"][0]["id"], 24);
+  EXPECT_EQ(json[0]["path"][0]["name"], "unit-1");
+}
+
 TEST(FeatureJsonTest, WritesColours) {
   using openswfeat::Colour;
   Feature feature;

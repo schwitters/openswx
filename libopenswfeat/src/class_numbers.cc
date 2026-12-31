@@ -393,12 +393,11 @@ ResolvedClasses ResolveClassNumbers(
 ResolvedClasses ResolveConfigurationClasses(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::vector<KnownObject>& objects) {
-  constexpr int64_t kFirstNumber = 2;
+    const std::vector<KnownObject>& objects, uint32_t first_number) {
   if (declarations.empty() || declarations.front().begin != 0) return {};
   const AllowedClasses all;
   return ClassNumbers(data, declarations, objects, all)
-      .Resolve({kFirstNumber, kFirstNumber});
+      .Resolve({first_number, first_number});
 }
 
 std::set<std::string_view> PossibleClasses(const StreamClasses& classes,

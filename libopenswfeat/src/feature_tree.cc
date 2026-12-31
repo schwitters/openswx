@@ -181,6 +181,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_bodies > 0)
     limitations.push_back(
         {LimitationCode::kUnreadableBodies, configuration.index});
+  if (stream->unreadable_affected_components > 0)
+    limitations.push_back(
+        {LimitationCode::kUnreadableAffectedComponents, configuration.index});
   if (stream->unreadable_sketch_uses > 0)
     limitations.push_back(
         {LimitationCode::kUnknownFeatureSketches, configuration.index});
@@ -387,6 +390,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "sketches without geometry";
     case LimitationCode::kUnreadableColours:
       return "unreadable colours of features";
+    case LimitationCode::kUnreadableAffectedComponents:
+      return "unreadable components of assembly features";
   }
   return "invalid";
 }

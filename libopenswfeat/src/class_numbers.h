@@ -27,6 +27,9 @@ namespace openswfeat::internal {
 inline constexpr std::size_t kTagSize = 2;
 inline constexpr std::size_t kLongTagSize = 6;
 
+/// In the stream `Contents/Config-N`.
+inline constexpr uint32_t kFirstNumberOfPart = 2;
+
 /// The caller has to check the size.
 [[nodiscard]] uint32_t U16At(std::span<const uint8_t> data, std::size_t at);
 [[nodiscard]] uint32_t U32At(std::span<const uint8_t> data, std::size_t at);
@@ -127,14 +130,17 @@ using AllowedClasses = std::map<uint32_t, std::set<std::string_view>>;
     const std::vector<KnownObject>& objects,
     const AllowedClasses& allowed = {});
 
-/// The same for the stream `Contents/Config-N` of a part, which starts with its
-/// first class. The number of that one does not depend on the file.
+/// The same for the stream `Contents/Config-N`, which starts with its first
+/// class.
 ///
+/// @param first_number That of the first class. For a part, it does not depend
+/// on the file.
 /// @return Nothing if the stream does not start with a class.
 [[nodiscard]] ResolvedClasses ResolveConfigurationClasses(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
-    const std::vector<KnownObject>& objects);
+    const std::vector<KnownObject>& objects,
+    uint32_t first_number = kFirstNumberOfPart);
 
 /// The classes that a stream uses. Refers to objects of the caller.
 struct StreamClasses {

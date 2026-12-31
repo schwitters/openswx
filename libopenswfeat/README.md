@@ -1,6 +1,6 @@
 # libopenswfeat
 
-Reads the feature tree of SolidWorks parts and the patterns of assemblies. It needs `libopenswx` only.
+Reads the feature tree of SolidWorks parts, and the patterns, cuts and holes of assemblies. It needs `libopenswx` only.
 
 ```cpp
 #include "openswfeat/feature_tree.h"
@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features and components, the changed bodies, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features and components, the changed bodies and components, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -90,6 +90,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
 | Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
 | Patterns and mirrors of components in assemblies | Read: the components that they repeat, also through another pattern, what they generate with its seed, position and placement, and the directions, axis or plane like those of features. For mirrors, also how each component is turned and what of it is mirrored. Not read are the component of a reference to something in a component, how far each instance of a linear pattern turns, for which only the placements tell it, and the options of patterns along sketches, curves and other patterns. In older files, it is not known what of a component a mirror shows. What is missing is reported |
+| Components that features of an assembly change | Read for cuts, holes and what repeats them: the path to each component and whether the feature leaves it as it is. Not read is whether the user selected the components. What is not certain is absent and reported. See [Features of assemblies](#features-of-assemblies) |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
@@ -105,7 +106,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Lofts | Read: the tangency at both ends, the influence of the guide curves, whether the loft is closed, the thin wall, whether the result is merged, and the smoothing. See [Sweeps and lofts](#sweeps-and-lofts) |
 | Simple holes | Read: the diameter, end condition, depth, end reference, offset and draft. What is not certain is absent and reported. See [Simple holes](#simple-holes) |
 | Cosmetic threads | Read: side, end, diameters, length, standard, type, size, callout and all places. The pitch is only known for some sizes that were selected from a standard. Copies without a text refer to their original. What is not certain is counted as unreadable |
-| Assemblies and drawings | Not supported |
+| Drawings | Not supported |
 
 Files of SolidWorks 2025 were compared with its API. Older files were only
 checked for contradictions.
@@ -746,6 +747,28 @@ zeros, and a list with the `FeatureId` of each component. Older files end before
 This was compared with the API of SolidWorks 2025 for 46 synthetic patterns and mirrors,
 and with the placements of all their instances. The assemblies are in
 `verification/component-patterns-001` of the test data.
+
+## Features of assemblies
+
+A cut or a hole of an assembly has an object `moAsmFeatData_c` with the components that
+it can change, and for each a flag. That of a hole is behind the sketches and
+threads that the hole contains. A component is a path: the number of the component in the
+assembly, then that in the subassembly, and so on. It is stored in place, or as the
+number of an object that has the same path. `src/component_chain.h` lists the fields.
+
+These numbers count all objects of `Contents/Config-N` and
+`Contents/Config-N-ResolvedFeatures`. Not every object is known, so a number can fit
+several paths. The differences between all numbers that are used then leave one of them.
+
+As a test, the faces of the changed bodies, which name their features, were compared
+with the lists of several assemblies. The components of 23 cuts with the flag one are
+exactly those that have faces of the cut. Three other cuts also have it for components
+without such faces, one of them for 81. So one only means that the cut can change the
+component. All 80 components with the flag zero have no face of the cut. What the user
+selects in SolidWorks for each value is not verified yet.
+
+A list can still have a component that was removed from the assembly. Its name is empty
+then. Of 133 cuts and holes in 20 assemblies, 131 can be read. The others are reported.
 
 ## Sheet metal
 
