@@ -259,6 +259,9 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
   owner.is_sketch = feature.class_name == kSketchClass ||
                     feature.class_name == kSpatialSketchClass;
   owner.is_shell = feature.class_name == kShellClass;
+  owner.is_revolution = IsRevolutionClass(feature.class_name);
+  owner.is_mitered_flange = feature.class_name == "moSMMiteredFlange_c";
+  owner.is_thread = IsThreadClass(feature.class_name);
   owner.is_component_pattern = RepeatsComponents(feature.class_name);
   owner.has_no_dimensions = HasNoDimensions(feature.class_name);
   return owner;

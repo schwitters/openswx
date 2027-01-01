@@ -206,7 +206,9 @@ struct Feature {
   /// not show, such as those of the unused second direction of a pattern. Of a
   /// sketch, only the dimensions with a name other than D1, D2 and so on are
   /// read, as the hole wizard creates them. Those that an equation sets or uses
-  /// come last, also for sketches. SolidWorks only stores them there.
+  /// come last, also for sketches. SolidWorks only stores them there. Names are
+  /// unique, except that a mitered flange has a length and a factor of each of
+  /// the names D2 and D3.
   std::vector<Dimension> dimensions;
   /// Names of dimensions that are stored but cannot be read for certain.
   std::vector<std::string> unreadable_dimensions;

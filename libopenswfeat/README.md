@@ -216,6 +216,14 @@ were added later are greater, and those of library features and other copied fea
 from the part that they come from. Dimensions behind a sketch belong to an object that is
 not recognised. They are only counted.
 
+A cosmetic thread can be stored inside a revolution. It only has a length and a
+diameter. An `AngleDim_c` or `moRevolvedRadiusDim_c` behind it thus belongs to the
+revolution, whatever its number is. This fits to the data of the threads: 475 of these
+diameters are neither the major nor the minor diameter of the thread in front of them.
+
+A mitered flange has two dimensions D2 and two D3: a length and a factor each. Both are
+returned. For other features, two values with the same name are not certain.
+
 Features can share a dimension, such as the thickness of sheet metal. SolidWorks
 shows it at each of them, but stores it once in `Contents/Config-N`: directly in
 front of the first `moEnvFolder_c`, a number (u16) is followed by as many

@@ -56,6 +56,12 @@ struct DimensionOwner {
   bool is_folder = false;
   bool is_sketch = false;
   bool is_shell = false;
+  bool is_revolution = false;
+  /// A mitered flange has lengths and factors with the same names.
+  bool is_mitered_flange = false;
+  /// A cosmetic thread only has a length and a diameter. It can be stored
+  /// inside the feature in front of it.
+  bool is_thread = false;
   /// A pattern of components gets its number before its dimensions. Nothing is
   /// stored inside it.
   bool is_component_pattern = false;

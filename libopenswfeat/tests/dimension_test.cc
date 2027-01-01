@@ -156,6 +156,56 @@ TEST(DimensionTest, OuterFeaturesCompleteThoseInside) {
   EXPECT_EQ(Names(stream->features.at(2)), Strings{"D1"});
 }
 
+// Dimensions that were added later have numbers that do not fit to the
+// revolution, but a thread has neither an angle nor such a diameter.
+TEST(DimensionTest, ThreadsHaveNoDimensionsOfARevolution) {
+  constexpr const char* kDiameter = "moRevolvedRadiusDim_c";
+  for (const std::string class_name : {"moRevolution_c", "moCut_c"}) {
+    auto in = Start();
+    in.Feature(class_name, 40, "Around");
+    in.Feature("moCosmeticThread_c", 60, "Thread");
+    in.Feature("moCosmeticThread_c", 62, "Other thread");
+    in.Dimension("ThreeDdiameterDim_c", kLength, "D2", 0.006, 61);
+    in.Dimension(kDiameter, kLength, "D2", 0.02, 70);
+    in.Dimension("AngleDim_c", kAngle, "D1", 1.5, 71);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const auto& thread = stream->features.at(3);
+    ASSERT_EQ(Names(thread), Strings{"D2"});
+    EXPECT_EQ(thread.dimensions[0].value, DimensionValue(Length{0.006}));
+    EXPECT_TRUE(thread.unreadable_dimensions.empty());
+    EXPECT_TRUE(stream->features.at(2).dimensions.empty());
+    // It is not known which dimensions of a cut these would be.
+    const bool is_revolution = class_name == "moRevolution_c";
+    EXPECT_EQ(Names(stream->features.at(1)),
+              is_revolution ? (Strings{"D2", "D1"}) : Strings{});
+    EXPECT_EQ(stream->dimensions_without_feature, is_revolution ? 0 : 2);
+  }
+}
+
+// Only for this class, the same name can stand for two dimensions.
+TEST(DimensionTest, MiteredFlangesHaveTwoDimensionsWithTheSameName) {
+  const auto read = [](const std::string& class_name, double second_length) {
+    auto in = Start();
+    in.Feature(class_name, 40, "Flange");
+    in.Dimension("moScalerDim_c", "moScalerParameter_c", "D2", 0.5, 45);
+    in.Dimension(kDistance, kLength, "D2", 0.01, 36);
+    in.Dimension(kDistance, kLength, "D2", second_length, 36);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    EXPECT_TRUE(stream);
+    return stream ? stream->features.at(1) : Feature{};
+  };
+  const auto flange = read("moSMMiteredFlange_c", 0.01);
+  ASSERT_EQ(Names(flange), (Strings{"D2", "D2"}));
+  EXPECT_EQ(flange.dimensions[0].value, DimensionValue(Factor{0.5}));
+  EXPECT_EQ(flange.dimensions[1].value, DimensionValue(Length{0.01}));
+  EXPECT_TRUE(flange.unreadable_dimensions.empty());
+
+  EXPECT_EQ(read("moSMMiteredFlange_c", 0.02).unreadable_dimensions,
+            Strings{"D2"});
+  EXPECT_EQ(read("moEdgeFlange_c", 0.01).unreadable_dimensions, Strings{"D2"});
+}
+
 struct ForeignNumberCase {
   std::string class_name;
   bool has_dimension = false;

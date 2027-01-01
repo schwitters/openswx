@@ -393,8 +393,10 @@ class OwnerFinder {
   ///
   /// @param at Position of the parameter.
   /// @param number That of the dimension, if it is known.
+  /// @param can_be_of_thread Whether a cosmetic thread can have it.
   std::optional<std::size_t> FindNext(std::size_t at,
-                                      std::optional<uint32_t> number) {
+                                      std::optional<uint32_t> number,
+                                      bool can_be_of_thread = true) {
     const auto last = FindLast(at);
     if (!last) return {};
     if (last != last_) {
@@ -404,6 +406,11 @@ class OwnerFinder {
     }
     if (number && !owners_[*last].is_component_pattern)
       if (const auto outer = FindOuter(*number)) owner_ = *outer;
+    if (owners_[owner_].is_thread && !can_be_of_thread) {
+      const auto revolution = FindRevolutionAround(owner_);
+      if (!revolution) return {};
+      owner_ = *revolution;
+    }
     if (owners_[owner_].is_folder) return {};
     return owner_;
   }
@@ -416,6 +423,14 @@ class OwnerFinder {
   void Complete() {
     if (!last_ || !CanHaveDimensions(owner_)) return;
     for (std::size_t i = owner_; i <= *last_; ++i) complete_[i] = true;
+  }
+  // The revolution that has the threads up to `thread` inside.
+  [[nodiscard]] std::optional<std::size_t> FindRevolutionAround(
+      std::size_t thread) const {
+    std::size_t i = thread;
+    while (i > 0 && owners_[i].is_thread) --i;
+    if (!owners_[i].is_revolution) return {};
+    return i;
   }
   // The feature with the next number of those that can still have dimensions.
   // It has to be close, except for the last one.
@@ -455,6 +470,16 @@ bool IsClose(std::optional<uint32_t> number, FeatureId feature) {
          feature.value - *number <= kFarthestNumber;
 }
 
+// Whether a dimension can belong to a cosmetic thread, which has no angle and
+// no diameter of a revolution.
+bool CanBeOfThread(const ClassNames& names, const Parameter& parameter) {
+  const auto possible = names.Of(*parameter.dimension);
+  return possible.empty() ||
+         !std::ranges::all_of(possible, [](std::string_view name) {
+           return name == "AngleDim_c" || name == "moRevolvedRadiusDim_c";
+         });
+}
+
 // SolidWorks calls the dimensions of a sketch D1, D2 and so on. Only the hole
 // wizard and users choose other names.
 bool HasDefaultName(std::string_view name) {
@@ -467,14 +492,22 @@ bool HasLetter(std::string_view name) {
                      [](char c) { return c < '0' || c > '9'; });
 }
 
+// Adds a dimension to those of its feature.
+//
+// @param keep_quantities Whether values of different quantities are different
+//   dimensions, even if they have the same name.
 void Add(OwnedDimensions& owner, const std::string& name,
-         std::optional<Dimension> dimension) {
+         std::optional<Dimension> dimension, bool keep_quantities = false) {
   if (std::find(owner.unreadable.begin(), owner.unreadable.end(), name) !=
       owner.unreadable.end())
     return;
   const auto same =
       std::find_if(owner.dimensions.begin(), owner.dimensions.end(),
-                   [&](const Dimension& other) { return other.name == name; });
+                   [&](const Dimension& other) {
+                     return other.name == name &&
+                            (!keep_quantities || !dimension ||
+                             other.value.index() == dimension->value.index());
+                   });
   if (same == owner.dimensions.end() && dimension) {
     owner.dimensions.push_back(std::move(*dimension));
     return;
@@ -711,7 +744,8 @@ DimensionStream ReadDimensions(
     const auto number = known
                             ? ReadNumber(data, parameter, value_class.quantity)
                             : std::nullopt;
-    const auto owner = finder.FindNext(parameter.object.begin, number);
+    const auto owner = finder.FindNext(parameter.object.begin, number,
+                                       CanBeOfThread(names, parameter));
     // Behind a sketch, the dimension belongs to an object that is not known,
     // except inside a simple hole.
     if (!owner || (owners[*owner].is_sketch && !owners[*owner].outer)) {
@@ -729,7 +763,8 @@ DimensionStream ReadDimensions(
     const std::size_t feature =
         owners[*owner].outer.value_or(owners[*owner].feature_index);
     Add(result.features[feature], parameter.name,
-        known ? ReadDimension(data, parameter, value_class) : std::nullopt);
+        known ? ReadDimension(data, parameter, value_class) : std::nullopt,
+        owners[*owner].is_mitered_flange);
   }
   add_uses_before(data.size());
   // Which state of a parameter is the current one is not certain.
