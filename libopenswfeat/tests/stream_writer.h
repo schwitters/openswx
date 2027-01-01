@@ -741,6 +741,19 @@ class DimensionWriter : public EdgeWriter {
     AppendF64(dimension.value);
     AppendZeros(out, 1);
   }
+  // A count or a length. Another stream declares both of its classes.
+  void WithTags(uint32_t dimension_tag, uint32_t parameter_tag,
+                std::string_view name,
+                const std::variant<uint32_t, double>& value, uint32_t number) {
+    Tag(dimension_tag);
+    AppendU32(out, 1);
+    Parameter([&] { Tag(parameter_tag); }, name);
+    if (const auto* count = std::get_if<uint32_t>(&value))
+      AppendU32(out, *count);
+    else
+      AppendF64(std::get<double>(value));
+    End({}, number);
+  }
   // With a class that another stream declares.
   void WithTag(uint32_t tag, std::string_view name, double value,
                uint32_t number) {

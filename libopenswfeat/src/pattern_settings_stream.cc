@@ -239,9 +239,12 @@ std::optional<PatternReader::LinearHead> PatternReader::ReadLinearHead(
   const bool misses_second =
       may_miss_second && (size == kOldFieldsSize + kAbsenceSize ||
                           size == kFieldsSize + kAbsenceSize);
+  if (!has_last && !misses_second) return std::nullopt;
+  LinearHead head{*first, *second, std::nullopt};
   // An absence is as large as the difference between older and newer files.
-  if (has_last == misses_second) return std::nullopt;
-  return LinearHead{*first, *second, misses_second ? missing - 2 : missing};
+  if (has_last != misses_second)
+    head.missing_in_front = misses_second ? missing - 2 : missing;
+  return head;
 }
 
 std::optional<LinearPattern> PatternReader::ReadLinear(
@@ -265,9 +268,9 @@ std::optional<LinearPattern> PatternReader::ReadLinear(
                         ? std::nullopt
                         : ReadLinearHead(references.front(), spacings);
   LinearSizes slots;
-  if (head)
-    slots = ToLinearSizes(spacings, head->missing_in_front);
-  else if (spacings.size() >= slots.size())
+  if (head && head->missing_in_front)
+    slots = ToLinearSizes(spacings, *head->missing_in_front);
+  else if (!head && spacings.size() >= slots.size())
     slots = ToLinearSizes(spacings.first(slots.size()),
                           /*missing_in_front=*/0);
   SetSizes(slots, 0, pattern.first);

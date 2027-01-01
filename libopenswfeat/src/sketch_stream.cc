@@ -558,6 +558,25 @@ std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
 
 }  // namespace
 
+// The fields behind the name always have the same size if the sketch has no
+// comment. They end with
+//
+//   u8 one, 17 zeros, tag of an object, u32 number of points
+//
+// Without points, four more zeros follow.
+bool IsEmptySketch(std::span<const uint8_t> data, std::size_t name_text) {
+  constexpr std::size_t kFieldsSize = 139, kZeros = 17;
+  constexpr std::size_t kNumbersSize = 8;
+  Cursor in(data, name_text);
+  static_cast<void>(in.Text());
+  in.Skip(kFieldsSize);
+  if (in.U8() != 1) return false;
+  in.Zeros(kZeros);
+  const uint32_t tag = in.U16();
+  in.Zeros(kNumbersSize);
+  return in.ok() && tag != 0 && tag != kNewClass;
+}
+
 // Placements of other objects can be there too. That of the sketch is followed
 // by certain fields, of which there are two forms. One with zeros only could
 // be something else, and is thus taken if there is no other one.

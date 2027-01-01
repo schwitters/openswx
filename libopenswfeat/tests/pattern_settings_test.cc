@@ -2,6 +2,7 @@
 // Copyright (c) 2026 openswx contributors
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,8 @@
 #include <vector>
 
 #include "feature_stream.h"
+#include "modern_file_builder.h"
+#include "openswfeat/feature_tree.h"
 #include "openswfeat/pattern.h"
 #include "stream_writer.h"
 
@@ -40,13 +43,17 @@ struct StoredLine {
 
 class PatternWriter : public DimensionWriter {
  public:
-  explicit PatternWriter(const std::string& class_name) {
+  /// @param parts How many features have to follow that it contains.
+  explicit PatternWriter(const std::string& class_name, uint32_t parts = 0) {
     Feature("moSensorFolder_c", 22, "Sensors");
     Feature("moHoleWzd_c", kHoleId, "Hole");
     hole_ = next() - 2;  // The name is an object, too.
     Feature("moRefAxis_c", kGuideId, "Guide");
     Feature("moRefPlane_c", kOtherGuideId, "Other guide");
-    Feature(class_name, 40, "Pattern");
+    if (parts > 0)
+      FeatureWithParts(class_name, 43, "Pattern", parts);
+    else
+      Feature(class_name, 40, "Pattern");
   }
 
   /// The hole and the options.
@@ -71,13 +78,13 @@ class PatternWriter : public DimensionWriter {
   void Flag32(bool value) { AppendU32(out, value ? 1 : 0); }
 
   void Number(const std::string& name, uint32_t value) {
-    Count(name, value, 1);
+    Count(name, value, number);
     AppendText(out, "");
     Zeros(length_fields);
   }
   void Length(const std::string& name, double value) {
     Dimension("ParallelPlaneDistanceDim_c", "moLengthParameter_c", name, value,
-              1);
+              number);
     AppendText(out, "");
     Zeros(length_fields);
   }
@@ -107,6 +114,8 @@ class PatternWriter : public DimensionWriter {
 
   // Of the fields behind the last text of a number or distance.
   std::size_t length_fields = 54;
+  // Of the dimensions that follow.
+  uint32_t number = 1;
 
  private:
   void ListEnd(const StoredOptions& options) {
@@ -172,8 +181,8 @@ struct StoredLinear {
   StoredLine line;
 };
 
-Bytes Write(const StoredLinear& pattern) {
-  PatternWriter in("moLPattern_c");
+// Writes what follows the name of the pattern.
+void WriteRest(const StoredLinear& pattern, PatternWriter& in) {
   in.length_fields = pattern.length_fields;
   in.Repeated(pattern.options);
   for (std::size_t i = 0; i < pattern.has_sizes.size(); ++i) {
@@ -200,6 +209,11 @@ Bytes Write(const StoredLinear& pattern) {
     in.Length("D6", 0.002);
   }
   in.Zeros(40);
+}
+
+Bytes Write(const StoredLinear& pattern) {
+  PatternWriter in("moLPattern_c");
+  WriteRest(pattern, in);
   return in.out;
 }
 
@@ -326,11 +340,14 @@ TEST(LinearPatternTest, SizesOfSecondDirectionAreNotThoseOfTheFirst) {
 }
 
 TEST(LinearPatternTest, SizesThatCanBelongToBothAreNotUsed) {
-  // Older and newer files cannot be told apart here.
-  EXPECT_EQ(ReadLinear({.has_sizes = {false, true}}, 1),
-            (LinearPattern{{}, {}, false, kPlain}));
+  // Older and newer files cannot be told apart here. The direction is certain.
+  auto direction = FirstDirection();
+  direction.count.reset();
+  direction.spacing.reset();
+  const LinearPattern expected{direction, {}, false, kPlain};
+  EXPECT_EQ(ReadLinear({.has_sizes = {false, true}}, 1), expected);
   EXPECT_EQ(ReadLinear({.has_sizes = {true, false}, .length_fields = 50}, 1),
-            (LinearPattern{{}, {}, false, kPlain}));
+            expected);
 }
 
 TEST(LinearPatternTest, DirectionOfAnotherLengthIsNotCertain) {
@@ -348,6 +365,123 @@ TEST(LinearPatternTest, WithoutDimensionsIsAbsent) {
   ASSERT_TRUE(result);
   EXPECT_FALSE(result->feature.linear_pattern);
   EXPECT_EQ(result->incomplete, 1);
+}
+
+// The copies of a thread are stored in front of everything else of the pattern.
+TEST(LinearPatternTest, HasCopiesInside) {
+  const auto write = [](const std::string& other) {
+    PatternWriter in("moLPattern_c", 2);
+    in.Feature("moDerivedCosmeticThread_c", 41, "Thread 2");
+    in.Feature(other, 42, "Thread 3");
+    in.number = 41;
+    in.Length("D1", 0.008);  // of the last thread
+    in.number = 42;
+    WriteRest({}, in);
+    return in.out;
+  };
+  const auto stream =
+      internal::ReadFeatureStream(write("moDerivedCosmeticThread_c"));
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(stream->incomplete_patterns, 0);
+  EXPECT_EQ(stream->unreadable_patterns, 0);
+  const auto& pattern = stream->features.at(4);
+  ASSERT_TRUE(pattern.linear_pattern);
+  EXPECT_EQ(pattern.linear_pattern->first.count, 4);
+  EXPECT_EQ(pattern.linear_pattern->first.spacing, 0.006);
+  EXPECT_EQ(pattern.linear_pattern->options, kPlain);
+  ASSERT_TRUE(pattern.repeated_features);
+  EXPECT_EQ(pattern.repeated_features->features.size(), 1);
+
+  // It is not known where the pattern goes on behind other features.
+  const auto unknown = internal::ReadFeatureStream(write("moExtrusion_c"));
+  ASSERT_TRUE(unknown);
+  EXPECT_FALSE(unknown->features.at(4).repeated_features);
+  EXPECT_EQ(unknown->incomplete_patterns, 1);
+}
+
+// A stream "Contents/Config-N" with an equation for a spacing.
+Bytes EquationForSpacing(const std::string& name, double value) {
+  DimensionWriter in;
+  in.Object("moRelMgr_c");
+  AppendU16(in.out, 1);
+  in.Object("moRelation_c");
+  AppendText(in.out, '"' + name + "@Pattern\" = 1");
+  in.out.insert(in.out.end(), {0, 2, 0, 0, 0, 0});
+  in.Object("moRelEquationSide_c");
+  AppendU16(in.out, 1);
+  in.Object("moRelDimension_c");
+  AppendZeros(in.out, 4);
+  in.Object("moDimRefWrapper_c");
+  in.Number(value);
+  in.Dimension("ParallelPlaneDistanceDim_c", "moLengthParameter_c", name, value,
+               39);
+  AppendText(in.out, '"' + name + "@Pattern\"");
+  AppendZeros(in.out, 16);
+  AppendText(in.out, "right side");
+  AppendZeros(in.out, 8);
+  AppendU32(in.out, 5);
+  AppendU16(in.out, 0);
+  AppendU32(in.out, 1);
+  AppendText(in.out, "uuUNDEFINED");
+  for (const uint32_t field : {1, 0, 0}) AppendU32(in.out, field);
+  AppendU16(in.out, 0);
+  AppendText(in.out, "");
+  AppendZeros(in.out, 18);
+  return in.out;
+}
+
+// Reads a pattern without its spacing, which only the equation has.
+std::optional<FeatureTree> ReadWithEquation(const Bytes& equation) {
+  PatternWriter in("moLPattern_c");
+  in.Repeated();
+  in.Number("D1", 4);
+  in.Zeros(50);
+  AppendText(in.out, "");  // of the spacing
+  in.Zeros(54 + 6);
+  in.Line();
+  in.Zeros(3);
+  in.Flag(false);
+  in.Zeros(8 + 40);
+  const auto file = openswx::test::MakeModernFile(
+      {{"_MO_VERSION_18000/History", {0}},
+       {"Contents/CMgrHdr2", ConfigurationList({{"A", 0}})},
+       {"Contents/Config-0", equation},
+       {"Contents/Config-0-ResolvedFeatures", in.out}});
+  const auto inspection = openswx::InspectContainer(file);
+  EXPECT_TRUE(inspection.ok());
+  auto tree = ReadFeatureTree(inspection.value());
+  EXPECT_TRUE(tree.ok());
+  return tree.ok() ? std::optional(tree.value()) : std::nullopt;
+}
+
+bool ReportsPattern(const FeatureTree& tree) {
+  return std::ranges::count(tree.limitations,
+                            LimitationCode::kIncompletePatterns,
+                            &Limitation::code) > 0;
+}
+
+TEST(LinearPatternTest, EquationHasTheSpacing) {
+  const auto tree = ReadWithEquation(EquationForSpacing("D3", 0.006));
+  ASSERT_TRUE(tree);
+  const auto& pattern =
+      tree->configurations.at(0).features.value().back().linear_pattern;
+  ASSERT_TRUE(pattern);
+  EXPECT_EQ(pattern->first.count, 4);
+  EXPECT_EQ(pattern->first.spacing, 0.006);
+  EXPECT_TRUE(pattern->first.direction);
+  EXPECT_EQ(pattern->options, kPlain);
+  EXPECT_EQ(pattern->first.extent, LinearExtent::kSpacing);
+  EXPECT_FALSE(ReportsPattern(*tree));
+}
+
+TEST(LinearPatternTest, EquationForAnotherDimensionIsNotTheSpacing) {
+  const auto tree = ReadWithEquation(EquationForSpacing("D4", 0.006));
+  ASSERT_TRUE(tree);
+  const auto& pattern =
+      tree->configurations.at(0).features.value().back().linear_pattern;
+  ASSERT_TRUE(pattern);
+  EXPECT_FALSE(pattern->first.spacing);
+  EXPECT_TRUE(ReportsPattern(*tree));
 }
 
 TEST(LinearPatternTest, CutStreamsAreSafe) {

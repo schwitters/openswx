@@ -158,6 +158,8 @@ struct ValueClass {
   ClassStatus status = ClassStatus::kAmbiguous;
   Quantity quantity = Quantity::kLength;
   DimensionForm form = DimensionForm::kUnknown;
+  /// Only if the class is ambiguous.
+  std::set<Quantity> possible = {};
 };
 
 // The classes of the parameter and of the dimension have to fit together.
@@ -184,7 +186,8 @@ ValueClass FindValueClass(const ClassNames& names, const Parameter& parameter) {
     }
     if (is_known) quantities = fitting;
   }
-  if (quantities.size() != 1) return {};
+  if (quantities.size() != 1)
+    return {.status = ClassStatus::kAmbiguous, .possible = quantities};
   return {ClassStatus::kKnown, *quantities.begin(),
           forms.size() == 1 ? *forms.begin() : DimensionForm::kUnknown};
 }
@@ -318,6 +321,27 @@ std::optional<Dimension> ReadDimension(std::span<const uint8_t> data,
   if (!end) return {};
   result.tolerance = std::move(end->tolerance);
   return result;
+}
+
+// Finds the class of a dimension by its value if the numbers of the classes
+// leave several. Only a count has 4 bytes, and the fields behind the value show
+// whether it has the right size. Other quantities cannot be told apart.
+ValueClass FindClassByValue(std::span<const uint8_t> data,
+                            const Parameter& parameter,
+                            const ValueClass& value_class) {
+  constexpr std::size_t kCountOrOther = 2;
+  if (value_class.status != ClassStatus::kAmbiguous || !parameter.dimension ||
+      value_class.possible.size() != kCountOrOther ||
+      !value_class.possible.contains(Quantity::kCount))
+    return value_class;
+  std::optional<ValueClass> result;
+  for (const auto quantity : value_class.possible) {
+    const ValueClass candidate{ClassStatus::kKnown, quantity};
+    if (!ReadDimension(data, parameter, candidate)) continue;
+    if (result) return value_class;
+    result = candidate;
+  }
+  return result.value_or(value_class);
 }
 
 std::optional<uint32_t> ReadNumber(std::span<const uint8_t> data,
@@ -668,7 +692,8 @@ DimensionStream ReadDimensions(
               next_use->dimension.name, next_use->dimension);
   };
   for (const auto& parameter : parameters) {
-    auto value_class = FindValueClass(names, parameter);
+    auto value_class =
+        FindClassByValue(data, parameter, FindValueClass(names, parameter));
     if (value_class.status == ClassStatus::kNoDimension) continue;
     add_uses_before(parameter.object.begin);
     if (!parameter.dimension) {

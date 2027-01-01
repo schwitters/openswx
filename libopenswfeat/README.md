@@ -80,7 +80,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
-| Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
+| Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. For a few others, it is not certain whether they are empty, which is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
 | Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
 | Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
@@ -205,7 +205,8 @@ the hole and the shaft (text), 36 bytes, three texts and u32 zero. The stream
 also keeps values that the type does not use. They are left out.
 
 The class of the parameter can be declared in `Contents/Config-N`, whose class
-numbers precede those of the features.
+numbers precede those of the features. If the numbers leave a count and one other class,
+the size of the value decides: the fields behind it only fit for one of them.
 
 A dimension belongs to the last feature before it. If that one is stored inside
 another feature, the numbers tell them apart: a feature gets its number after its
@@ -228,7 +229,7 @@ its value. If this class is not known, the value has to follow within 1000 bytes
 `ffffffff`, the value, 16 bytes and the value again.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
-earlier states of its dimensions.
+earlier states of its dimensions. Its constraints tell which one is the current one.
 
 ## Colours
 
@@ -696,8 +697,16 @@ The options follow the list of features or bodies:
 | u32 | 2 if only the geometry is copied, else 1 |
 | u8 zero, the same tag | |
 
+The inputs that are stored inside of a pattern or mirror come before all of this. They
+are the copies of cosmetic threads and bends, or a thread that it repeats. Their number
+is that of the inputs in the header. The pattern goes on behind the last dimension of the
+last copy.
+
 A linear pattern continues with the dimensions number and distance of the first
-direction and then of the second one. A missing dimension is a u16 zero. Then follow:
+direction and then of the second one. A missing dimension is a u16 zero. If an equation
+uses a dimension, it is stored with the equation instead. SolidWorks calls these
+dimensions D1 and D3 in the first direction, and D2 and D4 in the second one. This was so
+for all 578 values of patterns that have them in place. Then follow:
 
 | Contents | Meaning |
 | --- | --- |
@@ -1119,6 +1128,10 @@ A text continues at byte 16 with:
 | object `utCharFormat_c`: the font (text) |
 | f64 height in metres, or -1 if the u32 behind it has the height in points |
 | 12 bytes, f64, f64 factor of the width, 16 bytes, f64 factor of the spacing |
+
+Behind the name of a sketch without a comment are 139 bytes, u8 1, 17 zeros, a tag and
+the u32 number of points. If it is zero, the sketch is empty. A flat pattern can store
+its sketches several times, and only the later ones with geometry.
 
 The entries of slots
 behind the curves are left out, because the curves are complete without them. A

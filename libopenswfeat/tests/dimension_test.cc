@@ -273,6 +273,24 @@ TEST(DimensionTest, ClassesOfTheConfiguration) {
   EXPECT_EQ(stream->features[1].unreadable_dimensions, Strings{"D2"});
 }
 
+// The size of the value tells a count from a length.
+TEST(DimensionTest, ValueProvesTheClass) {
+  constexpr uint32_t kFirst = kStart - 20, kOtherDimension = kStart - 30;
+  ObjectWriter declarations(1);
+  for (const char* name : {kLength, "moIntegerParameter_c"})
+    declarations.Object(name);
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.WithTags(kOtherDimension, kFirst, "D1", 3U, 33);
+  in.WithTags(kOtherDimension, kFirst, "D2", 0.25, 34);
+  const auto stream = internal::ReadFeatureStream(in.out, declarations.out);
+  ASSERT_TRUE(stream);
+  const auto& dimensions = stream->features.at(1).dimensions;
+  ASSERT_EQ(dimensions.size(), 2);
+  EXPECT_EQ(dimensions[0].value, DimensionValue(Count{3}));
+  EXPECT_EQ(dimensions[1].value, DimensionValue(Length{0.25}));
+}
+
 TEST(DimensionTest, ReportsInvalidValues) {
   auto in = Start();
   in.Feature("moExtrusion_c", 40, "Boss");

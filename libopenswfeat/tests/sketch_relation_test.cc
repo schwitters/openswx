@@ -146,6 +146,23 @@ TEST(SketchConstraintsTest, UncertainDimensionsAreListed) {
             (std::vector<std::string>{"D1", "D2"}));
 }
 
+// Only the constraints tell which state of a dimension is the current one.
+TEST(SketchConstraintsTest, TellTheCurrentStateOfADimension) {
+  auto in = Start();
+  in.Dimension(3, "Width", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}, 2, true});
+  in.Dimension(0, "Width", 2, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  in.Dimension(0, "Height", 3, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& sketch = stream->features.at(1);
+  EXPECT_TRUE(sketch.unreadable_dimensions.empty());
+  ASSERT_EQ(sketch.dimensions.size(), 2);
+  EXPECT_EQ(sketch.dimensions[0].name, "Width");
+  EXPECT_EQ(sketch.dimensions[0].value, DimensionValue(Length{2}));
+  EXPECT_EQ(sketch.dimensions[1].name, "Height");
+}
+
 TEST(SketchConstraintsTest, UnknownReferences) {
   auto in = Start();
   in.Relation(3, {kHorizontal, {{kLine, 8}}});

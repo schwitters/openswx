@@ -327,6 +327,58 @@ TEST(SketchTest, CountsSketchesWithoutGeometry) {
   EXPECT_EQ(stream->unreadable_sketches, 0);
 }
 
+// What SolidWorks stores behind the name of a sketch up to its points.
+SketchWriter BeforePoints(uint32_t tag = 0x8107) {
+  constexpr std::size_t kFieldsSize = 139, kFieldsOfFeature = 54;
+  auto in = Start();
+  AppendZeros(in.out, kFieldsSize - kFieldsOfFeature);
+  in.out.push_back(1);
+  AppendZeros(in.out, 17);
+  AppendU16(in.out, tag);
+  return in;
+}
+
+TEST(SketchTest, CanBeEmpty) {
+  constexpr uint32_t kKnownObject = 5;
+  for (const uint32_t tag : {0x8107U, kKnownObject}) {
+    auto in = BeforePoints(tag);
+    AppendZeros(in.out, 40);
+    in.Placement(2, kTopRotation, {0, 0, -5});
+    const auto sketch = Read(std::move(in));
+    ASSERT_TRUE(sketch);
+    EXPECT_TRUE(sketch->curves.empty());
+    EXPECT_TRUE(sketch->points.empty());
+    EXPECT_TRUE(sketch->constraints);
+    ASSERT_TRUE(sketch->placement);
+    EXPECT_EQ(sketch->placement->origin, (Point{0, 5, 0}));
+  }
+}
+
+TEST(SketchTest, IsNotEmptyWithUnreadablePoints) {
+  for (const uint32_t tag : {0x8107U, 0U}) {
+    auto in = BeforePoints(tag);
+    AppendU32(in.out, tag == 0 ? 0 : 3);
+    AppendZeros(in.out, 40);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_FALSE(stream->features.at(1).sketch);
+    EXPECT_EQ(stream->sketches_without_geometry, 1);
+  }
+}
+
+// A flat pattern has its sketches first without their geometry.
+TEST(SketchTest, EmptyCopyDoesNotReplaceTheGeometry) {
+  auto in = BeforePoints();
+  AppendZeros(in.out, 40);
+  in.Feature(kSketchClass, 30, "Sketch1");
+  AppendPoints(in);
+  in.Count(1);
+  in.Line(0, 1);
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->curves.size(), 1);
+}
+
 // A stream "Contents/Config-N" with equations for a dimension of a sketch. The
 // first one has the sketch, and so has the second one if it is not empty.
 Bytes EquationsWithSketches(const std::vector<std::string>& targets) {

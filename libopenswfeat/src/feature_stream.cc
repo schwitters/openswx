@@ -126,11 +126,17 @@ Suppression ReadSuppression(Cursor in) {
   return flag == 1 ? Suppression::kSuppressed : Suppression::kActive;
 }
 
-// Where the first input of a feature that is stored inside of it begins.
+struct InputsInside {
+  std::size_t begin = 0;  // of the first one
+  std::size_t count = 0;  // at most
+};
+
+// Finds the inputs of a feature that are stored inside of it. The size of each
+// is unknown, so that those behind the first one can also be stored elsewhere.
 //
 // @param name_text Where the text with the name of the feature is.
-std::optional<std::size_t> FindInputInside(std::span<const uint8_t> data,
-                                           std::size_t name_text) {
+std::optional<InputsInside> FindInputsInside(std::span<const uint8_t> data,
+                                             std::size_t name_text) {
   constexpr std::size_t kStateSize = 4, kIdSize = 4;
   Cursor in(data, name_text);
   static_cast<void>(in.Text());
@@ -139,9 +145,15 @@ std::optional<std::size_t> FindInputInside(std::span<const uint8_t> data,
   if (!inputs) return {};
   for (uint32_t i = 0; i < *inputs; ++i) {
     const std::size_t begin = in.at();
-    if (!ReadStoredNumber(in)) return begin;
+    if (!ReadStoredNumber(in)) return InputsInside{begin, *inputs - i};
   }
   return {};
+}
+
+bool HasInputAt(std::span<const uint8_t> data, std::size_t name_text,
+                std::size_t at) {
+  const auto inside = FindInputsInside(data, name_text);
+  return inside && inside->begin == at;
 }
 
 // Reads the feature that has its name at `name_at`.
@@ -338,7 +350,7 @@ void MarkSketchesInside(
   for (std::size_t i = 1; i < stored.size(); ++i) {
     const auto& sketch = features[stored[i].feature_index];
     if (sketch.class_name != kSketchClass ||
-        FindInputInside(data, stored[i - 1].name_text) != stored[i].begin)
+        !HasInputAt(data, stored[i - 1].name_text, stored[i].begin))
       continue;
     for (auto* ends : all_ends) (*ends)[i].is_inside = true;
     dimensions[i].outer = stored[i - 1].feature_index;
@@ -917,6 +929,12 @@ class EquationSketchReader {
     if (!places_.empty()) objects_ = ReadConfigurationObjects(data_);
   }
 
+  /// Whether an equation can have the geometry of a sketch.
+  [[nodiscard]] bool CanHave(FeatureId feature) const {
+    return std::ranges::find(places_, feature, &EquationSketch::feature_id) !=
+           places_.end();
+  }
+
   /// @return The sketch without its placement and selection, which are stored
   /// with the feature.
   [[nodiscard]] StoredSketch Read(FeatureId feature, SketchKind kind) const {
@@ -1277,6 +1295,34 @@ void ReadMovedFeatures(std::span<const uint8_t> configuration_data,
     result.*count += (*read).*count;
 }
 
+// Takes the dimensions of a sketch that are stored in several states from its
+// constraints, which tell the current one. They keep the order of the stream.
+void CompleteDimensions(Feature& sketch) {
+  auto& unreadable = sketch.unreadable_dimensions;
+  if (unreadable.empty() || !sketch.sketch || !sketch.sketch->constraints)
+    return;
+  const auto& current = sketch.sketch->constraints->dimensions;
+  if (std::ranges::none_of(current, [&](const auto& constraint) {
+        return std::ranges::find(unreadable, constraint.dimension.name) !=
+               unreadable.end();
+      }))
+    return;
+  std::vector<Dimension> result;
+  auto known = std::move(sketch.dimensions);
+  for (const auto& [dimension, type, is_driven, references] : current) {
+    const auto same =
+        std::ranges::find(known, dimension.name, &Dimension::name);
+    if (same != known.end()) {
+      result.push_back(std::move(*same));
+      known.erase(same);
+    } else if (std::erase(unreadable, dimension.name) > 0) {
+      result.push_back(dimension);
+    }
+  }
+  std::ranges::move(known, std::back_inserter(result));
+  sketch.dimensions = std::move(result);
+}
+
 // Reads the plane sketches. Those that are stored several times must agree.
 //
 // @param stored The features in the order of the stream.
@@ -1289,7 +1335,8 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const EquationSketchReader& of_equations,
                   const std::vector<std::size_t>& limits,
                   FeatureStream& result) {
-  std::set<std::size_t> all, with_geometry, unreadable;
+  std::set<std::size_t> all, with_geometry, unreadable, not_empty;
+  std::map<std::size_t, StoredSketch> empty;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index, name_text] = stored[i];
     auto& feature = result.features[index];
@@ -1311,7 +1358,17 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
       if (found.sketch && !is_spatial)
         SetPlacement(FindPlacement(data, begin, end), found);
     }
-    if (!found.has_geometry) continue;
+    if (!found.has_geometry) {
+      if (!IsEmptySketch(data, name_text) || of_equations.CanHave(feature.id)) {
+        not_empty.insert(index);
+        continue;
+      }
+      auto& sketch = empty[index];
+      sketch.sketch.emplace().kind = kind;
+      sketch.sketch->constraints.emplace();
+      if (!is_spatial) SetPlacement(FindPlacement(data, begin, end), sketch);
+      continue;
+    }
     if (found.sketch) {
       found.sketch->selection = ReadContourSelection(
           data.first(end), classes, faces, found.layout, feature.id);
@@ -1323,6 +1380,15 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
   }
   for (const std::size_t index : unreadable)
     result.features[index].sketch.reset();
+  // A sketch can be stored several times, and only the first time without its
+  // geometry.
+  for (auto& [index, sketch] : empty)
+    if (!with_geometry.contains(index) && !not_empty.contains(index)) {
+      with_geometry.insert(index);
+      result.features[index].sketch = std::move(sketch.sketch);
+    }
+  for (const std::size_t index : all)
+    CompleteDimensions(result.features[index]);
   result.unreadable_sketches = unreadable.size();
   result.unreadable_constraints = static_cast<std::size_t>(
       std::ranges::count_if(result.features, [](const Feature& feature) {
@@ -1533,10 +1599,58 @@ void ReadFillets(std::span<const uint8_t> data, const StreamClasses& classes,
       }));
 }
 
+// Finds the last of the cosmetic threads and bends that are stored inside a
+// pattern or mirror. They are copies, or the thread that it repeats.
+//
+// @param position Of the pattern.
+// @return `position` if there are none or if other inputs are inside.
+std::size_t FindLastCopy(std::span<const uint8_t> data,
+                         const std::vector<StoredFeature>& stored,
+                         const std::vector<Feature>& features,
+                         std::size_t position) {
+  const auto inside = FindInputsInside(data, stored[position].name_text);
+  if (!inside || inside->count >= stored.size() - position ||
+      stored[position + 1].begin != inside->begin)
+    return position;
+  const std::size_t last = position + inside->count;
+  for (std::size_t i = position + 1; i <= last; ++i) {
+    const auto& name = features[stored[i].feature_index].class_name;
+    if (!name.ends_with("CosmeticThread_c") && name != "moOneBend_c")
+      return position;
+  }
+  return last;
+}
+
+// Finds what a pattern stores behind the copies inside of it. Its dimensions
+// are the last ones there, and nothing of it is in front of those of the copy.
+PatternPlace FindOwnPart(std::span<const uint8_t> data,
+                         const std::vector<Parameter>& parameters,
+                         const std::vector<StoredFeature>& stored,
+                         const std::vector<Feature>& features,
+                         std::size_t position) {
+  const std::size_t last = FindLastCopy(data, stored, features, position);
+  PatternPlace place{stored[last].name_text, last + 1 < stored.size()
+                                                 ? stored[last + 1].begin
+                                                 : data.size()};
+  if (last == position) return place;
+  const auto& feature = features[stored[position].feature_index];
+  const std::size_t own =
+      feature.dimensions.size() + feature.unreadable_dimensions.size();
+  std::vector<std::size_t> values;
+  for (const auto& parameter : parameters)
+    if (parameter.object.begin >= place.begin &&
+        parameter.object.begin < place.end)
+      values.push_back(parameter.value_at);
+  if (values.size() > own) place.begin = values[values.size() - own - 1];
+  return place;
+}
+
+// @param own The part of the pattern behind the copies inside of it.
 std::optional<RepeatedFeatures> ReadRepeatedFeatures(
     std::span<const uint8_t> data, const std::vector<Feature>& features,
-    const FeaturePlace& place, FeatureNumbers& numbers) {
-  const auto pattern = data.subspan(place.begin, place.end - place.begin);
+    const FeaturePlace& place, const PatternPlace& own,
+    FeatureNumbers& numbers) {
+  const auto pattern = data.subspan(own.begin, own.end - own.begin);
   RepeatedFeatures result;
   const auto list = ReadRepeatedNumbers(pattern);
   if (!list) {
@@ -1579,6 +1693,7 @@ std::vector<FeaturePlace> ToPlaces(std::span<const uint8_t> data,
 void ReadUsedFeatures(std::span<const uint8_t> data,
                       const std::vector<ClassDeclaration>& declarations,
                       const ResolvedClasses& classes,
+                      const std::vector<Parameter>& parameters,
                       const std::vector<StoredFeature>& stored,
                       FeatureStream& result) {
   if (std::ranges::none_of(result.features, [](const Feature& feature) {
@@ -1594,8 +1709,9 @@ void ReadUsedFeatures(std::span<const uint8_t> data,
     auto& feature = result.features[index];
     const bool is_new = read.insert(index).second;
     if (RepeatsFeatures(feature.class_name)) {
-      auto repeated =
-          ReadRepeatedFeatures(data, result.features, places[i], numbers);
+      auto repeated = ReadRepeatedFeatures(
+          data, result.features, places[i],
+          FindOwnPart(data, parameters, stored, result.features, i), numbers);
       if (!is_new && feature.repeated_features != repeated) repeated.reset();
       if (!repeated || repeated->unreadable > 0) patterns.insert(index);
       feature.repeated_features = std::move(repeated);
@@ -1629,9 +1745,8 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const std::size_t index = stored[i].feature_index;
     auto& feature = result.features[index];
-    const PatternPlace place{stored[i].name_text, i + 1 < stored.size()
-                                                      ? stored[i + 1].begin
-                                                      : data.size()};
+    const auto place =
+        FindOwnPart(data, parameters, stored, result.features, i);
     const auto features = std::span(result.features).first(index + 1);
     const auto keep_same = [&](auto& known, const auto& value) {
       const bool is_new = read.insert(index).second;
@@ -2153,7 +2268,8 @@ std::optional<FeatureStream> ReadFeatureStream(
     Complete(result.features[i]);
   }
   ReadFillets(data, stream_classes, faces, named.parameters, stored, result);
-  ReadUsedFeatures(data, declarations, classes, stored, result);
+  ReadUsedFeatures(data, declarations, classes, named.parameters, stored,
+                   result);
   ReadPatterns(data, stream_classes, faces, named.parameters, stored, result);
   ReadComponentPatterns(data, configuration_data, stream_classes, faces,
                         named.parameters, stored, result);

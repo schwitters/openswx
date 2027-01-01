@@ -71,6 +71,14 @@ struct StoredSketch {
                                       std::size_t begin, std::size_t end,
                                       SketchKind sketch);
 
+/// Whether a sketch has no points, and thus no curves either. SolidWorks keeps
+/// such sketches for bends, and for a flat pattern that was never shown.
+///
+/// @param name_text Where the text with its name is.
+/// @return False if this is not certain.
+[[nodiscard]] bool IsEmptySketch(std::span<const uint8_t> data,
+                                 std::size_t name_text);
+
 struct FoundPlacement {
   SketchPlacement placement;
   /// Of its fields.

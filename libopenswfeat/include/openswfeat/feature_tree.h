@@ -318,9 +318,9 @@ enum class LimitationCode {
   /// The dimensions and relations of some plane sketches of a configuration
   /// cannot be read.
   kUnreadableSketchConstraints,
-  /// SolidWorks has not stored the geometry of some plane sketches of a
-  /// configuration, such as the bend lines of a flat pattern. Those that are
-  /// stored with the equations are read.
+  /// Some plane sketches of a configuration have no geometry, and it is not
+  /// certain that they are empty. Those that are stored with the equations are
+  /// read.
   kSketchesWithoutGeometry,
   /// The colours of the features of a configuration cannot be read.
   kUnreadableColours,

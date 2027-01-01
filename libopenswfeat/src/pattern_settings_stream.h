@@ -52,7 +52,8 @@ class PatternReader {
     bool first_is_reversed = false;
     bool second_is_reversed = false;
     /// How many of the four dimensions are missing in front of the others.
-    std::size_t missing_in_front = 0;
+    /// Absent if this is not certain.
+    std::optional<std::size_t> missing_in_front;
   };
 
   [[nodiscard]] bool BeginsAt(const StoredReference& stored,

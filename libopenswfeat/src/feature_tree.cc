@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "affected_component_stream.h"
 #include "configuration_states.h"
@@ -73,6 +74,47 @@ void AddDimensions(const std::vector<internal::FeatureDimension>& dimensions,
   }
 }
 
+// Adds the numbers and spacings of linear patterns that are not stored in the
+// pattern, because an equation uses them. SolidWorks always gives these
+// dimensions the same names. Other values of the pattern are kept.
+void CompletePatterns(std::vector<Feature>& features) {
+  for (auto& feature : features) {
+    if (!feature.linear_pattern || feature.class_name != "moLPattern_c")
+      continue;
+    const auto complete = [&](LinearDirection& direction,
+                              std::string_view count_name,
+                              std::string_view spacing_name) {
+      for (const auto& dimension : feature.dimensions) {
+        const auto* count = std::get_if<Count>(&dimension.value);
+        const auto* spacing = std::get_if<Length>(&dimension.value);
+        if (dimension.name == count_name && count != nullptr &&
+            !direction.count)
+          direction.count = count->value;
+        if (dimension.name == spacing_name && spacing != nullptr &&
+            !direction.spacing)
+          direction.spacing = spacing->metres;
+      }
+    };
+    complete(feature.linear_pattern->first, "D1", "D3");
+    if (feature.linear_pattern->second)
+      complete(*feature.linear_pattern->second, "D2", "D4");
+  }
+}
+
+bool HasIncompletePattern(const std::vector<Feature>& features) {
+  return std::ranges::any_of(features, [](const Feature& feature) {
+    const auto lacks = [](const auto& value) {
+      return !value || !IsComplete(*value);
+    };
+    const auto& name = feature.class_name;
+    if (name == "moLPattern_c") return lacks(feature.linear_pattern);
+    if (name == "moCirPattern_c") return lacks(feature.circular_pattern);
+    if (name == "moMirrorPattern_c" || name == "moMirrorSolid_c")
+      return lacks(feature.mirror);
+    return false;
+  });
+}
+
 // Has to follow ReadFeatures().
 void ReadEquationsOf(const openswx::ContainerInspection& inspection,
                      ConfigurationFeatures& configuration,
@@ -90,8 +132,14 @@ void ReadEquationsOf(const openswx::ContainerInspection& inspection,
     return;
   }
   configuration.equations = std::move(stream->equations);
-  if (configuration.features)
-    AddDimensions(stream->dimensions, *configuration.features);
+  if (!configuration.features) return;
+  AddDimensions(stream->dimensions, *configuration.features);
+  CompletePatterns(*configuration.features);
+  if (!HasIncompletePattern(*configuration.features))
+    std::erase_if(limitations, [&](const Limitation& limitation) {
+      return limitation.code == LimitationCode::kIncompletePatterns &&
+             limitation.configuration_index == configuration.index;
+    });
 }
 
 void ReadShared(const openswx::ContainerInspection& inspection,
