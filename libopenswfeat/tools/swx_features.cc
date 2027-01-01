@@ -713,6 +713,22 @@ void PrintBendStates(const Feature& feature,
               << states.unreadable << "\n";
 }
 
+void PrintClosedCorner(const Feature& feature,
+                       const openswfeat::ClosedCorner& corner) {
+  const auto& opens = corner.opens_bend_region;
+  std::cout << "closed corner\t" << feature.id.value << "\t"
+            << ToString(corner.type) << "\t" << corner.gap << "\t"
+            << corner.ratio << "\t"
+            << (!opens   ? "unknown bend region"
+                : *opens ? "open bend region"
+                         : "closed bend region")
+            << "\n";
+  for (const auto& face : corner.extended_faces)
+    PrintParent(feature, "extended face", face);
+  for (const auto& face : corner.matched_faces)
+    PrintParent(feature, "matched face", face);
+}
+
 void PrintSheetMetal(const Feature& feature) {
   if (feature.sheet_metal)
     PrintSheetMetalParameters(feature, *feature.sheet_metal);
@@ -722,6 +738,7 @@ void PrintSheetMetal(const Feature& feature) {
   if (feature.bend_states) PrintBendStates(feature, *feature.bend_states);
   if (feature.flat_pattern)
     PrintParent(feature, "fixed face", feature.flat_pattern->fixed_face);
+  if (feature.closed_corner) PrintClosedCorner(feature, *feature.closed_corner);
 }
 
 void PrintShell(const Feature& feature) {

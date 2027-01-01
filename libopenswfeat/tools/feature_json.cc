@@ -562,6 +562,17 @@ Json ToJson(const openswfeat::FlatPattern& pattern) {
   return {{"fixed_face", ToJson(pattern.fixed_face)}};
 }
 
+Json ToJson(const openswfeat::ClosedCorner& corner) {
+  return {{"type", ToString(corner.type)},
+          {"gap", corner.gap},
+          {"ratio", corner.ratio},
+          {"opens_bend_region", corner.opens_bend_region
+                                    ? Json(*corner.opens_bend_region)
+                                    : Json(nullptr)},
+          {"extended_faces", ListToJson(corner.extended_faces)},
+          {"matched_faces", ListToJson(corner.matched_faces)}};
+}
+
 Json ToJson(const openswfeat::ShellWall& wall) {
   return {{"face", ToJson(wall.face)}, {"thickness", wall.thickness}};
 }
@@ -979,6 +990,8 @@ Json ToJson(const Feature& feature) {
   if (feature.bend_states) json["bend_states"] = ToJson(*feature.bend_states);
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
+  if (feature.closed_corner)
+    json["closed_corner"] = ToJson(*feature.closed_corner);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (feature.scale) json["scale"] = ToJson(*feature.scale);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
@@ -1137,6 +1150,11 @@ void AddSheetMetalNodes(const Feature& feature,
   if (feature.flat_pattern)
     AddNodes(feature.flat_pattern->fixed_face, faces,
              json["flat_pattern"]["fixed_face"]);
+  if (const auto& corner = feature.closed_corner) {
+    auto& target = json["closed_corner"];
+    AddNodes(corner->extended_faces, faces, target["extended_faces"]);
+    AddNodes(corner->matched_faces, faces, target["matched_faces"]);
+  }
 }
 
 void AddNodes(const openswfeat::Shell& shell,

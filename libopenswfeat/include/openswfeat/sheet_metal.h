@@ -5,7 +5,8 @@
 
 /// @file
 /// @brief The features of sheet metal: its parameters, flanges, hems, sketched
-/// bends and flat patterns. Lengths are in metres and angles in radians.
+/// bends, flat patterns and closed corners. Lengths are in metres and angles in
+/// radians.
 #include <cstddef>
 #include <optional>
 #include <vector>
@@ -213,6 +214,32 @@ struct FlatPattern {
   bool operator==(const FlatPattern&) const = default;
 };
 
+/// How two walls meet in a closed corner.
+enum class ClosedCornerType {
+  kButt,
+  /// The extended wall lies over the other one.
+  kOverlap,
+  /// The extended wall lies under the other one.
+  kUnderlap,
+};
+
+/// Closes the gap between walls by extending them.
+struct ClosedCorner {
+  ClosedCornerType type = ClosedCornerType::kButt;
+  double gap = 0;
+  /// How much of its thickness a wall is over or under the other one, from 0 to
+  /// 1. SolidWorks also stores it for kButt, where it has no effect.
+  double ratio = 0;
+  /// The bends are not closed. Absent if it is not certain.
+  std::optional<bool> opens_bend_region;
+  /// The ends of walls that are extended. There is at least one.
+  std::vector<ParentReference> extended_faces;
+  /// The ends that they are extended to, if the file has them. The API does not
+  /// tell them, so their meaning is not confirmed.
+  std::vector<ParentReference> matched_faces;
+  bool operator==(const ClosedCorner&) const = default;
+};
+
 /// Whether everything that a feature of this kind has could be read.
 [[nodiscard]] bool IsComplete(const SheetMetalParameters& parameters);
 [[nodiscard]] bool IsComplete(const EdgeFlange& flange);
@@ -220,6 +247,7 @@ struct FlatPattern {
 [[nodiscard]] bool IsComplete(const SketchedBend& bend);
 [[nodiscard]] bool IsComplete(const BendStates& states);
 [[nodiscard]] bool IsComplete(const FlatPattern& pattern);
+[[nodiscard]] bool IsComplete(const ClosedCorner& corner);
 
 [[nodiscard]] const char* ToString(BendAllowanceType type) noexcept;
 [[nodiscard]] const char* ToString(BendReliefType type) noexcept;
@@ -228,6 +256,7 @@ struct FlatPattern {
 [[nodiscard]] const char* ToString(FlangeEnd end) noexcept;
 [[nodiscard]] const char* ToString(FlangeLengthStart start) noexcept;
 [[nodiscard]] const char* ToString(HemType type) noexcept;
+[[nodiscard]] const char* ToString(ClosedCornerType type) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_SHEET_METAL_H_

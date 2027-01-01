@@ -696,6 +696,23 @@ TEST(FeatureJsonTest, WritesFlangesAndHems) {
   EXPECT_TRUE(written["hem"]["length"].is_null());
 }
 
+TEST(FeatureJsonTest, WritesClosedCorners) {
+  Feature feature;
+  feature.closed_corner = {openswfeat::ClosedCornerType::kUnderlap,
+                           0.5,
+                           0.25,
+                           std::nullopt,
+                           {PatternFace()},
+                           {PatternFace()}};
+  const Json written = PatternJson(feature)["closed_corner"];
+  EXPECT_EQ(written["type"], "underlap");
+  EXPECT_EQ(written["gap"], 0.5);
+  EXPECT_EQ(written["ratio"], 0.25);
+  EXPECT_TRUE(written["opens_bend_region"].is_null());
+  for (const char* name : {"extended_faces", "matched_faces"})
+    EXPECT_EQ(written[name][0]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesBendsWithTheirFixedFace) {
   Feature feature;
   auto& bend = feature.sketched_bend.emplace();

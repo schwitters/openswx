@@ -79,6 +79,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
+| Closed corners | Read: the type, the gap, the ratio, whether the bend region is open, and the faces that are extended, with those that they are extended to if the file has them. Whether the bend region is open is absent and reported for a few. See [Sheet metal](#sheet-metal) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -768,8 +769,9 @@ A sketch pattern has the reference to its sketch behind the options, and then:
 Each instance is moved by the distance from this point to one of the sketch. In 36 of 39
 patterns of other files that could be compared with the geometry, the faces of the
 original are at each point of the sketch, up to 92 times. In the other three, some are
-missing. It was not compared with the API. One of 43 patterns has no reference to a
-sketch and is reported.
+missing. It agrees with the API of SolidWorks 2025 for three patterns in
+`verification/closed-corners-001` of the test data. One of 43 patterns has no reference
+to a sketch and is reported.
 
 The references are those of the parents of reference geometry. Behind the mark
 `c7cfffff`, which is there three times, the reference of a direction or axis has the
@@ -957,6 +959,26 @@ copy with a face counts, as the ones in front can have the face from before a ch
 This was compared with the API of SolidWorks 2025 for 100 synthetic features. The parts
 are in `verification/sheet-metal-001` of the test data. No bend table was part of that.
 The number 0 follows from the order of the numbers of the API.
+
+A closed corner (`moCornerFeat_c`) has the list of the faces to extend behind its
+dimension `D1`, which is always 2.0. A reference without a known meaning is in front of it.
+The list is a tag, a u16 number of faces and a reference to each. The list of the faces to
+match follows, or 6 zeros. Then there are:
+
+| Contents | Meaning |
+| --- | --- |
+| u32 | Type: 1 butt, 2 overlap, 3 underlap |
+| f64, f64 | Gap and ratio |
+| u32 | Bend region: 0 open, 1 closed. 3, 4 and 5 are unknown |
+| u32, u32 | Unknown |
+| u16 | Number of planes, which is that of the faces to extend |
+| `moPlanarFaceGeom_c` for each | Six f64: a point and the normal |
+
+These contents are only used if they fit at a single place. All 65 closed corners of other
+files have them, 5 of them with an unknown bend region. Type, gap, ratio, bend region and
+the faces to extend agree with the API of SolidWorks 2025 for 10 synthetic corners in
+`verification/closed-corners-001` of the test data. The API does not tell the faces to
+match. In other files, there are always as many as faces to extend, or none.
 
 ## Shells
 

@@ -53,6 +53,7 @@ add_library(openswfeat STATIC
   src/revolution_stream.cc
   src/sheet_metal_stream.cc
   src/scale_stream.cc
+  src/closed_corner_stream.cc
   src/shell_stream.cc
   src/simple_hole.cc
   src/sketch_curve_stream.cc
@@ -144,6 +145,7 @@ if(BUILD_TESTING)
     tests/revolution_test.cc
     tests/sheet_metal_test.cc
     tests/scale_test.cc
+    tests/closed_corner_test.cc
     tests/shell_test.cc
     tests/simple_hole_test.cc
     tests/sketch_curve_test.cc

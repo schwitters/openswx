@@ -20,6 +20,7 @@
 #include "body_stream.h"
 #include "class_numbers.h"
 #include "class_proof.h"
+#include "closed_corner_stream.h"
 #include "component_pattern_stream.h"
 #include "component_stream.h"
 #include "contour_stream.h"
@@ -1951,6 +1952,7 @@ constexpr std::string_view kEdgeFlangeClass = "moEdgeFlange_c";
 constexpr std::string_view kSheetMetalFolderClass = "moTemplateSheetMetal_c";
 constexpr std::string_view kHemClass = "moHem_c";
 constexpr std::string_view kSketchedBendClass = "moSM3dBend_c";
+constexpr std::string_view kClosedCornerClass = "moCornerFeat_c";
 
 bool HasOutlines(std::string_view class_name) {
   return class_name == kEdgeFlangeClass || class_name == kHemClass;
@@ -1969,7 +1971,8 @@ bool IsOfSheetMetal(const Feature& feature) {
   return !feature.is_folder_end &&
          (HasSheetMetalParameters(name) || HasBendStates(name) ||
           name == kEdgeFlangeClass || name == kHemClass ||
-          name == kSketchedBendClass || name == kFlatPatternClass);
+          name == kSketchedBendClass || name == kFlatPatternClass ||
+          name == kClosedCornerClass);
 }
 
 bool CanHaveClass(const Feature& feature, bool (*is_class)(std::string_view)) {
@@ -2121,6 +2124,7 @@ bool LacksSheetMetal(const Feature& feature) {
   if (name == kEdgeFlangeClass) return !is_complete(feature.edge_flange);
   if (name == kHemClass) return !is_complete(feature.hem);
   if (name == kSketchedBendClass) return !is_complete(feature.sketched_bend);
+  if (name == kClosedCornerClass) return !is_complete(feature.closed_corner);
   return !is_complete(feature.flat_pattern);
 }
 
@@ -2135,6 +2139,7 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
                     FeatureStream& result) {
   if (std::ranges::none_of(result.features, IsOfSheetMetal)) return;
   const SheetMetalReader reader(data, classes, faces, parameters);
+  const ClosedCornerReader corners(data, classes, faces);
   FeatureNumbers numbers(data, classes.declarations, classes.numbers,
                          ToPlaces(data, stored, result.features));
   std::set<std::size_t> read;
@@ -2178,6 +2183,9 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
       keep_same(feature.hem, hem);
     } else if (name == kSketchedBendClass) {
       keep_same(feature.sketched_bend, reader.ReadSketchedBend(known, place));
+    } else if (name == kClosedCornerClass) {
+      keep_same(feature.closed_corner,
+                corners.Read(known, place.begin, place.end));
     } else if (HasBendStates(name)) {
       keep_same(feature.bend_states,
                 std::optional(ToBendStates(reader.ReadBendStates(known, place),
