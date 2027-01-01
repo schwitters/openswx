@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
+#include "drawing_writer.h"
 #include "modern_file_builder.h"
 #include "record_database_builder.h"
 
@@ -36,8 +37,10 @@ class AnnotationsCliTest : public testing::Test {
     fs::remove_all(root_, error);
   }
   void Write(const Bytes& database) {
-    const Bytes file = openswx::test::MakeModernFile(
-        {{"Contents/PMISemanticDataDB", database}});
+    WriteStreams({{"Contents/PMISemanticDataDB", database}});
+  }
+  void WriteStreams(const openswx::test::Streams& streams) {
+    const Bytes file = openswx::test::MakeModernFile(streams);
     std::ofstream out(root_ / "input.SLDDRW", std::ios::binary);
     out.write(reinterpret_cast<const char*>(file.data()),
               static_cast<std::streamsize>(file.size()));
@@ -84,6 +87,62 @@ TEST_F(AnnotationsCliTest, PrintsAnnotations) {
   // Another option comes first.
   ASSERT_EQ(Run("--list-streams", "SWX_DUMP_DRAWING_ANNOTATIONS=1"), 0);
   EXPECT_NE(Output(), out);
+}
+
+// Writes the head of an annotation for the first dimension of a sketch.
+void AppendHead(Bytes& out, uint32_t number) {
+  using openswx::test::AppendAll;
+  using openswx::test::AppendU16;
+  using openswx::test::AppendU32;
+  constexpr uint32_t kSketch = 40, kDimension = 1;
+  AppendAll(out, {0xff, 0xff, 5, 0});
+  out.insert(out.end(), 9, uint8_t{1});
+  AppendAll(out, {0, 0, 0x80, 0xbf, 0, 0, 0, 0});
+  AppendU32(out, number);
+  out.insert(out.end(), 6, uint8_t{0});
+  AppendU16(out, openswfeat::test::kDrawingVersion);
+  out.insert(out.end(), 500, uint8_t{1});
+  AppendU32(out, 0);
+  for (const uint32_t value : {kSketch, kDimension, 0U, 1U, 1U, 0U})
+    AppendU16(out, value);
+  for (int i = 0; i < 4; ++i) AppendAll(out, {0xff, 0xfe, 0xff, 0});
+}
+
+TEST_F(AnnotationsCliTest, LinksDimensionsInSketches) {
+  openswfeat::test::DrawingWriter in;
+  in.Lines(41);
+  in.Dimension(1, "D1", 0.5, {1, {{"sgLineHandle", 0}, {"sgLineHandle", 1}}});
+  in.Dimension(0, "D2", 0.5, {1, {{"sgPointHandle", 0}, {"sgPointHandle", 1}}});
+  AppendHead(in.out, 7);
+  WriteStreams(
+      {{"Contents/PMISemanticDataDB",
+        openswx::test::MakeDatabase(
+            {Map({{"annoType", Small(1)},
+                  {"iDString", Text("<objID=7>")},
+                  {"cadText", Text("D1")},
+                  {"dimItems", List({Map({{"dimSubType", Text("Ordinate")},
+                                          {"value", Real(0.5)}})})}})})},
+       {"Contents/Definition", in.out},
+       {"_MO_VERSION_" + std::to_string(openswfeat::test::kDrawingVersion) +
+            "/History",
+        {1}}});
+  ASSERT_EQ(Run("--drawing-annotations"), 0);
+  const json out = Output();
+  ASSERT_EQ(out["annotations"].size(), 1u);
+  const json& dimension = out["annotations"][0];
+  EXPECT_EQ(dimension["link"], "linked");
+  EXPECT_EQ(dimension["in_sketch"], true);
+  EXPECT_EQ(dimension["drawn_ends"], 1);
+  EXPECT_EQ(dimension["complete"], true);
+  ASSERT_EQ(dimension["edges"].size(), 1u);
+  EXPECT_EQ(dimension["edges"][0]["faces"][0]["steps"][0]["feature"], 41);
+
+  // D2 does not refer to the model.
+  ASSERT_EQ(Run("--dimension-references"), 0);
+  const json listed = Output();
+  ASSERT_EQ(listed["dimensions"].size(), 1u);
+  EXPECT_EQ(listed["dimensions"][0]["name"], "D1");
+  EXPECT_EQ(listed["dimensions"][0]["in_sketch"], true);
 }
 
 TEST_F(AnnotationsCliTest, ReportsErrors) {

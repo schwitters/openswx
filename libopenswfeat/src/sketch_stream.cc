@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -22,7 +24,8 @@
 // u16 is missing for texts. An entry starts with a head of 64 bytes, or 56 in
 // older files:
 //
-//   ffff, u16, u8, i32 -1, u32, f32 -1, u32, u16 zero, 4 bytes, u16,
+//   ffff, u16, u8, u32 colour or -1, u16 line width, u16 line style, f32 -1,
+//   u32, u16 zero, 4 bytes, u16,
 //   u16 state, f32 -1, object or none, u16 flags, 9 bytes, f64 one,
 //   8 zeros (not in older files)
 //
@@ -61,12 +64,16 @@
 // face in the front plane. Such a placement only counts without another one.
 //
 // See contour_stream.cc for what is behind it.
+//
+// The object of an entry that belongs to another one stands between the state
+// and the flags. It ends with the text that SolidWorks shows for the other one,
+// such as "Edge" or "Line1@Sketch1".
 
 namespace openswfeat::internal {
 namespace {
 
 constexpr std::size_t kCountOffset = 10;  // in front of the number
-constexpr std::size_t kMinusOneAt = 5;
+constexpr std::size_t kColourAt = 5;
 constexpr std::size_t kHeadSize = 64, kOldHeadSize = 56;
 constexpr std::size_t kObjectAt = 35, kFlagsAt = 37, kStateAt = 29, kOneAt = 48;
 constexpr uint32_t kDeleted = 1;  // bits of the flags
@@ -107,19 +114,23 @@ struct Entry {
   [[nodiscard]] bool IsUsed() const { return !is_deleted && !is_external; }
 };
 
-// Finds the head of which the number -1 is at `at`, five bytes behind its
-// start.
+// Sketches of drawings often set a colour, those of parts hardly ever.
+bool IsColour(uint32_t value) {
+  constexpr uint32_t kDefault = 0xffffffff, kMax = 0xffffff;
+  return value == kDefault || value <= kMax;
+}
+
+// Finds the head of which the colour is at `at`.
 std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   constexpr uint32_t kVersion = 0x1f, kOldVersion = 0x07;
   constexpr uint32_t kMinusOne = 0xbf800000;  // as f32
   constexpr uint32_t kMaxOldestNumber = 64;   // more than 3 has not been seen
   constexpr std::size_t kNumberOffset = 4, kCurveNumberOffset = 8;
-  if (at < kMinusOneAt + kNumberOffset + kCountOffset ||
-      at - kMinusOneAt + kOldHeadSize > data.size() ||
-      U32At(data, at) != 0xffffffff)
+  if (at < kColourAt + kNumberOffset + kCountOffset ||
+      at - kColourAt + kOldHeadSize > data.size() || !IsColour(U32At(data, at)))
     return {};
   Entry result;
-  result.begin = at - kMinusOneAt;
+  result.begin = at - kColourAt;
   const std::size_t begin = result.begin;
   if (U32At(data, begin + 13) != kMinusOne || U16At(data, begin + 21) != 0 ||
       U32At(data, begin + 31) != kMinusOne)
@@ -138,6 +149,10 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   result.curve_number = U32At(data, begin - kCurveNumberOffset);
   result.state = U16At(data, begin + kStateAt);
   result.is_external = U16At(data, begin + kObjectAt) != 0;
+  // In front of a point, the count is a u16 and the field with the one follows.
+  constexpr uint32_t kExternal = 1;
+  if (result.is_external && result.count >> 16 == kExternal)
+    result.count &= 0xffff;
   // The flags of the others are behind an object of unknown size.
   if (result.is_external) return result;
   if (F64Or0(data, begin + kOneAt) != 1.0) return {};
@@ -181,6 +196,51 @@ std::size_t FindExternalBody(std::span<const uint8_t> data, std::size_t begin,
     result = body;
   }
   return result;
+}
+
+struct ExternalEnd {
+  std::string name;
+  std::size_t body = 0;  // behind the head of the entry
+};
+
+// Finds the end of the object of an external entry by its name. Nothing if it
+// has none.
+std::optional<ExternalEnd> FindExternalEnd(std::span<const uint8_t> data,
+                                           StreamRange entry) {
+  constexpr std::size_t kFlagsToOne = kOneAt - kFlagsAt;
+  constexpr uint32_t kTextMark = 0xfffeff;
+  const auto part = data.first(std::min(entry.end, data.size()));
+  for (std::size_t at = entry.begin; at + sizeof(uint32_t) <= part.size();
+       ++at) {
+    if ((U32At(part, at) & 0xffffff) != kTextMark) continue;
+    Cursor in(part, at);
+    ExternalEnd result;
+    result.name = in.Text();
+    in.Skip(kFlagsToOne);
+    if (in.F64() != 1.0 || !in.ok() || result.name.empty()) continue;
+    result.body = in.at();
+    if (HasZeros(part, result.body, kHeadSize - kOldHeadSize))
+      result.body += kHeadSize - kOldHeadSize;
+    return result;
+  }
+  return {};
+}
+
+// Nothing if it is neither a line nor an arc or a circle.
+std::optional<EntryKind> ReadExternalKind(std::span<const uint8_t> data,
+                                          StreamRange entry) {
+  constexpr std::size_t kMinusOneAt = 8, kKindAt = 16, kArcEndAt = 22;
+  constexpr uint32_t kArcEnd = 0xfffffffe;
+  const auto found = FindExternalEnd(data, entry);
+  if (!found || F64Or0(data, found->body + kMinusOneAt) != -1.0) return {};
+  const std::size_t kind_at = found->body + kKindAt;
+  if (kind_at + sizeof(uint32_t) > data.size()) return {};
+  const uint32_t sense = U32At(data, kind_at);
+  if ((sense == 1 || sense == 0xffffffff) &&
+      U32Or0(data, found->body + kArcEndAt) == kArcEnd)
+    return EntryKind::kArc;
+  if (U16At(data, kind_at) == 0) return EntryKind::kLine;
+  return {};
 }
 
 bool IsCurve(std::span<const uint8_t> data, const Entry& entry) {
@@ -547,6 +607,11 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
   return continued ? continued : zero;
 }
 
+std::string ReadExternalName(std::span<const uint8_t> data, StreamRange entry) {
+  auto found = FindExternalEnd(data, entry);
+  return found ? std::move(found->name) : std::string();
+}
+
 StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
                         std::size_t end, SketchKind sketch) {
   constexpr uint32_t kPlacedPoint = 1;  // kind of a point
@@ -565,7 +630,12 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
   result.kind = sketch;
   SketchLayout layout;
   layout.end = end;
+  const auto place = [&](std::size_t i) {
+    return StreamRange{entries[i].begin,
+                       i + 1 < entries.size() ? entries[i + 1].begin : end};
+  };
   for (std::size_t i = 0; i < point_count; ++i) {
+    layout.point_places.push_back(place(i));
     if (entries[i].is_external && i + 1 < point_count)
       RemoveNestedSketch(data, i, entries);
     if (point_count > entries.size()) return unreadable;
@@ -597,17 +667,22 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
     const uint32_t count = entries[next].count;
     if (count == 0 || count > entries.size() - next) return unreadable;
     SketchLayout::List list;
+    std::set<EntryKind> external_kinds;
     bool is_other = false;
     for (const std::size_t list_end = next + count; next < list_end; ++next) {
+      list.places.push_back(place(next));
       if (entries[next].is_external && next + 1 < list_end) {
         RemoveNestedSketch(data, next, entries);
         if (list_end > entries.size()) return unreadable;
       }
       if (!entries[next].IsUsed()) {
-        if (entries[next].is_external)
+        if (entries[next].is_external) {
           list.entries.emplace_back(ExternalReference{});
-        else
+          if (const auto kind = ReadExternalKind(data, list.places.back()))
+            external_kinds.insert(*kind);
+        } else {
           list.entries.emplace_back(UnknownReference{});
+        }
         continue;
       }
       if (entries[next].is_hidden) {
@@ -623,6 +698,9 @@ StoredSketch ReadSketch(std::span<const uint8_t> data, std::size_t begin,
       result.curves.push_back(std::move(*curve));
       layout.curve_numbers.push_back(entries[next].curve_number);
     }
+    // All entries of a list have the same kind.
+    if (!is_other && !list.kind && external_kinds.size() == 1)
+      list.kind = *external_kinds.begin();
     if (is_other)
       layout.has_other_entries = true;
     else

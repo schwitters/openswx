@@ -9,6 +9,8 @@
 #include <span>
 #include <vector>
 
+#include "class_numbers.h"
+#include "dimension_stream.h"
 #include "openswfeat/feature_tree.h"
 
 namespace openswfeat::internal {
@@ -97,6 +99,22 @@ enum class StreamKind {
     std::span<const uint8_t> data,
     std::span<const uint8_t> configuration_data = {},
     StreamKind kind = StreamKind::kFeatures, std::vector<Feature> known = {});
+
+/// The objects of a stream that have a name.
+struct NamedStream {
+  std::vector<ClassDeclaration> declarations;
+  ResolvedClasses classes;
+  std::vector<KnownObject> features;
+  std::vector<Parameter> parameters;
+};
+
+/// Reads a stream that starts with its first object and declares all of its
+/// classes itself, such as `Contents/Definition` of a drawing without the
+/// fields in front.
+///
+/// @return Nothing if there are no named objects. They refer to `data`.
+[[nodiscard]] std::optional<NamedStream> ReadNamedStream(
+    std::span<const uint8_t> data);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_FEATURE_STREAM_H_

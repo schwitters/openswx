@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include "internal/placed_references.h"
 #include "internal/utf16.h"
 
 namespace openswx {
@@ -459,16 +460,7 @@ class Reader {
       : data_(data), version_(version) {}
 
   std::vector<DimensionReferences> Read() {
-    const auto marks = FindReferences();
-    FindDimensions(marks);
-    FindDeclarations();
-    for (const auto& dimension : dimensions_)
-      for (const auto mark : dimension.marks)
-        if (KindOf(mark) != ReferenceKind::kOther) references_[mark];
-    FindClasses();
-    FindDocuments();
-    FindSections(marks);
-    FindSilhouetteClass();
+    Prepare({});
     std::vector<DimensionReferences> result;
     for (const auto& dimension : dimensions_)
       if (auto references = ReadDimension(dimension))
@@ -476,7 +468,69 @@ class Reader {
     return result;
   }
 
+  std::vector<DimensionReferences> Read(
+      std::span<const internal::PlacedDimension> dimensions) {
+    Prepare(dimensions);
+    std::vector<DimensionReferences> result;
+    for (const auto& dimension : dimensions)
+      result.push_back(ReadPlaced(dimension));
+    return result;
+  }
+
  private:
+  // Reads all references, because one can need what others declare.
+  void Prepare(std::span<const internal::PlacedDimension> placed) {
+    marks_ = FindReferences();
+    FindDimensions(marks_);
+    FindDeclarations();
+    const auto add = [&](std::size_t mark) {
+      if (KindOf(mark) != ReferenceKind::kOther) references_[mark];
+    };
+    for (const auto& dimension : dimensions_)
+      for (const auto mark : dimension.marks) add(mark);
+    for (const auto& dimension : placed)
+      for (const auto& end : dimension.ends)
+        if (const auto mark = MarkOf(end)) add(*mark);
+    FindClasses();
+    FindDocuments();
+    FindSections(marks_);
+    FindSilhouetteClass();
+  }
+  // The first reference in the entry of a sketch is its own. Further ones can
+  // belong to it or to what follows.
+  [[nodiscard]] std::optional<std::size_t> MarkOf(
+      const internal::DimensionEnd& end) const {
+    if (end.kind != internal::DimensionEnd::Kind::kModel) return {};
+    const auto mark = std::ranges::lower_bound(marks_, end.begin);
+    if (mark == marks_.end() || *mark >= end.end) return {};
+    return *mark;
+  }
+  [[nodiscard]] DimensionReferences ReadPlaced(
+      const internal::PlacedDimension& dimension) const {
+    using Kind = internal::DimensionEnd::Kind;
+    DimensionReferences result;
+    result.name = dimension.name;
+    result.value = dimension.value;
+    result.source_offset = dimension.source_offset;
+    result.sketch = dimension.sketch;
+    if (dimension.ends.empty()) result.complete = false;
+    for (const auto& end : dimension.ends) {
+      if (end.kind == Kind::kDrawn) {
+        ++result.drawn_ends;
+        continue;
+      }
+      if (end.kind == Kind::kModelSketch) {
+        result.sketch_geometry.push_back(end.name);
+        continue;
+      }
+      const auto mark = MarkOf(end);
+      const auto found = mark ? references_.find(*mark) : references_.end();
+      if (found == references_.end() || !found->second.readable ||
+          !AddReference(found->second, *mark, result))
+        result.complete = false;
+    }
+    return result;
+  }
   Reference ReadReference(std::size_t mark, const Classes& classes) const {
     return ReferenceReader(data_, version_, mark, KindOf(mark), U32(mark - 12),
                            classes)
@@ -839,6 +893,7 @@ class Reader {
 
   std::span<const uint8_t> data_;
   int version_;
+  std::vector<std::size_t> marks_;
   std::vector<NamedObject> dimensions_;
   // The classes of faces in the file, with their shapes if they are known.
   std::map<std::string_view, std::optional<Shape>> declared_;
@@ -852,16 +907,28 @@ class Reader {
   std::optional<std::size_t> silhouette_edge_at_, silhouette_vertex_at_;
   std::optional<uint32_t> silhouette_edge_class_;
 };
+
+std::optional<std::string> CheckVersion(int version) {
+  if (version >= kOldestVersion) return {};
+  return "The references of dimensions are only known since model version " +
+         std::to_string(kOldestVersion);
+}
 }  // namespace
+
+Result<std::vector<DimensionReferences>> internal::ReadPlacedReferences(
+    std::span<const uint8_t> definition, int version,
+    std::span<const PlacedDimension> dimensions) {
+  using Return = Result<std::vector<DimensionReferences>>;
+  if (auto error = CheckVersion(version)) return Return::Err(std::move(*error));
+  if (dimensions.empty()) return Return::Ok({});
+  return Return::Ok(Reader(definition, version).Read(dimensions));
+}
 
 Result<std::vector<DimensionReferences>> ParseDimensionReferences(
     std::span<const uint8_t> definition, int version,
     std::span<const std::string> view_names) {
   using Return = Result<std::vector<DimensionReferences>>;
-  if (version < kOldestVersion)
-    return Return::Err(
-        "The references of dimensions are only known since model version " +
-        std::to_string(kOldestVersion));
+  if (auto error = CheckVersion(version)) return Return::Err(std::move(*error));
   auto dimensions = Reader(definition, version).Read();
   if (dimensions.empty() || view_names.empty())
     return Return::Ok(std::move(dimensions));

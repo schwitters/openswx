@@ -85,6 +85,41 @@ INSTANTIATE_TEST_SUITE_P(Forms, SketchFormTest,
                                          HeadForm::kOldest,
                                          HeadForm::kOldestWithOtherNumbers));
 
+TEST(SketchTest, ReadsColouredEntries) {
+  constexpr uint32_t kBlue = 0xff0000, kNoColour = 0x01000000;
+  const auto read = [](uint32_t colour) {
+    auto in = Start();
+    in.Count(2);
+    in.Point(1, 1, 0, {.colour = 0});
+    in.Point(3, 1, 0, {.colour = 0});
+    in.Count(1);
+    in.Line(0, 1, {.colour = colour});
+    return Read(std::move(in));
+  };
+  const auto sketch = read(kBlue);
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->curves,
+            (std::vector<SketchCurve>{
+                {SketchLine{SketchPoint{1, 1}, SketchPoint{3, 1}}, false}}));
+  const auto other = read(kNoColour);
+  ASSERT_TRUE(other);
+  EXPECT_TRUE(other->curves.empty());
+}
+
+TEST(SketchTest, ReadsShortCountOfPoints) {
+  auto in = Start();
+  in.ShortCount(2);
+  in.Point(1, 1, 0, {.is_external = true});
+  in.Point(3, 1);
+  in.Count(1);
+  in.Line(0, 1);
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->curves,
+            (std::vector<SketchCurve>{
+                {SketchLine{SketchPoint{1, 1}, SketchPoint{3, 1}}, false}}));
+}
+
 TEST(SketchTest, ReadsEllipses) {
   auto in = Start();
   AppendPoints(in);

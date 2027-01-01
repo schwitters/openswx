@@ -6,6 +6,7 @@
 /// @file
 /// @brief Reads the model geometry that the dimensions of a drawing refer to.
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -83,13 +84,24 @@ struct DimensionReferences {
   std::vector<EdgeReference> edges;
   std::vector<VertexReference> vertices;
   std::vector<SilhouetteReference> silhouettes;
+  /// Names of points and curves in sketches of the model, such as
+  /// "Line1@Sketch1". They are as of the last time that SolidWorks updated the
+  /// dimension. Only set by openswfeat::ReadSketchDimensionReferences().
+  std::vector<std::string> sketch_geometry;
+  /// Position in Contents/Definition of the sketch that the dimension belongs
+  /// to. Only set by openswfeat::ReadSketchDimensionReferences().
+  std::optional<uint64_t> sketch;
+  /// Number of the points and curves that the dimension is attached to and that
+  /// only exist in this sketch.
+  std::size_t drawn_ends = 0;
   /// False if there are references that could not be read.
   bool complete = true;
 };
 
 /// Reads the references of all dimensions that are attached to edges, vertices
 /// or silhouettes of the model. Dimensions that are attached to sketches, such
-/// as ordinate dimensions, are not listed.
+/// as ordinate dimensions, are not listed. For these, see
+/// openswfeat::ReadSketchDimensionReferences().
 ///
 /// @param inspection Complete result of InspectContainer().
 /// @param document The same drawing.

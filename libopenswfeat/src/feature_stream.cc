@@ -2007,6 +2007,23 @@ void ReadSweeps(std::span<const uint8_t> data, const FaceReader& faces,
 
 }  // namespace
 
+std::optional<NamedStream> ReadNamedStream(std::span<const uint8_t> data) {
+  constexpr uint32_t kFirstNumber = 1;
+  NamedStream result;
+  result.declarations = FindDeclarations(data);
+  const auto name_tag = FindNameTag(data, result.declarations);
+  if (!name_tag) return {};
+  auto named =
+      FindNamedObjects(data, TagFinder(data, result.declarations), *name_tag);
+  const auto objects = CollectObjects(named, result.declarations);
+  result.classes = ResolveConfigurationClasses(data, result.declarations,
+                                               objects, kFirstNumber);
+  for (const auto& node : named.features)
+    result.features.push_back(node.object);
+  result.parameters = std::move(named.parameters);
+  return result;
+}
+
 std::optional<FeatureStream> ReadFeatureStream(
     std::span<const uint8_t> data, std::span<const uint8_t> configuration_data,
     StreamKind kind, std::vector<Feature> known) {

@@ -26,5 +26,31 @@ namespace openswfeat::internal {
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
     const SketchLayout& layout);
 
+/// Something in a list of the sketch.
+struct SketchEntry {
+  EntryKind kind = EntryKind::kPoint;
+  StreamRange place;
+  /// A copy of something outside of the sketch.
+  bool is_external = false;
+};
+
+/// A dimension as it is stored in a sketch.
+struct PlacedSketchDimension {
+  /// Index of its parameter.
+  std::size_t parameter = 0;
+  SketchDimension dimension;
+  /// What it refers to, in the order of `SketchDimension::references`. Nothing
+  /// if it is not certain.
+  std::vector<std::optional<SketchEntry>> entries;
+};
+
+/// Reads the dimensions that are stored from the curves of a sketch to the next
+/// one. The sketches of a drawing can have several with the same name.
+[[nodiscard]] std::vector<PlacedSketchDimension> ReadPlacedSketchDimensions(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
+    const SketchLayout& layout);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_SKETCH_RELATION_STREAM_H_

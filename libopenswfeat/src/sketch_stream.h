@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "openswfeat/sketch.h"
@@ -24,14 +25,24 @@ enum class EntryKind {
   kText
 };
 
+/// A part of the stream.
+struct StreamRange {
+  std::size_t begin = 0;
+  std::size_t end = 0;
+};
+
 /// What other parts of the sketch can refer to by a position in a list.
 struct SketchLayout {
   struct List {
     /// Absent if it is not certain.
     std::optional<EntryKind> kind;
     std::vector<SketchReference> entries;
+    /// Where each entry is stored.
+    std::vector<StreamRange> places;
   };
   std::vector<SketchReference> points;
+  /// Where each point is stored.
+  std::vector<StreamRange> point_places;
   std::vector<List> curves;
   /// The number of each curve of the sketch, zero for some construction
   /// curves.
@@ -70,6 +81,14 @@ struct FoundPlacement {
 /// `end`. It is there even if the geometry is stored elsewhere.
 [[nodiscard]] std::optional<FoundPlacement> FindPlacement(
     std::span<const uint8_t> data, std::size_t begin, std::size_t end);
+
+/// Reads the name of what an entry of a sketch is a copy of. It depends on the
+/// language of SolidWorks and is mostly only the kind, such as "Edge". Curves
+/// of sketches have their own name, such as "Line1@Sketch1".
+///
+/// @return Empty if there is none.
+[[nodiscard]] std::string ReadExternalName(std::span<const uint8_t> data,
+                                           StreamRange entry);
 
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_SKETCH_STREAM_H_

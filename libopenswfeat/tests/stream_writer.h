@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -866,6 +867,12 @@ struct StoredHead {
   bool is_hidden = false;
   /// By which a selection of contours refers to a curve.
   uint32_t curve_number = 0;
+  uint32_t colour = 0xffffffff;
+  /// What an external entry shows as its name. Empty for an entry that ends
+  /// with something unknown.
+  std::string external_name = {};
+  /// Writes the object of an external entry up to this name.
+  std::function<void()> append_object = {};
 };
 
 struct StoredArc {
@@ -912,6 +919,11 @@ class SketchWriter : public FeatureWriter {
   void Count(uint32_t count) {
     out.resize(out.size() - 4);
     AppendU32(out, count);
+  }
+  // The other form of it that points have.
+  void ShortCount(uint16_t count) {
+    out.resize(out.size() - 2);
+    AppendU16(out, count);
   }
   void Point(double x, double y, uint16_t kind = 0, const StoredHead& head = {},
              std::optional<double> z = {}) {
@@ -1126,7 +1138,7 @@ class SketchWriter : public FeatureWriter {
   }
   void Head(const StoredHead& head) {
     constexpr uint32_t kMinusOne = 0xbf800000;
-    AppendU16(out, 0);
+    AppendU16(out, head.is_external ? 1 : 0);
     AppendU32(out, head.curve_number);
     AppendU32(out, 1);
     if (form == HeadForm::kOldest) {
@@ -1140,7 +1152,7 @@ class SketchWriter : public FeatureWriter {
       AppendU16(out, form == HeadForm::kOld ? 0x07 : 0x1f);
     }
     out.push_back(3);
-    AppendU32(out, 0xffffffff);
+    AppendU32(out, head.colour);
     AppendU32(out, 0xffffffff);
     AppendU32(out, kMinusOne);
     AppendZeros(out, 6);
@@ -1149,8 +1161,12 @@ class SketchWriter : public FeatureWriter {
     AppendU16(out, head.is_construction ? 0 : 1);
     AppendU32(out, kMinusOne);
     if (head.is_external) {
-      Tag(kOtherTag);
-      out.insert(out.end(), 50, 0xab);
+      Tag(kFeatureTag);
+      if (head.append_object)
+        head.append_object();
+      else
+        out.insert(out.end(), 50, 0xab);
+      if (!head.external_name.empty()) AppendText(out, head.external_name);
     } else {
       AppendU16(out, 0);
     }

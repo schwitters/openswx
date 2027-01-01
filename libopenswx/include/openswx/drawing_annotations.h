@@ -162,7 +162,8 @@ enum class AnnotationLink {
   kNoNumber,
   /// The drawing has no annotation with this number.
   kNotFound,
-  /// The drawing has several annotations with this number.
+  /// The drawing has several annotations with this number, or several sketches
+  /// that the dimension could belong to.
   kAmbiguous,
   /// The dimension was found, but no references of it can be read.
   kNoReferences
@@ -203,7 +204,9 @@ struct DrawingAnnotations {
 /// Sets `link` and `reference` of the dimensions.
 ///
 /// @param definition The stream "Contents/Definition" of the drawing.
-/// @param references What ReadDimensionReferences() returns for the drawing.
+/// @param references What ReadDimensionReferences() returns for the drawing. If
+/// what openswfeat::ReadSketchDimensionReferences() returns is appended, the
+/// dimensions in sketches are linked, too.
 void LinkDimensionReferences(std::span<const uint8_t> definition,
                              std::span<const DimensionReferences> references,
                              std::span<DrawingAnnotation> annotations);

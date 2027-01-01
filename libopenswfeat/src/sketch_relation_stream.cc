@@ -128,6 +128,14 @@ class ReferenceFinder {
     return result;
   }
 
+  [[nodiscard]] std::vector<std::optional<SketchEntry>> EntriesOf(
+      const Link& link) const {
+    std::vector<std::optional<SketchEntry>> result;
+    for (const auto& reference : link.references)
+      result.push_back(FindEntry(reference));
+    return result;
+  }
+
  private:
   struct HandleClass {
     std::string_view name;
@@ -178,6 +186,32 @@ class ReferenceFinder {
       result = list.entries[position];
     }
     return result;
+  }
+
+  // Nothing if more than one entry is possible.
+  [[nodiscard]] std::optional<SketchEntry> FindEntry(
+      const StoredReference& reference) const {
+    std::vector<SketchEntry> found;
+    const auto add = [&](EntryKind kind, const auto& entries,
+                         const auto& places) {
+      if (reference.position < entries.size())
+        found.push_back({kind, places[reference.position],
+                         std::holds_alternative<ExternalReference>(
+                             entries[reference.position])});
+    };
+    for (const auto name : ClassesOf(reference)) {
+      const auto known =
+          std::ranges::find(kHandleClasses, name, &HandleClass::name);
+      if (known == kHandleClasses.end()) continue;
+      if (known->kind == EntryKind::kPoint)
+        add(EntryKind::kPoint, layout_.points, layout_.point_places);
+      else
+        for (const auto& list : layout_.curves)
+          if (!list.kind || list.kind == known->kind)
+            add(known->kind, list.entries, list.places);
+    }
+    if (found.size() != 1) return {};
+    return found.front();
   }
 
   [[nodiscard]] SketchReference Find(const StoredReference& reference) const {
@@ -391,6 +425,29 @@ std::optional<SketchConstraints> ReadSketchConstraints(
     if (link.is_outdated) continue;
     if (link.state != kActive) return {};
     result.relations.push_back({link.type, finder.Of(link)});
+  }
+  return result;
+}
+
+std::vector<PlacedSketchDimension> ReadPlacedSketchDimensions(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations,
+    const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
+    const SketchLayout& layout) {
+  constexpr uint32_t kDriven = 3;
+  const ReferenceFinder finder(declarations, classes, layout);
+  const TagFinder tags(data, declarations);
+  std::vector<PlacedSketchDimension> result;
+  for (std::size_t i = 0; i < parameters.size(); ++i) {
+    const std::size_t begin = parameters[i].object.begin;
+    if (begin < layout.curves_end || begin >= layout.end) continue;
+    auto stored = ReadStoredDimension(data, tags, parameters[i]);
+    if (!stored || stored->link.is_outdated) continue;
+    const auto& link = stored->link;
+    result.push_back({i,
+                      {std::move(stored->dimension), link.type,
+                       link.state == kDriven, finder.Of(link)},
+                      finder.EntriesOf(link)});
   }
   return result;
 }

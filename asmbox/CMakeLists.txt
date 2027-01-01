@@ -14,6 +14,10 @@ if(NOT TARGET openswx)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx
                    ${CMAKE_CURRENT_BINARY_DIR}/openswx-build)
 endif()
+if(NOT TARGET openswfeat)
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../libopenswfeat
+                   ${CMAKE_CURRENT_BINARY_DIR}/openswfeat-build)
+endif()
 if(NOT TARGET openbom)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../libopenbom
                    ${CMAKE_CURRENT_BINARY_DIR}/openbom-build)
@@ -83,7 +87,11 @@ add_custom_command(TARGET asmbox POST_BUILD
 
 # ── swx_dump CLI ──────────────────────────────────────────────────────────────
 add_executable(swx_dump src/linux/swx_dump.cc)
-target_link_libraries(swx_dump PRIVATE openswx nlohmann_json::nlohmann_json)
+target_link_libraries(swx_dump PRIVATE
+  openswfeat
+  openswx
+  nlohmann_json::nlohmann_json
+)
 
 add_executable(swx_scan
   src/linux/swx_scan.cc
@@ -132,6 +140,7 @@ if(BUILD_TESTING)
     tests/swx_dump_annotations_test.cc
     tests/swx_dump_parasolid_test.cc)
   target_include_directories(swx_dump_parasolid_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswfeat/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../libopenswx/tests)
   target_link_libraries(swx_dump_parasolid_tests PRIVATE
     GTest::gtest_main nlohmann_json::nlohmann_json ZLIB::ZLIB)

@@ -71,6 +71,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Features of a face | Read, including those behind patterns, mirrors and shells |
 | Colours | Read for the part, for each feature that has its own one, and in the tool also for the bodies and faces, from the Parasolid data. A face shows its own colour or that of its feature, then that of its body, then that of the part. Not read are transparency, textures, the names of appearances and the default colours for each type of feature |
 | Dimensions of features | Read, with their tolerances: lengths, angles, counts and factors. What is not certain is listed as unreadable |
+| Dimensions in sketches of drawings | Read with the model geometry that they refer to, see `openswfeat/drawing_dimension.h`. References to centre lines are not read |
 | Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
 | Thickness of sheet metal | Read for each configuration, and for the features that use it. A use that is not certain is left out |
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |

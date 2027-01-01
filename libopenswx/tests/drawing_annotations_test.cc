@@ -442,6 +442,103 @@ TEST_F(LinkTest, RejectsDamagedHeads) {
   EXPECT_EQ(Link(500).link, AnnotationLink::kNotFound);
 }
 
+// Annotations of dimensions that are stored in sketches.
+class SketchLinkTest : public testing::Test {
+ protected:
+  void AddHead(uint32_t number, uint16_t sketch, uint16_t dimension) {
+    AppendHead(definition_, number);
+    definition_.resize(definition_.size() + 500, uint8_t{1});
+    AppendU32(definition_, 0);
+    for (const uint32_t value :
+         {uint32_t{sketch}, uint32_t{dimension}, 0U, 1U, 1U, 0U})
+      AppendU16(definition_, value);
+    for (int i = 0; i < 4; ++i) AppendAll(definition_, {0xff, 0xfe, 0xff, 0});
+    definition_.resize(definition_.size() + 50, uint8_t{1});
+  }
+  void AddStored(std::string_view name, double value, uint64_t sketch) {
+    DimensionReferences stored;
+    stored.name = name;
+    stored.value = value;
+    stored.source_offset = references_.size();
+    stored.sketch = sketch;
+    references_.push_back(std::move(stored));
+  }
+  // Links annotations with the given names and the numbers 1, 2, ... All of
+  // them have the value 0.5.
+  std::vector<LinkResult> Link(const std::vector<std::string>& names) const {
+    std::vector<DrawingAnnotation> annotations;
+    for (const auto& name : names) {
+      DimensionAnnotation content;
+      content.name = name;
+      content.values.emplace_back().value = 0.5;
+      DrawingAnnotation annotation;
+      annotation.number = static_cast<uint32_t>(annotations.size() + 1);
+      annotation.content = std::move(content);
+      annotations.push_back(std::move(annotation));
+    }
+    LinkDimensionReferences(definition_, references_, annotations);
+    std::vector<LinkResult> result;
+    for (const auto& annotation : annotations)
+      result.push_back({annotation.link, annotation.reference});
+    return result;
+  }
+  static constexpr LinkResult kAmbiguous{AnnotationLink::kAmbiguous, {}};
+  static constexpr LinkResult kNone{AnnotationLink::kNoReferences, {}};
+
+  Bytes definition_;
+  std::vector<DimensionReferences> references_;
+};
+LinkResult Linked(std::size_t reference) {
+  return {AnnotationLink::kLinked, reference};
+}
+
+TEST_F(SketchLinkTest, FindsTheSketchWithAllDimensions) {
+  AddHead(1, 40, 1);
+  AddHead(2, 40, 3);
+  AddHead(3, 50, 1);
+  AddStored("D1", 0.5, 100);  // without D2
+  AddStored("D1", 0.5, 200);
+  AddStored("D2", -0.5, 200);
+  AddStored("D3", 0.5, 300);
+  AddStored("D3", 0.7, 400);
+  EXPECT_EQ(Link({"D1", "D2", "D3"}),
+            (std::vector{Linked(1), Linked(2), Linked(3)}));
+}
+
+TEST_F(SketchLinkTest, ReportsSeveralPossibleSketches) {
+  AddHead(1, 40, 1);
+  AddStored("D1", 0.5, 100);
+  AddStored("D1", 0.5, 200);
+  EXPECT_EQ(Link({"D1"}), std::vector{kAmbiguous});
+}
+
+TEST_F(SketchLinkTest, RejectsContradictions) {
+  AddHead(1, 40, 2);
+  AddHead(2, 40, 1);
+  AddStored("D1", 0.5, 100);
+  AddStored("D2", 0.5, 100);
+  // The order differs from that of the numbers.
+  EXPECT_EQ(Link({"D1", "D2"}), (std::vector{kAmbiguous, kAmbiguous}));
+  // No sketch has both.
+  references_[1].sketch = 200;
+  EXPECT_EQ(Link({"D1", "D2"}), (std::vector{kAmbiguous, kAmbiguous}));
+}
+
+TEST_F(SketchLinkTest, NeedsNameValueAndLink) {
+  AddHead(1, 40, 1);
+  AddStored("D1", 0.6, 100);
+  EXPECT_EQ(Link({"D1"}), std::vector{kNone});
+  EXPECT_EQ(Link({"D2"}), std::vector{kNone});
+  references_[0].value = 0.5;
+  EXPECT_EQ(Link({"D1"}), std::vector{Linked(0)});
+  for (const auto& [sketch, dimension] :
+       {std::pair{0, 1}, std::pair{40, 0}, std::pair{0x7fff, 1}}) {
+    definition_.clear();
+    AddHead(1, static_cast<uint16_t>(sketch), static_cast<uint16_t>(dimension));
+    EXPECT_EQ(Link({"D1"}), std::vector{kNone}) << sketch << ", " << dimension;
+  }
+}
+
 TEST_F(LinkTest, LeavesOtherAnnotationsAlone) {
   auto annotations =
       Parse({Map({{"annoType", Small(6)}, {"label", Text("A")}})}).annotations;

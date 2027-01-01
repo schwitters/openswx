@@ -567,8 +567,17 @@ side of a shaft, with their `end_faces`. The faces were compared with the bodies
 parts for 260 drawings, as far as they were found there: they meet in 250 of 253
 vertices, and all 121 silhouettes are on a cylinder, cone or torus.
 
-Ordinate dimensions and others that are attached to a sketch are not listed, and
-neither are drawings before model version 10000.
+Ordinate dimensions and some others are stored in a sketch of the drawing, which has
+copies of the edges. They are marked with `in_sketch`. Some of their ends are not
+geometry of a body: `sketch_geometry` has the names of points and curves in sketches of
+the model, such as `"Line1@Sketch1"`, and `drawn_ends` is the number of points and
+curves that only exist in the drawing. Dimensions in sketches that do not refer to the
+model at all are left out. `complete` is false for centre lines and the like, whose
+references are not read. For 332 such dimensions between two edges, the distance of the
+edges was compared with the bodies of the parts, and it is the value of the dimension in
+324 of them. Most of the others measure at an angle to the axes of the part.
+
+Drawings before model version 10000 are an error.
 
 `swx_dump --drawing-annotations drawing.SLDDRW` lists what the annotations of a
 drawing say, independent of how they are drawn. Setting
@@ -602,14 +611,14 @@ drawing say, independent of how they are drawn. Setting
 ```
 
 The other types are `geometric tolerance`, `datum` and `surface finish`. Values are
-in metres or radians, and `edges`, `vertices`, `silhouettes` and `complete` are those of
-`--dimension-references`. `link` tells why a dimension has none: it has no number, its number is missing or ambiguous in the
-drawing, or its references are not read. What other annotations are attached to is not
+in metres or radians, and `edges`, `vertices`, `silhouettes`, `sketch_geometry`,
+`drawn_ends`, `in_sketch` and `complete` are those of `--dimension-references`. `link` tells why a dimension has none: it has no number, its number is missing or ambiguous in the
+drawing, several sketches could have it, or its references are not read. What other annotations are attached to is not
 read yet (`not read`).
 
 SolidWorks stores this only in some drawings, 713 of 2,400 sample drawings; `stored`
-is false for the others. About half of the 15,878 dimensions in them are linked.
-`unreadable` is the number of records that are not understood, and a geometric
+is false for the others. In 521 sample drawings with it, 9,805 of 12,955 dimensions are
+linked. `unreadable` is the number of records that are not understood, and a geometric
 tolerance whose symbol is not known has the characteristic `unknown`. The texts of a
 surface finish symbol have the names of their fields in SolidWorks. Drawings often
 have the roughness in another field, such as `sampling_length`.

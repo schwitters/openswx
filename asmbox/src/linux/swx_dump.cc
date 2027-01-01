@@ -34,6 +34,7 @@
 #include <variant>
 #include <vector>
 
+#include "openswfeat/drawing_dimension.h"
 #include "openswx/container.h"
 #include "openswx/dimension_references.h"
 #include "openswx/document.h"
@@ -1043,7 +1044,35 @@ void AddReferences(json& out, const openswx::DimensionReferences& dimension) {
     out["silhouettes"].push_back(
         {{"face", SerializeFace(silhouette.face)},
          {"end_faces", SerializeFaces(silhouette.end_faces)}});
+  if (!dimension.sketch_geometry.empty())
+    out["sketch_geometry"] = dimension.sketch_geometry;
+  if (dimension.drawn_ends > 0) out["drawn_ends"] = dimension.drawn_ends;
+  if (dimension.sketch) out["in_sketch"] = true;
   out["complete"] = dimension.complete;
+}
+
+// Returns the references of all dimensions, also of those in sketches.
+openswx::Result<std::vector<openswx::DimensionReferences>> ReadAllReferences(
+    const openswx::ContainerInspection& inspection,
+    const openswx::Document& document) {
+  auto references = openswx::ReadDimensionReferences(inspection, document);
+  if (!references.ok()) return references;
+  auto in_sketches =
+      openswfeat::ReadSketchDimensionReferences(inspection, document);
+  if (!in_sketches.ok()) return in_sketches;
+  auto result = std::move(references).value();
+  for (auto& dimension : std::move(in_sketches).value())
+    result.push_back(std::move(dimension));
+  return openswx::Result<std::vector<openswx::DimensionReferences>>::Ok(
+      std::move(result));
+}
+
+// Sketches also have dimensions that do not refer to the model, for example in
+// the frame of the sheet.
+bool RefersToModel(const openswx::DimensionReferences& dimension) {
+  return !dimension.sketch || !dimension.edges.empty() ||
+         !dimension.vertices.empty() || !dimension.silhouettes.empty() ||
+         !dimension.sketch_geometry.empty();
 }
 
 // Prints the model geometry that the dimensions of a drawing refer to.
@@ -1058,14 +1087,15 @@ bool PrintDimensionReferences(const std::filesystem::path& path) {
     std::cerr << "Error: " << inspection.error() << "\n";
     return false;
   }
-  const auto dimensions = openswx::ReadDimensionReferences(
-      inspection.value(), document.value().doc());
+  const auto dimensions =
+      ReadAllReferences(inspection.value(), document.value().doc());
   if (!dimensions.ok()) {
     std::cerr << "Error: " << dimensions.error() << "\n";
     return false;
   }
   json out{{"source_file", path.string()}, {"dimensions", json::array()}};
   for (const auto& dimension : dimensions.value()) {
+    if (!RefersToModel(dimension)) continue;
     json entry{{"name", dimension.name},
                {"value", dimension.value},
                {"source_offset", dimension.source_offset}};
@@ -1153,7 +1183,7 @@ std::vector<openswx::DimensionReferences> LinkAnnotations(
     const openswx::ContainerInspection& inspection,
     const openswx::Document& document, openswx::DrawingAnnotations& annotations,
     json& out) {
-  auto references = openswx::ReadDimensionReferences(inspection, document);
+  auto references = ReadAllReferences(inspection, document);
   if (!references.ok()) {
     out["references_error"] = references.error();
     return {};

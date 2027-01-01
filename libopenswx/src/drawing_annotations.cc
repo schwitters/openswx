@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "internal/message_pack.h"
@@ -28,7 +29,14 @@ constexpr int64_t kDimension = 1, kGeometricTolerance = 3, kDatum = 6,
 //   ffff, u8, zero, 9 bytes, f32 -1, u32 zero, u32 number, 6 zeros,
 //   u16 version of SolidWorks that made it
 //
-// The record of its dimension follows shortly behind it.
+// The record of its dimension follows shortly behind it, unless the dimension
+// is stored in a sketch. There is then
+//
+//   u32 zero, u16 number of the sketch, u16 number of the dimension, u16 zero,
+//   u16, the same u16, u16 zero, four empty texts
+//
+// All dimensions of a sketch have the same number of the sketch. Their own
+// numbers ascend in the order in which the sketch stores them.
 constexpr std::size_t kHeadSize = 35;
 constexpr std::size_t kMinusOneAt = 13, kNumberAt = 21, kZerosAt = 25,
                       kVersionAt = 31;
@@ -279,6 +287,136 @@ std::map<uint32_t, std::optional<Head>> FindHeads(
   return result;
 }
 
+// How an annotation names a dimension of a sketch.
+struct SketchLink {
+  uint32_t sketch = 0;
+  uint32_t dimension = 0;
+};
+
+// Nothing if the annotation does not have exactly one link.
+std::optional<SketchLink> FindSketchLink(std::span<const uint8_t> data,
+                                         const Head& head) {
+  constexpr std::array<uint8_t, 16> kEmptyTexts = {
+      0xff, 0xfe, 0xff, 0, 0xff, 0xfe, 0xff, 0,
+      0xff, 0xfe, 0xff, 0, 0xff, 0xfe, 0xff, 0};
+  constexpr std::size_t kLinkSize = 16;
+  constexpr uint32_t kFirstSpecialNumber = 0x7fff;
+  const std::size_t end =
+      std::min({uint64_t{data.size()}, head.next,
+                head.begin + kFarthestDimension + kEmptyTexts.size()});
+  std::optional<SketchLink> result;
+  for (std::size_t at = head.begin + kHeadSize;
+       at + kLinkSize + kEmptyTexts.size() <= end; ++at) {
+    const auto link = data.subspan(at, kLinkSize);
+    if (U32At(link, 0) != 0 || U16At(link, 8) != 0 || U16At(link, 14) != 0 ||
+        U16At(link, 10) != U16At(link, 12) ||
+        !std::ranges::equal(data.subspan(at + kLinkSize, kEmptyTexts.size()),
+                            kEmptyTexts))
+      continue;
+    const SketchLink found{U16At(link, 4), U16At(link, 6)};
+    if (found.sketch == 0 || found.sketch >= kFirstSpecialNumber ||
+        found.dimension == 0)
+      continue;
+    if (result) return {};
+    result = found;
+  }
+  return result;
+}
+
+// Links the dimensions that are stored in sketches. The name and the value of
+// one dimension can occur in several sketches, but all dimensions with the same
+// number of a sketch have to be in one.
+class SketchLinker {
+ public:
+  explicit SketchLinker(std::span<const DimensionReferences> references)
+      : references_(references) {
+    for (std::size_t i = 0; i < references.size(); ++i)
+      if (references[i].sketch) by_name_[references[i].name].push_back(i);
+  }
+
+  void Add(const SketchLink& link, DrawingAnnotation& annotation) {
+    const auto& dimension = std::get<DimensionAnnotation>(annotation.content);
+    const auto named = by_name_.find(dimension.name);
+    if (named == by_name_.end() || dimension.values.empty() ||
+        !dimension.values.front().value)
+      return;
+    Member member{link.dimension, &annotation, {}};
+    for (const std::size_t i : named->second)
+      if (IsSame(references_[i].value, *dimension.values.front().value))
+        member.candidates.push_back(i);
+    if (!member.candidates.empty())
+      members_[link.sketch].push_back(std::move(member));
+  }
+
+  void LinkAll() {
+    for (auto& [number, members] : members_) Link(members);
+  }
+
+ private:
+  struct Member {
+    uint32_t number = 0;
+    DrawingAnnotation* annotation = nullptr;
+    std::vector<std::size_t> candidates;
+  };
+
+  // An annotation can lack the sign.
+  static bool IsSame(double stored, double shown) {
+    constexpr double kTolerance = 1e-9;
+    return std::abs(std::abs(stored) - std::abs(shown)) < kTolerance;
+  }
+
+  // Returns the candidate in the sketch if there is exactly one.
+  [[nodiscard]] std::optional<std::size_t> In(uint64_t sketch,
+                                              const Member& member) const {
+    std::optional<std::size_t> result;
+    for (const std::size_t i : member.candidates) {
+      if (references_[i].sketch != sketch) continue;
+      if (result) return {};
+      result = i;
+    }
+    return result;
+  }
+
+  // Whether all dimensions are in the sketch and in the order of their numbers.
+  [[nodiscard]] bool Fits(uint64_t sketch,
+                          const std::vector<Member>& members) const {
+    const Member* last = nullptr;
+    std::size_t last_found = 0;
+    for (const auto& member : members) {
+      const auto found = In(sketch, member);
+      if (!found) return false;
+      if (last != nullptr &&
+          (last->number == member.number) != (last_found == *found))
+        return false;
+      if (last != nullptr && references_[*found].source_offset <
+                                 references_[last_found].source_offset)
+        return false;
+      last = &member;
+      last_found = *found;
+    }
+    return true;
+  }
+
+  void Link(std::vector<Member>& members) const {
+    std::ranges::stable_sort(members, {}, &Member::number);
+    std::set<uint64_t> sketches;
+    for (const std::size_t i : members.front().candidates)
+      if (Fits(*references_[i].sketch, members))
+        sketches.insert(*references_[i].sketch);
+    for (const auto& member : members) {
+      auto& annotation = *member.annotation;
+      annotation.link = AnnotationLink::kAmbiguous;
+      if (sketches.size() != 1) continue;
+      annotation.reference = In(*sketches.begin(), member);
+      annotation.link = AnnotationLink::kLinked;
+    }
+  }
+
+  std::span<const DimensionReferences> references_;
+  std::map<std::string_view, std::vector<std::size_t>> by_name_;
+  std::map<uint32_t, std::vector<Member>> members_;  // by the sketch
+};
+
 }  // namespace
 
 Result<DrawingAnnotations> ParseDrawingAnnotations(
@@ -321,7 +459,9 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
   const auto heads = FindHeads(definition);
   std::map<uint64_t, std::size_t> by_offset;
   for (std::size_t i = 0; i < references.size(); ++i)
-    by_offset.emplace(references[i].source_offset, i);
+    if (!references[i].sketch)
+      by_offset.emplace(references[i].source_offset, i);
+  SketchLinker sketches(references);
   for (auto& annotation : annotations) {
     annotation.reference.reset();
     annotation.link = AnnotationLink::kNotRead;
@@ -345,8 +485,13 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
                          references[found->second].name == dimension->name;
     annotation.link =
         is_same ? AnnotationLink::kLinked : AnnotationLink::kNoReferences;
-    if (is_same) annotation.reference = found->second;
+    if (is_same) {
+      annotation.reference = found->second;
+    } else if (const auto link = FindSketchLink(definition, *head->second)) {
+      sketches.Add(*link, annotation);
+    }
   }
+  sketches.LinkAll();
 }
 
 std::string_view ToString(AnnotationLink link) noexcept {

@@ -28,6 +28,7 @@ add_library(openswfeat STATIC
   src/contour_stream.cc
   src/coordinate_system_stream.cc
   src/dimension_stream.cc
+  src/drawing_dimension.cc
   src/edge_stream.cc
   src/equation_stream.cc
   src/extrusion_stream.cc
@@ -119,6 +120,7 @@ if(BUILD_TESTING)
     tests/component_pattern_test.cc
     tests/contour_test.cc
     tests/dimension_test.cc
+    tests/drawing_dimension_test.cc
     tests/edge_test.cc
     tests/equation_test.cc
     tests/extrusion_test.cc
