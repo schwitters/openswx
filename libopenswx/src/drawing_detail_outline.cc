@@ -646,13 +646,15 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
         bounds.min.x < clip.max.x && bounds.max.x > clip.min.x &&
         bounds.min.y < clip.max.y && bounds.max.y > clip.min.y;
     const auto sides = std::count(is_within.begin(), is_within.end(), true);
-    // The estimated size can also be too small on every side.
+    // The estimated size can also be too small on every side. A free outline
+    // can be much larger than the part of the model that it selects.
     constexpr double kMinimumPart = 0.5;
-    const bool is_larger =
-        sides == 0 && !outline.round && outline.corners.empty() &&
-        clip.max.x - clip.min.x >
-            kMinimumPart * (bounds.max.x - bounds.min.x) &&
-        clip.max.y - clip.min.y > kMinimumPart * (bounds.max.y - bounds.min.y);
+    const bool is_larger = sides == 0 && !outline.round &&
+                           (!outline.corners.empty() ||
+                            (clip.max.x - clip.min.x >
+                                 kMinimumPart * (bounds.max.x - bounds.min.x) &&
+                             clip.max.y - clip.min.y >
+                                 kMinimumPart * (bounds.max.y - bounds.min.y)));
     if ((sides < (outline.round ? 4 : 1) && !is_larger) || !overlaps) continue;
     // A view with a free outline is hardly larger than that. Margins found in
     // the files are up to 14 percent.

@@ -991,6 +991,41 @@ TEST_F(StatesOfViewsTest, IncludeViewsOfUnknownMode) {
   EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 1);
 }
 
+TEST_F(StatesOfViewsTest, LeaveOutViewsOfUnknownModeIfThereAreTooMany) {
+  // The first of three views has a mode that is not readable.
+  const auto read = [&](const std::vector<Component>& components) {
+    Bytes data;
+    std::string keywords = "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">";
+    for (const uint8_t number : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+      const auto digit = static_cast<uint8_t>('0' + number);
+      const uint32_t id = 50u + 10u * number;
+      Bytes view = Definition(DrawingDisplayMode::kShaded, kIdentity);
+      SetViewId(view, id);
+      view[14] = digit;
+      if (number == 1u) {
+        view[490] = 9u;
+        AppendDocument(view, id);
+      } else {
+        AppendShownDocument(view, id);
+      }
+      data.insert(data.end(), view.begin(), view.end());
+      keywords += "<View Name=\"View" + std::string(1u, char(digit)) +
+                  "\" Description=\"\">C:\\models\\asm.SLDASM</View>";
+    }
+    keywords += "</Sheet></Keywords>";
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+        data, CacheOfOtherView(components), {}, "List1", Bytes(64u));
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  };
+  const auto sheet = read({low_, high_});
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 1);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 1);
+  EXPECT_EQ(sheet.views_matched_by_order,
+            (std::vector<std::string>{"View2", "View3"}));
+  EXPECT_EQ(sheet.views_without_edges, std::vector<std::string>{"View1"});
+}
+
 TEST_F(StatesOfViewsTest, AreSharedIfThereIsOnlyOne) {
   const auto sheet = Read({low_});
   EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 2);
@@ -1399,6 +1434,15 @@ TEST_F(ShadedSectionTest, NeverShowsTheWholeModelInstead) {
   EXPECT_FALSE(ColourAt(Read(CroppedDefinition(), Cache(components, false),
                              "asm-SectionAssembly-2"),
                         0.5, 0.45));
+}
+
+TEST_F(ShadedSectionTest, LeavesOutTheHatchOfAnotherSection) {
+  auto components = Components();
+  const Bytes cache = Cache(components, true);
+  EXPECT_TRUE(
+      HasHatch(Read(CroppedDefinition(), cache, "asm-SectionAssembly-1")));
+  EXPECT_FALSE(
+      HasHatch(Read(CroppedDefinition(), cache, "asm-SectionAssembly-2")));
 }
 
 TEST_F(ShadedSectionTest, IsNamedByTheHatchWithoutHistory) {

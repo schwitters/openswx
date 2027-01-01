@@ -247,6 +247,26 @@ TEST(DrawingDetailOutlineTest, ClipsCroppedViewToTheOutlineItContains) {
   EXPECT_FALSE(ClipCroppedViews(outlines, views)[1]);
 }
 
+TEST(DrawingDetailOutlineTest, CropsToFreeOutlineAroundTheWholeView) {
+  DetailOutline outline;
+  outline.center = {1, 2};
+  outline.half_width = outline.half_height = 0.5;
+  outline.cropped = true;
+  outline.offset = 500;
+  outline.corners = {{-0.5, 0}, {0, -0.5}, {0.5, 0}, {0, 0.5}};
+  // A small part of what is within 0.05 around (0.6, 0.45) on the sheet.
+  std::vector<DrawingViewPlacement> views = {
+      Placement({{0.59, 0.43}, {0.60, 0.47}})};
+  views[0].name_offset = 100;
+  EXPECT_TRUE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+  EXPECT_NEAR(views[0].clip_bounds.min.x, 0.55, 1e-12);
+  EXPECT_NEAR(views[0].clip_bounds.max.y, 0.50, 1e-12);
+  // A rectangle would be much larger than the view.
+  outline.corners.clear();
+  views[0].clip_bounds = {{0.59, 0.43}, {0.60, 0.47}};
+  EXPECT_FALSE(ClipCroppedViews(std::span(&outline, 1u), views)[0]);
+}
+
 TEST(DrawingDetailOutlineTest, CropsToTheOnlyOutlineAroundTheHatch) {
   DetailOutline outline;
   outline.round = true;

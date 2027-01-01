@@ -2095,14 +2095,60 @@ std::vector<Vec2> PointsOnSheet(const DrawingViewPlacement& placement,
   return points;
 }
 
-// Finds the hatch of a shaded section view in the buckets without edges. Only
-// the scale, the direction and the place tell its view. The pieces of a broken
+// Removes the faces and the lines that are outside the clip rectangle. Details
+// of large assemblies show only a few of them.
+class ClipBoundsFilter {
+ public:
+  explicit ClipBoundsFilter(const DrawingViewPlacement& placement)
+      : placement_(placement) {}
+
+  void Remove(std::vector<FaceTessellation>& faces) const {
+    std::erase_if(faces, [&](const FaceTessellation& face) {
+      return IsOutside(face.vertices);
+    });
+  }
+  void Remove(std::vector<Line3D>& lines) const {
+    std::erase_if(lines, [&](const Line3D& line) {
+      return IsOutside(std::array{line.start, line.end});
+    });
+  }
+
+ private:
+  bool IsOutside(std::span<const Vec3> points) const {
+    // Close lines tell whether those within the rectangle are visible.
+    constexpr double kMarginM = 1e-3;
+    const auto& m = placement_.model_to_view;
+    Rect2 bounds{{1e9, 1e9}, {-1e9, -1e9}};
+    for (const Vec3& point : points) {
+      const double x =
+          placement_.scale * ColumnDot(m, 0u, point) + placement_.translation.x;
+      const double y =
+          placement_.scale * ColumnDot(m, 1u, point) + placement_.translation.y;
+      bounds.min = {std::min(bounds.min.x, x), std::min(bounds.min.y, y)};
+      bounds.max = {std::max(bounds.max.x, x), std::max(bounds.max.y, y)};
+    }
+    const Rect2& clip = placement_.clip_bounds;
+    return bounds.max.x < clip.min.x - kMarginM ||
+           bounds.min.x > clip.max.x + kMarginM ||
+           bounds.max.y < clip.min.y - kMarginM ||
+           bounds.min.y > clip.max.y + kMarginM;
+  }
+
+  const DrawingViewPlacement& placement_;
+};
+
+// Finds the hatch of a shaded section view in the buckets without edges. The
+// scale, the direction and the place tell its view. Parallel sections can have
+// all of them in common, but not the assembly: `numbers` are those of the
+// assemblies that the view can show, if they are known. The pieces of a broken
 // view also have buckets, but that of the whole view has most lines.
 const CachedDrawingView* FindHatchOfView(
-    const DrawingViewPlacement& placement,
+    const DrawingViewPlacement& placement, const std::set<uint32_t>& numbers,
     std::span<const CachedDrawingView> hatches) {
   const CachedDrawingView* found = nullptr;
   for (const CachedDrawingView& hatch : hatches) {
+    const auto number = internal::AssemblyNumberOf(hatch);
+    if (number && !numbers.empty() && !numbers.contains(*number)) continue;
     CachedDrawingView lines = hatch;
     lines.source_lines = hatch.hatch_lines;
     if (MatchesViewSignature(placement, lines) &&
@@ -2148,11 +2194,14 @@ struct ShadedView {
   std::string_view configuration;
   // The rectangle of a cropped view is smaller than the model.
   bool cropped = false;
+  // Otherwise, it is not certain that the view is shaded.
+  bool mode_is_known = true;
 };
 
-// The faces that a view shows.
+// The components that a view shows. Their faces at their place need too much
+// memory to keep them for all views.
 struct ShownState {
-  std::vector<FaceTessellation> faces;
+  std::vector<const DrawingComponent*> components;
   // Whether a size or a configuration confirms the state, or there is only one.
   bool is_proved = false;
   // Whether the drawing has no other state of the assembly.
@@ -2218,12 +2267,18 @@ std::map<std::string, ShownState> FindShownStates(
       if (view.document == name) own_views.push_back(&view);
     }
     const bool is_only_state = states.size() == 1u;
+    if (own_views.size() > states.size() && !is_only_state)
+      std::erase_if(own_views, [](const ShadedView* view) {
+        return !view->mode_is_known;
+      });
     if (own_views.empty() ||
         (!is_only_state && own_views.size() != states.size()))
       continue;
     std::vector<std::vector<FaceTessellation>> placed;
-    for (const AssemblyState& state : states)
-      placed.push_back(PlaceFaces(state.components, faces, components));
+    for (const AssemblyState& state : states) {
+      if (!is_only_state)
+        placed.push_back(PlaceFaces(state.components, faces, components));
+    }
     bool is_proved = is_only_state;
     bool is_contradicted = false;
     for (std::size_t index = 0u; !is_only_state && index < states.size();
@@ -2244,7 +2299,8 @@ std::map<std::string, ShownState> FindShownStates(
     if (is_contradicted) continue;
     for (std::size_t index = 0u; index < own_views.size(); ++index)
       shown[own_views[index]->placement->name] = {
-          placed[is_only_state ? 0u : index], is_proved, is_only_state};
+          states[is_only_state ? 0u : index].components, is_proved,
+          is_only_state};
   }
   return shown;
 }
@@ -4235,8 +4291,9 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
             internal::ClipToOutlineAroundModel(outlines, placements, placement);
       if (!outline) {
         std::vector<Vec2> points;
-        if (const auto* hatch =
-                FindHatchOfView(placement, hatches_without_edges))
+        if (const auto* hatch = FindHatchOfView(
+                placement, FindSectionAssemblies(definition, placement),
+                hatches_without_edges))
           points = PointsOnSheet(placement, hatch->hatch_lines);
         outline = internal::ClipToOutlineAroundHatch(outlines, placements,
                                                      points, placement);
@@ -4388,7 +4445,7 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
       views.emplace_back(
           *id, ShadedView{&view, file.substr(0u, file.rfind('.')),
                           ValueOfView(keyword_views->configurations, view),
-                          is_outlined});
+                          is_outlined, view.display_mode.has_value()});
     }
     std::stable_sort(
         views.begin(), views.end(),
@@ -4467,13 +4524,15 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           FindSectionAssemblies(definition, shown_view);
       const CachedDrawingView* const hatch =
           has_edges ? nullptr
-                    : FindHatchOfView(*whole_view, hatches_without_edges);
+                    : FindHatchOfView(*whole_view, section_numbers,
+                                      hatches_without_edges);
       // The history of a copied drawing can have the IDs of the original one.
       // Then the hatch names the assembly.
       if (section_numbers.empty() && hatch != nullptr &&
           std::count_if(placements.begin(), placements.end(),
                         [&](const DrawingViewPlacement& view) {
-                          return FindHatchOfView(view, {hatch, 1u}) != nullptr;
+                          return FindHatchOfView(view, {}, {hatch, 1u}) !=
+                                 nullptr;
                         }) == 1) {
         if (const auto number = internal::AssemblyNumberOf(*hatch))
           section_numbers.insert(*number);
@@ -4575,16 +4634,19 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         const DrawingViewPlacement& owner =
             parent != nullptr ? *parent : placement;
         const auto shown = shown_states->find(owner.name);
+        std::vector<FaceTessellation> state;
         // A view that hides parts of the only state does not tell which ones.
         if (shown != shown_states->end() &&
             !(shown->second.is_only_state &&
               HidesParts(definition, placements, owner,
                          keyword_views->documents,
-                         keyword_views->configurations)) &&
-            (outlined != outlined_views.end()
-                 ? ReachClipBounds(placement, shown->second.faces)
-                 : FitClipBounds(*whole_view, shown->second.faces))) {
-          model_faces = shown->second.faces;
+                         keyword_views->configurations)))
+          state = PlaceFaces(shown->second.components, face_tessellations,
+                             components);
+        if (outlined != outlined_views.end()
+                ? ReachClipBounds(placement, state)
+                : FitClipBounds(*whole_view, state)) {
+          model_faces = std::move(state);
           placement.display_mode = DrawingDisplayMode::kShaded;
           if (!shown->second.is_proved)
             report(sheet.views_matched_by_order, placement.name);
@@ -4607,9 +4669,13 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         view_from_faces.name = placement.name;
         view_from_faces.direction = {m[6], m[7], m[8]};
         view_from_faces.scale_denominator = 1.0 / placement.scale;
+        const ClipBoundsFilter filter(placement);
+        const bool is_outlined = outlined_views.contains(placement.name);
+        if (is_outlined) filter.Remove(model_faces);
         if (!placement.shaded_without_edges)
           view_from_faces.source_lines =
               internal::FindFaceEdges(model_faces, {m[2], m[5], m[8]});
+        if (is_outlined) filter.Remove(view_from_faces.source_lines);
         bucket = &view_from_faces;
         has_all_edges = true;
       }
