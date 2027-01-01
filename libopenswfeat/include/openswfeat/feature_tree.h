@@ -31,6 +31,7 @@
 #include "openswfeat/pattern.h"
 #include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
+#include "openswfeat/scale.h"
 #include "openswfeat/sheet_metal.h"
 #include "openswfeat/shell.h"
 #include "openswfeat/simple_hole.h"
@@ -152,6 +153,9 @@ struct Feature {
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
   std::optional<Shell> shell;
+  /// By how much a feature scales the bodies. Absent for other features. What
+  /// is not certain is reported as LimitationCode::kIncompleteScales.
+  std::optional<Scale> scale;
   /// The options of a sweep or a loft. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
@@ -285,6 +289,9 @@ enum class LimitationCode {
   /// The faces, thicknesses or directions of some shells of a configuration are
   /// not certain.
   kIncompleteShells,
+  /// The factors or the centres of some scaled bodies of a configuration are
+  /// not certain.
+  kIncompleteScales,
   /// The options, the sizes or the path of some sweeps, or the options or sizes
   /// of some lofts of a configuration are not certain.
   kIncompleteSweeps,

@@ -44,6 +44,7 @@ struct FeatureStream {
   std::size_t incomplete_sheet_metal = 0;
   /// Number of the shells of which some values are not certain.
   std::size_t incomplete_shells = 0;
+  std::size_t incomplete_scales = 0;
   /// The same for sweeps and lofts.
   std::size_t incomplete_sweeps = 0;
   /// Number of the simple holes of which some values are not certain.

@@ -25,7 +25,8 @@
 //
 // The tree of a part begins with folders and an origin that are only there
 // once. No later feature has their classes. Only a form tool brings its own
-// tree with it.
+// tree with it. The folders with the defaults of all sheets and flat patterns
+// are also only there once.
 
 namespace openswfeat::internal {
 namespace {
@@ -64,14 +65,21 @@ bool CanBeInside(std::string_view name) {
 
 // Whether a part can have several features of a class.
 bool IsRepeatable(std::string_view name) {
-  constexpr std::array<std::string_view, 13> kNames{
-      "moFavoriteFolder_c",      "moHistoryFolder_c",
-      "moSelectionSetFolder_c",  "moSensorFolder_c",
-      "moDocsFolder_c",          "moDetailCabinet_c",
-      "moInkMarkupFolder_c",     "moSolidBodyFolder_c",
-      "moSurfaceBodyFolder_c",   "moCommentsFolder_c",
-      "moEqnFolder_c",           "moMaterialFolder_c",
-      "moOriginProfileFeature_c"};
+  constexpr std::array<std::string_view, 15> kNames{"moFavoriteFolder_c",
+                                                    "moHistoryFolder_c",
+                                                    "moSelectionSetFolder_c",
+                                                    "moSensorFolder_c",
+                                                    "moDocsFolder_c",
+                                                    "moDetailCabinet_c",
+                                                    "moInkMarkupFolder_c",
+                                                    "moSolidBodyFolder_c",
+                                                    "moSurfaceBodyFolder_c",
+                                                    "moCommentsFolder_c",
+                                                    "moEqnFolder_c",
+                                                    "moMaterialFolder_c",
+                                                    "moOriginProfileFeature_c",
+                                                    "moTemplateFlatPattern_c",
+                                                    "moTemplateSheetMetal_c"};
   return std::ranges::find(kNames, name) == kNames.end();
 }
 

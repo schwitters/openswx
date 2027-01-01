@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "openswfeat/edge.h"
+#include "openswfeat/extrusion.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/parent_reference.h"
 #include "openswfeat/sketch.h"
@@ -114,12 +115,18 @@ enum class FlangeLengthStart {
   kTangent,
 };
 
+enum class FlangeEnd { kLength, kUpToVertex };
+
 struct EdgeFlange {
   /// See ReplacedEdges. The flange starts from these.
   ReplacedEdges edges;
+  FlangeEnd end = FlangeEnd::kLength;
+  /// Only for kUpToVertex. Absent if the file has lost it.
+  std::optional<LimitReference> end_reference;
   /// By how much the sheet is bent, between zero and pi.
   double angle = 0;
-  /// Absent if it is not certain.
+  /// Only for kLength. Absent if the flange has no such dimension. Its sketch
+  /// has the outline in any case.
   std::optional<double> length;
   /// The length is measured to the other side.
   bool is_length_reversed = false;
@@ -218,6 +225,7 @@ struct FlatPattern {
 [[nodiscard]] const char* ToString(BendReliefType type) noexcept;
 [[nodiscard]] const char* ToString(BendReliefUse use) noexcept;
 [[nodiscard]] const char* ToString(BendPosition position) noexcept;
+[[nodiscard]] const char* ToString(FlangeEnd end) noexcept;
 [[nodiscard]] const char* ToString(FlangeLengthStart start) noexcept;
 [[nodiscard]] const char* ToString(HemType type) noexcept;
 

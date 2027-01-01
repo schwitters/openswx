@@ -101,6 +101,9 @@ class SheetMetalReader {
     std::size_t texts_end = 0;
   };
 
+  /// The numbers of a flange behind its offset.
+  struct FlangeNumbers;
+
   /// The numbers of the objects of bends.
   struct BendList {
     std::size_t begin = 0;
@@ -120,6 +123,17 @@ class SheetMetalReader {
                                                         std::size_t end) const;
   [[nodiscard]] std::optional<BendFields> ReadBendFields(
       const OwnDimensions& own, std::size_t end) const;
+  /// @param end Where the feature ends.
+  [[nodiscard]] std::optional<FlangeNumbers> ReadFlangeNumbers(
+      std::size_t at, std::size_t end) const;
+  [[nodiscard]] std::optional<FlangeNumbers> FindFlangeNumbers(
+      const OwnDimensions& own, std::size_t begin, std::size_t end) const;
+  /// Finds the dimension behind the offset. Null if there is none.
+  [[nodiscard]] const Parameter* FindRenamedLength(
+      const Parameter& offset, const SheetMetalPlace& place) const;
+  /// Whether a flange has the radius and the allowance of the sheet, and no
+  /// dimensions of an allowance.
+  [[nodiscard]] bool HasOnlyCommonValues(const OwnDimensions& own) const;
   void ReadRelief(const OwnDimensions& own, bool is_folder, std::size_t flag_at,
                   std::size_t text_at, SheetMetalParameters& parameters) const;
   /// @param at Behind the last text of the feature.

@@ -485,10 +485,22 @@ TEST(ExtrusionReferenceTest, AbsentIfNotCertain) {
   }
 }
 
-TEST(ExtrusionReferenceTest, PointOfOldOrDamagedFileIsAbsent) {
+// Files of all versions have the same numbers.
+TEST(ExtrusionReferenceTest, OldFilesHaveThePoint) {
+  for (const uint16_t version : {uint16_t{5000}, uint16_t{0}}) {
+    const auto extrusion = ReadWithReferences(
+        {.end = 3,
+         .start = 0,
+         .end_references = {
+             {.feature = 40, .point = kStoredPoint, .version = version}}});
+    ASSERT_TRUE(extrusion);
+    EXPECT_EQ(extrusion->end_reference, (LimitReference{std::nullopt, kPoint}));
+  }
+}
+
+TEST(ExtrusionReferenceTest, DamagedPointIsAbsent) {
   constexpr double kNotANumber = std::numeric_limits<double>::quiet_NaN();
   const StoredReferenceFields cases[] = {
-      {.feature = 40, .point = kStoredPoint, .version = 5000},
       {.feature = 40, .point = {{0.0, kNotANumber, 0.0}}},
       {.feature = 40, .point = {{0.0, 0.0, 1e30}}},
   };

@@ -509,6 +509,8 @@ Json ToJson(const openswfeat::BendOverrides& overrides) {
 Json ToJson(const openswfeat::EdgeFlange& flange) {
   return {{"edges", ToJson(flange.edges)},
           {"angle", flange.angle},
+          {"end", ToString(flange.end)},
+          {"end_reference", OptionalToJson(flange.end_reference)},
           {"length", NumberToJson(flange.length)},
           {"length_reversed", flange.is_length_reversed},
           {"length_start", ToString(flange.length_start)},
@@ -600,6 +602,13 @@ Json ToJson(const openswfeat::Loft& loft) {
           {"advanced_smoothing", loft.uses_advanced_smoothing},
           {"merges_result", loft.merges_result},
           {"thin_wall", ToJson(loft.wall)}};
+}
+
+Json ToJson(const openswfeat::Scale& scale) {
+  return {{"factor", NumberToJson(scale.factor)},
+          {"center", scale.center == openswfeat::ScaleCenter::kUnknown
+                         ? Json(nullptr)
+                         : Json(ToString(scale.center))}};
 }
 
 Json ToJson(const openswfeat::Shell& shell) {
@@ -962,6 +971,7 @@ Json ToJson(const Feature& feature) {
   if (feature.flat_pattern)
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
+  if (feature.scale) json["scale"] = ToJson(*feature.scale);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
   if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);

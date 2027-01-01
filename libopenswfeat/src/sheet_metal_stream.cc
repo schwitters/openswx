@@ -37,8 +37,12 @@
 //   8 zeros, u32 has the common allowance, u32 has the common radius, ...
 //   dimension D6 with the offset of the position, can be missing
 //   ..., u32 offset is reversed, f64 pi minus the angle, f64 ratio, f64 width
-//   and f64 depth of the relief, 13 u32, see FlangeWord
-//   dimension D7 with the length
+//   and f64 depth of the relief, u32 relief has a ratio, u32 length is
+//   reversed, u32 position, u32 type of the relief, u32 end
+//   12 zeros, or the reference to a vertex with its point and 8 zeros
+//   u32 start of the length, u32 has an offset, u32 rips the sheet, u32 trims
+//   side bends, u32 has the common relief
+//   dimension D7 with the length, or 20 zeros directly in front of the edges
 //   ..., u16 number of edges, for each one its reference
 //   dimension D8 with the gap, only if there are several edges
 //   ..., list of the edges as in edge_stream.cc
@@ -73,20 +77,6 @@ constexpr std::size_t kReliefFieldsSize = 10;
 
 constexpr std::size_t kNumberSize = 8;  // of a f64
 constexpr std::size_t kWordSize = 4;    // of a u32
-
-// The numbers in front of the length of a flange.
-enum FlangeWord : std::size_t {
-  kUsesRatio,
-  kLengthIsReversed,
-  kPosition,
-  kReliefType,
-  kLengthStart = 8,
-  kHasOffset,
-  kRipsSheet,
-  kTrimsSideBends,
-  kHasCommonRelief,
-  kFlangeWords,
-};
 
 std::optional<bool> ToFlag(uint32_t value) {
   return value > 1 ? std::nullopt : std::optional(value == 1);
@@ -415,62 +405,185 @@ ReplacedEdges SheetMetalReader::ReadEdges(std::size_t begin,
   return stored ? std::move(stored->replaced) : ReplacedEdges{};
 }
 
+struct SheetMetalReader::FlangeNumbers {
+  uint32_t is_offset_reversed = 0;
+  double angle = 0;
+  ReliefFields relief;
+  uint32_t is_length_reversed = 0;
+  uint32_t position = 0;
+  FlangeEnd end = FlangeEnd::kLength;
+  std::optional<LimitReference> end_reference;
+  uint32_t length_start = 0;
+  uint32_t has_offset = 0;
+  uint32_t trims_side_bends = 0;
+  uint32_t has_common_relief = 0;
+  /// Behind the numbers.
+  std::size_t behind = 0;
+};
+
+std::optional<SheetMetalReader::FlangeNumbers>
+SheetMetalReader::ReadFlangeNumbers(std::size_t at, std::size_t end) const {
+  constexpr uint32_t kLengthNumber = 0, kUpToVertexNumber = 3;
+  constexpr std::size_t kNoReferenceSize = 12, kBehindPointSize = 8;
+  Cursor in(data_.first(end), at);
+  FlangeNumbers numbers;
+  numbers.is_offset_reversed = in.U32();
+  numbers.angle = std::numbers::pi - in.F64();
+  numbers.relief.ratio = in.F64();
+  numbers.relief.width = in.F64();
+  numbers.relief.depth = in.F64();
+  numbers.relief.uses_ratio = in.U32();
+  numbers.is_length_reversed = in.U32();
+  numbers.position = in.U32();
+  numbers.relief.type = in.U32();
+  const uint32_t end_number = in.U32();
+  if (!in.ok() || !(numbers.angle > 0 && numbers.angle < std::numbers::pi))
+    return std::nullopt;
+  if (end_number != kLengthNumber && end_number != kUpToVertexNumber)
+    return std::nullopt;
+  if (end_number == kUpToVertexNumber) numbers.end = FlangeEnd::kUpToVertex;
+  // The reference is missing if SolidWorks has lost the vertex.
+  Cursor no_reference = in;
+  no_reference.Zeros(kNoReferenceSize);
+  if (no_reference.ok()) {
+    in = no_reference;
+  } else if (numbers.end == FlangeEnd::kUpToVertex) {
+    const auto references = FindReferences(data_, faces_, in.at(), end);
+    if (references.empty() || !references.front().point) return std::nullopt;
+    numbers.end_reference = ToLimitReference(references.front(), true);
+    in = Cursor(data_.first(end), references.front().point_end);
+    in.Zeros(kBehindPointSize);
+  } else {
+    return std::nullopt;
+  }
+  numbers.length_start = in.U32();
+  numbers.has_offset = in.U32();
+  numbers.relief.rips_sheet = in.U32();
+  numbers.trims_side_bends = in.U32();
+  numbers.has_common_relief = in.U32();
+  numbers.behind = in.at();
+  return in.ok() ? std::optional(std::move(numbers)) : std::nullopt;
+}
+
+// The numbers are between an empty text and either the dimension of the length
+// or the number of edges.
+std::optional<SheetMetalReader::FlangeNumbers>
+SheetMetalReader::FindFlangeNumbers(const OwnDimensions& own, std::size_t begin,
+                                    std::size_t end) const {
+  // Newer files have the greater distance to the text.
+  constexpr std::array<std::size_t, 2> kDistances{50, 54};
+  constexpr std::size_t kZerosWithoutLength = 20;
+  const auto shown = own.length != nullptr
+                         ? FindShownDimension(begin, own.length->object.begin)
+                         : std::nullopt;
+  if (own.length != nullptr && !shown) return std::nullopt;
+  const auto is_end = [&](std::size_t at) {
+    if (shown) return at == *shown;
+    Cursor in(data_.first(end), at);
+    in.Zeros(kZerosWithoutLength);
+    return in.U16() != 0 && in.ok();
+  };
+  const auto part = data_.first(shown.value_or(end));
+  for (std::size_t at = begin; at < part.size();) {
+    const auto text = std::ranges::search(part.subspan(at), kEmptyText);
+    if (text.empty()) return std::nullopt;
+    at = static_cast<std::size_t>(text.end() - part.begin());
+    for (const std::size_t distance : kDistances) {
+      auto numbers = ReadFlangeNumbers(at + distance, end);
+      if (numbers && is_end(numbers->behind)) return numbers;
+    }
+  }
+  return std::nullopt;
+}
+
+// FindFlangeNumbers() proves that it is the length.
+const Parameter* SheetMetalReader::FindRenamedLength(
+    const Parameter& offset, const SheetMetalPlace& place) const {
+  constexpr std::string_view kGap = "D8";
+  for (const auto& parameter : parameters_)
+    if (parameter.dimension && parameter.object.begin > offset.object.begin &&
+        parameter.object.begin < place.end)
+      return parameter.name == kGap ? nullptr : &parameter;
+  return nullptr;
+}
+
+// Some older flanges have no dimensions of the allowance. They have
+//
+//   u32 one, u32 one, 8 zeros, three u32, u16 number of bends, a u16 for each
+//   one, two u32
+//
+// in front of the offset.
+bool SheetMetalReader::HasOnlyCommonValues(const OwnDimensions& own) const {
+  constexpr std::size_t kZeros = 8, kSkipped = 3 * kWordSize;
+  constexpr std::size_t kFixedSize =
+      2 * kWordSize + kZeros + kSkipped + sizeof(uint16_t) + 2 * kWordSize;
+  constexpr std::size_t kMaxBends = 1000;
+  if (own.radius == nullptr || own.factor != nullptr ||
+      own.allowance != nullptr || own.fourth == nullptr)
+    return false;
+  const std::size_t begin = own.radius->value_at;
+  const auto shown = FindShownDimension(begin, own.fourth->object.begin);
+  if (!shown) return false;
+  for (std::size_t bends = 1; bends <= kMaxBends; ++bends) {
+    const std::size_t size = kFixedSize + bends * sizeof(uint16_t);
+    if (*shown < begin + size) return false;
+    Cursor in(data_, *shown - size);
+    const bool has_common = in.U32() == 1 && in.U32() == 1;
+    in.Zeros(kZeros);
+    in.Skip(kSkipped);
+    if (has_common && in.U16() == bends && in.ok()) return true;
+  }
+  return false;
+}
+
 std::optional<EdgeFlange> SheetMetalReader::ReadEdgeFlange(
     const SheetMetalPlace& place) const {
-  constexpr std::size_t kNumbers = 4;
-  constexpr std::size_t kSize =
-      kWordSize + kNumbers * kNumberSize + kFlangeWords * kWordSize;
   constexpr std::size_t kZeros = 8;
-  const auto own = FindOwn(place);
-  if (own.length == nullptr) return std::nullopt;
-  const auto bend = ReadBendFields(own, own.length->object.begin);
-  if (!bend) return std::nullopt;
-  const std::size_t begin =
-      own.fourth != nullptr ? own.fourth->value_at : bend->texts_end;
-  const auto shown = FindShownDimension(begin, own.length->object.begin);
-  if (!shown || *shown < begin + kSize) return std::nullopt;
+  auto own = FindOwn(place);
+  if (own.length == nullptr && own.fourth != nullptr)
+    own.length = FindRenamedLength(*own.fourth, place);
+  const std::size_t end = std::min(place.end, data_.size());
+  const auto bend = ReadBendFields(
+      own, own.length != nullptr ? own.length->object.begin : end);
+  if (!bend && !HasOnlyCommonValues(own)) return std::nullopt;
+  const auto numbers = FindFlangeNumbers(
+      own, own.fourth != nullptr ? own.fourth->value_at : bend->texts_end, end);
+  if (!numbers) return std::nullopt;
 
-  Cursor flags(data_, bend->texts_end);
-  flags.Zeros(kZeros);
-  const auto has_common_allowance = ToFlag(flags.U32());
-  const auto has_common_radius = ToFlag(flags.U32());
-
-  Cursor in(data_, *shown - kSize);
-  const auto is_offset_reversed = ToFlag(in.U32());
-  EdgeFlange flange;
-  flange.angle = std::numbers::pi - in.F64();
-  ReliefFields relief;
-  relief.ratio = in.F64();
-  relief.width = in.F64();
-  relief.depth = in.F64();
-  std::array<uint32_t, kFlangeWords> words{};
-  for (auto& word : words) word = in.U32();
-  relief.type = words[kReliefType];
-  relief.uses_ratio = words[kUsesRatio];
-  relief.rips_sheet = words[kRipsSheet];
-
-  const auto position = ToFlangePosition(words[kPosition]);
-  const auto length_start = ToLengthStart(words[kLengthStart]);
-  const auto is_length_reversed = ToFlag(words[kLengthIsReversed]);
-  const auto has_offset = ToFlag(words[kHasOffset]);
-  const auto trims_side_bends = ToFlag(words[kTrimsSideBends]);
-  const auto has_common_relief = ToFlag(words[kHasCommonRelief]);
-  auto stored_relief = ToRelief(relief);
-  const bool has_unknown = std::ranges::any_of(
-      std::span(words).subspan(kReliefType + 1, kLengthStart - kReliefType - 1),
-      [](uint32_t word) { return word != 0; });
-  if (!flags.ok() || !in.ok() || !has_common_allowance || !has_common_radius ||
-      !is_offset_reversed || !position || !length_start ||
-      !is_length_reversed || !has_offset || !trims_side_bends ||
-      !has_common_relief || !stored_relief || has_unknown ||
-      !(flange.angle > 0 && flange.angle < std::numbers::pi))
+  std::optional<bool> has_common_allowance = true;
+  std::optional<bool> has_common_radius = true;
+  if (bend) {
+    Cursor flags(data_, bend->texts_end);
+    flags.Zeros(kZeros);
+    has_common_allowance = ToFlag(flags.U32());
+    has_common_radius = ToFlag(flags.U32());
+    if (!flags.ok()) return std::nullopt;
+  }
+  const auto is_offset_reversed = ToFlag(numbers->is_offset_reversed);
+  const auto position = ToFlangePosition(numbers->position);
+  const auto length_start = ToLengthStart(numbers->length_start);
+  const auto is_length_reversed = ToFlag(numbers->is_length_reversed);
+  const auto has_offset = ToFlag(numbers->has_offset);
+  const auto trims_side_bends = ToFlag(numbers->trims_side_bends);
+  const auto has_common_relief = ToFlag(numbers->has_common_relief);
+  auto stored_relief = ToRelief(numbers->relief);
+  if (!has_common_allowance || !has_common_radius || !is_offset_reversed ||
+      !position || !length_start || !is_length_reversed || !has_offset ||
+      !trims_side_bends || !has_common_relief || !stored_relief)
     return std::nullopt;
 
+  EdgeFlange flange;
+  flange.end = numbers->end;
+  flange.end_reference = numbers->end_reference;
+  flange.angle = numbers->angle;
   flange.position = *position;
   flange.length_start = *length_start;
   flange.is_length_reversed = *is_length_reversed;
   flange.trims_side_bends = *trims_side_bends;
-  flange.length = ReadValue(own.length);
+  if (flange.end == FlangeEnd::kLength && own.length != nullptr) {
+    flange.length = ReadValue(own.length);
+    if (!flange.length) return std::nullopt;
+  }
   if (*has_offset) {
     const auto offset = ReadValue(own.fourth);
     if (!offset) return std::nullopt;
@@ -485,8 +598,10 @@ std::optional<EdgeFlange> SheetMetalReader::ReadEdgeFlange(
     flange.overrides.allowance = bend->allowance;
   }
   if (!*has_common_relief) flange.overrides.relief = std::move(stored_relief);
-  const auto* before_edges = own.gap != nullptr ? own.gap : own.length;
-  flange.edges = ReadEdges(before_edges->value_at, place.end);
+  std::size_t edges_begin = numbers->behind;
+  if (own.length != nullptr) edges_begin = own.length->value_at;
+  if (own.gap != nullptr) edges_begin = own.gap->value_at;
+  flange.edges = ReadEdges(edges_begin, end);
   if (own.gap != nullptr) flange.gap = ReadValue(own.gap);
   return flange;
 }
@@ -708,7 +823,9 @@ bool IsComplete(const SheetMetalParameters& parameters) {
 }
 
 bool IsComplete(const EdgeFlange& flange) {
-  return flange.length && internal::AreComplete(flange.edges) &&
+  const bool has_end =
+      flange.end == FlangeEnd::kLength || flange.end_reference.has_value();
+  return has_end && internal::AreComplete(flange.edges) &&
          (flange.edges.edges.size() == 1 || flange.gap) &&
          internal::IsComplete(flange.overrides);
 }
@@ -746,6 +863,16 @@ const char* ToString(BendAllowanceType type) noexcept {
       return "allowance";
     case BendAllowanceType::kDeduction:
       return "deduction";
+  }
+  return "unknown";
+}
+
+const char* ToString(FlangeEnd end) noexcept {
+  switch (end) {
+    case FlangeEnd::kLength:
+      return "length";
+    case FlangeEnd::kUpToVertex:
+      return "up to vertex";
   }
   return "unknown";
 }

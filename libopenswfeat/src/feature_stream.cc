@@ -38,6 +38,7 @@
 #include "pattern_stream.h"
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
+#include "scale_stream.h"
 #include "sheet_metal_stream.h"
 #include "shell_stream.h"
 #include "simple_hole.h"
@@ -62,6 +63,7 @@ constexpr std::string_view kCombineClass = "moCombineBodies_c";
 constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
+constexpr std::string_view kScaleClass = "moScale_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
@@ -1935,6 +1937,27 @@ void ReadShells(std::span<const uint8_t> data, const StreamClasses& classes,
   result.incomplete_shells = incomplete.size();
 }
 
+// Reads the scaled bodies. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadScales(std::span<const uint8_t> data,
+                const std::vector<StoredFeature>& stored,
+                FeatureStream& result) {
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    auto& feature = result.features[stored[i].feature_index];
+    if (feature.class_name != kScaleClass) continue;
+    const std::size_t begin = stored[i].name_text;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    const auto scale = ReadScale(data.subspan(begin, end - begin));
+    feature.scale = feature.scale && feature.scale != scale ? Scale{} : scale;
+  }
+  result.incomplete_scales = static_cast<std::size_t>(
+      std::ranges::count_if(result.features, [](const Feature& feature) {
+        return feature.scale && !IsComplete(*feature.scale);
+      }));
+}
+
 bool IsSweepClass(std::string_view name) {
   return name == "moSweep_c" || name == "moSweepCut_c";
 }
@@ -2129,6 +2152,7 @@ std::optional<FeatureStream> ReadFeatureStream(
                         named.parameters, stored, result);
   ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
   ReadShells(data, stream_classes, faces, named.parameters, stored, result);
+  ReadScales(data, stored, result);
   ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);

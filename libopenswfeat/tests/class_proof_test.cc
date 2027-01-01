@@ -125,15 +125,18 @@ TEST(ClassProofTest, ExtrusionsHaveTheirOwnEnds) {
 }
 
 TEST(ClassProofTest, OnlyFormToolsRepeatFolders) {
-  for (const bool has_form_tool : {false, true}) {
-    FeatureWriter in;
-    if (has_form_tool) in.Feature("moFormToolInstance_c", 21, "Tool");
-    Declare(in, "moMaterialFolder_c", "moRefPlane_c", "moRefPlane_c");
-    in.Feature("moRefPlane_c", 40, "Last");
-    EXPECT_EQ(ReadLast(in.out),
-              has_form_tool
-                  ? (Found{"", {"moMaterialFolder_c", "moRefPlane_c"}})
-                  : (Found{"moRefPlane_c", {}}));
+  for (const std::string folder :
+       {"moMaterialFolder_c", "moTemplateFlatPattern_c",
+        "moTemplateSheetMetal_c"}) {
+    for (const bool has_form_tool : {false, true}) {
+      FeatureWriter in;
+      if (has_form_tool) in.Feature("moFormToolInstance_c", 21, "Tool");
+      Declare(in, folder, "moRefPlane_c", "moRefPlane_c");
+      in.Feature("moRefPlane_c", 40, "Last");
+      EXPECT_EQ(ReadLast(in.out), has_form_tool
+                                      ? (Found{"", {folder, "moRefPlane_c"}})
+                                      : (Found{"moRefPlane_c", {}}));
+    }
   }
 }
 

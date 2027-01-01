@@ -529,6 +529,16 @@ TEST(FeatureJsonTest, WritesShells) {
   EXPECT_EQ(written["walls"][0]["face"]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesScales) {
+  Feature feature;
+  auto& scale = feature.scale.emplace();
+  EXPECT_EQ(PatternJson(feature)["scale"],
+            (Json{{"factor", nullptr}, {"center", nullptr}}));
+  scale = {1.5, openswfeat::ScaleCenter::kCentroid};
+  EXPECT_EQ(PatternJson(feature)["scale"],
+            (Json{{"factor", 1.5}, {"center", "centroid"}}));
+}
+
 TEST(FeatureJsonTest, WritesSweeps) {
   Feature feature;
   auto& sweep = feature.sweep.emplace();

@@ -76,6 +76,13 @@ struct StoredFlange {
   bool trims_side_bends = false;
   uint32_t unknown = 0;
   std::optional<double> length = 0.02;
+  std::string length_name = "D7";
+  /// 20 without a length.
+  std::size_t behind_numbers = 60;
+  /// Older flanges do not have their own one.
+  bool has_allowance = true;
+  /// Of the vertex where it ends.
+  std::optional<std::array<double, 3>> end_point;
   std::vector<StoredEdge> edges{kEdge};
 };
 
@@ -145,8 +152,12 @@ class SheetMetalWriter : public DimensionWriter {
   }
 
   void Flange(const StoredFlange& flange) {
-    BendFields(flange.bend);
-    CommonFlags(flange.has_common_allowance, flange.has_common_radius);
+    if (flange.has_allowance) {
+      BendFields(flange.bend);
+      CommonFlags(flange.has_common_allowance, flange.has_common_radius);
+    } else {
+      OnlyCommonValues(flange);
+    }
     if (flange.offset) Size("D6", *flange.offset);
     AppendZeros(out, 54);
     Flag(flange.is_offset_reversed);
@@ -158,17 +169,31 @@ class SheetMetalWriter : public DimensionWriter {
     Flag(flange.is_length_reversed);
     AppendU32(out, flange.position);
     AppendU32(out, flange.relief.type);
-    AppendU32(out, flange.unknown);
-    AppendZeros(out, 12);
+    AppendU32(out, flange.end_point ? 3 : flange.unknown);
+    if (flange.end_point) {
+      AppendU16(out, 0);
+      Object("moCompVertex_c");
+      Tag(kOtherTag);
+      ReferenceFields({.face = kTop,
+                       .list_class = "moVertexRef_c",
+                       .list_number = 0xffffffff});
+      AppendZeros(out, 8);
+      for (int i = 0; i < 3; ++i) AppendU32(out, 0xffffcfc7);
+      AppendZeros(out, 20);
+      for (const double value : *flange.end_point) Number(value);
+      AppendZeros(out, 8);
+    } else {
+      AppendZeros(out, 12);
+    }
     AppendU32(out, flange.length_start);
     Flag(flange.has_offset);
     Flag(flange.relief.rips_sheet);
     Flag(flange.trims_side_bends);
     Flag(flange.has_common_relief);
-    if (flange.length) Size("D7", *flange.length);
-    AppendZeros(out, 60);
+    if (flange.length) Size(flange.length_name, *flange.length);
+    AppendZeros(out, flange.behind_numbers);
     if (flange.edges.size() > 1) Size("D8", 0.0007);
-    AppendZeros(out, 60);
+    if (flange.length) AppendZeros(out, 60);
     EdgeCount(flange.edges.size());
     for (const auto& edge : flange.edges) Edge(edge);
   }
@@ -274,6 +299,18 @@ class SheetMetalWriter : public DimensionWriter {
     Factor("D3", bend.allowance);
     AppendZeros(out, bend.gap);
     for (int i = 0; i < 4; ++i) AppendText(out, "");
+  }
+  void OnlyCommonValues(const StoredFlange& flange) {
+    Size("D1", 0);
+    AppendZeros(out, 30);
+    Flag(flange.has_common_allowance);
+    Flag(flange.has_common_radius);
+    AppendZeros(out, 8);
+    AppendU32(out, 2);
+    AppendZeros(out, 8);
+    BendNumbers({kFirstBendId});
+    AppendU32(out, 1);
+    AppendU32(out, 77);
   }
   void CommonFlags(bool has_allowance, bool has_radius) {
     AppendZeros(out, 8);
@@ -543,12 +580,60 @@ TEST(EdgeFlangeTest, OwnValuesAreBehindTheSketchesAndBends) {
   }
 }
 
+TEST(EdgeFlangeTest, CanEndAtAVertex) {
+  // The length is still stored, but it no longer counts.
+  const auto read = ReadFlange({.end_point = {{0.1, 0.2, 0.3}}});
+  ASSERT_TRUE(read && read->feature.edge_flange);
+  const auto& flange = *read->feature.edge_flange;
+  EXPECT_EQ(flange.end, FlangeEnd::kUpToVertex);
+  EXPECT_EQ(flange.end_reference,
+            (LimitReference{std::nullopt, Point{0.1, 0.2, 0.3}}));
+  EXPECT_FALSE(flange.length);
+  EXPECT_EQ(flange.edges.edges.size(), 1);
+  EXPECT_EQ(read->incomplete, 0);
+}
+
+TEST(EdgeFlangeTest, LostVertexIsIncomplete) {
+  const auto read = ReadFlange({.unknown = 3});
+  ASSERT_TRUE(read && read->feature.edge_flange);
+  EXPECT_EQ(read->feature.edge_flange->end, FlangeEnd::kUpToVertex);
+  EXPECT_FALSE(read->feature.edge_flange->end_reference);
+  EXPECT_EQ(read->incomplete, 1);
+}
+
+TEST(EdgeFlangeTest, CanHaveNoLength) {
+  const auto read = ReadFlange({.length = std::nullopt, .behind_numbers = 20});
+  ASSERT_TRUE(read && read->feature.edge_flange);
+  EXPECT_EQ(read->feature.edge_flange->end, FlangeEnd::kLength);
+  EXPECT_FALSE(read->feature.edge_flange->length);
+  EXPECT_EQ(read->feature.edge_flange->edges.edges.size(), 1);
+  EXPECT_EQ(read->incomplete, 0);
+}
+
+TEST(EdgeFlangeTest, LengthCanHaveAnotherName) {
+  const auto read = ReadFlange({.length_name = "Height"});
+  ASSERT_TRUE(read && read->feature.edge_flange);
+  EXPECT_EQ(read->feature.edge_flange->length, 0.02);
+}
+
+TEST(EdgeFlangeTest, CanOnlyHaveCommonValues) {
+  const auto read = ReadFlange({.has_allowance = false});
+  ASSERT_TRUE(read && read->feature.edge_flange);
+  EXPECT_EQ(read->feature.edge_flange->overrides, BendOverrides{});
+  EXPECT_EQ(read->feature.edge_flange->length, 0.02);
+  EXPECT_EQ(read->incomplete, 0);
+  const auto own =
+      ReadFlange({.has_common_radius = false, .has_allowance = false});
+  ASSERT_TRUE(own);
+  EXPECT_FALSE(own->feature.edge_flange);
+}
+
 TEST(EdgeFlangeTest, UncertainValuesAreIncomplete) {
   const std::vector<StoredFlange> uncertain{
       {.angle = 4},
       {.position = 4},
       {.length_start = 3},
-      {.unknown = 3},
+      {.unknown = 2},
       {.offset = std::nullopt, .has_offset = true},
       {.length = std::nullopt}};
   for (const auto& flange : uncertain) {

@@ -20,7 +20,7 @@ more:
 
 | Option | Environment variable | Prints |
 | --- | --- | --- |
-| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features and components, the changed bodies and components, the shells, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
+| `--dimensions` | `SWX_FEATURES_DIMENSIONS=1` | The equations, the dimensions, the start and end conditions and their references, the replaced edges, the repeated features and components, the changed bodies and components, the shells, the scales, the sweeps and lofts, the combined, moved, copied and deleted bodies, the reference geometry and its parents, the sketches and the cosmetic thread of each feature |
 | `--faces` | `SWX_FEATURES_FACES=1` | The features of each face |
 | `--sketches` | `SWX_FEATURES_SKETCHES=1` | The geometry, dimensions and relations of each sketch |
 | `--json` | `SWX_FEATURES_JSON=1` | All of this, the metadata and the properties as indented JSON instead of text |
@@ -75,9 +75,10 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
 | Thickness of sheet metal | Read for each configuration, and for the features that use it. A use that is not certain is left out |
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
-| Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for flanges that end at a vertex and for some older hems |
+| Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for some older hems, and the vertex of a flange if the file has lost it |
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
+| Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. Some sketches have no stored geometry, such as most bend lines of flat patterns |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -865,10 +866,15 @@ of the dimension `D7` with its length are:
 | u32 | The length is reversed |
 | u32 | Position: 1 material inside, 2 material outside, 3 bend outside, 6 virtual sharp, 7 tangent |
 | u32 | Type of the relief, as above |
-| 4 u32 | Zero. Others, such as in flanges that end at a vertex, are not read |
+| u32 | End: 0 length, 3 up to a vertex |
+| 12 bytes | Zero, or the reference to the vertex with its place and 8 zeros |
 | u32 | Start of the length: 0 inner virtual sharp, 1 outer virtual sharp, 2 tangent |
 | u32, u32, u32 | Has an offset, rips the sheet, trims side bends |
 | u32 | Uses the relief of the body |
+
+They begin 50 or, in newer files, 54 bytes behind the last text of `D6`. A flange can have
+no `D7`. Then 20 zeros and the number of edges follow. The user can have renamed `D7`.
+Older flanges that use the radius and the allowance of the body can lack `D2` and `D3`.
 
 The edges are behind it in a list like that of a [fillet](#edges-of-fillets-and-chamfers).
 With several edges, the dimension `D8` has the gap between the flanges.
@@ -911,6 +917,21 @@ removed face is no longer part of the body, but its steps tell which one it was.
 
 This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
 in `verification/shells-001` of the test data.
+
+## Scales
+
+A scale (`moScale_c`) has these contents behind its name, and nothing similar elsewhere:
+
+| Contents | Meaning |
+| --- | --- |
+| 18 zeros, u32 | 1 if the factor is the same in all directions |
+| f64, f64, f64 | The factors |
+| u32 | Centre: 0 centroid |
+| u16 zero, u16 | Number of bodies, which follow |
+
+That 0 is the centroid follows from bodies of the same shape with different factors. The
+point that stays in place is the same for all of them, and not the origin. It is also the
+number of the centroid in the API. Other centres and factors were not seen.
 
 ## Sweeps and lofts
 

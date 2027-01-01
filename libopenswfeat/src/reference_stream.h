@@ -35,7 +35,7 @@ struct StoredReference {
   std::optional<Point> point;
   std::size_t point_end = 0;  // only if there is one
   /// Where the f64 behind the faces or the feature begin. They are a point, a
-  /// line or a plane. Also known for older files, which have no `point`.
+  /// line or a plane.
   std::optional<std::size_t> numbers_at;
   /// The user has reversed the side of the selected edge.
   bool is_flipped = false;

@@ -666,6 +666,7 @@ void PrintEdgeFlange(const Feature& feature,
   PrintValue(flange.position_offset);
   PrintValue(flange.gap);
   std::cout << "\n";
+  PrintReference(feature, "end", flange.end_reference);
   PrintFlag(feature, "trims side bends", flange.trims_side_bends);
   PrintEdges(feature, flange.edges);
   PrintOverrides(feature, flange.overrides);
@@ -734,6 +735,14 @@ void PrintShell(const Feature& feature) {
     std::cout << "wall\t" << feature.id.value << "\t" << wall.thickness << "\n";
     PrintParent(feature, "wall of face", wall.face);
   }
+}
+
+void PrintScale(const Feature& feature) {
+  if (!feature.scale) return;
+  std::cout << "scale\t" << feature.id.value << "\t"
+            << ToString(feature.scale->center);
+  PrintValue(feature.scale->factor);
+  std::cout << "\n";
 }
 
 // Names of the options that are set.
@@ -1094,6 +1103,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteComponentPatterns ||
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
+         code == LimitationCode::kIncompleteScales ||
          code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
@@ -1144,6 +1154,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintRepeatedComponents(feature);
     PrintSheetMetal(feature);
     PrintShell(feature);
+    PrintScale(feature);
     PrintSweep(feature);
     PrintLoft(feature);
     PrintCombineBodies(feature);

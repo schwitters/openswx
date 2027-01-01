@@ -68,25 +68,22 @@ std::optional<uint32_t> ReadFeature(std::span<const uint8_t> data,
 
 constexpr uint32_t kFlipped = 0x80000000;
 
-struct StoredNumbers {
-  std::size_t begin = 0;
-  /// In older files, it is not known what the numbers of vertices mean.
-  bool is_current = false;
-};
-
-std::optional<StoredNumbers> FindNumbers(std::span<const uint8_t> data) {
+// Finds the numbers behind the faces or the feature. For a vertex, and for a
+// point on an edge, they begin with its place.
+std::optional<std::size_t> FindNumbers(std::span<const uint8_t> data) {
   constexpr std::array<uint8_t, 12> kMark{0xc7, 0xcf, 0xff, 0xff, 0xc7, 0xcf,
                                           0xff, 0xff, 0xc7, 0xcf, 0xff, 0xff};
   const auto mark = std::ranges::search(data, kMark);
   if (mark.empty()) return std::nullopt;
   Cursor in(data, static_cast<std::size_t>(mark.end() - data.begin()));
   in.Zeros(4);
-  const uint16_t version = in.U16();
+  constexpr std::size_t kVersionSize = 2;
+  in.Skip(kVersionSize);
   in.Zeros(14);
   if (!in.ok()) return std::nullopt;
   const auto rest = data.subspan(in.at());
   if (rest.size() >= 4 && U32At(rest, 0) == 0xffffffff) in.Skip(4);
-  return StoredNumbers{in.at(), version >= kMinVersion};
+  return in.at();
 }
 
 struct StoredPoint {
@@ -236,10 +233,8 @@ std::vector<StoredReference> FindReferences(std::span<const uint8_t> data,
       reference.feature_number = ReadFeature(fields, 0);
     }
     if (const auto numbers = FindNumbers(fields)) {
-      reference.numbers_at = reference.fields_end + numbers->begin;
-      const auto stored = numbers->is_current
-                              ? ReadPoint(fields, numbers->begin)
-                              : std::nullopt;
+      reference.numbers_at = reference.fields_end + *numbers;
+      const auto stored = ReadPoint(fields, *numbers);
       if (stored) {
         reference.point = stored->point;
         reference.point_end = reference.fields_end + stored->end;
