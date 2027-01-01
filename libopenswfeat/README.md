@@ -138,7 +138,7 @@ A feature consists of its class, an object with the name and its data:
 | 8 | u32, object number |
 | 12 | u32, zero |
 | 16 | Text, then u32 zero, a reference to another object, u16 number of inputs and the inputs |
-| after the inputs | u32 zero, u16 with 1 if it is suppressed |
+| after the inputs | u32 zero, u16 with 1 if it is suppressed, 6 bytes, u32 number of the operation, u32 flags |
 
 An input can be an object that is stored in place. Its size is not known, and
 neither is then the place of the last field. The number of an object that is
@@ -166,6 +166,22 @@ of them counts as possible. As a test, the number was hidden in 2024 streams tha
 it. In 1930 of them the right class was always among the possible ones, though fewer
 classes were certain. In the other 94, a class of a feature is declared in
 `Contents/Config-N`, and all classes stayed open.
+
+### Classes of features
+
+The fields behind the name, see above, and the dimensions also exclude classes:
+
+- Features that are made from sketches always have inputs. Fillets, bends and bodies of
+  sheet metal never have any. A hole of the hole wizard has at least two.
+- The number of the operation is 101 if the feature changes no body. Features that
+  change one have greater numbers.
+- The flag 0x200 tells `moFoldUpDownSketchFolder_c` from the bends next to it.
+- The end of a folder has a general class like `moFtrFolder_c`.
+- A fillet has a radius as its dimension, a chamfer never has one. Only holes of the
+  hole wizard have the list with the names of their dimensions.
+
+These rules have no exception in any feature whose class is certain, in about 4900
+files. If they contradict each other, the class stays open.
 
 ## Dimensions
 
@@ -403,8 +419,7 @@ how many numbers a class has. A face is absent if several classes are still poss
 If the lists contradict each other, each face has to be clear on its own.
 
 A point follows the number -12345, which is stored three times as an i32: u32 zero,
-u16 version, 14 zeros, u32 0xffffffff in newer files, and three f64 in metres. In
-files with a version below 10000, the fields are different and the point is not read.
+u16 version, 14 zeros, u32 0xffffffff in newer files, and three f64 in metres.
 
 The objects have no name. They are recognised by the number of their class, and belong
 to the last feature before it. Cosmetic threads in between are skipped, because

@@ -4,9 +4,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,6 +24,13 @@ using namespace test;  // NOLINT: the writers are only for tests
 const std::string kSketch = "moProfileFeature_c";
 const std::string kThread = "moCosmeticThread_c";
 const std::string kRevolution = "moRevolution_c";
+// A sketch that is stored elsewhere.
+const Bytes kOneInput{1, 0, 5, 0};
+
+void AddFeature(FeatureWriter& in, const std::string& class_name, uint32_t id,
+                std::string_view name, const Bytes& inputs) {
+  in.Feature(class_name, id, name, false, 0, inputs);
+}
 
 struct Found {
   std::string class_name;
@@ -47,16 +57,16 @@ void Declare(FeatureWriter& in, const std::string& first,
 
 TEST(ClassProofTest, OpenWithoutContents) {
   RevolutionWriter in;
-  Declare(in, kRevolution, kThread, kRevolution);
-  in.Feature(kRevolution, 40, "Last");
-  EXPECT_EQ(ReadLast(in.out), (Found{"", {kRevolution, kThread}}));
+  Declare(in, kRevolution, "moCut_c", kRevolution);
+  AddFeature(in, kRevolution, 40, "Last", kOneInput);
+  EXPECT_EQ(ReadLast(in.out), (Found{"", {kRevolution, "moCut_c"}}));
 }
 
 TEST(ClassProofTest, RevolutionsHaveTheirOwnEnds) {
   RevolutionWriter in;
-  Declare(in, kRevolution, kThread, kRevolution);
+  Declare(in, kRevolution, "moCut_c", kRevolution);
   in.Revolution({});
-  in.Feature(kRevolution, 40, "Last");
+  AddFeature(in, kRevolution, 40, "Last", kOneInput);
   in.Revolution({});
   EXPECT_EQ(ReadLast(in.out), (Found{kRevolution, {}}));
 }
@@ -104,22 +114,22 @@ TEST(ClassProofTest, OnlyThreadsHaveTheirData) {
   EXPECT_EQ(ReadLast(in.out), (Found{kThread, {}}));
 }
 
-// A thread can be stored in front of the ends of its revolution.
+// A sketch can be stored in front of the ends of its revolution.
 TEST(ClassProofTest, EndsCanBelongToTheFeatureInFront) {
   RevolutionWriter in;
-  Declare(in, kRevolution, kThread, kThread);
+  Declare(in, kRevolution, kSketch, kSketch);
   in.Revolution({});
   in.Feature("moRevCut_c", 39, "Cut");
-  in.Feature(kThread, 40, "Last");
+  AddFeature(in, kSketch, 40, "Last", kOneInput);
   in.Revolution({});
-  EXPECT_EQ(ReadLast(in.out), (Found{"", {kRevolution, kThread}}));
+  EXPECT_EQ(ReadLast(in.out), (Found{"", {kRevolution, kSketch}}));
 }
 
 TEST(ClassProofTest, ExtrusionsHaveTheirOwnEnds) {
   ExtrusionWriter in;
-  Declare(in, "moCut_c", kThread, "moCut_c");
+  Declare(in, "moCut_c", kRevolution, "moCut_c");
   in.Extrusion({});
-  in.Feature("moCut_c", 40, "Last");
+  AddFeature(in, "moCut_c", 40, "Last", kOneInput);
   in.Extrusion({});
   EXPECT_EQ(ReadLast(in.out), (Found{"moCut_c", {}}));
 }
@@ -132,7 +142,9 @@ TEST(ClassProofTest, OnlyFormToolsRepeatFolders) {
       FeatureWriter in;
       if (has_form_tool) in.Feature("moFormToolInstance_c", 21, "Tool");
       Declare(in, folder, "moRefPlane_c", "moRefPlane_c");
-      in.Feature("moRefPlane_c", 40, "Last");
+      // Only this folder always has inputs.
+      AddFeature(in, "moRefPlane_c", 40, "Last",
+                 folder == "moTemplateFlatPattern_c" ? kOneInput : Bytes{0, 0});
       EXPECT_EQ(ReadLast(in.out), has_form_tool
                                       ? (Found{"", {folder, "moRefPlane_c"}})
                                       : (Found{"moRefPlane_c", {}}));
@@ -209,14 +221,174 @@ TEST(ClassProofTest, ContradictionsProveNothing) {
   const std::vector<internal::ClassDeclaration> earlier;
   const std::vector<std::string_view> names{"moCut_c", kRevolution};
   const auto prove = [&](uint32_t first_number, uint32_t second_number) {
-    return internal::ProveClasses(in.out, {declarations, numbers, earlier},
-                                  {{0, 0, {"moSensorFolder_c"}},
-                                   {first, first_number, names},
-                                   {second, second_number, names}});
+    FeatureClasses folder, cut, revolution;
+    folder.names = {"moSensorFolder_c"};
+    cut = {.begin = first,
+           .class_number = first_number,
+           .names = names,
+           .name_text = {}};
+    revolution = {.begin = second,
+                  .class_number = second_number,
+                  .names = names,
+                  .name_text = {}};
+    return internal::ProveClasses(in.out, {declarations, numbers, earlier}, {},
+                                  {folder, cut, revolution});
   };
   EXPECT_EQ(prove(5, 6),
             (internal::AllowedClasses{{5, {"moCut_c"}}, {6, {kRevolution}}}));
   EXPECT_TRUE(prove(5, 5).empty());
+}
+
+// A single feature with the fields that tell its class.
+struct StoredHeader {
+  /// The objects that are its inputs. Nothing for one that is stored inside.
+  std::vector<std::optional<uint16_t>> inputs;
+  uint32_t operation = 300;
+  uint32_t flags = 0;
+  std::string name = "Any";
+  bool is_folder_end = false;
+  /// The classes of its dimensions.
+  std::vector<std::string> dimensions;
+  /// The names of the dimensions of a hole.
+  std::vector<std::string> hole_names;
+};
+
+using Names = std::set<std::string_view>;
+
+// @return The classes that are left. All of them if nothing is proved.
+Names Prove(const StoredHeader& header,
+            const std::vector<std::string_view>& names) {
+  constexpr uint32_t kNumber = 5;
+  HoleWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  internal::FeatureClasses feature{.begin = in.out.size(),
+                                   .class_number = kNumber,
+                                   .names = names,
+                                   .name_text = {},
+                                   .is_folder_end = header.is_folder_end};
+  in.Tag(kOtherTag);
+  in.Tag(kNameTag);
+  feature.name_text = in.out.size();
+  AppendText(in.out, header.name);
+  AppendZeros(in.out, 16);
+  AppendText(in.out, "");
+  AppendZeros(in.out, 6);
+  AppendU16(in.out, static_cast<uint16_t>(header.inputs.size()));
+  bool is_complete = true;
+  for (const auto& input : header.inputs) {
+    AppendU16(in.out, input.value_or(0x8005));
+    is_complete = input.has_value();
+    if (!is_complete) break;
+  }
+  if (is_complete) {
+    AppendZeros(in.out, 12);
+    AppendU32(in.out, header.operation);
+    AppendU32(in.out, header.flags);
+  }
+  std::vector<std::size_t> dimensions;
+  for (const auto& name : header.dimensions) {
+    dimensions.push_back(in.out.size());
+    in.Object(name);
+  }
+  if (!header.hole_names.empty()) in.Hole({.names = header.hole_names});
+  AppendZeros(in.out, 8);
+  const auto declarations = internal::FindDeclarations(in.out);
+  std::vector<internal::KnownObject> objects;
+  for (const std::size_t begin : dimensions) {
+    const auto found = std::ranges::find(declarations, begin,
+                                         &internal::ClassDeclaration::begin);
+    internal::KnownObject object;
+    object.kind = internal::ObjectKind::kDimension;
+    object.begin = begin;
+    object.declaration = static_cast<std::size_t>(found - declarations.begin());
+    objects.push_back(object);
+  }
+  const auto proved = internal::ProveClasses(in.out, {declarations, {}, {}},
+                                             objects, {feature});
+  const auto found = proved.find(kNumber);
+  return found == proved.end() ? Names(names.begin(), names.end())
+                               : found->second;
+}
+
+TEST(ClassProofTest, OnlyFeaturesOfSketchesHaveInputs) {
+  EXPECT_EQ(Prove({}, {"moCut_c", "Chamfer_c"}), (Names{"Chamfer_c"}));
+  EXPECT_EQ(Prove({.inputs = {7}}, {"moCut_c", "moUiBend_c"}),
+            (Names{"moCut_c"}));
+  EXPECT_EQ(Prove({.inputs = {7, std::nullopt}}, {"moHoleWzd_c", "Fillet_c"}),
+            (Names{"moHoleWzd_c"}));
+  // Both can have them.
+  EXPECT_EQ(Prove({.inputs = {7}}, {"moCut_c", "Chamfer_c"}),
+            (Names{"Chamfer_c", "moCut_c"}));
+}
+
+TEST(ClassProofTest, HolesHaveSeveralInputs) {
+  const std::vector<std::string_view> names{"moCut_c", "moHoleWzd_c"};
+  EXPECT_EQ(Prove({.inputs = {7}}, names), (Names{"moCut_c"}));
+  EXPECT_EQ(Prove({.inputs = {7, 8}}, names),
+            Names(names.begin(), names.end()));
+}
+
+TEST(ClassProofTest, OnlyHolesHaveTheirNames) {
+  const std::vector<std::string_view> names{"moCut_c", "moHoleWzd_c"};
+  StoredHeader header{.inputs = {std::nullopt, std::nullopt}};
+  EXPECT_EQ(Prove(header, names), Names(names.begin(), names.end()));
+  header.hole_names = {"Hole Dia.", "Hole Depth"};
+  EXPECT_EQ(Prove(header, names), (Names{"moHoleWzd_c"}));
+}
+
+TEST(ClassProofTest, FeaturesThatChangeBodiesHaveANumber) {
+  const std::vector<std::string_view> names{"moMateCoincident",
+                                            "moMoveCopyBody_c"};
+  EXPECT_EQ(Prove({.operation = 101}, names), (Names{"moMateCoincident"}));
+  EXPECT_EQ(Prove({.operation = 102}, names),
+            Names(names.begin(), names.end()));
+}
+
+TEST(ClassProofTest, OnlyFoldedSketchesHaveTheFlag) {
+  const std::vector<std::string_view> names{"moFoldUpDownSketchFolder_c",
+                                            "moUiBend_c"};
+  EXPECT_EQ(Prove({.operation = 101, .flags = 0x2200}, names),
+            (Names{"moFoldUpDownSketchFolder_c"}));
+  EXPECT_EQ(Prove({.operation = 101, .flags = 0x2000}, names),
+            (Names{"moUiBend_c"}));
+}
+
+TEST(ClassProofTest, EndsOfFoldersHaveAGeneralClass) {
+  const std::vector<std::string_view> names{"moFtrFolder_c",
+                                            "moRefPlaneFtrFolder_c"};
+  EXPECT_EQ(Prove({.is_folder_end = true}, names), (Names{"moFtrFolder_c"}));
+  EXPECT_EQ(Prove({}, names), Names(names.begin(), names.end()));
+}
+
+TEST(ClassProofTest, DimensionsTellTheClass) {
+  const std::string kRadius = "ThreeDRadiusDim_c";
+  const std::string kLength = "ParallelPlaneDistanceDim_c";
+  const std::string kCount = "moNumberDim_c";
+  const std::vector<std::string_view> edges{"Chamfer_c", "Fillet_c"};
+  EXPECT_EQ(Prove({.dimensions = {kRadius}}, edges), (Names{"Fillet_c"}));
+  EXPECT_EQ(Prove({.dimensions = {kLength}}, edges), (Names{"Chamfer_c"}));
+  // It can be a radius or a diameter.
+  EXPECT_EQ(Prove({.dimensions = {"ThreeDRadialOrDiameterDim_c"}}, edges),
+            Names(edges.begin(), edges.end()));
+  EXPECT_EQ(Prove({}, edges), Names(edges.begin(), edges.end()));
+  EXPECT_EQ(Prove({.dimensions = {kCount}}, {"Chamfer_c", "moLPattern_c"}),
+            (Names{"moLPattern_c"}));
+  EXPECT_EQ(Prove({}, {"moSheetMetal_c", "moUiBend_c"}), (Names{"moUiBend_c"}));
+}
+
+// The dimensions can belong to the flange that the bend is a part of.
+TEST(ClassProofTest, DimensionsBehindPartsProveNothing) {
+  const std::vector<std::string_view> names{"moLPattern_c", "moOneBend_c"};
+  EXPECT_EQ(Prove({.dimensions = {"ThreeDRadiusDim_c"}}, names),
+            Names(names.begin(), names.end()));
+}
+
+TEST(ClassProofTest, DamagedHeadersProveNothing) {
+  const std::vector<std::string_view> names{"moCut_c", "moUiBend_c"};
+  constexpr uint16_t kTooMany = 2000;
+  EXPECT_EQ(Prove({.inputs = std::vector<std::optional<uint16_t>>(kTooMany, 7)},
+                  names),
+            Names(names.begin(), names.end()));
 }
 
 }  // namespace

@@ -967,8 +967,8 @@ class FeatureClassifier {
   void Prove(const EquationSketchReader& of_equations) {
     for (;;) {
       const auto features = List();
-      auto proved =
-          ProveClasses(data_, {declarations_, numbers_, earlier_}, features);
+      auto proved = ProveClasses(data_, {declarations_, numbers_, earlier_},
+                                 objects_, features);
       AddEquationSketches(of_equations, features, proved);
       if (proved.empty()) return;
       for (auto& [number, names] : proved) allowed_[number] = std::move(names);
@@ -986,7 +986,14 @@ class FeatureClassifier {
     std::vector<FeatureClasses> result;
     for (const auto& node : nodes_) {
       const uint32_t number = node.object.class_number;
-      result.push_back({node.object.begin, number, {}});
+      FeatureClasses entry{.begin = node.object.begin,
+                           .class_number = number,
+                           .names = {},
+                           .name_text = {},
+                           .is_folder_end = node.feature.is_folder_end};
+      if (const auto name_at = node.object.name_object)
+        entry.name_text = *name_at + kTagSize;
+      result.push_back(std::move(entry));
       auto& names = result.back().names;
       if (number == 0) {
         names.push_back(declarations_[node.object.declaration].name);

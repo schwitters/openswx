@@ -144,6 +144,15 @@ void FindEnds(std::span<const uint8_t> data,
 
 }  // namespace
 
+bool HasHoleNames(std::span<const uint8_t> data, std::size_t begin,
+                  std::size_t end) {
+  constexpr std::size_t kCountSize = 4;
+  for (std::size_t at = begin; at + kCountSize < std::min(end, data.size());
+       ++at)
+    if (HasTextAt(data, at + kCountSize) && HasNamesAt(data, at)) return true;
+  return false;
+}
+
 std::optional<StoredHole> ReadHole(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,

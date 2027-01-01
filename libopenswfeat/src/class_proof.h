@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -24,13 +25,19 @@ struct FeatureClasses {
   uint32_t class_number = 0;
   /// All that the number leaves open. Empty if nothing is known.
   std::vector<std::string_view> names;
+  /// Where the text with its name is. Nothing if it is not known.
+  std::optional<std::size_t> name_text;
+  /// Whether it only marks the end of a folder.
+  bool is_folder_end = false;
 };
 
+/// @param objects The known ones in the stream. Only dimensions matter.
 /// @param features In the order of the stream.
 /// @return The classes that are left for the numbers of which the contents
 /// exclude some. Contents that contradict each other prove nothing.
 [[nodiscard]] AllowedClasses ProveClasses(
     std::span<const uint8_t> data, const StreamClasses& stream_classes,
+    const std::vector<KnownObject>& objects,
     const std::vector<FeatureClasses>& features);
 
 }  // namespace openswfeat::internal

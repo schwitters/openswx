@@ -23,6 +23,11 @@ struct StoredHole {
   std::optional<HoleSpecification> specification;
 };
 
+/// Whether the names of the dimensions of a hole are stored from `begin` to
+/// `end`. No other feature has them.
+[[nodiscard]] bool HasHoleNames(std::span<const uint8_t> data,
+                                std::size_t begin, std::size_t end);
+
 /// Reads the hole that is stored from `begin` to `end`.
 ///
 /// @param end Start of the next feature that is not a part of the hole.
