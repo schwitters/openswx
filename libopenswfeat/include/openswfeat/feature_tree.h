@@ -30,6 +30,7 @@
 #include "openswfeat/loft.h"
 #include "openswfeat/parent_reference.h"
 #include "openswfeat/pattern.h"
+#include "openswfeat/point_curve.h"
 #include "openswfeat/reference_geometry.h"
 #include "openswfeat/revolution.h"
 #include "openswfeat/scale.h"
@@ -164,6 +165,10 @@ struct Feature {
   /// for certain. The latter is reported as LimitationCode::kIncompleteHelices,
   /// also if it has a variable pitch.
   std::optional<Helix> helix;
+  /// A curve through points, such as from a file. Absent for other features,
+  /// and if its points or its coordinate system are not certain. The latter is
+  /// reported as LimitationCode::kUnreadablePointCurves.
+  std::optional<PointCurve> point_curve;
   /// The options of a sweep or a loft. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
@@ -306,6 +311,9 @@ enum class LimitationCode {
   /// The sizes or directions of some helices of a configuration are not
   /// certain, or where their pitch changes.
   kIncompleteHelices,
+  /// The points or the coordinate systems of some curves through points of a
+  /// configuration are not certain.
+  kUnreadablePointCurves,
   /// The options, the sizes or the path of some sweeps, or the options or sizes
   /// of some lofts of a configuration are not certain.
   kIncompleteSweeps,

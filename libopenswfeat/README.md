@@ -82,6 +82,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Imported surfaces | `moRefSurface_c` has no values of its own. Its content is one body, all of whose faces name the feature in their `FaceHistory`. This is so for all 314 of them in other files |
 | Mitered flanges | Read: the edges, the gap, both offsets, the position and what differs from the parameters of the body. The sketch with the role `profile` has the profile. Edges between faces of an uncertain kind are counted as unreadable. See [Sheet metal](#sheet-metal) |
 | Helices and spirals | Read: how they are defined, height, pitch, revolutions, start angle, both directions, taper and radius. Where a variable pitch or diameter changes is not read and reported. See [Helices](#helices) |
+| Curves through points | Read: the points and the coordinate system that they are in. The path of the file is left out. See [Curves through points](#curves-through-points) |
 | Closed corners | Read: the type, the gap, the ratio, whether the bend region is open, and the faces that are extended, with those that they are extended to if the file has them. Whether the bend region is open is absent and reported for a few. See [Sheet metal](#sheet-metal) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
@@ -1051,6 +1052,25 @@ region. Directly in front of the object that shows `D7` is a u32 with the defini
 These contents are only used if they fit to the dimensions at a single place. All helices
 of other files have them. They agree with the API of SolidWorks 2025 for 14 synthetic
 ones in `verification/helices-001` of the test data. One of these has a variable pitch.
+
+## Curves through points
+
+A curve through points (`moCurveInFile_c`) is mostly read from a file, but the part has all
+of its points:
+
+| Contents | Meaning |
+| --- | --- |
+| 16 bytes, u32, u32 | Mark of a body, its size and its compressed size |
+| The compressed body | The computed curve |
+| 8 zeros, u32, u16 zero | |
+| Text | Path of the file |
+| u32, three f64 for each | Number of points and the points |
+| u16 zero, or a reference | The coordinate system of the points |
+
+The bodies in other files show that these are the points of the curve: they begin and end
+at the first and the last one. With a coordinate system, this is so after they have been
+turned like it. The body can be from before a change of the coordinate system. The path is
+not returned, as it can have private names.
 
 ## Scales
 

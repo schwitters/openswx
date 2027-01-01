@@ -741,6 +741,17 @@ TEST(FeatureJsonTest, WritesHelices) {
   EXPECT_EQ(written["variable_pitch"], false);
 }
 
+TEST(FeatureJsonTest, WritesCurvesThroughPoints) {
+  Feature feature;
+  feature.point_curve = {.points = {{1, 2, 3}, {4, 5, 6}},
+                         .coordinate_system = std::nullopt};
+  EXPECT_EQ(PatternJson(feature)["point_curve"],
+            (Json{{"points", {{1, 2, 3}, {4, 5, 6}}},
+                  {"coordinate_system", nullptr}}));
+  feature.point_curve->coordinate_system = openswfeat::FeatureId{7};
+  EXPECT_EQ(PatternJson(feature)["point_curve"]["coordinate_system"], 7);
+}
+
 TEST(FeatureJsonTest, WritesClosedCorners) {
   Feature feature;
   feature.closed_corner = {openswfeat::ClosedCornerType::kUnderlap,

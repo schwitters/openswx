@@ -632,6 +632,13 @@ Json ToJson(const openswfeat::Loft& loft) {
           {"thin_wall", ToJson(loft.wall)}};
 }
 
+Json ToJson(const openswfeat::PointCurve& curve) {
+  return {{"points", ListToJson(curve.points)},
+          {"coordinate_system", curve.coordinate_system
+                                    ? Json(curve.coordinate_system->value)
+                                    : Json(nullptr)}};
+}
+
 Json ToJson(const openswfeat::Helix& helix) {
   return {{"definition", ToString(helix.definition)},
           {"height", NumberToJson(helix.height)},
@@ -1020,6 +1027,7 @@ Json ToJson(const Feature& feature) {
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (feature.scale) json["scale"] = ToJson(*feature.scale);
   if (feature.helix) json["helix"] = ToJson(*feature.helix);
+  if (feature.point_curve) json["point_curve"] = ToJson(*feature.point_curve);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
   if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);

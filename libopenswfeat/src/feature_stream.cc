@@ -38,6 +38,7 @@
 #include "parent_stream.h"
 #include "pattern_settings_stream.h"
 #include "pattern_stream.h"
+#include "point_curve_stream.h"
 #include "reference_geometry_stream.h"
 #include "revolution_stream.h"
 #include "scale_stream.h"
@@ -67,6 +68,7 @@ constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kScaleClass = "moScale_c";
 constexpr std::string_view kHelixClass = "moHelix_c";
+constexpr std::string_view kPointCurveClass = "moCurveInFile_c";
 constexpr std::string_view kMiteredFlangeClass = "moSMMiteredFlange_c";
 constexpr std::string_view kSketchPatternClass = "moSketchPattern_c";
 constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
@@ -2295,6 +2297,53 @@ void ReadHelices(std::span<const uint8_t> data, const StreamClasses& classes,
       }));
 }
 
+// Nothing if the points or the coordinate system are not certain.
+std::optional<PointCurve> ToPointCurve(std::span<const uint8_t> data,
+                                       const FaceReader& faces,
+                                       const std::vector<Feature>& features,
+                                       std::size_t begin, std::size_t end) {
+  auto stored = ReadPointCurve(data, begin, end);
+  if (!stored) return std::nullopt;
+  PointCurve curve{std::move(stored->points), std::nullopt};
+  if (!stored->has_coordinate_system) return curve;
+  const auto references = FindReferences(data, faces, stored->end, end);
+  if (references.size() != 1 || !references.front().feature_number)
+    return std::nullopt;
+  const FeatureId id{*references.front().feature_number};
+  const auto system = std::ranges::find(features, id, &Feature::id);
+  if (system == features.end() || system->class_name != "moCoordSys_c")
+    return std::nullopt;
+  curve.coordinate_system = id;
+  return curve;
+}
+
+// Reads the curves through points. Those that are stored several times must
+// agree.
+//
+// @param stored The features in the order of the stream.
+void ReadPointCurves(std::span<const uint8_t> data, const FaceReader& faces,
+                     const std::vector<StoredFeature>& stored,
+                     FeatureStream& result) {
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (feature.class_name != kPointCurveClass) continue;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    auto curve =
+        ToPointCurve(data, faces, result.features, stored[i].name_text, end);
+    if (read.insert(index).second)
+      feature.point_curve = std::move(curve);
+    else if (feature.point_curve != curve)
+      feature.point_curve.reset();
+  }
+  result.unreadable_point_curves = static_cast<std::size_t>(
+      std::ranges::count_if(read, [&](std::size_t index) {
+        return !result.features[index].point_curve;
+      }));
+}
+
 bool IsSweepClass(std::string_view name) {
   return name == "moSweep_c" || name == "moSweepCut_c";
 }
@@ -2494,6 +2543,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadShells(data, stream_classes, faces, named.parameters, stored, result);
   ReadScales(data, stored, result);
   ReadHelices(data, stream_classes, named.parameters, stored, result);
+  ReadPointCurves(data, faces, stored, result);
   ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);

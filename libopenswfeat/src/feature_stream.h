@@ -46,6 +46,7 @@ struct FeatureStream {
   std::size_t incomplete_shells = 0;
   std::size_t incomplete_scales = 0;
   std::size_t incomplete_helices = 0;
+  std::size_t unreadable_point_curves = 0;
   /// The same for sweeps and lofts.
   std::size_t incomplete_sweeps = 0;
   /// Number of the simple holes of which some values are not certain.

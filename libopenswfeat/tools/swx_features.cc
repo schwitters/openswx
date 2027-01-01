@@ -790,6 +790,20 @@ void PrintHelix(const Feature& feature) {
             << (helix.has_variable_pitch ? "variable pitch" : "-") << "\n";
 }
 
+void PrintPointCurve(const Feature& feature) {
+  if (!feature.point_curve) return;
+  const auto& [points, coordinate_system] = *feature.point_curve;
+  std::cout << "curve through points\t" << feature.id.value << "\t"
+            << points.size() << "\t";
+  if (coordinate_system)
+    std::cout << coordinate_system->value << "\n";
+  else
+    std::cout << "-\n";
+  for (const auto& point : points)
+    std::cout << "point of curve\t" << feature.id.value << "\t" << point.x
+              << "\t" << point.y << "\t" << point.z << "\n";
+}
+
 void PrintScale(const Feature& feature) {
   if (!feature.scale) return;
   std::cout << "scale\t" << feature.id.value << "\t"
@@ -1158,6 +1172,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteShells ||
          code == LimitationCode::kIncompleteScales ||
          code == LimitationCode::kIncompleteHelices ||
+         code == LimitationCode::kUnreadablePointCurves ||
          code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
@@ -1211,6 +1226,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintShell(feature);
     PrintScale(feature);
     PrintHelix(feature);
+    PrintPointCurve(feature);
     PrintSweep(feature);
     PrintLoft(feature);
     PrintCombineBodies(feature);

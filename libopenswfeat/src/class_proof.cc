@@ -10,6 +10,7 @@
 #include "extrusion_stream.h"
 #include "hole_stream.h"
 #include "object_stream.h"
+#include "point_curve_stream.h"
 #include "revolution_stream.h"
 #include "sketch_stream.h"
 #include "thread_stream.h"
@@ -267,6 +268,8 @@ std::optional<Header> ReadHeader(std::span<const uint8_t> data,
 bool IsAlignGroup(std::string_view name) { return name == "moAlignGroup_c"; }
 bool IsNoAlignGroup(std::string_view name) { return !IsAlignGroup(name); }
 
+bool IsPointCurve(std::string_view name) { return name == "moCurveInFile_c"; }
+
 bool IsOpen(const FeatureClasses& feature) { return feature.names.size() > 1; }
 
 // Whether some of the classes that are left can be excluded.
@@ -308,6 +311,9 @@ class ClassProof {
       result.push_back(IsNoAlignGroup);
     if (Separates(IsThreadClass, features_[index]) && ContainsThread(index))
       result.push_back(IsThreadClass);
+    if (Separates(IsPointCurve, features_[index]) &&
+        ReadPointCurve(data_, features_[index].begin, FindEnd(index)))
+      result.push_back(IsPointCurve);
     if (extrusions_.contains(index) && OwnsEnds(index))
       result.push_back(HasExtrusionEnds);
     if (revolutions_.contains(index) && OwnsEnds(index))
