@@ -43,8 +43,8 @@ struct RepeatedFeatures {
 struct SkippedInstance {
   /// Position in the first direction.
   uint32_t first = 0;
-  /// Position in the second direction. Absent for a circular pattern of
-  /// features. PatternPosition tells what it means for components.
+  /// Position in the second direction. Absent for circular and sketch patterns
+  /// of features. PatternPosition tells what it means for components.
   std::optional<uint32_t> second;
   bool operator==(const SkippedInstance&) const = default;
 };
@@ -138,6 +138,26 @@ struct CircularPattern {
   bool operator==(const CircularPattern&) const = default;
 };
 
+/// What the point of a sketch pattern is that moves to the points of the
+/// sketch.
+enum class PatternBase {
+  /// The centroid of what is repeated, as SolidWorks has calculated it.
+  kCentroid,
+  /// A point that the user has selected.
+  kSelectedPoint,
+};
+
+/// Repeats features at the points of a sketch. Feature::sketches has the sketch
+/// with SketchRole::kPosition. Each instance is moved by the distance from
+/// `base_point` to one of its points, without being turned. A point of the
+/// sketch at `base_point` is the original.
+struct SketchPattern {
+  PatternBase base = PatternBase::kCentroid;
+  Point base_point;
+  PatternOptions options;
+  bool operator==(const SketchPattern&) const = default;
+};
+
 enum class MirroredKind {
   /// Not certain.
   kUnknown,
@@ -168,10 +188,12 @@ struct Mirror {
 /// the references that give a direction, an axis or a plane.
 [[nodiscard]] bool IsComplete(const LinearPattern& pattern);
 [[nodiscard]] bool IsComplete(const CircularPattern& pattern);
+[[nodiscard]] bool IsComplete(const SketchPattern& pattern);
 [[nodiscard]] bool IsComplete(const Mirror& mirror);
 
 [[nodiscard]] const char* ToString(LinearExtent extent) noexcept;
 [[nodiscard]] const char* ToString(CircularSpacing spacing) noexcept;
+[[nodiscard]] const char* ToString(PatternBase base) noexcept;
 [[nodiscard]] const char* ToString(MirroredKind kind) noexcept;
 
 }  // namespace openswfeat

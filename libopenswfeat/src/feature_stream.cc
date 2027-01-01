@@ -64,6 +64,7 @@ constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kScaleClass = "moScale_c";
+constexpr std::string_view kSketchPatternClass = "moSketchPattern_c";
 constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
@@ -1833,6 +1834,33 @@ void ReadUsedFeatures(std::span<const uint8_t> data,
   result.unreadable_sketch_uses = users.size();
 }
 
+// Sets a sketch pattern and its sketch.
+//
+// @param is_known It is stored several times. Then all must agree.
+// @param index The pattern.
+void KeepSketchPattern(const std::optional<StoredSketchPattern>& stored,
+                       bool is_known, std::size_t index,
+                       std::vector<Feature>& features) {
+  std::optional<SketchPattern> pattern;
+  std::vector<UsedSketch> sketches;
+  if (stored) {
+    pattern = stored->pattern;
+    const auto known = std::span(features).first(index);
+    const auto sketch = std::ranges::find_if(known, [&](const Feature& before) {
+      return before.id.value == stored->sketch &&
+             before.class_name == kSketchClass;
+    });
+    if (sketch != known.end())
+      sketches.push_back({SketchRole::kPosition, sketch->id,
+                          static_cast<std::size_t>(sketch - known.begin())});
+  }
+  auto& feature = features[index];
+  if (is_known && feature.sketch_pattern != pattern) pattern.reset();
+  if (is_known && feature.sketches != sketches) sketches.clear();
+  feature.sketch_pattern = std::move(pattern);
+  feature.sketches = std::move(sketches);
+}
+
 // Reads where patterns and mirrors repeat features. Those that are stored
 // several times must agree.
 //
@@ -1843,7 +1871,7 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
                   const std::vector<StoredFeature>& stored,
                   FeatureStream& result) {
   const PatternReader reader(data, classes, faces, parameters);
-  std::set<std::size_t> read, incomplete;
+  std::set<std::size_t> read, incomplete, without_sketch;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const std::size_t index = stored[i].feature_index;
     auto& feature = result.features[index];
@@ -1863,8 +1891,15 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
     else if (feature.class_name == "moMirrorPattern_c" ||
              feature.class_name == kBodyMirrorClass)
       keep_same(feature.mirror, reader.ReadMirror(features, place));
+    if (feature.class_name != kSketchPatternClass) continue;
+    KeepSketchPattern(reader.ReadSketch(place), !read.insert(index).second,
+                      index, result.features);
+    if (!feature.sketch_pattern || !IsComplete(*feature.sketch_pattern))
+      incomplete.insert(index);
+    if (feature.sketches.empty()) without_sketch.insert(index);
   }
   result.incomplete_patterns = incomplete.size();
+  result.unreadable_sketch_uses += without_sketch.size();
 }
 
 // Reads the patterns and mirrors of an assembly. Those that are stored several

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -43,7 +44,13 @@
 //
 //   four f64 with its size, three f64 origin, three f64 normal
 //
-// The latter is the last one of a mirror. A mirror of bodies is different:
+// A sketch pattern continues with
+//
+//   reference of the sketch, u32, u16 zero or an object with the selected
+//   point, three f64 the point that moves to those of the sketch, u32 zero
+//
+// The reference of a plane is the last one of a mirror. A mirror of bodies is
+// different:
 //
 //   three f64 origin, three f64 normal, u16 zero, u16 count, references to the
 //   bodies, u32 one if the result is merged, reference of the plane
@@ -170,6 +177,42 @@ CircularDirection ToCircularDirection(const CircularStep& step, bool is_equal,
                                       std::optional<double> whole_angle) {
   if (is_equal) return {CircularSpacing::kEqual, step.count, whole_angle};
   return {CircularSpacing::kStep, step.count, step.angle};
+}
+
+std::optional<Point> ReadPatternPoint(Cursor& in) {
+  constexpr double kMaxCoordinate = 1e4;  // metres
+  std::array<double, 3> point{};
+  for (double& value : point) {
+    value = in.F64();
+    if (!(std::abs(value) < kMaxCoordinate)) return std::nullopt;
+  }
+  return in.ok() ? std::optional(Point{point[0], point[1], point[2]})
+                 : std::nullopt;
+}
+
+// Reads what follows the reference to the sketch.
+//
+// @param next The reference behind it. Null if there is none.
+std::optional<SketchPattern> ReadSketchPatternEnd(std::span<const uint8_t> data,
+                                                  const StoredReference& sketch,
+                                                  const StoredReference* next) {
+  if (!sketch.numbers_at) return std::nullopt;
+  Cursor in(data, *sketch.numbers_at);
+  in.Skip(sizeof(uint32_t));
+  SketchPattern pattern;
+  std::optional<Point> selected;
+  if (in.U16() != 0) {
+    // An object with the selected point.
+    if (next == nullptr || !next->point) return std::nullopt;
+    selected = next->point;
+    in = Cursor(data, next->point_end);
+    pattern.base = PatternBase::kSelectedPoint;
+  }
+  const auto point = ReadPatternPoint(in);
+  if (!point || in.U32() != 0 || !in.ok() || (selected && *selected != *point))
+    return std::nullopt;
+  pattern.base_point = *point;
+  return pattern;
 }
 
 PatternOptions ToOptions(std::span<const uint8_t> pattern, bool is_linear) {
@@ -443,6 +486,22 @@ std::optional<Mirror> PatternReader::ReadBodyMirror(
   return mirror;
 }
 
+std::optional<StoredSketchPattern> PatternReader::ReadSketch(
+    const PatternPlace& place) const {
+  const auto part = data_.first(std::min(place.end, data_.size()));
+  const auto references = FindReferences(data_, faces_, place.begin, place.end);
+  for (std::size_t i = 0; i < references.size(); ++i) {
+    const auto& sketch = references[i];
+    if (sketch.is_on_body || !sketch.feature_number) continue;
+    auto pattern = ReadSketchPatternEnd(
+        part, sketch, i + 1 < references.size() ? &references[i + 1] : nullptr);
+    if (!pattern) continue;
+    pattern->options = ToOptions(part.subspan(place.begin), false);
+    return StoredSketchPattern{std::move(*pattern), *sketch.feature_number};
+  }
+  return std::nullopt;
+}
+
 std::optional<Mirror> PatternReader::ReadMirror(
     std::span<const Feature> features, const PatternPlace& place) const {
   const auto known = features.first(features.size() - 1);
@@ -499,6 +558,10 @@ bool IsComplete(const CircularPattern& pattern) {
          (!pattern.second || IsComplete(*pattern.second));
 }
 
+bool IsComplete(const SketchPattern& pattern) {
+  return IsComplete(pattern.options);
+}
+
 bool IsComplete(const Mirror& mirror) {
   switch (mirror.kind) {
     case MirroredKind::kUnknown:
@@ -531,6 +594,16 @@ const char* ToString(CircularSpacing spacing) noexcept {
       return "equal";
     case CircularSpacing::kStep:
       return "step";
+  }
+  return "unknown";
+}
+
+const char* ToString(PatternBase base) noexcept {
+  switch (base) {
+    case PatternBase::kCentroid:
+      return "centroid";
+    case PatternBase::kSelectedPoint:
+      return "selected point";
   }
   return "unknown";
 }

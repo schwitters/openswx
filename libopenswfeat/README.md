@@ -90,7 +90,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Edges of fillets and chamfers | Read as the two faces that meet at each edge. This includes the edges that SolidWorks adds because they continue selected ones smoothly, and those of selected faces. What is not certain is counted as unreadable. Face fillets, full round fillets and chamfers of a vertex have no edges |
 | Types and sizes of fillets and chamfers | Read are the type, the profile, the radii with the edge or face of each, the radii at the vertices and points of variable fillets, the face sets, and the mode, distances, angle and flipped edges of chamfers. See [below](#sizes-of-fillets-and-chamfers) for what is missing. What is not certain is absent and reported |
 | Features that patterns and mirrors repeat | Read. What is not certain is counted as unreadable, mostly holes next to other holes. Of a pattern of bodies, only the number of bodies is read. A few patterns have neither where it is expected and count as unreadable, too. |
-| Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and sketches, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
+| Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Read for sketch patterns: the sketch with the points, and the centroid or selected point that moves to them. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and those that fill an area, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
 | Patterns and mirrors of components in assemblies | Read: the components that they repeat, also through another pattern, what they generate with its seed, position and placement, and the directions, axis or plane like those of features. For mirrors, also how each component is turned and what of it is mirrored. Not read are the component of a reference to something in a component, how far each instance of a linear pattern turns, for which only the placements tell it, and the options of patterns along sketches, curves and other patterns. In older files, it is not known what of a component a mirror shows. What is missing is reported |
 | Components that features of an assembly change | Read for cuts, holes and what repeats them: their scope, with the path to each component, whether it is all components, and whether the parts get the feature, too. Also which of them it has really changed, with the number of bodies. Not read is whether the user or SolidWorks has selected the components. What is not certain is absent and reported. See [Features of assemblies](#features-of-assemblies) |
 | Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
@@ -755,6 +755,21 @@ of the second one, and behind them:
 The instances of a full circle are a whole angle divided by their number apart, all
 others a whole angle divided by their number less one. They turn counterclockwise about
 the axis, and those of the second direction the other way.
+
+A sketch pattern has the reference to its sketch behind the options, and then:
+
+| Contents | Meaning |
+| --- | --- |
+| u32 | Unknown |
+| u16 zero, or `moPointRef_w` | The selected point with its reference |
+| three f64 | The selected point again, or the centroid of what is repeated |
+| u32 zero | |
+
+Each instance is moved by the distance from this point to one of the sketch. In 36 of 39
+patterns of other files that could be compared with the geometry, the faces of the
+original are at each point of the sketch, up to 92 times. In the other three, some are
+missing. It was not compared with the API. One of 43 patterns has no reference to a
+sketch and is reported.
 
 The references are those of the parents of reference geometry. Behind the mark
 `c7cfffff`, which is there three times, the reference of a direction or axis has the

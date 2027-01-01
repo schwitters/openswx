@@ -24,6 +24,7 @@ namespace {
 using namespace test;  // NOLINT: the writers are only for tests
 
 constexpr uint32_t kHoleId = 30, kGuideId = 31, kOtherGuideId = 32;
+constexpr uint32_t kSketchId = 33;
 constexpr uint32_t kListTag = 0x8009, kNone = 0xffffffff;
 constexpr uint16_t kVersion = 18000;
 constexpr uint16_t kOldVersion = 0;  // older files do not store it
@@ -41,6 +42,16 @@ struct StoredLine {
   uint16_t version = kVersion;
 };
 
+struct StoredSketchPattern {
+  StoredOptions options;
+  uint32_t sketch = kSketchId;
+  bool has_selected_point = false;
+  std::array<double, 3> point{0.1, 0.2, 0.3};
+  std::array<double, 3> selected_point{0.1, 0.2, 0.3};
+  uint16_t version = kVersion;
+  uint32_t end = 0;
+};
+
 class PatternWriter : public DimensionWriter {
  public:
   /// @param parts How many features have to follow that it contains.
@@ -50,6 +61,8 @@ class PatternWriter : public DimensionWriter {
     hole_ = next() - 2;  // The name is an object, too.
     Feature("moRefAxis_c", kGuideId, "Guide");
     Feature("moRefPlane_c", kOtherGuideId, "Other guide");
+    if (class_name == "moSketchPattern_c")
+      Feature("moProfileFeature_c", kSketchId, "Points");
     if (parts > 0)
       FeatureWithParts(class_name, 43, "Pattern", parts);
     else
@@ -100,6 +113,30 @@ class PatternWriter : public DimensionWriter {
   }
   void Plane(uint32_t feature = kGuideId) {
     Place(feature, kVersion, {1, 1, 1, 1}, {4, 5, 6}, {0, 0, 1});
+  }
+  void Points(const StoredSketchPattern& pattern) {
+    Object("moProfileRef_w");
+    Object("moCompProfile_c");
+    Tag(kOtherTag);
+    ReferenceFields({.feature = pattern.sketch,
+                     .is_on_body = false,
+                     .version = pattern.version});
+    for (int i = 0; i < 3; ++i) AppendU32(out, 0xffffcfc7);
+    Zeros(20);
+    if (pattern.version != kOldVersion) AppendU32(out, kNone);
+    AppendU32(out, 0x65);
+    if (pattern.has_selected_point) {
+      Object("moPointRef_w");
+      Tag(kOtherTag);
+      ReferenceFields({.feature = pattern.sketch,
+                       .is_on_body = false,
+                       .point = pattern.selected_point,
+                       .version = pattern.version});
+    } else {
+      AppendU16(out, 0);
+    }
+    Vector(pattern.point);
+    AppendU32(out, pattern.end);
   }
   /// A reference with one tag less.
   void Body() {
@@ -713,7 +750,74 @@ TEST(MirrorTest, CutStreamsAreSafe) {
     static_cast<void>(Read(Bytes(data.begin(), data.begin() + size)));
 }
 
+Bytes Write(const StoredSketchPattern& pattern) {
+  PatternWriter in("moSketchPattern_c");
+  in.Repeated(pattern.options);
+  in.Points(pattern);
+  return in.out;
+}
+
+TEST(SketchPatternTest, HasItsSketchAndTheCentroid) {
+  for (const uint16_t version : {kVersion, kOldVersion}) {
+    const auto stream =
+        internal::ReadFeatureStream(Write({.version = version}));
+    ASSERT_TRUE(stream);
+    const auto& feature = stream->features.back();
+    EXPECT_EQ(feature.sketch_pattern,
+              (SketchPattern{PatternBase::kCentroid,
+                             {0.1, 0.2, 0.3},
+                             {false, std::vector<SkippedInstance>{}}}));
+    EXPECT_EQ(feature.sketches,
+              (std::vector<UsedSketch>{
+                  {SketchRole::kPosition, FeatureId{kSketchId}, 4}}));
+    EXPECT_EQ(stream->incomplete_patterns, 0);
+    EXPECT_EQ(stream->unreadable_sketch_uses, 1);  // the hole has none
+  }
+}
+
+TEST(SketchPatternTest, CanHaveASelectedPointAndOptions) {
+  const auto read =
+      Read(Write({.options = {2, {{3, kNone}}}, .has_selected_point = true}));
+  ASSERT_TRUE(read);
+  EXPECT_EQ(
+      read->feature.sketch_pattern,
+      (SketchPattern{PatternBase::kSelectedPoint,
+                     {0.1, 0.2, 0.3},
+                     {true, std::vector<SkippedInstance>{{3, std::nullopt}}}}));
+  EXPECT_EQ(read->incomplete, 0);
+}
+
+TEST(SketchPatternTest, UncertainPointsAreNotRead) {
+  for (const auto& pattern :
+       {StoredSketchPattern{.point = {1e9, 0, 0}},
+        StoredSketchPattern{.end = 1},
+        StoredSketchPattern{.has_selected_point = true,
+                            .selected_point = {0.1, 0.2, 0.4}}}) {
+    const auto read = Read(Write(pattern));
+    ASSERT_TRUE(read);
+    EXPECT_FALSE(read->feature.sketch_pattern);
+    EXPECT_EQ(read->incomplete, 1);
+  }
+}
+
+TEST(SketchPatternTest, OtherFeaturesAreNoSketch) {
+  const auto stream =
+      internal::ReadFeatureStream(Write({.sketch = kOtherGuideId}));
+  ASSERT_TRUE(stream);
+  EXPECT_TRUE(stream->features.back().sketch_pattern);
+  EXPECT_TRUE(stream->features.back().sketches.empty());
+  EXPECT_EQ(stream->unreadable_sketch_uses, 2);
+}
+
+TEST(SketchPatternTest, CutStreamsAreSafe) {
+  const auto data = Write({.has_selected_point = true});
+  for (std::size_t size = 0; size < data.size(); size += 3)
+    static_cast<void>(Read(Bytes(data.begin(), data.begin() + size)));
+}
+
 TEST(PatternSettingsTest, HaveNames) {
+  EXPECT_STREQ(ToString(PatternBase::kCentroid), "centroid");
+  EXPECT_STREQ(ToString(PatternBase::kSelectedPoint), "selected point");
   EXPECT_STREQ(ToString(LinearExtent::kSpacing), "spacing");
   EXPECT_STREQ(ToString(LinearExtent::kUpToReference), "up to reference");
   EXPECT_STREQ(ToString(CircularSpacing::kEqual), "equal");

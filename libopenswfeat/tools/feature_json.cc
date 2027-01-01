@@ -434,6 +434,13 @@ Json ToJson(const openswfeat::CircularPattern& pattern) {
   return json;
 }
 
+Json ToJson(const openswfeat::SketchPattern& pattern) {
+  Json json{{"base", ToString(pattern.base)},
+            {"base_point", ToJson(pattern.base_point)}};
+  AddOptions(pattern.options, json);
+  return json;
+}
+
 Json ToJson(const openswfeat::Mirror& mirror) {
   return {{"kind", ToString(mirror.kind)},
           {"origin", ToJson(mirror.origin)},
@@ -959,6 +966,8 @@ Json ToJson(const Feature& feature) {
     json["linear_pattern"] = ToJson(*feature.linear_pattern);
   if (feature.circular_pattern)
     json["circular_pattern"] = ToJson(*feature.circular_pattern);
+  if (feature.sketch_pattern)
+    json["sketch_pattern"] = ToJson(*feature.sketch_pattern);
   if (feature.mirror) json["mirror"] = ToJson(*feature.mirror);
   if (feature.repeated_components)
     json["repeated_components"] = ToJson(*feature.repeated_components);

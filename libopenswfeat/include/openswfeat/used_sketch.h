@@ -16,7 +16,8 @@ enum class SketchRole {
   /// in their order. For a hole the section that is revolved, or the circle of
   /// a simple hole. For an edge flange or a hem the outline of each bend.
   kProfile,
-  /// The points where the hole wizard has placed holes.
+  /// The points where the hole wizard has placed holes, or where a sketch
+  /// pattern repeats features.
   kPosition,
   /// What a sweep follows. This can also be a curve such as a helix.
   kPath,

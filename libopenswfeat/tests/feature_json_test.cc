@@ -734,6 +734,17 @@ TEST(FeatureJsonTest, WritesCircularPatterns) {
   EXPECT_TRUE(written["skipped"].is_null());
 }
 
+TEST(FeatureJsonTest, WritesSketchPatterns) {
+  Feature feature;
+  feature.sketch_pattern = {
+      openswfeat::PatternBase::kSelectedPoint, {1, 2, 3}, {true, {}}};
+  const Json written = PatternJson(feature)["sketch_pattern"];
+  EXPECT_EQ(written["base"], "selected point");
+  EXPECT_EQ(written["base_point"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["copies_geometry"], true);
+  EXPECT_TRUE(written["skipped"].is_null());
+}
+
 TEST(FeatureJsonTest, WritesRepeatedComponents) {
   openswfeat::Feature feature;
   const openswfeat::ComponentReference seed{openswfeat::FeatureId{24},

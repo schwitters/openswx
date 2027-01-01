@@ -606,6 +606,15 @@ void PrintCircularPattern(const Feature& feature) {
   PrintPatternOptions(feature, pattern.options);
 }
 
+void PrintSketchPattern(const Feature& feature) {
+  if (!feature.sketch_pattern) return;
+  const auto& pattern = *feature.sketch_pattern;
+  std::cout << "sketch pattern\t" << feature.id.value << "\t"
+            << ToString(pattern.base) << "\t" << VectorText(pattern.base_point)
+            << "\n";
+  PrintPatternOptions(feature, pattern.options);
+}
+
 void PrintMirror(const Feature& feature) {
   if (!feature.mirror) return;
   const auto& mirror = *feature.mirror;
@@ -1150,6 +1159,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintRepeatedFeatures(feature);
     PrintLinearPattern(feature);
     PrintCircularPattern(feature);
+    PrintSketchPattern(feature);
     PrintMirror(feature);
     PrintRepeatedComponents(feature);
     PrintSheetMetal(feature);

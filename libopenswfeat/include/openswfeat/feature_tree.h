@@ -132,6 +132,7 @@ struct Feature {
   /// some values are missing.
   std::optional<LinearPattern> linear_pattern;
   std::optional<CircularPattern> circular_pattern;
+  std::optional<SketchPattern> sketch_pattern;
   std::optional<Mirror> mirror;
   /// What a pattern or a mirror of an assembly repeats. Its directions, axis or
   /// plane are in the three members above, in the coordinates of the assembly.
@@ -172,8 +173,8 @@ struct Feature {
   std::optional<DeleteBodies> delete_bodies;
   /// The sketches that an extrusion, revolution, rib, base flange, sketched
   /// bend, helix, hole, sweep or loft starts from, and the outlines of an edge
-  /// flange or a hem. Empty for other features.
-  /// What is not certain is missing and reported as
+  /// flange or a hem. Also the sketch with the points of a sketch pattern.
+  /// Empty for other features. What is not certain is missing and reported as
   /// LimitationCode::kUnknownFeatureSketches. A sweep has no profile if its
   /// section is a circle without a sketch, and no path if this is an edge.
   std::vector<UsedSketch> sketches;

@@ -20,6 +20,12 @@
 
 namespace openswfeat::internal {
 
+struct StoredSketchPattern {
+  SketchPattern pattern;
+  /// The sketch with the points.
+  uint32_t sketch = 0;
+};
+
 /// Reads where patterns and mirrors repeat features.
 class PatternReader {
  public:
@@ -39,6 +45,10 @@ class PatternReader {
   /// @return Nothing if the axis is not certain.
   [[nodiscard]] std::optional<CircularPattern> ReadCircular(
       std::span<const Feature> features, const PatternPlace& place) const;
+
+  /// @return Nothing if the sketch or the point is not certain.
+  [[nodiscard]] std::optional<StoredSketchPattern> ReadSketch(
+      const PatternPlace& place) const;
 
   /// @param features As above. Only the last one can have
   /// Feature::repeated_features.
