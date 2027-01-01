@@ -6,6 +6,7 @@ project(asmbox LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CompilerWorkarounds.cmake")
 
 # ── libopenswx + libopenbom ───────────────────────────────────────────────────
 # When built as part of the top-level project these targets are already defined.

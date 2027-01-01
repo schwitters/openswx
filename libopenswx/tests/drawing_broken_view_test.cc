@@ -57,6 +57,13 @@ DrawingViewPlacement AppendPlacement(Bytes& data, Rect2 clip, Rect2 whole) {
   return placement;
 }
 
+/// The placement has to be complete before the data are passed on, because they
+/// move.
+auto ReadCompleted(Bytes& data, Rect2 clip, Rect2 whole) {
+  const auto placement = AppendPlacement(data, clip, whole);
+  return ReadBrokenView(data, placement);
+}
+
 TEST(DrawingBrokenViewTest, MovesPiecesTogether) {
   Bytes data(10u, uint8_t{0});
   AppendBreak(data, false, -0.1, 0.11);
@@ -119,17 +126,17 @@ TEST(DrawingBrokenViewTest, RequiresBreaksThatExplainTheSize) {
   const Rect2 clip{{0.4, 0.45}, {0.6, 0.55}};
   const Rect2 whole{{0.3, 0.45}, {0.7, 0.55}};
   Bytes none;
-  EXPECT_FALSE(ReadBrokenView(none, AppendPlacement(none, clip, whole)));
+  EXPECT_FALSE(ReadCompleted(none, clip, whole));
   Bytes shorter;
   AppendBreak(shorter, false, -0.1, 0.1);
-  EXPECT_FALSE(ReadBrokenView(shorter, AppendPlacement(shorter, clip, whole)));
+  EXPECT_FALSE(ReadCompleted(shorter, clip, whole));
   Bytes outside;
   AppendBreak(outside, false, -0.3, -0.09);
-  EXPECT_FALSE(ReadBrokenView(outside, AppendPlacement(outside, clip, whole)));
+  EXPECT_FALSE(ReadCompleted(outside, clip, whole));
   Bytes mixed;
   AppendBreak(mixed, false, -0.1, 0.11);
   AppendBreak(mixed, true, -0.1, 0.11);
-  EXPECT_FALSE(ReadBrokenView(mixed, AppendPlacement(mixed, clip, whole)));
+  EXPECT_FALSE(ReadCompleted(mixed, clip, whole));
   Bytes truncated;
   AppendBreak(truncated, false, -0.1, 0.11);
   const auto placement = AppendPlacement(truncated, clip, whole);

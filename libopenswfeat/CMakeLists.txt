@@ -6,6 +6,7 @@ project(openswfeat VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CompilerWorkarounds.cmake")
 
 # ── libopenswx — bring in the SolidWorks parser ───────────────────────────────
 if(NOT TARGET openswx)
