@@ -522,8 +522,8 @@ for 49 mates of synthetic assemblies.
 Component names and sides are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.
 
-`swx_dump --dimension-references drawing.SLDDRW` lists the edges, vertices and
-silhouettes of the model that the dimensions of a drawing are attached to:
+`swx_dump --dimension-references drawing.SLDDRW` lists the faces, edges, vertices
+and silhouettes of the model that the dimensions of a drawing are attached to:
 
 ```json
 {
@@ -561,7 +561,9 @@ compares them. Faces with `section_cut` are the cut of a section view and do not
 exist in the part. The class is left out if the file does not show it
 unambiguously, and `complete` is false if some references could not be read.
 
-Two further lists are only there if they are not empty. `vertices` have the `faces`
+Three further lists are only there if they are not empty. `faces` have the `face` itself
+and, for each of its `loops`, the faces beside it in their order. They tell the pieces
+of a split face apart. `vertices` have the `faces`
 that meet at the vertex. `silhouettes` are outlines of a curved `face`, such as the
 side of a shaft, with their `end_faces`. The faces were compared with the bodies of the
 parts for 260 drawings, as far as they were found there: they meet in 250 of 253
@@ -611,13 +613,13 @@ drawing say, independent of how they are drawn. Setting
 ```
 
 The other types are `geometric tolerance`, `datum` and `surface finish`. Values are
-in metres or radians, and `edges`, `vertices`, `silhouettes`, `sketch_geometry`,
+in metres or radians, and `faces`, `edges`, `vertices`, `silhouettes`, `sketch_geometry`,
 `drawn_ends`, `in_sketch` and `complete` are those of `--dimension-references`. `link`
 tells why an annotation has none: it has no number, its number is missing or ambiguous
 in the drawing, several sketches could have the dimension, or its references are not
 read. A symbol that stands free on the sheet is `not attached`. One that is attached to
-a dimension has `no references`. The edge of a symbol has two faces, and the drawing
-does not say which of them is meant.
+a dimension has `no references`. Most symbols refer to an edge, and the drawing does not
+say which of its two faces is meant.
 
 SolidWorks stores this only in some drawings, 713 of 2,400 sample drawings; `stored`
 is false for the others. In 521 sample drawings with it, 9,805 of 12,955 dimensions are

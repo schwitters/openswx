@@ -70,8 +70,17 @@ struct SilhouetteReference {
   std::vector<FaceIdentity> end_faces;
 };
 
+/// A face, described by itself and the faces around it.
+struct FaceReference {
+  FaceIdentity face;
+  /// For each loop of the face, the faces on the other side of its edges in
+  /// their order. They tell the pieces of a split face apart.
+  std::vector<std::vector<FaceIdentity>> loops;
+};
+
 /// The geometry of the model that something in a drawing is attached to.
 struct ModelReferences {
+  std::vector<FaceReference> faces;
   std::vector<EdgeReference> edges;
   std::vector<VertexReference> vertices;
   std::vector<SilhouetteReference> silhouettes;
@@ -102,9 +111,9 @@ struct DimensionReferences : ModelReferences {
   std::size_t drawn_ends = 0;
 };
 
-/// Reads the references of all dimensions that are attached to edges, vertices
-/// or silhouettes of the model. Dimensions that are attached to sketches, such
-/// as ordinate dimensions, are not listed. For these, see
+/// Reads the references of all dimensions that are attached to faces, edges,
+/// vertices or silhouettes of the model. Dimensions that are attached to
+/// sketches, such as ordinate dimensions, are not listed. For these, see
 /// openswfeat::ReadSketchDimensionReferences().
 ///
 /// @param inspection Complete result of InspectContainer().

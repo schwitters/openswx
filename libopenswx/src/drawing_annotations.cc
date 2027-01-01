@@ -46,7 +46,7 @@ constexpr int64_t kDimension = 1, kGeometricTolerance = 3, kDatum = 6,
 //
 // A point starts with its class. One that stands free on the sheet goes on with
 // its position, twice, and zeros (moAbsolutePoint_c). One at the model has the
-// reference to an edge or the like about 240 bytes further on
+// reference to a face, an edge or the like about 240 bytes further on
 // (moParametricPoint_c). One at a dimension contains that dimension with all
 // its references, but these are further away (moDimPoint_c).
 constexpr std::size_t kHeadSize = 35;
@@ -509,8 +509,8 @@ internal::PlacedDimension PlaceReferences(const AttachPoint& point,
 }
 
 bool IsEmpty(const ModelReferences& references) {
-  return references.edges.empty() && references.vertices.empty() &&
-         references.silhouettes.empty();
+  return references.faces.empty() && references.edges.empty() &&
+         references.vertices.empty() && references.silhouettes.empty();
 }
 
 }  // namespace

@@ -69,7 +69,7 @@ TEST(DimensionReferences, ReadsFacesOfEdges) {
     const Step end{.type = kEnd, .feature = 31, .numbers = {2, 0}};
     const auto dimensions = Read(
         Dimension("RD1", 0.025,
-                  {{.faces = {Side(31, 1), end, Side(31, 3), std::nullopt}},
+                  {{.faces = {Side(31, 1), end, std::nullopt, Side(31, 3)}},
                    {.faces = {Side(31, 4), end}}},
                   version),
         version);
@@ -102,7 +102,7 @@ TEST(DimensionReferences, ReadsRepeatedFaces) {
                      .numbers = {3, 0},
                      .inner = {Side(31, 1)}};
   const auto dimensions =
-      Read(Dimension("D12", 1, {{.faces = {pattern, Side(31, 2)}}}));
+      Read(Dimension("RD12", 1, {{.faces = {pattern, Side(31, 2)}}}));
   ASSERT_EQ(dimensions.size(), 1u);
   ASSERT_EQ(dimensions[0].edges.size(), 1u);
   const auto& steps = dimensions[0].edges[0].faces[0].steps;
@@ -197,6 +197,82 @@ TEST(DimensionReferences, LeavesOutPiecesOfEdge) {
       "RD1", 1, {{.faces = {Side(31, 1), Side(31, 2)}, .children = 2}, piece}));
   ASSERT_EQ(dimensions.size(), 1u);
   EXPECT_FALSE(dimensions[0].complete);
+}
+
+// The numbers of the faces in each loop.
+std::vector<std::vector<uint32_t>> LoopNumbers(const FaceReference& face) {
+  std::vector<std::vector<uint32_t>> result;
+  for (const auto& loop : face.loops) {
+    auto& numbers = result.emplace_back();
+    for (const auto& neighbour : loop)
+      numbers.push_back(neighbour.steps.at(0).numbers.at(0));
+  }
+  return result;
+}
+
+TEST(DimensionReferences, ReadsFacesWithLoops) {
+  using Loops = std::vector<std::vector<uint32_t>>;
+  const auto side = [](uint32_t number) { return Side(31, number); };
+  const std::optional<Step> none;
+  const auto read = [](const std::vector<std::optional<Step>>& faces,
+                       int version = 18000) {
+    Bytes data;
+    AppendObject(data, "RD1", 1);
+    AppendFaces(data, 1, 0, static_cast<uint32_t>(faces.size()), faces,
+                version);
+    AppendZeros(data, 100);
+    AppendEdge(data, {.faces = {Side(31, 8), Side(31, 9)}}, version);
+    return Read(data, version);
+  };
+  const auto expect = [](const std::vector<DimensionReferences>& dimensions,
+                         const Loops& loops) {
+    ASSERT_EQ(dimensions.size(), 1u);
+    EXPECT_TRUE(dimensions[0].complete);
+    EXPECT_EQ(dimensions[0].edges.size(), 1u);
+    ASSERT_EQ(dimensions[0].faces.size(), 1u);
+    EXPECT_EQ(dimensions[0].faces[0].face.steps.at(0).numbers.at(0), 1u);
+    EXPECT_EQ(LoopNumbers(dimensions[0].faces[0]), loops);
+  };
+  for (const int version : {10000, 18000})
+    expect(read({side(1), side(2), side(3), side(4), side(5), none}, version),
+           {{2, 3, 4, 5}});
+  expect(read({side(1), side(2), none}), {{2}});
+  expect(read({side(1), side(2), none, side(3), none}), {{2}, {3}});
+  // The number of faces is that of an edge.
+  expect(read({side(1), side(2), side(3), none}), {{2, 3}});
+
+  for (const auto& damaged :
+       {std::vector{none, std::optional(side(2)), std::optional(side(3)), none,
+                    std::optional(side(4)), none},
+        std::vector{std::optional(side(1)), std::optional(side(2)), none, none,
+                    std::optional(side(3)), none},
+        std::vector{std::optional(side(1)), std::optional(side(2)),
+                    std::optional(side(3)), std::optional(side(4)),
+                    std::optional(side(5))}}) {
+    const auto dimensions = read(damaged);
+    ASSERT_EQ(dimensions.size(), 1u);
+    EXPECT_FALSE(dimensions[0].complete);
+    EXPECT_TRUE(dimensions[0].faces.empty());
+  }
+}
+
+TEST(DimensionReferences, KeepsClassesIfAFaceIsNotReadable) {
+  const Step side{.type = {"", 900}, .feature = 32, .numbers = {7}};
+  const Step end{.type = {"", 902}, .feature = 32, .numbers = {5, 6}};
+  Step broken = side;
+  broken.feature = 0;
+  auto data = Dimension(
+      "RD1", 1,
+      {{.faces = {Side(31, 1),
+                  Step{.type = kEnd, .feature = 31, .numbers = {2, 0}}}}});
+  AppendAll(data, Dimension("RD2", 2, {{.faces = {side, end, end, side}}}));
+  AppendObject(data, "RD3", 1);
+  AppendFaces(data, 1, 0, 5, {side, side, broken, side}, 18000);
+  AppendZeros(data, 100);
+  const auto dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 3u);
+  EXPECT_TRUE(dimensions[1].complete);
+  EXPECT_FALSE(dimensions[2].complete);
 }
 
 TEST(DimensionReferences, MarksUnreadableEdges) {
@@ -364,7 +440,9 @@ TEST(DimensionReferences, IgnoresOtherObjects) {
   AppendObject(data, "RD1", 1);
   AppendAll(data, Dimension("Note1", 1, {edge}));
   EXPECT_TRUE(Read(data).empty());
-  // Neither do those that are far away.
+  // A dimension of a feature is none of the drawing.
+  EXPECT_TRUE(Read(Dimension("D4", 0, {edge})).empty());
+  // References that are far away do not belong to it either.
   data.clear();
   AppendObject(data, "RD1", 1);
   AppendZeros(data, 5000);

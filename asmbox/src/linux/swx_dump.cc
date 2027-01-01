@@ -1030,6 +1030,12 @@ json SerializeFaces(const std::vector<openswx::FaceIdentity>& faces) {
 
 // Adds the geometry that a dimension or a symbol is attached to.
 void AddModelReferences(json& out, const openswx::ModelReferences& references) {
+  for (const auto& face : references.faces) {
+    json item{{"face", SerializeFace(face.face)}, {"loops", json::array()}};
+    for (const auto& loop : face.loops)
+      item["loops"].push_back(SerializeFaces(loop));
+    out["faces"].push_back(std::move(item));
+  }
   out["edges"] = json::array();
   for (const auto& edge : references.edges) {
     json item{{"faces", json::array()}};
@@ -1074,9 +1080,9 @@ openswx::Result<std::vector<openswx::DimensionReferences>> ReadAllReferences(
 // Sketches also have dimensions that do not refer to the model, for example in
 // the frame of the sheet.
 bool RefersToModel(const openswx::DimensionReferences& dimension) {
-  return !dimension.sketch || !dimension.edges.empty() ||
-         !dimension.vertices.empty() || !dimension.silhouettes.empty() ||
-         !dimension.sketch_geometry.empty();
+  return !dimension.sketch || !dimension.faces.empty() ||
+         !dimension.edges.empty() || !dimension.vertices.empty() ||
+         !dimension.silhouettes.empty() || !dimension.sketch_geometry.empty();
 }
 
 // Prints the model geometry that the dimensions of a drawing refer to.
