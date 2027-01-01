@@ -758,10 +758,25 @@ Bytes CacheOfOtherView(std::span<const Component> components) {
   return cache;
 }
 
+/// The number of the first class in AppendDocument().
+constexpr uint8_t kFirstNumber = 100u;
+
+/// Appends the component that a view with this ID shows of asm.SLDASM.
+void AppendShownDocument(Bytes& data, uint32_t view_id) {
+  AppendString(data, "asm-1");
+  for (const uint32_t value : {0u, 0x40000000u, view_id - 2u})
+    Append(data, value);
+  data.resize(data.size() + 100u, 0u);
+  AppendRaw(data, {kFirstNumber + 1u, 0});
+  Append(data, uint32_t{2});
+  Append(data, uint32_t{5});
+  AppendString(data, "Default");
+  data.resize(data.size() + 500u, 0u);
+}
+
 /// Appends a list of external documents with asm.SLDASM, and the component that
 /// a view with this ID shows of it.
 void AppendDocument(Bytes& data, uint32_t view_id) {
-  constexpr uint8_t kFirstNumber = 100u;
   const auto declare = [&](std::string_view name) {
     AppendRaw(data, {0xFF, 0xFF, 1, 0, static_cast<uint8_t>(name.size()), 0});
     AppendText(data, name);
@@ -785,16 +800,15 @@ void AppendDocument(Bytes& data, uint32_t view_id) {
   AppendRaw(data, {kFirstNumber + 2u, 0x80});
   AppendString(data, "other");
   end_entry();
+  AppendShownDocument(data, view_id);
+}
 
-  AppendString(data, "asm-1");
-  for (const uint32_t value : {0u, 0x40000000u, view_id - 2u})
-    Append(data, value);
-  data.resize(data.size() + 100u, 0u);
-  AppendRaw(data, {kFirstNumber + 1u, 0});
-  Append(data, uint32_t{2});
-  Append(data, uint32_t{5});
-  AppendString(data, "Default");
-  data.resize(data.size() + 500u, 0u);
+/// Sets the ID in what Definition() returns.
+void SetViewId(Bytes& definition, uint32_t id) {
+  constexpr std::size_t kIdOffset = 24u;
+  constexpr uint32_t kFlags = 0x40000000u;
+  std::memcpy(definition.data() + kIdOffset - 4u, &kFlags, sizeof(kFlags));
+  std::memcpy(definition.data() + kIdOffset, &id, sizeof(id));
 }
 
 TEST(DrawingShadingTest, ShadesCroppedViewOfTheOnlyState) {
@@ -808,10 +822,7 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfTheOnlyState) {
                            ? CroppedDefinition()
                            : Definition(DrawingDisplayMode::kShaded, kIdentity);
     constexpr uint32_t kViewId = 50u;
-    constexpr std::size_t kIdOffset = 24u;
-    const uint32_t flags = 0x40000000u;
-    std::memcpy(definition.data() + kIdOffset - 4u, &flags, sizeof(flags));
-    std::memcpy(definition.data() + kIdOffset, &kViewId, sizeof(kViewId));
+    SetViewId(definition, kViewId);
     AppendDocument(definition, kViewId);
     constexpr std::string_view kKeywords =
         "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
@@ -824,10 +835,11 @@ TEST(DrawingShadingTest, ShadesCroppedViewOfTheOnlyState) {
   };
   EXPECT_TRUE(shade(0.0, true));
   EXPECT_FALSE(shade(0.3, true));
-  // The model would fill a view that is not cropped.
+  // The model is much smaller than a view that is not cropped.
   EXPECT_FALSE(shade(0.0, false));
-  // The model ends within the outline.
-  EXPECT_FALSE(shade(0.4, true, 0.4));
+  // The model ends within the outline, and apart from it.
+  EXPECT_TRUE(shade(0.4, true, 0.4));
+  EXPECT_FALSE(shade(0.8, true, 0.8));
 }
 
 /// Reads a sheet with View1, which is whole, and the cropped View2.
@@ -928,6 +940,70 @@ TEST(DrawingShadingTest, ShadesWholeViewsByOrderOfTheStates) {
   EXPECT_FALSE(ColourAt(read({small_closed, small_open}, "Open"), 0.6, 0.5));
   // There are more states than configurations.
   EXPECT_FALSE(ColourAt(read({closed, open}, "Closed"), 0.6, 0.5));
+}
+
+/// The number of images that show the model at this point.
+int CountImagesAt(const DrawingSheetGeometry& sheet, double x, double y) {
+  int count = 0;
+  for (const DrawingEntity& entity : sheet.entities) {
+    if (!std::holds_alternative<RasterImage2D>(entity)) continue;
+    DrawingSheetGeometry one;
+    one.entities.push_back(entity);
+    count += ColourAt(one, x, y) ? 1 : 0;
+  }
+  return count;
+}
+
+class StatesOfViewsTest : public testing::Test {
+ protected:
+  // The drawing does not store the configurations of the views.
+  static DrawingSheetGeometry Read(const std::vector<Component>& components,
+                                   bool first_mode_is_known = true) {
+    constexpr uint32_t kFirstId = 50u, kSecondId = 60u;
+    Bytes first = Definition(DrawingDisplayMode::kShaded, kIdentity);
+    Bytes second = first;
+    SetViewId(first, kFirstId);
+    SetViewId(second, kSecondId);
+    constexpr std::size_t kModeOffset = 490u;
+    if (!first_mode_is_known) first[kModeOffset] = 9u;
+    AppendDocument(second, kFirstId);
+    AppendShownDocument(second, kSecondId);
+    return TwoViews(first, second, CacheOfOtherView(components), "", "");
+  }
+  // Both are as wide as the views, and one is above the other.
+  const Component low_{"part-1@asm", {}, {-0.6, -0.7, 0}, 1.4, {}};
+  const Component high_{"part-1@asm", {}, {-0.6, 0.15, 0}, 1.4, {}};
+  static constexpr Vec2 kOnlyLow = {0.5, -0.3}, kOnlyHigh = {0.5, 1.2};
+};
+
+TEST_F(StatesOfViewsTest, HaveTheOrderOfTheViews) {
+  const auto sheet = Read({low_, high_});
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 1);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 1);
+  // Nothing but the order tells the states.
+  EXPECT_EQ(sheet.views_matched_by_order,
+            (std::vector<std::string>{"View1", "View2"}));
+}
+
+TEST_F(StatesOfViewsTest, IncludeViewsOfUnknownMode) {
+  const auto sheet = Read({low_, high_}, false);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 1);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 1);
+}
+
+TEST_F(StatesOfViewsTest, AreSharedIfThereIsOnlyOne) {
+  const auto sheet = Read({low_});
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 2);
+  EXPECT_TRUE(sheet.views_matched_by_order.empty());
+}
+
+TEST_F(StatesOfViewsTest, AreUnknownIfSomethingContradicts) {
+  Component outside = low_;
+  outside.translation.x = 1.0;
+  // Another number of states, and one that is larger than the view.
+  EXPECT_TRUE(Read({low_, high_, low_}).entities.empty());
+  EXPECT_TRUE(Read({low_, outside}).entities.empty());
+  EXPECT_TRUE(Read({outside, low_}).entities.empty());
 }
 
 /// The definition of a view that is cropped to a pentagon around (0.5, 0.5).

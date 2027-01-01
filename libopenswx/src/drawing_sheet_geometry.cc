@@ -1712,14 +1712,17 @@ Rect2 BoundsOnSheet(const DrawingViewPlacement& placement,
   return bounds;
 }
 
-// Whether the faces reach beyond every side of the clip rectangle, as those in
-// a cropped view do.
-bool SurroundClipBounds(const DrawingViewPlacement& placement,
-                        std::span<const FaceTessellation> faces) {
+// Whether the faces reach into the clip rectangle. Those in a cropped view also
+// reach beyond it, but can end before some of its sides.
+bool ReachClipBounds(const DrawingViewPlacement& placement,
+                     std::span<const FaceTessellation> faces) {
   const Rect2 bounds = BoundsOnSheet(placement, faces);
   const Rect2 &clip = placement.clip_bounds;
-  return bounds.min.x <= clip.min.x && bounds.min.y <= clip.min.y &&
-         bounds.max.x >= clip.max.x && bounds.max.y >= clip.max.y;
+  return !faces.empty() && bounds.min.x < clip.max.x &&
+         bounds.min.y < clip.max.y && bounds.max.x > clip.min.x &&
+         bounds.max.y > clip.min.y &&
+         (bounds.min.x < clip.min.x || bounds.min.y < clip.min.y ||
+          bounds.max.x > clip.max.x || bounds.max.y > clip.max.y);
 }
 
 bool IsWithinClipBounds(const DrawingViewPlacement& placement,
@@ -2070,6 +2073,114 @@ bool HidesParts(std::span<const uint8_t> definition,
                                   ValueOfView(configurations, placement) &&
                               count(other).value_or(0u) > *shown;
                      });
+}
+
+// A shaded view and the file name of its model without extension.
+struct ShadedView {
+  const DrawingViewPlacement* placement = nullptr;
+  std::string document;
+  std::string_view configuration;
+  // The rectangle of a cropped view is smaller than the model.
+  bool cropped = false;
+};
+
+// The faces that a view shows.
+struct ShownState {
+  std::vector<FaceTessellation> faces;
+  // Whether a size or a configuration confirms the state, or there is only one.
+  bool is_proved = false;
+  // Whether the drawing has no other state of the assembly.
+  bool is_only_state = false;
+};
+
+// Whether the faces reach all sides of the clip rectangle, but not beyond it.
+bool ReachAllSides(const DrawingViewPlacement& placement,
+                   std::span<const FaceTessellation> faces) {
+  constexpr double kToleranceM = 5e-4;
+  const Rect2 bounds = BoundsOnSheet(placement, faces);
+  const Rect2& clip = placement.clip_bounds;
+  return std::abs(bounds.min.x - clip.min.x) < kToleranceM &&
+         std::abs(bounds.min.y - clip.min.y) < kToleranceM &&
+         std::abs(bounds.max.x - clip.max.x) < kToleranceM &&
+         std::abs(bounds.max.y - clip.max.y) < kToleranceM;
+}
+
+// Whether the faces are within the clip rectangle and not much smaller. It also
+// includes alternate positions and hidden components.
+bool FitClipBounds(const DrawingViewPlacement& placement,
+                   std::span<const FaceTessellation> faces) {
+  constexpr double kMinimumPart = 0.5;
+  if (!IsWithinClipBounds(placement, faces)) return false;
+  const Rect2 bounds = BoundsOnSheet(placement, faces);
+  const Rect2& clip = placement.clip_bounds;
+  return bounds.max.x - bounds.min.x >
+             kMinimumPart * (clip.max.x - clip.min.x) &&
+         bounds.max.y - bounds.min.y > kMinimumPart * (clip.max.y - clip.min.y);
+}
+
+// Tells whether the size of the view confirms that it shows `states[own]`.
+// Returns nothing if the size does not tell the states apart.
+std::optional<bool> ConfirmsState(
+    const DrawingViewPlacement& placement,
+    std::span<const std::vector<FaceTessellation>> states, std::size_t own) {
+  for (const auto& fits : {ReachAllSides, IsWithinClipBounds}) {
+    const auto count = std::count_if(
+        states.begin(), states.end(),
+        [&](const auto& faces) { return fits(placement, faces); });
+    if (count > 0 && static_cast<std::size_t>(count) < states.size())
+      return fits(placement, states[own]);
+  }
+  return std::nullopt;
+}
+
+// The states of the assemblies that the shaded views show, by the name of the
+// view. Shaded views store their state in the order of their IDs, and a view
+// that hides components has a state of its own. Leaves out the assemblies whose
+// number of states is another one than that of the views, unless there is only
+// one state, and those where a size or a configuration contradicts the order.
+// `views` have the order of their IDs and are neither details nor sections.
+std::map<std::string, ShownState> FindShownStates(
+    std::span<const ShadedView> views, std::span<const FaceTessellation> faces,
+    std::span<const DrawingComponent> components) {
+  std::map<std::string_view, std::vector<AssemblyState>> assemblies;
+  for (AssemblyState& state : GroupComponents(components))
+    assemblies[state.name].push_back(std::move(state));
+  std::map<std::string, ShownState> shown;
+  for (const auto& [name, states] : assemblies) {
+    std::vector<const ShadedView*> own_views;
+    for (const ShadedView& view : views) {
+      if (view.document == name) own_views.push_back(&view);
+    }
+    const bool is_only_state = states.size() == 1u;
+    if (own_views.empty() ||
+        (!is_only_state && own_views.size() != states.size()))
+      continue;
+    std::vector<std::vector<FaceTessellation>> placed;
+    for (const AssemblyState& state : states)
+      placed.push_back(PlaceFaces(state.components, faces, components));
+    bool is_proved = is_only_state;
+    bool is_contradicted = false;
+    for (std::size_t index = 0u; !is_only_state && index < states.size();
+         ++index) {
+      const ShadedView& view = *own_views[index];
+      const std::string& stored =
+          states[index].components.front()->top_configuration;
+      if (!stored.empty() && !view.configuration.empty()) {
+        is_contradicted |= stored != view.configuration;
+        is_proved = true;
+      }
+      if (view.cropped) continue;
+      if (const auto confirms = ConfirmsState(*view.placement, placed, index)) {
+        is_contradicted |= !*confirms;
+        is_proved = true;
+      }
+    }
+    if (is_contradicted) continue;
+    for (std::size_t index = 0u; index < own_views.size(); ++index)
+      shown[own_views[index]->placement->name] = {
+          placed[is_only_state ? 0u : index], is_proved, is_only_state};
+  }
+  return shown;
 }
 
 // The boxes of the components of an assembly, by the component of the assembly
@@ -4047,9 +4158,14 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     const auto cropped = internal::ClipCroppedViews(outlines, placements);
     for (std::size_t index = 0u; index < placements.size(); ++index) {
       DrawingViewPlacement &placement = placements[index];
-      auto outline = cropped[index]
-                         ? cropped[index]
-                         : internal::ClipToOutline(outlines, placement);
+      auto outline = cropped[index];
+      const auto view_id = internal::FindViewId(definition, placement);
+      if (const auto* own =
+              view_id ? internal::FindOutlineOfView(outlines, *view_id)
+                      : nullptr;
+          own != nullptr && !outline)
+        outline = internal::ClipToOwnOutline(*own, placement);
+      if (!outline) outline = internal::ClipToOutline(outlines, placement);
       if (!outline)
         outline =
             internal::ClipToOutlineAroundModel(outlines, placements, placement);
@@ -4184,9 +4300,35 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
     std::size_t hatch_line = 0;
   };
   const internal::ViewDocuments view_documents(definition);
+  const auto find_shown_states = [&] {
+    std::vector<std::pair<uint32_t, ShadedView>> views;
+    for (const DrawingViewPlacement& view : placements) {
+      const auto id = internal::FindViewId(definition, view);
+      const auto outlined = outlined_views.find(view.name);
+      const bool is_outlined = outlined != outlined_views.end();
+      // The mode of an exploded view is not always readable.
+      if (!id || (is_outlined && !outlined->second.cropped) ||
+          view.display_mode.value_or(DrawingDisplayMode::kShaded) !=
+              DrawingDisplayMode::kShaded ||
+          ShowsSectionAssembly(definition, view))
+        continue;
+      const std::string file = view_documents.FindFile(view);
+      views.emplace_back(
+          *id, ShadedView{&view, file.substr(0u, file.rfind('.')),
+                          ValueOfView(keyword_views->configurations, view),
+                          is_outlined});
+    }
+    std::stable_sort(
+        views.begin(), views.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<ShadedView> ordered;
+    for (auto& [id, view] : views) ordered.push_back(std::move(view));
+    return FindShownStates(ordered, face_tessellations, components);
+  };
+  std::optional<std::map<std::string, ShownState>> shown_states;
   // Where the entities of each view in `sheet.views` begin, then the end.
   std::vector<ViewStart> view_starts;
-  for (const auto &[placement, whole] : placed_views) {
+  for (auto& [placement, whole] : placed_views) {
     if (sheet_object_range &&
         (placement.source_offset < sheet_object_range->first ||
          placement.source_offset >= sheet_object_range->second)) {
@@ -4287,7 +4429,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
         std::vector<FaceTessellation> cropped = FacesOfOnlyState(
             face_tessellations, components,
             std::string_view(file).substr(0u, file.rfind('.')));
-        if (SurroundClipBounds(placement, cropped))
+        if (cropped.empty())
+          cropped = FacesOfOnlyPart(
+              face_tessellations, components,
+              std::string_view(file).substr(0u, file.rfind('.')));
+        if (ReachClipBounds(placement, cropped))
           model_faces = std::move(cropped);
       }
       // The rectangle can be larger than the model: it also includes the
@@ -4313,6 +4459,36 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
           HidesParts(definition, placements, placement,
                      keyword_views->documents, keyword_views->configurations))
         model_faces.clear();
+      if (model_faces.empty() && !has_edges &&
+          placement.display_mode.value_or(DrawingDisplayMode::kShaded) ==
+              DrawingDisplayMode::kShaded) {
+        if (!shown_states) shown_states = find_shown_states();
+        const DrawingViewPlacement* parent = find_enlarged(placement);
+        const DrawingViewPlacement& owner =
+            parent != nullptr ? *parent : placement;
+        const auto shown = shown_states->find(owner.name);
+        // A view that hides parts of the only state does not tell which ones.
+        if (shown != shown_states->end() &&
+            !(shown->second.is_only_state &&
+              HidesParts(definition, placements, owner,
+                         keyword_views->documents,
+                         keyword_views->configurations)) &&
+            (outlined != outlined_views.end()
+                 ? ReachClipBounds(placement, shown->second.faces)
+                 : FitClipBounds(*whole_view, shown->second.faces))) {
+          model_faces = shown->second.faces;
+          placement.display_mode = DrawingDisplayMode::kShaded;
+          if (!shown->second.is_proved)
+            report(sheet.views_matched_by_order, placement.name);
+        } else if (outlined == outlined_views.end()) {
+          const std::string file = view_documents.FindFile(placement);
+          std::vector<FaceTessellation> part = FacesOfOnlyPart(
+              face_tessellations, components,
+              std::string_view(file).substr(0u, file.rfind('.')));
+          if (placement.display_mode && FitClipBounds(*whole_view, part))
+            model_faces = std::move(part);
+        }
+      }
       if (model_faces.empty() && !has_edges) {
         report(sheet.views_without_edges, placement.name);
         continue;

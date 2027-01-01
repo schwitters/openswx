@@ -323,11 +323,12 @@ TEST(DrawingDetailOutlineTest, FindsOutlineAroundWholeModel) {
 }
 
 /// Adds the rotation of the sketch, which precedes the class of an outline.
-void AppendRotation(Bytes& data, std::initializer_list<double> rotation) {
-  constexpr std::size_t kBytesBehind = 63u;
+void AppendRotation(Bytes& data, std::initializer_list<double> rotation,
+                    bool old = false) {
+  const std::size_t bytes_behind = old ? 59u : 63u;
   Append(data, {1});
   AppendNumbers(data, rotation);
-  data.resize(data.size() + kBytesBehind, 0u);
+  data.resize(data.size() + bytes_behind, 0u);
 }
 
 TEST(DrawingDetailOutlineTest, ReadsRotationOfSketch) {
@@ -344,12 +345,17 @@ TEST(DrawingDetailOutlineTest, ReadsRotationOfSketch) {
   AppendOutline(data, false, 4, {3, 3}, {3.25, 3});
   AppendNumbers(data, {2.75, 3.125, 3.25, 2.875});
   AppendOutline(data, false, 4, {3, 3}, {3.25, 3});
+  // Old versions store it closer to the outline.
+  AppendNumbers(data, {2.75, 3.125, 3.25, 2.875});
+  AppendRotation(data, {0, 1, 0, -1, 0, 0, 0, 0, 1}, true);
+  AppendOutline(data, false, 4, {3, 3}, {3.25, 3}, true);
   const auto outlines = ReadDetailOutlines(data);
-  ASSERT_EQ(outlines.size(), 4u);
+  ASSERT_EQ(outlines.size(), 5u);
   EXPECT_EQ(outlines[0].rotation, turn);
   EXPECT_EQ(outlines[1].rotation, turn);
   EXPECT_EQ(outlines[2].rotation, std::nullopt);
   EXPECT_EQ(outlines[3].rotation, std::nullopt);
+  EXPECT_EQ(outlines[4].rotation, turn);
 }
 
 TEST(DrawingDetailOutlineTest, TurnsOutlineOfRotatedSketch) {
@@ -360,9 +366,9 @@ TEST(DrawingDetailOutlineTest, TurnsOutlineOfRotatedSketch) {
   outline.cropped = true;
   outline.offset = 100;
   const auto crop = [&](std::array<double, 9> model_to_view,
-                        std::array<double, 9> rotation) {
-    std::vector<DrawingViewPlacement> views = {
-        Placement({{0.3, 0.1}, {0.8, 0.6}})};
+                        std::array<double, 9> rotation,
+                        Rect2 clip = {{0.3, 0.1}, {0.8, 0.6}}) {
+    std::vector<DrawingViewPlacement> views = {Placement(clip)};
     views[0].name_offset = 50;
     std::copy(model_to_view.begin(), model_to_view.end(),
               views[0].model_to_view.begin());
@@ -383,9 +389,73 @@ TEST(DrawingDetailOutlineTest, TurnsOutlineOfRotatedSketch) {
   // A quarter turn against the view, and one against the model.
   expect(crop(side, {0, 1, 0, -1, 0, 0, 0, 0, 1}), turned);
   expect(crop(side, {0, 0, 1, 0, 1, 0, -1, 0, 0}), turned);
-  // The sketch has the rotation of the view, and one that is not known.
+  // Another angle. The view ends around the turned rectangle.
+  expect(crop(side, {0.6, 0.8, 0, -0.8, 0.6, 0, 0, 0, 1},
+              {{0.42, 0.3}, {0.54, 0.42}}),
+         {{0.43, 0.305}, {0.53, 0.415}});
+  // The sketch has the rotation of the view, and one into another plane.
   expect(crop(side, side), kept);
-  expect(crop(side, {0.6, 0.8, 0, -0.8, 0.6, 0, 0, 0, 1}), kept);
+  expect(crop(side, {1, 0, 0, 0, 0.6, 0.8, 0, -0.8, 0.6}), kept);
+}
+
+TEST(DrawingDetailOutlineTest, FindsOutlineByTheNumberOfTheView) {
+  Bytes data;
+  constexpr uint8_t kNumber = 70;
+  AppendNumbers(data, {1, 2});
+  AppendOutline(data, true, 1, {1, 2}, {1.5, 2});
+  // The number is behind the name of the outline.
+  constexpr std::array<uint8_t, 6> kName = {0xFF, 0xFE, 0xFF, 1, 'D', 0};
+  const auto name =
+      std::search(data.begin(), data.end(), kName.begin(), kName.end());
+  ASSERT_NE(name, data.end());
+  *(name + kName.size() + 8) = kNumber;
+  auto outlines = ReadDetailOutlines(data);
+  ASSERT_EQ(outlines.size(), 1u);
+  EXPECT_EQ(outlines[0].id, kNumber);
+
+  EXPECT_EQ(FindOutlineOfView(outlines, kNumber + 1u), &outlines[0]);
+  EXPECT_EQ(FindOutlineOfView(outlines, kNumber + 3u), &outlines[0]);
+  for (const uint32_t view :
+       {kNumber - 1u, kNumber + 0u, kNumber + 2u, kNumber + 4u})
+    EXPECT_EQ(FindOutlineOfView(outlines, view), nullptr) << view;
+  // Two outlines are possible.
+  outlines.push_back(outlines[0]);
+  outlines[1].id = kNumber + 2u;
+  EXPECT_EQ(FindOutlineOfView(outlines, kNumber + 3u), nullptr);
+  // The outline of a cropped view belongs to the view that contains it.
+  outlines[1].cropped = true;
+  EXPECT_EQ(FindOutlineOfView(outlines, kNumber + 3u), &outlines[0]);
+}
+
+TEST(DrawingDetailOutlineTest, ClipsDetailToItsOwnOutline) {
+  DetailOutline outline{true, {1, 0}, 0.5, 0.5};
+  // The model ends before the outline on the left and beyond it on the right.
+  auto view = Placement({{0.58, 0.22}, {0.69, 0.33}});
+  ASSERT_TRUE(ClipToOwnOutline(outline, view));
+  EXPECT_TRUE(view.round_clip);
+  EXPECT_NEAR(view.clip_bounds.min.x, 0.55, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.x, 0.65, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.y, 0.30, 1e-12);
+
+  // The view is elsewhere.
+  view = Placement({{0.1, 0.22}, {0.2, 0.33}});
+  EXPECT_FALSE(ClipToOwnOutline(outline, view));
+  EXPECT_EQ(view.clip_bounds.min.x, 0.1);
+  // The place in a broken view is not that of the model.
+  view = Placement({{0.58, 0.22}, {0.69, 0.33}});
+  outline.in_broken_view = true;
+  EXPECT_FALSE(ClipToOwnOutline(outline, view));
+  EXPECT_FALSE(view.round_clip);
+
+  // The corners of a turned rectangle limit the view.
+  outline = {false, {1, 0}, 0.5, 0.25};
+  outline.rotation = {0.6, 0.8, 0, -0.8, 0.6, 0, 0, 0, 1};
+  view = Placement({{0.5, 0.1}, {0.6, 0.2}});
+  view.model_to_view = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  ASSERT_TRUE(ClipToOwnOutline(outline, view));
+  EXPECT_EQ(view.clip_polygon.size(), 4u);
+  EXPECT_NEAR(view.clip_bounds.min.x, 0.51, 1e-12);
+  EXPECT_NEAR(view.clip_bounds.max.y, 0.225, 1e-12);
 }
 
 TEST(DrawingDetailOutlineTest, KeepsViewWithoutOutlineOfItsOwn) {

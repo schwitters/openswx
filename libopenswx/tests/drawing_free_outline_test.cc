@@ -96,6 +96,34 @@ TEST(DrawingFreeOutlineTest, FollowsLinesInTheirOrder) {
   ExpectStep(FindLineLoop(sketch, kStepLines, kStepCenter, {3, 4}));
 }
 
+TEST(DrawingFreeOutlineTest, KeepsSlantedSideOfQuadrilateral) {
+  // Two of the corners are opposite ones of a rectangle with the same center.
+  const auto read = [](Vec2 upper_right) {
+    Bytes data;
+    for (const Vec2 point : {Vec2{1, 1}, Vec2{5, 1}, upper_right, Vec2{1, 3}})
+      AppendPoint(data, point);
+    for (int line = 0; line < 4; ++line) AppendLine(data, line, (line + 1) % 4);
+    constexpr std::string_view kClass = "moDetailCircle_c";
+    Append(data, {0xFF, 0xFF, 1, 0, static_cast<int>(kClass.size()), 0});
+    data.insert(data.end(), kClass.begin(), kClass.end());
+    Append(data, {0x12, 0x82, 0xFF, 0xFE, 0xFF, 1, 'D', 0});
+    data.resize(data.size() + 280u, 0u);
+    Append(data, {4, 0});
+    for (int line = 0; line < 4; ++line)
+      Append(data, {0x73, 0x82, line, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0});
+    AppendNumbers(data, {3, 2, 0, 5, 2, 0});
+    return ReadDetailOutlines(data);
+  };
+  const auto rectangle = read({5, 3});
+  ASSERT_EQ(rectangle.size(), 1u);
+  EXPECT_TRUE(rectangle[0].corners.empty());
+  EXPECT_EQ(rectangle[0].half_height, 1.0);
+  const auto slanted = read({4, 3});
+  ASSERT_EQ(slanted.size(), 1u);
+  ASSERT_EQ(slanted[0].corners.size(), 4u);
+  EXPECT_EQ(slanted[0].corners[2].x, 1.0);
+}
+
 TEST(DrawingFreeOutlineTest, FindsPointsBehindThoseOfAnotherSketch) {
   Bytes sketch;
   AppendPoint(sketch, {7, 8});

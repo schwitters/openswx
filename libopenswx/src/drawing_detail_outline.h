@@ -43,6 +43,8 @@ struct DetailOutline {
   /// Offset in Contents/Definition. The view that contains the outline precedes
   /// it: the one that is cropped, or the parent of the detail view.
   uint64_t offset = 0;
+  /// The number of the outline among the objects of the drawing.
+  uint32_t id = 0;
   /// The corners of an outline that is neither a circle nor a rectangle,
   /// relative to `center`. The rectangle around a spline is only roughly that
   /// of the other members.
@@ -68,6 +70,19 @@ void MarkOutlinesInBrokenViews(std::span<DetailOutline> outlines,
 std::vector<std::optional<DetailOutline>> ClipCroppedViews(
     std::span<const DetailOutline> outlines,
     std::span<DrawingViewPlacement> placements);
+
+/// Returns the outline of the detail view with the number `view_id`, or nothing
+/// if there is not exactly one. SolidWorks numbers a detail view directly after
+/// its outline, or after two more objects.
+[[nodiscard]] const DetailOutline* FindOutlineOfView(
+    std::span<const DetailOutline> outlines, uint32_t view_id);
+
+/// Limits the clip rectangle of a detail view to this outline of it. The
+/// rectangle can end elsewhere on every side, because it surrounds the part of
+/// the model. Does nothing if both are apart, or if the outline is in a broken
+/// view.
+std::optional<DetailOutline> ClipToOwnOutline(const DetailOutline& outline,
+                                              DrawingViewPlacement& detail);
 
 /// Limits the clip rectangle of a view to its outline. This is the one whose
 /// margin contains the rectangle and nearly ends with it on at least one side.

@@ -32,6 +32,11 @@ uint16_t ReadU16(std::span<const uint8_t> data, std::size_t offset) {
   return static_cast<uint16_t>(data[offset] | data[offset + 1u] << 8u);
 }
 
+uint32_t ReadU32(std::span<const uint8_t> data, std::size_t offset) {
+  return ReadU16(data, offset) |
+         static_cast<uint32_t>(ReadU16(data, offset + 2u)) << 16u;
+}
+
 double ReadF64(std::span<const uint8_t> data, std::size_t offset) {
   uint64_t bits = 0u;
   for (std::size_t byte = 8u; byte-- > 0u;)
@@ -259,15 +264,31 @@ void ClipToShape(const DetailOutline& outline,
          placement.center.y + placement.scale * (outline.center.y + corner.y)});
 }
 
+// Whether all corners are those of a rectangle along the axes of the sketch.
+bool IsRectangle(const DetailOutline& outline) {
+  constexpr double kToleranceM = 1e-6;
+  const Rect2 bounds = BoundsOf(outline.corners);
+  const auto is_either = [](double value, double a, double b) {
+    return std::abs(value - a) < kToleranceM ||
+           std::abs(value - b) < kToleranceM;
+  };
+  return std::all_of(outline.corners.begin(), outline.corners.end(),
+                     [&](Vec2 corner) {
+                       return is_either(corner.x, bounds.min.x, bounds.max.x) &&
+                              is_either(corner.y, bounds.min.y, bounds.max.y);
+                     });
+}
+
 std::optional<DetailOutline> FindOutline(std::span<const uint8_t> sketch,
                                          const Shape& shape) {
   // Coordinates at a wrong position can be nearly zero.
   constexpr double kMinimumRadiusM = 1e-6;
   if (shape.entities.size() != 1u) {
-    if (shape.entities.size() == 4u) {
+    auto loop = FindFreeOutline(sketch, shape);
+    if (shape.entities.size() == 4u && (!loop || IsRectangle(*loop))) {
       if (auto rectangle = FindRectangle(sketch, shape)) return rectangle;
     }
-    return FindFreeOutline(sketch, shape);
+    return loop;
   }
   const double radius = std::hypot(shape.border.x - shape.center.x,
                                    shape.border.y - shape.center.y);
@@ -447,19 +468,14 @@ std::optional<DetailOutline> FindInBrokenView(
   return found;
 }
 
-// Reads the rotation of the sketch, which precedes the class of the outline. A
-// mark tells whether there is one.
-std::optional<std::array<double, 9>> ReadRotation(
-    std::span<const uint8_t> definition, std::size_t outline_class) {
-  constexpr std::size_t kDistance = 135u;
+// Reads a rotation behind the mark that tells whether there is one.
+std::optional<std::array<double, 9>> ReadMarkedRotation(
+    std::span<const uint8_t> data, std::size_t offset) {
   constexpr double kTolerance = 1e-9;
-  if (outline_class <= kDistance ||
-      definition[outline_class - kDistance - 1u] != 1u)
-    return std::nullopt;
+  if (data[offset] != 1u) return std::nullopt;
   std::array<double, 9> rotation{};
   for (std::size_t index = 0; index < rotation.size(); ++index)
-    rotation[index] =
-        ReadF64(definition, outline_class - kDistance + index * sizeof(double));
+    rotation[index] = ReadF64(data, offset + 1u + index * sizeof(double));
   for (std::size_t row = 0; row < rotation.size(); row += 3u) {
     const double length =
         std::hypot(rotation[row], rotation[row + 1u], rotation[row + 2u]);
@@ -468,7 +484,28 @@ std::optional<std::array<double, 9>> ReadRotation(
   return rotation;
 }
 
-// The outline as the view shows it. Only quarter turns are known.
+// Reads the rotation of the sketch, which precedes the class of the outline.
+std::optional<std::array<double, 9>> ReadRotation(
+    std::span<const uint8_t> definition, std::size_t outline_class) {
+  // From the mark to the class. Up to about version 8000, it is shorter.
+  for (const std::size_t distance : {136u, 132u}) {
+    if (outline_class < distance) continue;
+    if (const auto rotation =
+            ReadMarkedRotation(definition, outline_class - distance))
+      return rotation;
+  }
+  return std::nullopt;
+}
+
+// Gives a rectangle corners, so that it can be turned by any angle.
+void AddCorners(DetailOutline& outline) {
+  if (outline.round || !outline.corners.empty()) return;
+  const double x = outline.half_width;
+  const double y = outline.half_height;
+  outline.corners = {{-x, -y}, {x, -y}, {x, y}, {-x, y}};
+}
+
+// The outline as the view shows it.
 DetailOutline TurnToView(DetailOutline outline,
                          const DrawingViewPlacement& placement) {
   constexpr double kTolerance = 1e-6;
@@ -486,7 +523,8 @@ DetailOutline TurnToView(DetailOutline outline,
     const double sine = turn[3];
     if (std::abs(turn[8] - 1.0) > kTolerance) continue;
     const bool is_quarter = std::abs(cosine) < kTolerance;
-    if (!is_quarter && std::abs(sine) > kTolerance) return outline;
+    const bool is_free = !is_quarter && std::abs(sine) > kTolerance;
+    if (is_free) AddCorners(outline);
     const auto rotate = [&](const Vec2& point) {
       return Vec2{cosine * point.x - sine * point.y,
                   sine * point.x + cosine * point.y};
@@ -494,6 +532,11 @@ DetailOutline TurnToView(DetailOutline outline,
     outline.center = rotate(outline.center);
     for (Vec2& corner : outline.corners) corner = rotate(corner);
     if (is_quarter) std::swap(outline.half_width, outline.half_height);
+    if (is_free && !outline.corners.empty()) {
+      const Rect2 bounds = BoundsOf(outline.corners);
+      outline.half_width = (bounds.max.x - bounds.min.x) / 2.0;
+      outline.half_height = (bounds.max.y - bounds.min.y) / 2.0;
+    }
     return outline;
   }
   return outline;
@@ -520,6 +563,7 @@ std::vector<DetailOutline> ReadDetailOutlines(
   // Distances found in the files are up to 700 kB and 300 bytes.
   constexpr std::size_t kMaximumSketchBytes = 1u << 20;
   constexpr std::size_t kMaximumHeaderBytes = 512u;
+  constexpr std::size_t kIdAfterName = 8u;
   std::vector<DetailOutline> outlines;
   const auto found = std::search(definition.begin(), definition.end(),
                                  kClass.begin(), kClass.end());
@@ -554,6 +598,7 @@ std::vector<DetailOutline> ReadDetailOutlines(
         if (auto outline = FindOutline(sketch, *shape)) {
           outline->cropped = shape->cropped;
           outline->offset = offset;
+          outline->id = ReadU32(definition, header + kIdAfterName);
           outline->rotation = ReadRotation(
               definition,
               offset - (offset == first ? kClassHeaderBytes + kClass.size()
@@ -641,6 +686,33 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
       clip = BoundsOf(placements[index].clip_polygon);
   }
   return found;
+}
+
+const DetailOutline* FindOutlineOfView(std::span<const DetailOutline> outlines,
+                                       uint32_t view_id) {
+  const DetailOutline* found = nullptr;
+  for (const DetailOutline& outline : outlines) {
+    if (outline.cropped ||
+        (view_id != outline.id + 1u && view_id != outline.id + 3u))
+      continue;
+    if (found != nullptr) return nullptr;
+    found = &outline;
+  }
+  return found;
+}
+
+std::optional<DetailOutline> ClipToOwnOutline(const DetailOutline& outline,
+                                              DrawingViewPlacement& detail) {
+  if (outline.in_broken_view) return std::nullopt;
+  const Rect2& clip = detail.clip_bounds;
+  DetailOutline turned = TurnToView(outline, detail);
+  const Rect2 bounds = OutlineBounds(turned, detail);
+  if (bounds.min.x >= clip.max.x || bounds.max.x <= clip.min.x ||
+      bounds.min.y >= clip.max.y || bounds.max.y <= clip.min.y)
+    return std::nullopt;
+  detail.clip_bounds = bounds;
+  ClipToShape(turned, detail);
+  return turned;
 }
 
 std::optional<DetailOutline> ClipToOutline(

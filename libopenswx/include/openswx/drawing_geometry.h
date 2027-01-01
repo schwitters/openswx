@@ -327,7 +327,9 @@ struct DrawingSheetGeometry {
   std::vector<std::string> views_without_edges;
   /// Views with the same direction, scale and bounds as another one. Their
   /// edges were assigned in the order of the views, which is nearly always
-  /// right, but the file does not confirm it.
+  /// right, but the file does not confirm it. The same applies to shaded views
+  /// of an assembly that is stored in several states. Such a view can show
+  /// components that are hidden in it.
   std::vector<std::string> views_matched_by_order;
   /// Names of the symbols in texts that are missing from `entities`, because
   /// their shape is not known.
