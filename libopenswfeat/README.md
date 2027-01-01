@@ -160,7 +160,9 @@ next feature of the tree. These features are read, too, and put at this place. I
 numbers do not fit to exactly one feature each, the features without a place are left out
 and reported.
 
-The stream begins with the number of its first class (u32) and a u16. Files up to
+The stream begins with the number of its first class (u32) and the number of entries
+(u16). The first entries can be features that are stored elsewhere, each with its number
+(u16), which is less than that of the first class. Files up to
 SolidWorks 2014 lack the number. All numbers are then tried, and what fits with one
 of them counts as possible. As a test, the number was hidden in 2024 streams that have
 it. In 1930 of them the right class was always among the possible ones, though fewer
@@ -1281,7 +1283,7 @@ of the hole:
 
 | Contents |
 | --- |
-| at least 18 zeros |
+| at least 18 zeros, or 14 if a text is in front of them |
 | u32, end condition as in `swEndConditions_e` |
 | the reference to what the hole reaches: `moSingleFaceRef_w`, `moPointRef_w` or none |
 | f64, a length |

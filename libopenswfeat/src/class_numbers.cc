@@ -23,6 +23,21 @@ bool IsNameCharacter(uint8_t c) {
   return IsLetter(c) || (c >= '0' && c <= '9') || c == '_';
 }
 
+// Whether the list at the start of the stream begins with objects that another
+// stream has stored already. They take no numbers.
+//
+// @param begin Of the first class.
+// @param first The number of the first class.
+bool HasOnlyStoredObjects(std::span<const uint8_t> data, std::size_t begin,
+                          uint32_t first) {
+  if (begin < kFirstClass || (begin - kFirstClass) % kTagSize != 0)
+    return false;
+  for (std::size_t at = kFirstClass; at < begin; at += kTagSize)
+    if (const uint32_t number = U16At(data, at); number == 0 || number >= first)
+      return false;
+  return true;
+}
+
 class ClassNumbers {
  public:
   ClassNumbers(std::span<const uint8_t> data,
@@ -381,13 +396,12 @@ ResolvedClasses ResolveClassNumbers(
     const std::vector<KnownObject>& objects, const AllowedClasses& allowed) {
   if (declarations.empty()) return {};
   ClassNumbers numbers(data, declarations, objects, allowed);
-  if (declarations.front().begin == kFirstClass) {
-    const int64_t first = U32At(data, 0);
-    return numbers.Resolve({first, first});
-  }
-  if (declarations.front().begin == kFirstClassWithoutNumber)
-    return numbers.ResolveWithoutStart();
-  return {};
+  const std::size_t begin = declarations.front().begin;
+  if (begin == kFirstClassWithoutNumber) return numbers.ResolveWithoutStart();
+  if (begin < kFirstClass) return {};
+  const uint32_t first = U32At(data, 0);
+  if (!HasOnlyStoredObjects(data, begin, first)) return {};
+  return numbers.Resolve({first, first});
 }
 
 ResolvedClasses ResolveConfigurationClasses(

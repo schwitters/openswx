@@ -22,6 +22,9 @@
 // searched backwards from the names. The end is only certain if there is one
 // candidate.
 //
+// Some holes have an entry with a text in front of the zeros. Then there are
+// only 14 of them.
+//
 // In an assembly, the components that the hole can change are in front of the
 // end, see affected_component_stream.h. The last two fields of them are part of
 // the 18 zeros, but they are one if the components are selected and if their
@@ -68,10 +71,18 @@ bool HasNamesAt(std::span<const uint8_t> data, std::size_t at) {
 
 // Whether an end condition is stored at `at`.
 //
+// @param text_end Where the last text in front of it ends.
 // @param has_components Whether components can be in front of it.
 bool HasEndAt(std::span<const uint8_t> data, std::size_t at,
-              bool has_components) {
+              std::size_t text_end, bool has_components) {
   constexpr std::size_t kZerosBefore = 18, kOptions = 2, kOptionSize = 4;
+  constexpr std::size_t kZerosBehindText = 14;
+  if (at == text_end + kZerosBehindText) {
+    Cursor in(data, text_end);
+    in.Zeros(kZerosBehindText);
+    const uint32_t end = in.U32();
+    return in.ok() && end <= kMaxCondition;
+  }
   if (at < kZerosBefore) return false;
   Cursor in(data, at - kZerosBefore);
   const uint32_t max_option = has_components ? 1 : 0;
@@ -136,7 +147,7 @@ void FindEnds(std::span<const uint8_t> data,
       const auto& range = classes.ranges[index];
       if (number < range.low || number > range.high) continue;
     }
-    if (HasEndAt(data, at - kEndSize, has_components) &&
+    if (HasEndAt(data, at - kEndSize, begin, has_components) &&
         HasReferenceAt(data, fields, class_name, has_components))
       result.insert(at - kEndSize);
   }
@@ -183,7 +194,7 @@ std::optional<StoredHole> ReadHole(
       FindEnds(data, declarations, classes, class_name, search_begin, length_at,
                has_components, ends);
     const std::size_t without_reference = length_at - kTagSize - kEndSize;
-    if (HasEndAt(data, without_reference, has_components) &&
+    if (HasEndAt(data, without_reference, search_begin, has_components) &&
         U16At(data, length_at - kTagSize) == 0)
       ends.insert(without_reference);
     if (ends.size() != 1) return {};

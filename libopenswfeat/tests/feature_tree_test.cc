@@ -64,6 +64,30 @@ TEST(FeatureStreamTest, FindsTheClassesOfLaterFeatures) {
                                       "moExtrusion_c"}));
 }
 
+// The list of features can begin with some that another stream has stored.
+TEST(FeatureStreamTest, FindsTheClassesBehindStoredObjects) {
+  constexpr std::size_t kBegin = 6;  // of the first class
+  const auto has_class = [](const std::vector<uint32_t>& stored) {
+    FeatureWriter in;
+    in.Feature("moSensorFolder_c", 22, "Sensors");
+    in.Feature("moRefPlane_c", 3, "Front");
+    in.Feature("moRefPlane_c", 4, "Top");
+    Bytes objects;
+    for (const uint32_t number : stored) AppendU16(objects, number);
+    in.out.insert(in.out.begin() + kBegin, objects.begin(), objects.end());
+    const auto stream = internal::ReadFeatureStream(in.out);
+    if (!stream || stream->features.size() != 3) {
+      ADD_FAILURE() << "The stream must have a folder and two planes";
+      return false;
+    }
+    return stream->features[2].class_name == "moRefPlane_c";
+  };
+  EXPECT_TRUE(has_class({1}));
+  EXPECT_TRUE(has_class({5, kStart - 1}));
+  EXPECT_FALSE(has_class({0}));
+  EXPECT_FALSE(has_class({5, kStart}));
+}
+
 TEST(FeatureStreamTest, ReadsLongClassNumbers) {
   FeatureWriter in(0x9000);
   in.Feature("moSensorFolder_c", 22, "Sensors");

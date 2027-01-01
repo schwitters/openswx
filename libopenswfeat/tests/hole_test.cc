@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "feature_stream.h"
@@ -98,6 +99,26 @@ TEST(HoleTest, NeedsZerosNamesAndKnownFields) {
     ASSERT_TRUE(stream);
     EXPECT_FALSE(stream->features.at(1).hole);
     EXPECT_EQ(stream->unreadable_holes, 1);
+  }
+}
+
+TEST(HoleTest, CanHaveATextInFrontOfTheEnd) {
+  for (const auto& [zeros, is_readable] :
+       {std::pair{std::size_t{14}, true}, {18, true}, {12, false}}) {
+    for (const auto reference :
+         {StoredReference::kNone, StoredReference::kFace}) {
+      auto in = Start();
+      in.Feature(kHole, 30, "Hole");
+      in.Hole({.end = 1,
+               .reference = reference,
+               .zeros = zeros,
+               .text_in_front = "0A1B2C3D"});
+      const auto stream = internal::ReadFeatureStream(in.out);
+      ASSERT_TRUE(stream);
+      EXPECT_EQ(stream->features.at(1).hole.has_value(), is_readable) << zeros;
+      if (is_readable)
+        EXPECT_EQ(stream->features.at(1).hole, Hole{EndCondition::kThroughAll});
+    }
   }
 }
 

@@ -589,6 +589,8 @@ struct StoredHole {
   std::optional<std::pair<uint32_t, uint32_t>> options = {};
   /// Size of the packed shape in the reference.
   std::size_t packed_size = 0;
+  /// Of an entry that some holes have in front of the zeros.
+  std::string text_in_front = {};
 };
 
 class HoleWriter : public ExtrusionWriter {
@@ -602,6 +604,7 @@ class HoleWriter : public ExtrusionWriter {
       AppendU32(out, hole.options->second);
       AppendZeros(out, 10);
     } else {
+      if (!hole.text_in_front.empty()) AppendText(out, hole.text_in_front);
       AppendZeros(out, hole.zeros);
     }
     AppendU32(out, hole.end);
