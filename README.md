@@ -618,11 +618,11 @@ in metres or radians, and `faces`, `edges`, `vertices`, `silhouettes`, `sketch_g
 tells why an annotation has none: it has no number, its number is missing or ambiguous
 in the drawing, several sketches could have the dimension, or its references are not
 read. A symbol that stands free on the sheet is `not attached`. One that is attached to
-a dimension has `no references`. Most symbols refer to an edge, and the drawing does not
-say which of its two faces is meant.
+a dimension has this as `dimension`, with its `name`, `value` and references. Most other
+symbols refer to an edge, and the drawing does not say which of its two faces is meant.
 
 SolidWorks stores this only in some drawings, 713 of 2,400 sample drawings; `stored`
-is false for the others. In 521 sample drawings with it, 9,805 of 12,955 dimensions are
+is false for the others. In 521 sample drawings with it, 10,244 of 12,955 dimensions are
 linked. `unreadable` is the number of records that are not understood, and a geometric
 tolerance whose symbol is not known has the characteristic `unknown`. The texts of a
 surface finish symbol have the names of their fields in SolidWorks. Drawings often

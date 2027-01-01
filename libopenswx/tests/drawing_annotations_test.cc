@@ -532,12 +532,84 @@ TEST_F(SketchLinkTest, NeedsNameValueAndLink) {
   EXPECT_EQ(Link({"D2"}), std::vector{kNone});
   references_[0].value = 0.5;
   EXPECT_EQ(Link({"D1"}), std::vector{Linked(0)});
+  AddStored("D1", 0.5, 200);
+  EXPECT_EQ(Link({"D1"}), std::vector{kAmbiguous});
   for (const auto& [sketch, dimension] :
        {std::pair{0, 1}, std::pair{40, 0}, std::pair{0x7fff, 1}}) {
     definition_.clear();
     AddHead(1, static_cast<uint16_t>(sketch), static_cast<uint16_t>(dimension));
     EXPECT_EQ(Link({"D1"}), std::vector{kNone}) << sketch << ", " << dimension;
   }
+}
+
+// Dimensions whose numbers do not lead to their references.
+class RemainingLinkTest : public testing::Test {
+ protected:
+  void AddStored(std::string_view name, double value) {
+    DimensionReferences stored;
+    stored.name = name;
+    stored.value = value;
+    stored.source_offset = 10 * references_.size();
+    references_.push_back(std::move(stored));
+  }
+  void AddShown(std::string_view name, double value) {
+    DimensionAnnotation content;
+    content.name = name;
+    content.values.emplace_back().value = value;
+    DrawingAnnotation annotation;
+    annotation.content = std::move(content);
+    annotations_.push_back(std::move(annotation));
+  }
+  std::vector<std::optional<std::size_t>> Link() {
+    LinkDimensionReferences({}, references_, annotations_);
+    std::vector<std::optional<std::size_t>> result;
+    for (const auto& annotation : annotations_) {
+      const auto expected = annotation.reference ? AnnotationLink::kLinked
+                                                 : AnnotationLink::kNoNumber;
+      EXPECT_EQ(annotation.link, expected);
+      result.push_back(annotation.reference);
+    }
+    return result;
+  }
+  using References = std::vector<std::optional<std::size_t>>;
+  std::vector<DimensionReferences> references_;
+  std::vector<DrawingAnnotation> annotations_;
+};
+
+TEST_F(RemainingLinkTest, FindsTheOnlyOneWithNameAndValue) {
+  AddStored("RD1", 0.5);
+  AddStored("RD1", -0.7);
+  AddStored("RD2", 0.5);
+  AddShown("RD1", 0.7);
+  AddShown("RD2", 0.5);
+  AddShown("RD2", 0.6);
+  EXPECT_EQ(Link(), (References{1, 2, std::nullopt}));
+}
+
+TEST_F(RemainingLinkTest, IgnoresSymbolsAtDimensions) {
+  AddStored("RD1", 0.5);
+  AddShown("RD1", 0.5);
+  for (const std::size_t reference : {0u, 99u}) {
+    DrawingAnnotation symbol;
+    symbol.content = SurfaceFinishAnnotation{};
+    symbol.reference = reference;
+    annotations_.push_back(symbol);
+  }
+  LinkDimensionReferences({}, references_, annotations_);
+  EXPECT_EQ(annotations_[0].reference, 0u);
+  EXPECT_EQ(annotations_[1].reference, 0u);
+}
+
+TEST_F(RemainingLinkTest, DoesNotChoose) {
+  // Two references for one annotation.
+  AddStored("RD1", 0.5);
+  AddStored("RD1", 0.5);
+  AddShown("RD1", 0.5);
+  // Two annotations for one reference.
+  AddStored("RD2", 0.5);
+  AddShown("RD2", 0.5);
+  AddShown("RD2", 0.5);
+  EXPECT_EQ(Link(), (References{std::nullopt, std::nullopt, std::nullopt}));
 }
 
 TEST_F(LinkTest, LeavesOtherAnnotationsAlone) {
@@ -580,15 +652,27 @@ class SymbolTest : public testing::Test {
     const test::Step end{{"moEndFaceSurfIdRep_c"}, 42, {0, 1}};
     test::AppendEdge(definition_, {{side, end}});
   }
-  DrawingAnnotation Link(uint32_t number = 12) const {
+  // A dimension as it is stored in a symbol.
+  DimensionReferences StoredAt(uint64_t offset) const {
+    DimensionReferences result;
+    result.name = "RD1";
+    result.source_offset = offset;
+    return result;
+  }
+  DrawingAnnotation Link(
+      uint32_t number = 12,
+      const std::vector<DimensionReferences>& references = {}) const {
     std::vector<DrawingAnnotation> annotations(1);
     annotations[0].number = number;
     annotations[0].content = SurfaceFinishAnnotation{};
-    const auto linked = LinkSymbols(definition_, 18000, annotations);
+    const auto linked =
+        LinkSymbols(definition_, 18000, references, annotations);
     EXPECT_TRUE(linked.ok()) << linked.error();
     const bool is_linked = annotations[0].link == AnnotationLink::kLinked;
     EXPECT_EQ(linked.value(), is_linked ? 1u : 0u);
-    EXPECT_EQ(annotations[0].attached_to.has_value(), is_linked);
+    EXPECT_EQ(
+        annotations[0].attached_to || annotations[0].reference.has_value(),
+        is_linked);
     return annotations[0];
   }
   Bytes definition_;
@@ -615,6 +699,44 @@ TEST_F(SymbolTest, FindsFreeSymbols) {
   AddName(1);
   AddFreePoint();
   EXPECT_EQ(Link().link, AnnotationLink::kNotAttached);
+}
+
+TEST_F(SymbolTest, NeedsAllPointsToBeFree) {
+  const auto add_points = [&](bool second_is_free) {
+    definition_.clear();
+    AppendHead(definition_, 12);
+    AddName(2);
+    for (const bool is_free : {true, second_is_free}) {
+      AppendU16(definition_, 0x8000 | 30);
+      AddPosition(0.1);
+      AddPosition(is_free ? 0.1 : 0.4);
+      AppendU32(definition_, 0);
+      AppendU32(definition_, 77);
+      test::AppendZeros(definition_, 47);
+    }
+  };
+  add_points(true);
+  EXPECT_EQ(Link().link, AnnotationLink::kNotAttached);
+  add_points(false);
+  EXPECT_EQ(Link().link, AnnotationLink::kNoReferences);
+}
+
+TEST_F(SymbolTest, FindsTheDimensionInThePoint) {
+  AddName(1, 20);
+  const auto begin = definition_.size();
+  AddModelPoint({"moDimPoint_c"}, 700);
+  const auto result = Link(12, {StoredAt(begin - 200), StoredAt(begin + 350)});
+  EXPECT_EQ(result.link, AnnotationLink::kLinked);
+  EXPECT_EQ(result.reference, 1u);
+  EXPECT_FALSE(result.attached_to);
+  // Too far away, and in the next annotation.
+  EXPECT_EQ(Link(12, {StoredAt(begin + 900)}).link,
+            AnnotationLink::kNoReferences);
+  definition_.resize(begin + 100);
+  AppendHead(definition_, 13);
+  definition_.resize(begin + 900);
+  EXPECT_EQ(Link(12, {StoredAt(begin + 350)}).link,
+            AnnotationLink::kNoReferences);
 }
 
 TEST_F(SymbolTest, NeedsTheSamePositionTwiceForFreeSymbols) {
@@ -671,14 +793,14 @@ TEST_F(SymbolTest, ReportsMissingNumbers) {
   EXPECT_EQ(Link().link, AnnotationLink::kAmbiguous);
   std::vector<DrawingAnnotation> annotations(2);
   annotations[0].content = DatumAnnotation{};
-  ASSERT_TRUE(LinkSymbols(definition_, 18000, annotations).ok());
+  ASSERT_TRUE(LinkSymbols(definition_, 18000, {}, annotations).ok());
   EXPECT_EQ(annotations[0].link, AnnotationLink::kNoNumber);
   // The second one is a dimension.
   EXPECT_EQ(annotations[1].link, AnnotationLink::kNotRead);
 }
 
 TEST_F(SymbolTest, RejectsOldVersions) {
-  EXPECT_FALSE(LinkSymbols(definition_, 9000, {}).ok());
+  EXPECT_FALSE(LinkSymbols(definition_, 9000, {}, {}).ok());
 }
 
 TEST(DrawingAnnotationsTest, NamesValues) {

@@ -1203,8 +1203,9 @@ std::vector<openswx::DimensionReferences> LinkAnnotations(
       continue;
     openswx::LinkDimensionReferences(stream.decoded_data, references.value(),
                                      annotations.annotations);
-    const auto symbols = openswx::LinkSymbols(
-        stream.decoded_data, document.version, annotations.annotations);
+    const auto symbols =
+        openswx::LinkSymbols(stream.decoded_data, document.version,
+                             references.value(), annotations.annotations);
     if (!symbols.ok()) out["references_error"] = symbols.error();
   }
   return std::move(references).value();
@@ -1244,8 +1245,15 @@ bool PrintDrawingAnnotations(const std::filesystem::path& path) {
     entry["link"] = openswx::ToString(annotation.link);
     if (annotation.reference) {
       const auto& reference = references[*annotation.reference];
-      AddText(entry, "view", reference.view);
-      AddReferences(entry, reference);
+      const bool is_dimension =
+          std::holds_alternative<openswx::DimensionAnnotation>(
+              annotation.content);
+      // A symbol does not refer to the edges of its dimension.
+      json at_dimension{{"name", reference.name}, {"value", reference.value}};
+      json& target = is_dimension ? entry : at_dimension;
+      AddText(target, "view", reference.view);
+      AddReferences(target, reference);
+      if (!is_dimension) entry["dimension"] = std::move(at_dimension);
     }
     if (annotation.attached_to)
       AddModelReferences(entry, *annotation.attached_to);

@@ -184,6 +184,45 @@ TEST_F(AnnotationsCliTest, LinksSymbols) {
   EXPECT_FALSE(out["annotations"][1].contains("edges"));
 }
 
+TEST_F(AnnotationsCliTest, LinksSymbolsToDimensions) {
+  openswfeat::test::DrawingWriter in;
+  AppendHead(in.out, 7);
+  const Bytes name_flags = {0,    0,    0,    0,    0, 0, 0, 0x40,
+                            0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
+  openswx::test::AppendText(in.out, "Detail1");
+  in.out.insert(in.out.end(), name_flags.begin(), name_flags.end());
+  openswx::test::AppendText(in.out, "");
+  for (const uint32_t value : {0U, 20U, 1U})
+    openswx::test::AppendU16(in.out, value);
+  in.Tag(openswfeat::test::kFirstDrawingClass);  // of the point
+  for (const double value : {0.1, 0.2, 0.3, 0.4})
+    openswx::test::AppendF64(in.out, value);
+  in.out.resize(in.out.size() + 300, uint8_t{1});
+  openswx::test::AppendText(in.out, "RD1");
+  in.out.insert(in.out.end(), name_flags.begin(), name_flags.end());
+  openswx::test::AppendText(in.out, "");
+  openswx::test::AppendU16(in.out, 0);
+  openswx::test::AppendF64(in.out, 0.5);
+  in.Edge(41);
+  WriteStreams(
+      {{"Contents/PMISemanticDataDB",
+        openswx::test::MakeDatabase(
+            {Map({{"annoType", Small(8)}, {"iDString", Text("<objID=7>")}})})},
+       {"Contents/Definition", in.out},
+       {"_MO_VERSION_" + std::to_string(openswfeat::test::kDrawingVersion) +
+            "/History",
+        {1}}});
+  ASSERT_EQ(Run("--drawing-annotations"), 0);
+  const json out = Output();
+  ASSERT_EQ(out["annotations"].size(), 1u);
+  const json& symbol = out["annotations"][0];
+  EXPECT_EQ(symbol["link"], "linked");
+  EXPECT_FALSE(symbol.contains("edges"));
+  EXPECT_EQ(symbol["dimension"]["name"], "RD1");
+  EXPECT_EQ(symbol["dimension"]["value"], 0.5);
+  EXPECT_EQ(symbol["dimension"]["edges"].size(), 1u);
+}
+
 TEST_F(AnnotationsCliTest, ReportsErrors) {
   Write({1, 2, 3});
   EXPECT_NE(Run("--drawing-annotations"), 0);

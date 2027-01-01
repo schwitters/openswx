@@ -45,10 +45,12 @@ constexpr int64_t kDimension = 1, kGeometricTolerance = 3, kDatum = 6,
 //   name, kNameFlags, text, u16, u16 object or zero, u16 number of points
 //
 // A point starts with its class. One that stands free on the sheet goes on with
-// its position, twice, and zeros (moAbsolutePoint_c). One at the model has the
-// reference to a face, an edge or the like about 240 bytes further on
-// (moParametricPoint_c). One at a dimension contains that dimension with all
-// its references, but these are further away (moDimPoint_c).
+// its position, twice, u32 zero, u32, and zeros (moAbsolutePoint_c). One at the
+// model has the reference to a face, an edge or the like about 240 bytes
+// further on (moParametricPoint_c). One at a dimension contains that dimension
+// with all its references (moDimPoint_c), unless the dimension is stored
+// further ahead. The record is then missing behind the head of the dimension
+// itself.
 constexpr std::size_t kHeadSize = 35;
 constexpr std::size_t kMinusOneAt = 13, kNumberAt = 21, kZerosAt = 25,
                       kVersionAt = 31;
@@ -338,6 +340,16 @@ std::optional<SketchLink> FindSketchLink(std::span<const uint8_t> data,
   return result;
 }
 
+// Whether name and value agree. An annotation can lack the sign.
+bool IsSame(const DimensionReferences& stored,
+            const DimensionAnnotation& shown) {
+  constexpr double kTolerance = 1e-9;
+  if (stored.name != shown.name || shown.values.empty()) return false;
+  const auto& value = shown.values.front().value;
+  return value &&
+         std::abs(std::abs(stored.value) - std::abs(*value)) < kTolerance;
+}
+
 // Links the dimensions that are stored in sketches. The name and the value of
 // one dimension can occur in several sketches, but all dimensions with the same
 // number of a sketch have to be in one.
@@ -352,19 +364,21 @@ class SketchLinker {
   void Add(const SketchLink& link, DrawingAnnotation& annotation) {
     const auto& dimension = std::get<DimensionAnnotation>(annotation.content);
     const auto named = by_name_.find(dimension.name);
-    if (named == by_name_.end() || dimension.values.empty() ||
-        !dimension.values.front().value)
-      return;
+    if (named == by_name_.end()) return;
     Member member{link.dimension, &annotation, {}};
     for (const std::size_t i : named->second)
-      if (IsSame(references_[i].value, *dimension.values.front().value))
-        member.candidates.push_back(i);
+      if (IsSame(references_[i], dimension)) member.candidates.push_back(i);
     if (!member.candidates.empty())
       members_[link.sketch].push_back(std::move(member));
   }
 
-  void LinkAll() {
-    for (auto& [number, members] : members_) Link(members);
+  // Returns the annotations whose numbers contradict all sketches.
+  std::set<const DrawingAnnotation*> LinkAll() {
+    std::set<const DrawingAnnotation*> result;
+    for (auto& [number, members] : members_)
+      if (!Link(members))
+        for (const auto& member : members) result.insert(member.annotation);
+    return result;
   }
 
  private:
@@ -373,12 +387,6 @@ class SketchLinker {
     DrawingAnnotation* annotation = nullptr;
     std::vector<std::size_t> candidates;
   };
-
-  // An annotation can lack the sign.
-  static bool IsSame(double stored, double shown) {
-    constexpr double kTolerance = 1e-9;
-    return std::abs(std::abs(stored) - std::abs(shown)) < kTolerance;
-  }
 
   // Returns the candidate in the sketch if there is exactly one.
   [[nodiscard]] std::optional<std::size_t> In(uint64_t sketch,
@@ -412,7 +420,8 @@ class SketchLinker {
     return true;
   }
 
-  void Link(std::vector<Member>& members) const {
+  // Returns false if no sketch is possible.
+  [[nodiscard]] bool Link(std::vector<Member>& members) const {
     std::ranges::stable_sort(members, {}, &Member::number);
     std::set<uint64_t> sketches;
     for (const std::size_t i : members.front().candidates)
@@ -425,12 +434,52 @@ class SketchLinker {
       annotation.reference = In(*sketches.begin(), member);
       annotation.link = AnnotationLink::kLinked;
     }
+    return !sketches.empty();
   }
 
   std::span<const DimensionReferences> references_;
   std::map<std::string_view, std::vector<std::size_t>> by_name_;
   std::map<uint32_t, std::vector<Member>> members_;  // by the sketch
 };
+
+// Links the remaining dimensions to the remaining references if name and value
+// leave no choice. The excluded annotations still count as a choice.
+void LinkRemaining(std::span<const DimensionReferences> references,
+                   const std::set<const DrawingAnnotation*>& excluded,
+                   std::span<DrawingAnnotation> annotations) {
+  std::vector<bool> is_used(references.size());
+  for (const auto& annotation : annotations)
+    if (std::holds_alternative<DimensionAnnotation>(annotation.content) &&
+        annotation.reference)
+      is_used[*annotation.reference] = true;
+  std::map<std::string_view, std::vector<std::size_t>> by_name;
+  for (std::size_t i = 0; i < references.size(); ++i)
+    if (!is_used[i]) by_name[references[i].name].push_back(i);
+
+  std::vector<std::pair<DrawingAnnotation*, std::size_t>> choices;
+  std::vector<std::size_t> annotation_counts(references.size());
+  for (auto& annotation : annotations) {
+    const auto* dimension =
+        std::get_if<DimensionAnnotation>(&annotation.content);
+    if (dimension == nullptr || annotation.reference) continue;
+    const auto named = by_name.find(dimension->name);
+    if (named == by_name.end()) continue;
+    std::size_t count = 0, last = 0;
+    for (const std::size_t i : named->second) {
+      if (!IsSame(references[i], *dimension)) continue;
+      ++count;
+      ++annotation_counts[i];
+      last = i;
+    }
+    if (count == 1 && !excluded.contains(&annotation))
+      choices.emplace_back(&annotation, last);
+  }
+  for (const auto& [annotation, reference] : choices) {
+    if (annotation_counts[reference] != 1) continue;
+    annotation->reference = reference;
+    annotation->link = AnnotationLink::kLinked;
+  }
+}
 
 // The first point that a symbol is attached to.
 struct AttachPoint {
@@ -482,15 +531,48 @@ std::optional<AttachPoint> FindAttachPoint(std::span<const uint8_t> data,
   return AttachPoint{*begin, count};
 }
 
+// Whether all points of the symbol stand free on the sheet.
 bool StandsFree(std::span<const uint8_t> data, const AttachPoint& point) {
-  constexpr std::size_t kPosition = 3 * sizeof(double), kZeros = 32;
-  if (point.count != 1 || point.begin + 2 * kPosition + kZeros > data.size())
-    return false;
-  const auto stored = data.subspan(point.begin, 2 * kPosition + kZeros);
-  return std::ranges::equal(stored.first(kPosition),
-                            stored.subspan(kPosition, kPosition)) &&
-         std::ranges::all_of(stored.last(kZeros),
-                             [](uint8_t byte) { return byte == 0; });
+  constexpr std::size_t kPosition = 3 * sizeof(double);
+  constexpr std::size_t kFirstZerosAt = 2 * kPosition;
+  constexpr std::size_t kLastZerosAt = kFirstZerosAt + 2 * sizeof(uint32_t);
+  constexpr std::size_t kZeros = 32, kSize = 103;
+  std::optional<std::size_t> begin = point.begin;
+  for (std::size_t i = 0; i < point.count; ++i) {
+    if (i > 0) begin = SkipClass(data, *begin + kSize);
+    if (!begin || *begin + kSize > data.size()) return false;
+    const auto stored = data.subspan(*begin, kSize);
+    if (!std::ranges::equal(stored.first(kPosition),
+                            stored.subspan(kPosition, kPosition)) ||
+        U32At(stored, kFirstZerosAt) != 0 ||
+        std::ranges::any_of(stored.subspan(kLastZerosAt, kZeros),
+                            [](uint8_t byte) { return byte != 0; }))
+      return false;
+  }
+  return true;
+}
+
+// Returns the dimension that is stored in the point.
+std::optional<std::size_t> FindDimensionAt(
+    const AttachPoint& point, uint64_t next,
+    const std::map<uint64_t, std::size_t>& by_offset) {
+  constexpr uint64_t kFarthestName = 500;  // 354 has been seen
+  if (point.count != 1) return {};
+  const auto found = by_offset.lower_bound(point.begin);
+  if (found == by_offset.end() ||
+      found->first >= std::min(next, point.begin + kFarthestName))
+    return {};
+  return found->second;
+}
+
+// Returns the index of the references by their position, without those in
+// sketches.
+std::map<uint64_t, std::size_t> IndexByOffset(
+    std::span<const DimensionReferences> references) {
+  std::map<uint64_t, std::size_t> result;
+  for (std::size_t i = 0; i < references.size(); ++i)
+    if (!references[i].sketch) result.emplace(references[i].source_offset, i);
+  return result;
 }
 
 // Where the references of a symbol are. Only those of the first point are
@@ -553,10 +635,7 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
                              std::span<const DimensionReferences> references,
                              std::span<DrawingAnnotation> annotations) {
   const auto heads = FindHeads(definition);
-  std::map<uint64_t, std::size_t> by_offset;
-  for (std::size_t i = 0; i < references.size(); ++i)
-    if (!references[i].sketch)
-      by_offset.emplace(references[i].source_offset, i);
+  const auto by_offset = IndexByOffset(references);
   SketchLinker sketches(references);
   for (auto& annotation : annotations) {
     const auto* dimension =
@@ -586,16 +665,20 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
       sketches.Add(*link, annotation);
     }
   }
-  sketches.LinkAll();
+  const auto contradictory = sketches.LinkAll();
+  LinkRemaining(references, contradictory, annotations);
 }
 
 Result<std::size_t> LinkSymbols(std::span<const uint8_t> definition,
                                 int version,
+                                std::span<const DimensionReferences> references,
                                 std::span<DrawingAnnotation> annotations) {
   using Return = Result<std::size_t>;
   const auto heads = FindHeads(definition);
   std::vector<internal::PlacedDimension> placed;
   std::vector<DrawingAnnotation*> attached;
+  const auto by_offset = IndexByOffset(references);
+  std::size_t linked = 0;
   const auto find = [&](DrawingAnnotation& annotation) {
     if (!annotation.number) return AnnotationLink::kNoNumber;
     const auto head = heads.find(*annotation.number);
@@ -604,6 +687,12 @@ Result<std::size_t> LinkSymbols(std::span<const uint8_t> definition,
     const auto point = FindAttachPoint(definition, *head->second);
     if (!point) return AnnotationLink::kNoReferences;
     if (StandsFree(definition, *point)) return AnnotationLink::kNotAttached;
+    annotation.reference =
+        FindDimensionAt(*point, head->second->next, by_offset);
+    if (annotation.reference) {
+      ++linked;
+      return AnnotationLink::kLinked;
+    }
     placed.push_back(PlaceReferences(*point, head->second->next));
     attached.push_back(&annotation);
     return AnnotationLink::kNoReferences;
@@ -611,13 +700,13 @@ Result<std::size_t> LinkSymbols(std::span<const uint8_t> definition,
   for (auto& annotation : annotations) {
     if (std::holds_alternative<DimensionAnnotation>(annotation.content))
       continue;
+    annotation.reference.reset();
     annotation.attached_to.reset();
     annotation.link = find(annotation);
   }
-  auto references = internal::ReadPlacedReferences(definition, version, placed);
-  if (!references.ok()) return Return::Err(references.error());
-  auto found = std::move(references).value();
-  std::size_t linked = 0;
+  auto read = internal::ReadPlacedReferences(definition, version, placed);
+  if (!read.ok()) return Return::Err(read.error());
+  auto found = std::move(read).value();
   for (std::size_t i = 0; i < attached.size(); ++i) {
     if (IsEmpty(found[i])) continue;
     attached[i]->link = AnnotationLink::kLinked;

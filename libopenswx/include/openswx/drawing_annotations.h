@@ -164,9 +164,7 @@ enum class AnnotationLink {
   /// The drawing has several annotations with this number, or several sketches
   /// that the dimension could belong to.
   kAmbiguous,
-  /// The annotation was found, but no references of it can be read. This is
-  /// also
-  /// so for symbols that are attached to a dimension.
+  /// The annotation was found, but no references of it can be read.
   kNoReferences,
   /// The symbol stands free on the sheet, such as one for the whole part. Not
   /// used for dimensions.
@@ -183,12 +181,12 @@ struct DrawingAnnotation {
                DatumAnnotation, SurfaceFinishAnnotation>
       content;
   AnnotationLink link = AnnotationLink::kNotRead;
-  /// Index of the same dimension in the references given to
-  /// LinkDimensionReferences(). Present for dimensions if `link` is `kLinked`.
+  /// Index of a dimension in the references given to LinkDimensionReferences()
+  /// and LinkSymbols(). It is the same dimension, or the one that a symbol is
+  /// attached to. Present for dimensions if `link` is `kLinked`.
   std::optional<std::size_t> reference;
   /// What a symbol is attached to. An edge does not tell which of its two faces
-  /// is meant. Present for other annotations than dimensions if `link` is
-  /// `kLinked`.
+  /// is meant. Linked symbols have either this or `reference`.
   std::optional<ModelReferences> attached_to;
 };
 
@@ -209,7 +207,9 @@ struct DrawingAnnotations {
 [[nodiscard]] Result<DrawingAnnotations> ParseDrawingAnnotations(
     std::span<const uint8_t> database);
 
-/// Sets `link` and `reference` of the dimensions.
+/// Sets `link` and `reference` of the dimensions. Most of them are found by
+/// their number. Of the others, a dimension is linked if only one reference is
+/// left that has its name and its value, and no other annotation has them.
 ///
 /// @param definition The stream "Contents/Definition" of the drawing.
 /// @param references What ReadDimensionReferences() returns for the drawing. If
@@ -219,14 +219,17 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
                              std::span<const DimensionReferences> references,
                              std::span<DrawingAnnotation> annotations);
 
-/// Sets `link` and `attached_to` of the geometric tolerances, datums and
-/// surface finish symbols.
+/// Sets `link`, `reference` and `attached_to` of the geometric tolerances,
+/// datums and surface finish symbols.
 ///
 /// @param definition The stream "Contents/Definition" of the drawing.
 /// @param version Document::version. Before 10000, it is an error.
+/// @param references What ReadDimensionReferences() returns for the drawing,
+/// for the symbols at dimensions.
 /// @return The number of annotations that are linked.
 [[nodiscard]] Result<std::size_t> LinkSymbols(
     std::span<const uint8_t> definition, int version,
+    std::span<const DimensionReferences> references,
     std::span<DrawingAnnotation> annotations);
 
 [[nodiscard]] std::string_view ToString(AnnotationToleranceType type) noexcept;
