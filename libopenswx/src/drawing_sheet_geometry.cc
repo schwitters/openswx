@@ -792,23 +792,67 @@ void ExtendBounds(Bounds3 &bounds, Vec3 point) {
 /// again for views with another configuration.
 struct AssemblyState {
   std::string_view name;
+  // Configuration of the assembly, if it is known.
+  std::string_view configuration;
+  // Includes the hidden components.
   std::set<std::string_view> names;
   std::vector<const DrawingComponent *> components;
 };
 
+/// The names of all subassemblies that the component belongs to.
+std::vector<std::string_view> SubassembliesOf(std::string_view name) {
+  std::vector<std::string_view> found;
+  for (std::size_t end = name.find('/'); end != std::string_view::npos;
+       end = name.find('/', end + 1u))
+    found.push_back(name.substr(0u, end));
+  return found;
+}
+
+/// Groups the components by the states that they belong to. Leaves out those of
+/// hidden subassemblies, which have no record of their own.
 std::vector<AssemblyState>
 GroupComponents(std::span<const DrawingComponent> components) {
   std::vector<AssemblyState> states;
+  // The subassemblies of the components in the last state, with and without a
+  // record.
+  std::set<std::string_view> subassemblies;
+  std::set<std::string_view> all_subassemblies;
   for (const DrawingComponent &component : components) {
     // The top assembly follows the first component of the path.
     std::string_view top = component.name;
     top = top.substr(0u, top.find('/'));
     top.remove_prefix(top.find('@') + 1u);
+    // A subassembly precedes its components. It otherwise belongs to the next
+    // state, and the last one hides it.
     if (states.empty() || states.back().name != top ||
-        states.back().names.contains(component.name))
-      states.push_back({top, {}, {}});
+        states.back().names.contains(component.name) ||
+        subassemblies.contains(component.name)) {
+      states.push_back({top, {}, {}, {}});
+      subassemblies.clear();
+    }
     states.back().names.insert(component.name);
+    // The first component can precede the record with the configuration.
+    states.back().configuration = component.top_configuration;
     states.back().components.push_back(&component);
+    for (const std::string_view name : SubassembliesOf(component.name)) {
+      subassemblies.insert(name);
+      all_subassemblies.insert(name);
+    }
+  }
+  // Older versions never have records of subassemblies.
+  const bool has_records =
+      std::any_of(components.begin(), components.end(),
+                  [&](const DrawingComponent& component) {
+                    return all_subassemblies.contains(component.name);
+                  });
+  if (!has_records) return states;
+  for (AssemblyState& state : states) {
+    std::erase_if(state.components, [&](const DrawingComponent* component) {
+      const auto names = SubassembliesOf(component->name);
+      return !std::all_of(
+          names.begin(), names.end(),
+          [&](std::string_view name) { return state.names.contains(name); });
+    });
   }
   return states;
 }
@@ -1758,7 +1802,7 @@ FacesOfConfiguration(std::span<const FaceTessellation> faces,
     return {};
   std::vector<const DrawingComponent *> found;
   for (const AssemblyState &state : GroupComponents(components)) {
-    const std::string &stored = state.components.front()->top_configuration;
+    const std::string_view stored = state.configuration;
     if (state.name != document ||
         (stored != configuration && !(stored.empty() && only_configuration)))
       continue;
@@ -1963,8 +2007,8 @@ OrderedFaces FacesOfConfigurationByOrder(
     if (std::find(order.begin(), order.end(), value) == order.end())
       order.push_back(value);
   }
-  const auto stored = [](const AssemblyState &state) {
-    return !state.components.front()->top_configuration.empty();
+  const auto stored = [](const AssemblyState& state) {
+    return !state.configuration.empty();
   };
   if (order.size() != states.size() ||
       std::any_of(states.begin(), states.end(), stored))
@@ -2233,27 +2277,147 @@ bool FitClipBounds(const DrawingViewPlacement& placement,
          bounds.max.y - bounds.min.y > kMinimumPart * (clip.max.y - clip.min.y);
 }
 
-// Tells whether the size of the view confirms that it shows `states[own]`.
-// Returns nothing if the size does not tell the states apart.
-std::optional<bool> ConfirmsState(
-    const DrawingViewPlacement& placement,
-    std::span<const std::vector<FaceTessellation>> states, std::size_t own) {
-  for (const auto& fits : {ReachAllSides, IsWithinClipBounds}) {
-    const auto count = std::count_if(
-        states.begin(), states.end(),
-        [&](const auto& faces) { return fits(placement, faces); });
-    if (count > 0 && static_cast<std::size_t>(count) < states.size())
-      return fits(placement, states[own]);
+// Finds out which of the stored states each view shows. Shaded views store
+// their states in the order of their IDs. A view that shows the same as an
+// earlier one does not store it again. Each state is hence first shown in the
+// order of the states.
+class StateAssignment {
+ public:
+  // `allowed` has the possible states of each view, `configurations` those of
+  // the assembly in the views, if they are known. All `required` states must be
+  // shown.
+  StateAssignment(std::vector<std::vector<bool>> allowed,
+                  std::vector<std::string_view> configurations,
+                  std::vector<bool> required)
+      : allowed_(std::move(allowed)),
+        configurations_(std::move(configurations)),
+        required_(std::move(required)),
+        chosen_(allowed_.size()),
+        configuration_of_(required_.size()),
+        found_(allowed_.size()) {
+    Search(0u, 0u);
   }
-  return std::nullopt;
+
+  // Whether the views can show the states at all.
+  bool IsPossible() const { return has_solution_ && steps_ < kMaximumSteps; }
+
+  // The state that the view shows in all solutions, or nothing.
+  std::optional<std::size_t> StateOf(std::size_t view) const {
+    return IsPossible() && found_[view].size() == 1u
+               ? std::optional(*found_[view].begin())
+               : std::nullopt;
+  }
+
+ private:
+  static constexpr std::size_t kMaximumSteps = 100000u;
+
+  // Chooses the states of this view and all later ones. The states before
+  // `next` are shown already or not required.
+  void Search(std::size_t view, std::size_t next) {
+    if (++steps_ >= kMaximumSteps) return;
+    if (view == allowed_.size()) {
+      if (std::find(required_.begin() + static_cast<std::ptrdiff_t>(next),
+                    required_.end(), true) != required_.end())
+        return;
+      has_solution_ = true;
+      for (std::size_t i = 0u; i < chosen_.size(); ++i)
+        found_[i].insert(chosen_[i]);
+      return;
+    }
+    const std::string_view configuration = configurations_[view];
+    for (std::size_t state = 0u; state < required_.size(); ++state) {
+      // No view has shown a state that is not required and was left out.
+      const bool is_new = state >= next;
+      if (allowed_[view][state] && (is_new || configuration_of_[state])) {
+        const auto previous = configuration_of_[state];
+        if (!previous || previous->empty() || configuration.empty() ||
+            *previous == configuration) {
+          if (!previous || previous->empty())
+            configuration_of_[state] = configuration;
+          chosen_[view] = state;
+          Search(view + 1u, std::max(next, state + 1u));
+          configuration_of_[state] = previous;
+        }
+      }
+      if (is_new && required_[state]) return;
+    }
+  }
+
+  const std::vector<std::vector<bool>> allowed_;
+  const std::vector<std::string_view> configurations_;
+  const std::vector<bool> required_;
+  std::vector<std::size_t> chosen_;
+  // The configuration of each state that a view shows, which can be unknown.
+  std::vector<std::optional<std::string_view>> configuration_of_;
+  std::vector<std::set<std::size_t>> found_;
+  std::size_t steps_ = 0u;
+  bool has_solution_ = false;
+};
+
+// Which of the states the size of a view allows. Returns all if the size does
+// not tell the states apart.
+std::vector<bool> StatesOfSize(const std::vector<bool>& reach_all_sides,
+                               const std::vector<bool>& are_within) {
+  for (const auto& fits : {reach_all_sides, are_within}) {
+    const auto count = std::count(fits.begin(), fits.end(), true);
+    if (count > 0 && static_cast<std::size_t>(count) < fits.size()) return fits;
+  }
+  return std::vector<bool>(are_within.size(), true);
+}
+
+// The states that the views show, by the index of the view.
+struct StatesOfViews {
+  std::map<std::size_t, std::size_t> states;
+  // Whether a size or a configuration contributes to the result.
+  bool is_proved = false;
+};
+
+// Assigns the states to those views with `is_used`. Returns nothing if that is
+// not possible. `allowed` tells the states that the sizes and configurations of
+// the views allow.
+std::optional<StatesOfViews> AssignStates(
+    std::span<const ShadedView* const> views,
+    std::span<const AssemblyState> states,
+    std::span<const std::vector<bool>> allowed,
+    const std::vector<bool>& is_used) {
+  StatesOfViews result;
+  std::vector<std::size_t> used;
+  std::vector<std::vector<bool>> used_allowed;
+  std::vector<std::string_view> configurations;
+  // A view that is not shaded can have a state as well. Only its configuration
+  // tells that.
+  std::vector<bool> required(states.size(), false);
+  for (std::size_t view = 0u; view < views.size(); ++view) {
+    if (!is_used[view]) continue;
+    const std::vector<bool>& own = allowed[view];
+    const std::string_view configuration = views[view]->configuration;
+    for (std::size_t state = 0u; state < states.size(); ++state) {
+      const std::string_view stored = states[state].configuration;
+      const bool is_known = !stored.empty() && !configuration.empty();
+      if (!is_known || stored == configuration) required[state] = true;
+      result.is_proved |= is_known;
+    }
+    result.is_proved |= std::find(own.begin(), own.end(), false) != own.end();
+    used.push_back(view);
+    used_allowed.push_back(own);
+    configurations.push_back(configuration);
+  }
+  const StateAssignment assignment(
+      std::move(used_allowed), std::move(configurations), std::move(required));
+  if (used.empty() || !assignment.IsPossible()) return std::nullopt;
+  for (std::size_t i = 0u; i < used.size(); ++i) {
+    if (const auto state = assignment.StateOf(i))
+      result.states[used[i]] = *state;
+  }
+  // More views than states are only assigned because of other evidence.
+  result.is_proved |= used.size() != states.size();
+  return result;
 }
 
 // The states of the assemblies that the shaded views show, by the name of the
-// view. Shaded views store their state in the order of their IDs, and a view
-// that hides components has a state of its own. Leaves out the assemblies whose
-// number of states is another one than that of the views, unless there is only
-// one state, and those where a size or a configuration contradicts the order.
-// `views` have the order of their IDs and are neither details nor sections.
+// view. A view that hides components has a state of its own. Leaves out the
+// views whose state is not certain. `views` have the order of their IDs and are
+// neither details nor sections.
 std::map<std::string, ShownState> FindShownStates(
     std::span<const ShadedView> views, std::span<const FaceTessellation> faces,
     std::span<const DrawingComponent> components) {
@@ -2266,41 +2430,68 @@ std::map<std::string, ShownState> FindShownStates(
     for (const ShadedView& view : views) {
       if (view.document == name) own_views.push_back(&view);
     }
-    const bool is_only_state = states.size() == 1u;
-    if (own_views.size() > states.size() && !is_only_state)
-      std::erase_if(own_views, [](const ShadedView* view) {
-        return !view->mode_is_known;
-      });
-    if (own_views.empty() ||
-        (!is_only_state && own_views.size() != states.size()))
+    if (own_views.empty()) continue;
+    if (states.size() == 1u) {
+      for (const ShadedView* view : own_views)
+        shown[view->placement->name] = {states.front().components, true, true};
       continue;
-    std::vector<std::vector<FaceTessellation>> placed;
+    }
+    std::vector<std::vector<bool>> reach(own_views.size());
+    std::vector<std::vector<bool>> within(own_views.size());
     for (const AssemblyState& state : states) {
-      if (!is_only_state)
-        placed.push_back(PlaceFaces(state.components, faces, components));
-    }
-    bool is_proved = is_only_state;
-    bool is_contradicted = false;
-    for (std::size_t index = 0u; !is_only_state && index < states.size();
-         ++index) {
-      const ShadedView& view = *own_views[index];
-      const std::string& stored =
-          states[index].components.front()->top_configuration;
-      if (!stored.empty() && !view.configuration.empty()) {
-        is_contradicted |= stored != view.configuration;
-        is_proved = true;
-      }
-      if (view.cropped) continue;
-      if (const auto confirms = ConfirmsState(*view.placement, placed, index)) {
-        is_contradicted |= !*confirms;
-        is_proved = true;
+      const auto placed = PlaceFaces(state.components, faces, components);
+      for (std::size_t i = 0u; i < own_views.size(); ++i) {
+        const DrawingViewPlacement& placement = *own_views[i]->placement;
+        reach[i].push_back(ReachAllSides(placement, placed));
+        within[i].push_back(IsWithinClipBounds(placement, placed));
       }
     }
-    if (is_contradicted) continue;
-    for (std::size_t index = 0u; index < own_views.size(); ++index)
-      shown[own_views[index]->placement->name] = {
-          states[is_only_state ? 0u : index].components, is_proved,
-          is_only_state};
+    std::vector<std::vector<bool>> allowed;
+    for (std::size_t i = 0u; i < own_views.size(); ++i) {
+      allowed.push_back(own_views[i]->cropped
+                            ? std::vector<bool>(states.size(), true)
+                            : StatesOfSize(reach[i], within[i]));
+      const std::string_view configuration = own_views[i]->configuration;
+      for (std::size_t state = 0u; state < states.size(); ++state) {
+        const std::string_view stored = states[state].configuration;
+        if (!stored.empty() && !configuration.empty() &&
+            stored != configuration)
+          allowed[i][state] = false;
+      }
+    }
+    std::vector<bool> is_used(own_views.size(), true);
+    const auto of_all = AssignStates(own_views, states, allowed, is_used);
+    for (std::size_t i = 0u; i < own_views.size(); ++i)
+      is_used[i] = own_views[i]->mode_is_known;
+    const auto of_shaded = AssignStates(own_views, states, allowed, is_used);
+    for (std::size_t i = 0u; i < own_views.size(); ++i) {
+      // It is not known whether the views of unknown mode are shaded, so that
+      // the result must be the same without them. If there are more views than
+      // states, those views rather have no state unless something tells it.
+      const bool are_too_many = own_views.size() > states.size();
+      if (!is_used[i] && are_too_many && of_shaded &&
+          std::find(allowed[i].begin(), allowed[i].end(), false) ==
+              allowed[i].end())
+        continue;
+      std::optional<std::size_t> state;
+      bool is_proved = true;
+      bool is_certain = true;
+      for (const auto* result : {&of_all, &of_shaded}) {
+        if (!*result || (result == &of_shaded && !is_used[i])) continue;
+        const auto found = (*result)->states.find(i);
+        if (found == (*result)->states.end()) {
+          is_certain &= result == &of_all && are_too_many;
+          is_proved = false;
+          continue;
+        }
+        is_certain &= !state || *state == found->second;
+        state = found->second;
+        is_proved &= (*result)->is_proved;
+      }
+      if (is_certain && state)
+        shown[own_views[i]->placement->name] = {states[*state].components,
+                                                is_proved, false};
+    }
   }
   return shown;
 }
@@ -4643,9 +4834,11 @@ Result<DrawingSheetGeometry> DrawingGeometryReader::ReadCachedSheet(
                          keyword_views->configurations)))
           state = PlaceFaces(shown->second.components, face_tessellations,
                              components);
-        if (outlined != outlined_views.end()
-                ? ReachClipBounds(placement, state)
-                : FitClipBounds(*whole_view, state)) {
+        // The outline of a cropped view can be around the whole model.
+        if ((outlined != outlined_views.end() &&
+             ReachClipBounds(placement, state)) ||
+            ((outlined == outlined_views.end() || outlined->second.cropped) &&
+             FitClipBounds(*whole_view, state))) {
           model_faces = std::move(state);
           placement.display_mode = DrawingDisplayMode::kShaded;
           if (!shown->second.is_proved)

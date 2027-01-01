@@ -114,6 +114,8 @@ struct Component {
 };
 
 void AppendComponent(Bytes& data, const Component& component) {
+  // The first one follows the name of its class, the others refer to that.
+  if (data.back() != 'c') AppendRaw(data, {0x0F, 0x80});
   AppendString(data, component.name);
   data.push_back(component.rotation ? 1u : 0u);
   if (component.rotation) {
@@ -149,7 +151,12 @@ constexpr Rgb kRed = {200, 0, 0};
 constexpr Rgb kGreen = {0, 200, 0};
 constexpr Rgb kBlue = {0, 0, 200};
 
-/// One view of an assembly with the given components. The first one contains
+/// Whether the component is the record of a subassembly.
+bool IsSubassembly(const Component& component) {
+  return component.document == "sub";
+}
+
+/// One view of an assembly with the given components. The first part contains
 /// the mesh, a square with a colour of its own and one with that of the body.
 Bytes AssemblyCache(std::span<const Component> components,
                     std::span<const std::string_view> shown) {
@@ -166,10 +173,15 @@ Bytes AssemblyCache(std::span<const Component> components,
     AppendString(data, name);
     data.push_back(2u);
   }
-  // The first class after the views ends them.
-  constexpr std::string_view kAssembly = "uoTempAssemblySHDData_c";
-  AppendRaw(data, {0xFF, 0xFF, 1, 0, kAssembly.size(), 0});
-  AppendText(data, kAssembly);
+  // The first class after the views ends them. The record of a subassembly has
+  // another one than that of a part.
+  const std::string_view record_class =
+      !components.empty() && IsSubassembly(components.front())
+          ? "uoTempSubAssemblySHDData_c"
+          : "uoTempAssemblySHDData_c";
+  AppendRaw(data,
+            {0xFF, 0xFF, 1, 0, static_cast<uint8_t>(record_class.size()), 0});
+  AppendText(data, record_class);
   bool first = true;
   for (const Component& component : components) {
     if (!component.top_configuration.empty()) {
@@ -190,7 +202,7 @@ Bytes AssemblyCache(std::span<const Component> components,
       AppendMaterial(data, kBlue);
       continue;
     }
-    if (!first) continue;
+    if (!first || IsSubassembly(component)) continue;
     first = false;
     AppendFaceClass(data);
     AppendSquare(data, 0.F);
@@ -970,6 +982,33 @@ class StatesOfViewsTest : public testing::Test {
     AppendShownDocument(second, kSecondId);
     return TwoViews(first, second, CacheOfOtherView(components), "", "");
   }
+  // The mode of the first view can be unreadable.
+  static DrawingSheetGeometry ReadThreeViews(
+      const std::vector<Component>& components, bool first_mode_is_known) {
+    Bytes data;
+    std::string keywords = "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">";
+    for (const uint8_t number : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+      const auto digit = static_cast<uint8_t>('0' + number);
+      const uint32_t id = 50u + 10u * number;
+      Bytes view = Definition(DrawingDisplayMode::kShaded, kIdentity);
+      SetViewId(view, id);
+      view[14] = digit;
+      if (number == 1u) {
+        if (!first_mode_is_known) view[490] = 9u;
+        AppendDocument(view, id);
+      } else {
+        AppendShownDocument(view, id);
+      }
+      data.insert(data.end(), view.begin(), view.end());
+      keywords += "<View Name=\"View" + std::string(1u, char(digit)) +
+                  "\" Description=\"\">C:\\models\\asm.SLDASM</View>";
+    }
+    keywords += "</Sheet></Keywords>";
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
+        data, CacheOfOtherView(components), {}, "List1", Bytes(64u));
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  }
   // Both are as wide as the views, and one is above the other.
   const Component low_{"part-1@asm", {}, {-0.6, -0.7, 0}, 1.4, {}};
   const Component high_{"part-1@asm", {}, {-0.6, 0.15, 0}, 1.4, {}};
@@ -992,38 +1031,40 @@ TEST_F(StatesOfViewsTest, IncludeViewsOfUnknownMode) {
 }
 
 TEST_F(StatesOfViewsTest, LeaveOutViewsOfUnknownModeIfThereAreTooMany) {
-  // The first of three views has a mode that is not readable.
-  const auto read = [&](const std::vector<Component>& components) {
-    Bytes data;
-    std::string keywords = "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">";
-    for (const uint8_t number : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
-      const auto digit = static_cast<uint8_t>('0' + number);
-      const uint32_t id = 50u + 10u * number;
-      Bytes view = Definition(DrawingDisplayMode::kShaded, kIdentity);
-      SetViewId(view, id);
-      view[14] = digit;
-      if (number == 1u) {
-        view[490] = 9u;
-        AppendDocument(view, id);
-      } else {
-        AppendShownDocument(view, id);
-      }
-      data.insert(data.end(), view.begin(), view.end());
-      keywords += "<View Name=\"View" + std::string(1u, char(digit)) +
-                  "\" Description=\"\">C:\\models\\asm.SLDASM</View>";
-    }
-    keywords += "</Sheet></Keywords>";
-    auto sheet = DrawingGeometryReader::ReadCachedSheet(
-        {reinterpret_cast<const uint8_t*>(keywords.data()), keywords.size()},
-        data, CacheOfOtherView(components), {}, "List1", Bytes(64u));
-    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
-  };
-  const auto sheet = read({low_, high_});
+  const auto sheet = ReadThreeViews({low_, high_}, false);
   EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 1);
   EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 1);
   EXPECT_EQ(sheet.views_matched_by_order,
             (std::vector<std::string>{"View2", "View3"}));
   EXPECT_EQ(sheet.views_without_edges, std::vector<std::string>{"View1"});
+}
+
+TEST_F(StatesOfViewsTest, CanBeSharedByMoreViews) {
+  // The first view has the first state. Either of the others can repeat one.
+  const auto sheet = ReadThreeViews({low_, high_}, true);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyLow.x, kOnlyLow.y), 1);
+  EXPECT_EQ(CountImagesAt(sheet, kOnlyHigh.x, kOnlyHigh.y), 0);
+  EXPECT_EQ(sheet.views_without_edges,
+            (std::vector<std::string>{"View2", "View3"}));
+}
+
+TEST_F(StatesOfViewsTest, HideSubassembliesWithoutRecord) {
+  Component low = low_, high = high_;
+  low.name = "sub-1@asm/part-1@sub";
+  high.name = "sub-2@asm/part-1@sub";
+  Component first = {"sub-1@asm"}, second = {"sub-2@asm"};
+  first.document = second.document = "sub";
+  // The record of the second subassembly begins the second state.
+  const auto hidden = Read({first, low, high, second, high, low});
+  EXPECT_EQ(CountImagesAt(hidden, kOnlyLow.x, kOnlyLow.y), 1);
+  EXPECT_EQ(CountImagesAt(hidden, kOnlyHigh.x, kOnlyHigh.y), 1);
+  const auto shown = Read({first, low, second, high});
+  EXPECT_EQ(CountImagesAt(shown, kOnlyLow.x, kOnlyLow.y), 2);
+  EXPECT_EQ(CountImagesAt(shown, kOnlyHigh.x, kOnlyHigh.y), 2);
+  // Older versions do not have any such record.
+  const auto old = Read({low, high});
+  EXPECT_EQ(CountImagesAt(old, kOnlyLow.x, kOnlyLow.y), 2);
+  EXPECT_EQ(CountImagesAt(old, kOnlyHigh.x, kOnlyHigh.y), 2);
 }
 
 TEST_F(StatesOfViewsTest, AreSharedIfThereIsOnlyOne) {
@@ -1134,19 +1175,34 @@ TEST(DrawingShadingTest, ShadesAssemblyWithSubassembly) {
   // The subassembly itself has neither a mesh nor a box.
   const auto shade = [](std::string_view subassembly) {
     const std::array components = {
-        Component{"sub-1@asm/part-1@sub",
-                  {},
-                  {},
-                  1.0,
-                  {},
-                  {},
-                  std::array<Vec3, 2>{Vec3{2.4, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}}},
-        Component{subassembly, {}, {}, 1.0, {}, {}, {}, "sub"}};
+        Component{subassembly, {}, {}, 1.0, {}, {}, {}, "sub"},
+        Component{
+            "sub-1@asm/part-1@sub",
+            {},
+            {},
+            1.0,
+            {},
+            {},
+            std::array<Vec3, 2>{Vec3{2.4, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}}}};
     return ColourAt(Sheet(AssemblyCache(components, {})), 0.5, 0.5);
   };
   EXPECT_TRUE(shade("sub-1@asm"));
   // The faces of another component are missing.
   EXPECT_FALSE(shade("sub-2@asm"));
+}
+
+TEST(DrawingShadingTest, ReadsNoComponentsFromListsOfNames) {
+  const Component part{"part-1@asm", {}, {}};
+  const Bytes cache = AssemblyCache(std::array{part, part}, {});
+  EXPECT_EQ(DrawingGeometryReader::ReadComponents(cache).size(), 2u);
+  // No class precedes the last name.
+  Bytes list = cache;
+  const Bytes reference = {0x0F, 0x80, 0xFF, 0xFE, 0xFF};
+  const auto last = std::find_end(list.begin(), list.end(), reference.begin(),
+                                  reference.end());
+  ASSERT_NE(last, list.end());
+  std::fill_n(last, 2, uint8_t{0});
+  EXPECT_EQ(DrawingGeometryReader::ReadComponents(list).size(), 1u);
 }
 
 TEST(DrawingShadingTest, ShadesViewThatStoredBoxesFill) {
@@ -1259,22 +1315,22 @@ TEST(DrawingShadingTest, ShadesViewThatBoxOfSubassemblyFills) {
   // The box of the part is smaller than that of its assembly.
   const auto shade = [](double right) {
     const std::array components = {
+        Component{
+            "sub-1@asm",
+            {},
+            {},
+            1.0,
+            {},
+            {},
+            std::array<Vec3, 2>{Vec3{right, 1.6, 0.1}, Vec3{-0.7, -0.8, 0}},
+            "sub"},
         Component{"sub-1@asm/part-1@sub",
                   {},
                   {},
                   1.0,
                   {},
                   {},
-                  std::array<Vec3, 2>{Vec3{2, 1, 0.1}, Vec3{0, 0, 0}}},
-        Component{"sub-1@asm",
-                  {},
-                  {},
-                  1.0,
-                  {},
-                  {},
-                  std::array<Vec3, 2>{Vec3{right, 1.6, 0.1},
-                                      Vec3{-0.7, -0.8, 0}},
-                  "sub"}};
+                  std::array<Vec3, 2>{Vec3{2, 1, 0.1}, Vec3{0, 0, 0}}}};
     return ColourAt(Sheet(AssemblyCache(components, {})), 0.5, 0.5);
   };
   EXPECT_TRUE(shade(2.4));

@@ -175,6 +175,27 @@ bool IsComponentName(std::string_view value) {
                      [](char c) { return c >= '0' && c <= '9'; });
 }
 
+/// The classes of the records of components: of parts and of subassemblies.
+/// Either can be the first one.
+constexpr std::array<std::string_view, 2> kComponentClasses = {
+    "uoTempAssemblySHDData_c", "uoTempSubAssemblySHDData_c"};
+
+/// Whether the name at `offset` begins the record of a component. Its class or
+/// a reference to that precedes it, but not the names in other lists.
+bool IsComponentRecord(std::span<const uint8_t> data, std::size_t offset) {
+  constexpr uint16_t kClassReference = 0x8000u;
+  if (offset >= 2u && (ReadU16Le(data, offset - 2u) & kClassReference) != 0u)
+    return true;
+  return std::any_of(kComponentClasses.begin(), kComponentClasses.end(),
+                     [&](std::string_view name) {
+                       return offset >= name.size() &&
+                              std::equal(
+                                  name.begin(), name.end(),
+                                  data.begin() + static_cast<std::ptrdiff_t>(
+                                                     offset - name.size()));
+                     });
+}
+
 /// Reads a byte that tells whether the component is turned, only then the nine
 /// numbers of the rotation, and always three of a translation and a scale.
 /// Returns the end or nothing if there is no placement.
@@ -649,11 +670,14 @@ DrawingGeometryReader::ReadFaceTessellations(
 std::vector<DrawingComponent> DrawingGeometryReader::ReadComponents(
     std::span<const uint8_t> data) {
   // The records follow the edges of the views, which contain the names, too.
-  constexpr std::string_view kAssemblyClass = "uoTempAssemblySHDData_c";
-  const auto first = std::search(data.begin(), data.end(),
-                                 kAssemblyClass.begin(), kAssemblyClass.end());
-  if (first == data.end()) return {};
-  const auto class_offset = static_cast<std::size_t>(first - data.begin());
+  std::size_t class_offset = data.size();
+  for (const std::string_view name : kComponentClasses) {
+    const auto found =
+        std::search(data.begin(), data.end(), name.begin(), name.end());
+    class_offset =
+        std::min(class_offset, static_cast<std::size_t>(found - data.begin()));
+  }
+  if (class_offset == data.size()) return {};
   // The record of the top assembly precedes those of its components, the first
   // one also the class.
   constexpr std::size_t kMaximumTopBytes = 4096u;
@@ -686,7 +710,9 @@ std::vector<DrawingComponent> DrawingGeometryReader::ReadComponents(
       read_top(index);
       continue;
     }
-    if (start + name.offset < class_offset) continue;
+    if (start + name.offset < class_offset ||
+        !IsComponentRecord(data, start + name.offset))
+      continue;
     DrawingComponent component;
     component.source_offset = start + name.offset;
     component.name = name.value;
