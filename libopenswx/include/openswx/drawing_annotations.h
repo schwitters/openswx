@@ -7,8 +7,8 @@
 //
 // Newer drawings have a database with what their dimensions, geometric
 // tolerances, datums and surface finish symbols say, independent of how they
-// are drawn. The faces that a dimension is attached to are stored elsewhere,
-// see dimension_references.h.
+// are drawn. The geometry that they are attached to is stored elsewhere, see
+// LinkDimensionReferences() and LinkSymbols().
 
 #include <array>
 #include <cstddef>
@@ -154,8 +154,7 @@ struct SurfaceFinishAnnotation {
 
 /// Whether it is known what an annotation is attached to.
 enum class AnnotationLink {
-  /// LinkDimensionReferences() was not called, or this is no dimension. What
-  /// other annotations are attached to is not read.
+  /// Neither LinkDimensionReferences() nor LinkSymbols() was called for it.
   kNotRead,
   kLinked,
   /// The annotation has no number, so it cannot be found in the drawing.
@@ -165,8 +164,13 @@ enum class AnnotationLink {
   /// The drawing has several annotations with this number, or several sketches
   /// that the dimension could belong to.
   kAmbiguous,
-  /// The dimension was found, but no references of it can be read.
-  kNoReferences
+  /// The annotation was found, but no references of it can be read. This is
+  /// also
+  /// so for symbols that are attached to a dimension.
+  kNoReferences,
+  /// The symbol stands free on the sheet, such as one for the whole part. Not
+  /// used for dimensions.
+  kNotAttached
 };
 
 struct DrawingAnnotation {
@@ -180,8 +184,12 @@ struct DrawingAnnotation {
       content;
   AnnotationLink link = AnnotationLink::kNotRead;
   /// Index of the same dimension in the references given to
-  /// LinkDimensionReferences(). Present if `link` is `kLinked`.
+  /// LinkDimensionReferences(). Present for dimensions if `link` is `kLinked`.
   std::optional<std::size_t> reference;
+  /// What a symbol is attached to. An edge does not tell which of its two faces
+  /// is meant. Present for other annotations than dimensions if `link` is
+  /// `kLinked`.
+  std::optional<ModelReferences> attached_to;
 };
 
 struct DrawingAnnotations {
@@ -210,6 +218,16 @@ struct DrawingAnnotations {
 void LinkDimensionReferences(std::span<const uint8_t> definition,
                              std::span<const DimensionReferences> references,
                              std::span<DrawingAnnotation> annotations);
+
+/// Sets `link` and `attached_to` of the geometric tolerances, datums and
+/// surface finish symbols.
+///
+/// @param definition The stream "Contents/Definition" of the drawing.
+/// @param version Document::version. Before 10000, it is an error.
+/// @return The number of annotations that are linked.
+[[nodiscard]] Result<std::size_t> LinkSymbols(
+    std::span<const uint8_t> definition, int version,
+    std::span<DrawingAnnotation> annotations);
 
 [[nodiscard]] std::string_view ToString(AnnotationToleranceType type) noexcept;
 [[nodiscard]] std::string_view ToString(AnnotationQuantity quantity) noexcept;

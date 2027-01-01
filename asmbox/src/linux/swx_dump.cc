@@ -1028,27 +1028,31 @@ json SerializeFaces(const std::vector<openswx::FaceIdentity>& faces) {
   return out;
 }
 
-// Adds the geometry that a dimension refers to.
-void AddReferences(json& out, const openswx::DimensionReferences& dimension) {
+// Adds the geometry that a dimension or a symbol is attached to.
+void AddModelReferences(json& out, const openswx::ModelReferences& references) {
   out["edges"] = json::array();
-  for (const auto& edge : dimension.edges) {
+  for (const auto& edge : references.edges) {
     json item{{"faces", json::array()}};
     for (const auto& face : edge.faces)
       item["faces"].push_back(SerializeFace(face));
     item["end_faces"] = SerializeFaces(edge.end_faces);
     out["edges"].push_back(std::move(item));
   }
-  for (const auto& vertex : dimension.vertices)
+  for (const auto& vertex : references.vertices)
     out["vertices"].push_back({{"faces", SerializeFaces(vertex.faces)}});
-  for (const auto& silhouette : dimension.silhouettes)
+  for (const auto& silhouette : references.silhouettes)
     out["silhouettes"].push_back(
         {{"face", SerializeFace(silhouette.face)},
          {"end_faces", SerializeFaces(silhouette.end_faces)}});
+  out["complete"] = references.complete;
+}
+
+void AddReferences(json& out, const openswx::DimensionReferences& dimension) {
+  AddModelReferences(out, dimension);
   if (!dimension.sketch_geometry.empty())
     out["sketch_geometry"] = dimension.sketch_geometry;
   if (dimension.drawn_ends > 0) out["drawn_ends"] = dimension.drawn_ends;
   if (dimension.sketch) out["in_sketch"] = true;
-  out["complete"] = dimension.complete;
 }
 
 // Returns the references of all dimensions, also of those in sketches.
@@ -1188,10 +1192,15 @@ std::vector<openswx::DimensionReferences> LinkAnnotations(
     out["references_error"] = references.error();
     return {};
   }
-  for (const auto& stream : inspection.streams)
-    if (stream.name == "Contents/Definition" && stream.selected_as_primary)
-      openswx::LinkDimensionReferences(stream.decoded_data, references.value(),
-                                       annotations.annotations);
+  for (const auto& stream : inspection.streams) {
+    if (stream.name != "Contents/Definition" || !stream.selected_as_primary)
+      continue;
+    openswx::LinkDimensionReferences(stream.decoded_data, references.value(),
+                                     annotations.annotations);
+    const auto symbols = openswx::LinkSymbols(
+        stream.decoded_data, document.version, annotations.annotations);
+    if (!symbols.ok()) out["references_error"] = symbols.error();
+  }
   return std::move(references).value();
 }
 
@@ -1232,6 +1241,8 @@ bool PrintDrawingAnnotations(const std::filesystem::path& path) {
       AddText(entry, "view", reference.view);
       AddReferences(entry, reference);
     }
+    if (annotation.attached_to)
+      AddModelReferences(entry, *annotation.attached_to);
     out["annotations"].push_back(std::move(entry));
   }
   std::cout << out.dump(2, ' ', false, json::error_handler_t::replace) << "\n";

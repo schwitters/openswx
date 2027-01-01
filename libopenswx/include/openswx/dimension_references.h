@@ -70,8 +70,17 @@ struct SilhouetteReference {
   std::vector<FaceIdentity> end_faces;
 };
 
+/// The geometry of the model that something in a drawing is attached to.
+struct ModelReferences {
+  std::vector<EdgeReference> edges;
+  std::vector<VertexReference> vertices;
+  std::vector<SilhouetteReference> silhouettes;
+  /// False if there are references that could not be read.
+  bool complete = true;
+};
+
 /// The geometry that a dimension refers to.
-struct DimensionReferences {
+struct DimensionReferences : ModelReferences {
   /// Name of the dimension without the view, such as "RD1".
   std::string name;
   /// Original name of the drawing view, which can differ from the title that
@@ -81,9 +90,6 @@ struct DimensionReferences {
   double value = 0;
   /// Position in Contents/Definition.
   uint64_t source_offset = 0;
-  std::vector<EdgeReference> edges;
-  std::vector<VertexReference> vertices;
-  std::vector<SilhouetteReference> silhouettes;
   /// Names of points and curves in sketches of the model, such as
   /// "Line1@Sketch1". They are as of the last time that SolidWorks updated the
   /// dimension. Only set by openswfeat::ReadSketchDimensionReferences().
@@ -94,8 +100,6 @@ struct DimensionReferences {
   /// Number of the points and curves that the dimension is attached to and that
   /// only exist in this sketch.
   std::size_t drawn_ends = 0;
-  /// False if there are references that could not be read.
-  bool complete = true;
 };
 
 /// Reads the references of all dimensions that are attached to edges, vertices

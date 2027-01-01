@@ -612,9 +612,12 @@ drawing say, independent of how they are drawn. Setting
 
 The other types are `geometric tolerance`, `datum` and `surface finish`. Values are
 in metres or radians, and `edges`, `vertices`, `silhouettes`, `sketch_geometry`,
-`drawn_ends`, `in_sketch` and `complete` are those of `--dimension-references`. `link` tells why a dimension has none: it has no number, its number is missing or ambiguous in the
-drawing, several sketches could have it, or its references are not read. What other annotations are attached to is not
-read yet (`not read`).
+`drawn_ends`, `in_sketch` and `complete` are those of `--dimension-references`. `link`
+tells why an annotation has none: it has no number, its number is missing or ambiguous
+in the drawing, several sketches could have the dimension, or its references are not
+read. A symbol that stands free on the sheet is `not attached`. One that is attached to
+a dimension has `no references`. The edge of a symbol has two faces, and the drawing
+does not say which of them is meant.
 
 SolidWorks stores this only in some drawings, 713 of 2,400 sample drawings; `stored`
 is false for the others. In 521 sample drawings with it, 9,805 of 12,955 dimensions are

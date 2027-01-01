@@ -19,6 +19,7 @@
 #include "internal/record_database.h"
 #include "modern_file_builder.h"
 #include "record_database_builder.h"
+#include "reference_writer.h"
 
 namespace openswx {
 namespace {
@@ -546,10 +547,145 @@ TEST_F(LinkTest, LeavesOtherAnnotationsAlone) {
   EXPECT_EQ(annotations.at(0).link, AnnotationLink::kNotRead);
 }
 
+// Symbols with the number 12 and what they are attached to.
+class SymbolTest : public testing::Test {
+ protected:
+  void SetUp() override { AppendHead(definition_, 12); }
+  void AddName(uint32_t points, uint32_t object = 0) {
+    definition_.resize(definition_.size() + 600, uint8_t{1});
+    test::AppendText(definition_, "Detail1");
+    AppendAll(definition_,
+              {0, 0, 0, 0, 0, 0, 0, 0x40, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0});
+    test::AppendText(definition_, "");
+    AppendU16(definition_, 0);
+    AppendU16(definition_, object);
+    AppendU16(definition_, points);
+  }
+  void AddPosition(double x) {
+    for (const double value : {x, 0.2, 0.3})
+      test::AppendF64(definition_, value);
+  }
+  void AddFreePoint(double again = 0.1) {
+    test::AppendClass(definition_, {"moAbsolutePoint_c"});
+    AddPosition(0.1);
+    AddPosition(again);
+    test::AppendZeros(definition_, 300);
+  }
+  void AddModelPoint(const test::Class& type, std::size_t distance = 200) {
+    test::AppendClass(definition_, type);
+    AddPosition(0.1);
+    AddPosition(0.4);
+    definition_.resize(definition_.size() + distance, uint8_t{1});
+    const test::Step side{{"moFromSktEntSurfIdRep_c"}, 41, {1}};
+    const test::Step end{{"moEndFaceSurfIdRep_c"}, 42, {0, 1}};
+    test::AppendEdge(definition_, {{side, end}});
+  }
+  DrawingAnnotation Link(uint32_t number = 12) const {
+    std::vector<DrawingAnnotation> annotations(1);
+    annotations[0].number = number;
+    annotations[0].content = SurfaceFinishAnnotation{};
+    const auto linked = LinkSymbols(definition_, 18000, annotations);
+    EXPECT_TRUE(linked.ok()) << linked.error();
+    const bool is_linked = annotations[0].link == AnnotationLink::kLinked;
+    EXPECT_EQ(linked.value(), is_linked ? 1u : 0u);
+    EXPECT_EQ(annotations[0].attached_to.has_value(), is_linked);
+    return annotations[0];
+  }
+  Bytes definition_;
+};
+
+TEST_F(SymbolTest, FindsTheEdge) {
+  for (const auto& type :
+       {test::Class{"moParametricPoint_c"}, test::Class{"", 30}}) {
+    definition_.clear();
+    AppendHead(definition_, 12);
+    AddName(1, 20);
+    AddModelPoint(type);
+    const auto result = Link();
+    ASSERT_EQ(result.link, AnnotationLink::kLinked);
+    EXPECT_TRUE(result.attached_to->complete);
+    ASSERT_EQ(result.attached_to->edges.size(), 1u);
+    const auto& faces = result.attached_to->edges[0].faces;
+    EXPECT_EQ(faces[0].steps.at(0).feature, 41u);
+    EXPECT_EQ(faces[1].steps.at(0).feature, 42u);
+  }
+}
+
+TEST_F(SymbolTest, FindsFreeSymbols) {
+  AddName(1);
+  AddFreePoint();
+  EXPECT_EQ(Link().link, AnnotationLink::kNotAttached);
+}
+
+TEST_F(SymbolTest, NeedsTheSamePositionTwiceForFreeSymbols) {
+  AddName(1);
+  AddFreePoint(0.5);
+  EXPECT_EQ(Link().link, AnnotationLink::kNoReferences);
+}
+
+TEST_F(SymbolTest, ReportsFurtherPoints) {
+  AddName(2, 20);
+  AddModelPoint({"moParametricPoint_c"});
+  const auto result = Link();
+  ASSERT_EQ(result.link, AnnotationLink::kLinked);
+  EXPECT_FALSE(result.attached_to->complete);
+}
+
+TEST_F(SymbolTest, IgnoresReferencesOfOthers) {
+  AddName(1, 20);
+  const Bytes name = definition_;
+  // As in a dimension that the symbol is attached to.
+  AddModelPoint({"moDimPoint_c"}, 700);
+  EXPECT_EQ(Link().link, AnnotationLink::kNoReferences);
+
+  definition_ = name;
+  test::AppendClass(definition_, {"moParametricPoint_c"});
+  AppendHead(definition_, 13);
+  AddModelPoint({"", 30}, 20);
+  EXPECT_EQ(Link().link, AnnotationLink::kNoReferences);
+}
+
+TEST_F(SymbolTest, RejectsDamagedLists) {
+  const auto without_points = Link();
+  EXPECT_EQ(without_points.link, AnnotationLink::kNoReferences);
+  AddName(0, 20);
+  AddModelPoint({"moParametricPoint_c"});
+  EXPECT_EQ(Link().link, AnnotationLink::kNoReferences);
+
+  definition_.clear();
+  AppendHead(definition_, 12);
+  AddName(1, 20);
+  const std::size_t end_of_name = definition_.size();
+  AddModelPoint({"moParametricPoint_c"});
+  const Bytes whole = definition_;
+  for (std::size_t size = end_of_name; size < end_of_name + 60; ++size) {
+    definition_.assign(whole.begin(),
+                       whole.begin() + static_cast<std::ptrdiff_t>(size));
+    EXPECT_EQ(Link().link, AnnotationLink::kNoReferences) << size;
+  }
+}
+
+TEST_F(SymbolTest, ReportsMissingNumbers) {
+  EXPECT_EQ(Link(13).link, AnnotationLink::kNotFound);
+  AppendHead(definition_, 12);
+  EXPECT_EQ(Link().link, AnnotationLink::kAmbiguous);
+  std::vector<DrawingAnnotation> annotations(2);
+  annotations[0].content = DatumAnnotation{};
+  ASSERT_TRUE(LinkSymbols(definition_, 18000, annotations).ok());
+  EXPECT_EQ(annotations[0].link, AnnotationLink::kNoNumber);
+  // The second one is a dimension.
+  EXPECT_EQ(annotations[1].link, AnnotationLink::kNotRead);
+}
+
+TEST_F(SymbolTest, RejectsOldVersions) {
+  EXPECT_FALSE(LinkSymbols(definition_, 9000, {}).ok());
+}
+
 TEST(DrawingAnnotationsTest, NamesValues) {
   EXPECT_EQ(ToString(AnnotationToleranceType::kFit), "fit");
   EXPECT_EQ(ToString(AnnotationQuantity::kChamferSize), "chamfer size");
   EXPECT_EQ(ToString(AnnotationLink::kNoNumber), "no number");
+  EXPECT_EQ(ToString(AnnotationLink::kNotAttached), "not attached");
   EXPECT_EQ(ToString(GeometricCharacteristic::kFlatness), "flatness");
 }
 

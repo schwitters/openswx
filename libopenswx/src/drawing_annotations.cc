@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "internal/message_pack.h"
+#include "internal/placed_references.h"
 #include "internal/record_database.h"
 
 namespace openswx {
@@ -37,6 +38,17 @@ constexpr int64_t kDimension = 1, kGeometricTolerance = 3, kDatum = 6,
 //
 // All dimensions of a sketch have the same number of the sketch. Their own
 // numbers ascend in the order in which the sketch stores them.
+//
+// In symbols, such as those for the surface finish, the name of the annotation
+// follows, and then what they are attached to:
+//
+//   name, kNameFlags, text, u16, u16 object or zero, u16 number of points
+//
+// A point starts with its class. One that stands free on the sheet goes on with
+// its position, twice, and zeros (moAbsolutePoint_c). One at the model has the
+// reference to an edge or the like about 240 bytes further on
+// (moParametricPoint_c). One at a dimension contains that dimension with all
+// its references, but these are further away (moDimPoint_c).
 constexpr std::size_t kHeadSize = 35;
 constexpr std::size_t kMinusOneAt = 13, kNumberAt = 21, kZerosAt = 25,
                       kVersionAt = 31;
@@ -44,6 +56,8 @@ constexpr std::array<uint8_t, 8> kMinusOneAndZero = {0, 0, 0x80, 0xbf,
                                                      0, 0, 0,    0};
 constexpr uint32_t kMinVersion = 500, kMaxVersion = 40'000;
 constexpr uint64_t kFarthestDimension = 1600;  // 1549 has been seen
+constexpr std::array<uint8_t, 16> kNameFlags = {
+    0, 0, 0, 0, 0, 0, 0, 0x40, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
 
 template <typename Value>
 struct Name {
@@ -256,6 +270,7 @@ uint32_t U32At(std::span<const uint8_t> data, std::size_t at) {
   return U16At(data, at) | U16At(data, at + 2) << 16;
 }
 
+// Where an annotation starts.
 struct Head {
   uint64_t begin = 0;
   uint64_t next = std::numeric_limits<uint64_t>::max();  // where one follows
@@ -417,6 +432,87 @@ class SketchLinker {
   std::map<uint32_t, std::vector<Member>> members_;  // by the sketch
 };
 
+// The first point that a symbol is attached to.
+struct AttachPoint {
+  std::size_t begin = 0;  // behind its class
+  std::size_t count = 0;  // of all points
+};
+
+// Returns the position behind a class, which is a number or a name.
+std::optional<std::size_t> SkipClass(std::span<const uint8_t> data,
+                                     std::size_t at) {
+  constexpr uint32_t kNewClass = 0xffff, kLongNumber = 0x7fff, kClass = 0x8000;
+  constexpr std::size_t kMaxName = 64, kNameAt = 6;
+  if (at + kNameAt > data.size()) return {};
+  const uint32_t tag = U16At(data, at);
+  if (tag == kNewClass) {
+    const std::size_t size = U16At(data, at + 4);
+    if (size > kMaxName || at + kNameAt + size > data.size()) return {};
+    return at + kNameAt + size;
+  }
+  if (tag == kLongNumber) return at + kNameAt;
+  if ((tag & kClass) == 0) return {};
+  return at + sizeof(uint16_t);
+}
+
+std::optional<AttachPoint> FindAttachPoint(std::span<const uint8_t> data,
+                                           const Head& head) {
+  constexpr std::array<uint8_t, 4> kEmptyText = {0xff, 0xfe, 0xff, 0};
+  constexpr uint32_t kFirstSpecialNumber = 0x7fff, kMaxPoints = 64;
+  constexpr std::size_t kObjectAt = 2, kCountAt = 4, kClassAt = 6;
+  const auto part =
+      data.first(std::min({uint64_t{data.size()}, head.next,
+                           head.begin + kHeadSize + kFarthestDimension}));
+  const auto name =
+      std::search(part.begin() + static_cast<std::ptrdiff_t>(head.begin),
+                  part.end(), kNameFlags.begin(), kNameFlags.end());
+  const std::size_t text_at =
+      static_cast<std::size_t>(name - part.begin()) + kNameFlags.size();
+  const std::size_t list_at = text_at + kEmptyText.size();
+  if (list_at + kClassAt > part.size() ||
+      !std::ranges::equal(part.subspan(text_at, kEmptyText.size()), kEmptyText))
+    return {};
+  const auto list = part.subspan(list_at);
+  const std::size_t count = U16At(list, kCountAt);
+  if (U16At(list, kObjectAt) >= kFirstSpecialNumber || count == 0 ||
+      count > kMaxPoints)
+    return {};
+  const auto begin = SkipClass(part, list_at + kClassAt);
+  if (!begin) return {};
+  return AttachPoint{*begin, count};
+}
+
+bool StandsFree(std::span<const uint8_t> data, const AttachPoint& point) {
+  constexpr std::size_t kPosition = 3 * sizeof(double), kZeros = 32;
+  if (point.count != 1 || point.begin + 2 * kPosition + kZeros > data.size())
+    return false;
+  const auto stored = data.subspan(point.begin, 2 * kPosition + kZeros);
+  return std::ranges::equal(stored.first(kPosition),
+                            stored.subspan(kPosition, kPosition)) &&
+         std::ranges::all_of(stored.last(kZeros),
+                             [](uint8_t byte) { return byte == 0; });
+}
+
+// Where the references of a symbol are. Only those of the first point are
+// certain.
+internal::PlacedDimension PlaceReferences(const AttachPoint& point,
+                                          uint64_t next) {
+  using internal::DimensionEnd;
+  constexpr uint64_t kFarthestReference = 320;  // 292 has been seen
+  internal::PlacedDimension result;
+  result.ends.push_back({DimensionEnd::Kind::kModel,
+                         point.begin,
+                         std::min(next, point.begin + kFarthestReference),
+                         {}});
+  if (point.count > 1) result.ends.emplace_back();
+  return result;
+}
+
+bool IsEmpty(const ModelReferences& references) {
+  return references.edges.empty() && references.vertices.empty() &&
+         references.silhouettes.empty();
+}
+
 }  // namespace
 
 Result<DrawingAnnotations> ParseDrawingAnnotations(
@@ -463,11 +559,10 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
       by_offset.emplace(references[i].source_offset, i);
   SketchLinker sketches(references);
   for (auto& annotation : annotations) {
-    annotation.reference.reset();
-    annotation.link = AnnotationLink::kNotRead;
     const auto* dimension =
         std::get_if<DimensionAnnotation>(&annotation.content);
     if (dimension == nullptr) continue;
+    annotation.reference.reset();
     if (!annotation.number) {
       annotation.link = AnnotationLink::kNoNumber;
       continue;
@@ -494,6 +589,44 @@ void LinkDimensionReferences(std::span<const uint8_t> definition,
   sketches.LinkAll();
 }
 
+Result<std::size_t> LinkSymbols(std::span<const uint8_t> definition,
+                                int version,
+                                std::span<DrawingAnnotation> annotations) {
+  using Return = Result<std::size_t>;
+  const auto heads = FindHeads(definition);
+  std::vector<internal::PlacedDimension> placed;
+  std::vector<DrawingAnnotation*> attached;
+  const auto find = [&](DrawingAnnotation& annotation) {
+    if (!annotation.number) return AnnotationLink::kNoNumber;
+    const auto head = heads.find(*annotation.number);
+    if (head == heads.end()) return AnnotationLink::kNotFound;
+    if (!head->second) return AnnotationLink::kAmbiguous;
+    const auto point = FindAttachPoint(definition, *head->second);
+    if (!point) return AnnotationLink::kNoReferences;
+    if (StandsFree(definition, *point)) return AnnotationLink::kNotAttached;
+    placed.push_back(PlaceReferences(*point, head->second->next));
+    attached.push_back(&annotation);
+    return AnnotationLink::kNoReferences;
+  };
+  for (auto& annotation : annotations) {
+    if (std::holds_alternative<DimensionAnnotation>(annotation.content))
+      continue;
+    annotation.attached_to.reset();
+    annotation.link = find(annotation);
+  }
+  auto references = internal::ReadPlacedReferences(definition, version, placed);
+  if (!references.ok()) return Return::Err(references.error());
+  auto found = std::move(references).value();
+  std::size_t linked = 0;
+  for (std::size_t i = 0; i < attached.size(); ++i) {
+    if (IsEmpty(found[i])) continue;
+    attached[i]->link = AnnotationLink::kLinked;
+    attached[i]->attached_to = std::move(found[i]);
+    ++linked;
+  }
+  return Return::Ok(linked);
+}
+
 std::string_view ToString(AnnotationLink link) noexcept {
   switch (link) {
     case AnnotationLink::kNotRead:
@@ -508,6 +641,8 @@ std::string_view ToString(AnnotationLink link) noexcept {
       return "ambiguous";
     case AnnotationLink::kNoReferences:
       return "no references";
+    case AnnotationLink::kNotAttached:
+      return "not attached";
   }
   return "invalid";
 }
