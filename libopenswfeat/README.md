@@ -80,7 +80,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
-| Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. For a few others, it is not certain whether they are empty, which is reported |
+| Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
 | Dimensions of sketches | Read, with their tolerances, and whether they drive the sketch or only measure it. What is not certain is listed as unreadable |
 | Relations of sketches | Read, with the curves and points that they refer to. Geometry outside of the sketch is only marked as such |
@@ -1092,6 +1092,7 @@ the points by their position in the list, counted from zero. The number of entri
 | 31 | f32 -1 |
 | 35 | u16 zero, or an object if the entry is a copy of geometry outside of the sketch. All that follows is then moved |
 | 37 | u16, bit 0 is set for deleted entries. Bit 2 is missing for helpers that SolidWorks does not show |
+| 41 | u32 1, u16 zero, u8 1 and the name (text) if the user has renamed the entry, else 7 zeros. All that follows is then moved |
 | 48 | f64 1, 8 zeros. The zeros are not in older files |
 
 The object at byte 35 can bring its own feature with it. If that is a sketch, all its
@@ -1141,8 +1142,19 @@ A text continues at byte 16 with:
 | 12 bytes, f64, f64 factor of the width, 16 bytes, f64 factor of the spacing |
 
 Behind the name of a sketch without a comment are 139 bytes, u8 1, 17 zeros, a tag and
-the u32 number of points. If it is zero, the sketch is empty. A flat pattern can store
-its sketches several times, and only the later ones with geometry.
+the u32 number of points. If it is zero, the sketch is empty.
+
+The features behind a body of sheet metal can be stored again for each such body, in the
+state that the model had there. Bit 0 of the state behind the name is then set if that
+state is in front of the feature. The state and the sketch are only taken from such a copy
+if there is no other one.
+
+A flat pattern is followed by the sketch with its bend lines and the one with its frame.
+Only the frame tells whether both are outdated. Of the other copies, the last one counts.
+Its sketches are empty if the flat pattern was not calculated since the last change. If
+there are only outdated copies and they contradict each other, the sketches are
+unreadable. This was compared with the size of the frame in the cut list, and with the
+bodies of parts that were saved with an active flat pattern.
 
 The entries of slots
 behind the curves are left out, because the curves are complete without them. A

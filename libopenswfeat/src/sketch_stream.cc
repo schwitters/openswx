@@ -120,6 +120,22 @@ bool IsColour(uint32_t value) {
   return value == kDefault || value <= kMax;
 }
 
+// An entry that the user has renamed has its name in the head.
+//
+// @param begin Of the head.
+// @return The size of the name, zero if there is none.
+std::size_t NameSize(std::span<const uint8_t> data, std::size_t begin) {
+  constexpr std::size_t kHasNameAt = 41, kReserved = 2;
+  Cursor in(data, begin + kHasNameAt);
+  const bool has_name = in.U32() == 1;
+  in.Zeros(kReserved);
+  const bool is_text = in.U8() == 1 && HasTextAt(data, in.at());
+  if (!in.ok() || !has_name || !is_text) return 0;
+  const std::size_t text = in.at();
+  static_cast<void>(in.Text());
+  return in.ok() ? in.at() - text : 0;
+}
+
 // Finds the head of which the colour is at `at`.
 std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
   constexpr uint32_t kVersion = 0x1f, kOldVersion = 0x07;
@@ -155,14 +171,14 @@ std::optional<Entry> ReadHead(std::span<const uint8_t> data, std::size_t at) {
     result.count &= 0xffff;
   // The flags of the others are behind an object of unknown size.
   if (result.is_external) return result;
-  if (F64Or0(data, begin + kOneAt) != 1.0) return {};
+  const std::size_t name_size = NameSize(data, begin);
+  if (F64Or0(data, begin + kOneAt + name_size) != 1.0) return {};
   const uint32_t flags = U16At(data, begin + kFlagsAt);
   result.is_deleted = (flags & kDeleted) != 0;
   result.is_hidden = (flags & kIsVisible) == 0;
-  result.body =
-      begin + (HasZeros(data, begin + kOldHeadSize, kHeadSize - kOldHeadSize)
-                   ? kHeadSize
-                   : kOldHeadSize);
+  const std::size_t old_end = begin + kOldHeadSize + name_size;
+  const std::size_t added = kHeadSize - kOldHeadSize;
+  result.body = old_end + (HasZeros(data, old_end, added) ? added : 0);
   return result;
 }
 

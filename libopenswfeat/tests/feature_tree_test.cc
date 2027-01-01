@@ -241,6 +241,29 @@ TEST(FeatureStreamTest, OtherStateBits) {
   EXPECT_TRUE(stream->features[2].rolled_back);
 }
 
+// Of a feature that is stored several times, the copies from a model that was
+// rolled back do not count if there are others.
+TEST(FeatureStreamTest, CopiesOfRolledBackModelsDoNotCount) {
+  const auto is_rolled_back = [](const std::vector<uint32_t>& states) {
+    FeatureWriter in;
+    in.Feature("moSensorFolder_c", 22, "Sensors");
+    for (const uint32_t state : states)
+      in.Feature("moFlatPattern_c", 34, "Flat", state == 1, state);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    if (!stream || stream->features.size() != 2) {
+      ADD_FAILURE() << "The stream must have a folder and a flat pattern";
+      return false;
+    }
+    EXPECT_EQ(stream->features[1].suppression == Suppression::kSuppressed,
+              stream->features[1].rolled_back);
+    return stream->features[1].rolled_back;
+  };
+  EXPECT_FALSE(is_rolled_back({1, 0}));
+  EXPECT_FALSE(is_rolled_back({0, 1}));
+  EXPECT_FALSE(is_rolled_back({1, 0, 1}));
+  EXPECT_TRUE(is_rolled_back({1, 1}));
+}
+
 TEST(FeatureStreamTest, DamagedStreams) {
   EXPECT_FALSE(internal::ReadFeatureStream({}));
   EXPECT_FALSE(internal::ReadFeatureStream(Bytes(100, 0)));

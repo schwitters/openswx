@@ -64,6 +64,7 @@ constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kScaleClass = "moScale_c";
+constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
 constexpr std::string_view kSpatialSketchClass = "mo3DProfileFeature_c";
 constexpr std::size_t kFlagsSize = 4;     // of a feature, not interpreted
@@ -1364,17 +1365,77 @@ void CorrectDimensions(Feature& sketch) {
   sketch.dimensions = std::move(result);
 }
 
-// Reads the plane sketches. Those that are stored several times must agree.
+// Whether a copy of a feature counts instead of an earlier one. The copy from a
+// model that was rolled back to a point in front of the feature is outdated.
+bool Replaces(const Feature& copy, const Feature& earlier,
+              bool is_configuration) {
+  if (copy.rolled_back != earlier.rolled_back) return earlier.rolled_back;
+  return is_configuration;
+}
+
+// Adds the sketches of outdated flat patterns. Each copy of a flat pattern is
+// followed by the sketch with the bend lines and the one with the frame. Only
+// the frame tells whether they are outdated. Of the other copies, the last one
+// counts.
+//
+// @param outdated Where the copies begin that do not count.
+void AddOutdatedFlatPatterns(const std::vector<StoredFeature>& stored,
+                             const std::vector<bool>& is_rolled_back,
+                             const std::vector<Feature>& features,
+                             std::set<std::size_t>& outdated) {
+  constexpr std::size_t kSketches = 2;
+  const auto has_class = [&](std::size_t i, std::string_view name) {
+    return features[stored[i].feature_index].class_name == name;
+  };
+  std::set<std::size_t> with_current;  // frames
+  for (std::size_t i = stored.size(); i-- > 0;) {
+    if (i + kSketches >= stored.size() || !has_class(i, kFlatPatternClass) ||
+        !has_class(i + 1, kSketchClass) || !has_class(i + 2, kSketchClass))
+      continue;
+    const auto& lines = stored[i + 1];
+    const auto& frame = stored[i + 2];
+    const bool is_last = !is_rolled_back[i + 2] &&
+                         with_current.insert(frame.feature_index).second;
+    // Without any current copy, it is not known which one counts.
+    if (is_last || (is_rolled_back[i + 2] && !outdated.contains(frame.begin)))
+      continue;
+    outdated.insert(lines.begin);
+    outdated.insert(frame.begin);
+  }
+}
+
+// @param is_rolled_back For each of the stored features, whether it is from a
+// model that was rolled back to a point in front of it.
+// @return Where the copies of sketches begin that do not count, as there is a
+// current one.
+std::set<std::size_t> FindOutdatedCopies(
+    const std::vector<StoredFeature>& stored,
+    const std::vector<bool>& is_rolled_back,
+    const std::vector<Feature>& features) {
+  std::set<std::size_t> with_current, result;
+  for (std::size_t i = 0; i < stored.size(); ++i)
+    if (!is_rolled_back[i]) with_current.insert(stored[i].feature_index);
+  for (std::size_t i = 0; i < stored.size(); ++i)
+    if (is_rolled_back[i] && with_current.contains(stored[i].feature_index))
+      result.insert(stored[i].begin);
+  AddOutdatedFlatPatterns(stored, is_rolled_back, features, result);
+  return result;
+}
+
+// Reads the plane sketches. Those that are stored several times must agree,
+// except for copies that are not current.
 //
 // @param stored The features in the order of the stream.
 // @param limits Where a sketch inside of a feature ends at the latest, in
 // ascending order.
+// @param outdated Where the copies begin that do not count.
 void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const FaceReader& faces,
                   const std::vector<Parameter>& parameters,
                   const std::vector<StoredFeature>& stored,
                   const EquationSketchReader& of_equations,
                   const std::vector<std::size_t>& limits,
+                  const std::set<std::size_t>& outdated,
                   FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable, not_empty;
   std::map<std::size_t, StoredSketch> empty;
@@ -1384,6 +1445,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
     const bool is_spatial = feature.class_name == kSpatialSketchClass;
     if (feature.class_name != kSketchClass && !is_spatial) continue;
     all.insert(index);
+    if (outdated.contains(begin)) continue;
     std::size_t end = FindSketchEnd(data, stored, i, result);
     if (const auto limit = std::ranges::upper_bound(limits, begin);
         limit != limits.end())
@@ -1854,7 +1916,6 @@ constexpr std::string_view kEdgeFlangeClass = "moEdgeFlange_c";
 constexpr std::string_view kSheetMetalFolderClass = "moTemplateSheetMetal_c";
 constexpr std::string_view kHemClass = "moHem_c";
 constexpr std::string_view kSketchedBendClass = "moSM3dBend_c";
-constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 
 bool HasBendStates(std::string_view class_name) {
   return class_name == "moUnFold_c" || class_name == "moFold_c";
@@ -2239,6 +2300,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   std::vector<ObjectOwner> extrusion_owners;
   std::vector<ObjectOwner> revolution_owners;
   std::vector<StoredFeature> stored;
+  std::vector<bool> is_rolled_back;
   // Flat patterns can be stored several times.
   std::map<std::pair<FeatureId, std::string>, std::size_t> indices;
   for (std::size_t i = 0; i < known.size(); ++i)
@@ -2265,9 +2327,10 @@ std::optional<FeatureStream> ReadFeatureStream(
     extrusion_owners.push_back(ToObjectOwner(node, index, HasExtrusion));
     revolution_owners.push_back(ToObjectOwner(node, index, IsRevolutionClass));
     stored.push_back({node.object.begin, index, node.feature.source_offset});
+    is_rolled_back.push_back(node.feature.rolled_back);
     if (is_new)
       result.features.push_back(std::move(node.feature));
-    else if (is_configuration)
+    else if (Replaces(node.feature, result.features[index], is_configuration))
       result.features[index] = std::move(node.feature);
   }
   MarkSketchesOfSimpleHoles(result.features, stored, extrusion_owners, owners);
@@ -2333,7 +2396,9 @@ std::optional<FeatureStream> ReadFeatureStream(
     std::ranges::sort(sketch_limits);
   }
   ReadSketches(data, stream_classes, faces, named.parameters, stored,
-               of_equations, sketch_limits, result);
+               of_equations, sketch_limits,
+               FindOutdatedCopies(stored, is_rolled_back, result.features),
+               result);
   const NumberedStream numbered{data, declarations, classes};
   const AssemblyObjects assembly(numbered, configuration_data, *name_tag);
   ReadComponentsOfFeatures(numbered, assembly.chains(), stored, result);

@@ -885,6 +885,8 @@ struct StoredHead {
   std::string external_name = {};
   /// Writes the object of an external entry up to this name.
   std::function<void()> append_object = {};
+  /// That the user has given to the entry.
+  std::string name = {};
 };
 
 struct StoredArc {
@@ -1183,7 +1185,11 @@ class SketchWriter : public FeatureWriter {
       AppendU16(out, 0);
     }
     AppendU16(out, (head.is_deleted ? 1 : 0) | (head.is_hidden ? 0 : 4));
-    AppendZeros(out, 9);
+    AppendZeros(out, 2);
+    AppendU32(out, head.name.empty() ? 0 : 1);
+    AppendZeros(out, 2);
+    out.push_back(head.name.empty() ? 0 : 1);
+    if (!head.name.empty()) AppendText(out, head.name);
     AppendF64(1);
     if (form == HeadForm::kNew) AppendZeros(out, 8);
   }

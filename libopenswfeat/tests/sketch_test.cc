@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "feature_stream.h"
@@ -104,6 +105,20 @@ TEST(SketchTest, ReadsColouredEntries) {
   const auto other = read(kNoColour);
   ASSERT_TRUE(other);
   EXPECT_TRUE(other->curves.empty());
+}
+
+TEST_P(SketchFormTest, ReadsEntriesWithNames) {
+  auto in = Start(GetParam());
+  in.Count(2);
+  in.Point(1, 1, 0, {.name = "Point of the axis"});
+  in.Point(3, 1);
+  in.Count(1);
+  in.Line(0, 1, {.name = "Axis"});
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->curves,
+            (std::vector<SketchCurve>{
+                {SketchLine{SketchPoint{1, 1}, SketchPoint{3, 1}}, false}}));
 }
 
 TEST(SketchTest, ReadsShortCountOfPoints) {
@@ -534,6 +549,74 @@ TEST(SketchTest, SketchesThatAreStoredTwiceMustAgree) {
     EXPECT_EQ(stream->features[1].sketch.has_value(), x == 1);
     EXPECT_EQ(stream->unreadable_sketches, x == 1 ? 0 : 1);
   }
+}
+
+constexpr uint32_t kCurrent = 0, kRolledBack = 1;  // state of a feature
+
+TEST(SketchTest, CopiesOfRolledBackModelsDoNotCount) {
+  SketchWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  for (const auto& [x, state] :
+       {std::pair{1, kRolledBack}, {2, kCurrent}, {3, kRolledBack}}) {
+    in.Feature(kSketchClass, 30, "Sketch1", false, state);
+    in.Count(1);
+    in.Point(x, 0, 1);
+  }
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch);
+  EXPECT_EQ(sketch->points, (std::vector{SketchPoint{2, 0}}));
+}
+
+struct FlatPatternCopy {
+  double size = 0;
+  uint32_t state_of_frame = kCurrent;
+};
+
+// @return The sketches with the bend lines and with the frame.
+std::vector<std::optional<Sketch>> ReadFlatPattern(
+    const std::vector<FlatPatternCopy>& copies) {
+  SketchWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  for (const auto& [size, state] : copies) {
+    in.Feature("moFlatPattern_c", 40, "Flat");
+    in.Feature(kSketchClass, 41, "Lines");
+    in.Count(1);
+    in.Point(size, 1, 1);
+    in.Feature(kSketchClass, 42, "Frame", false, state);
+    in.Count(1);
+    in.Point(size, 2, 1);
+  }
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  if (!stream || stream->features.size() != 4) {
+    ADD_FAILURE() << "The stream must have a flat pattern with two sketches";
+    return {{}, {}};
+  }
+  return {stream->features[2].sketch, stream->features[3].sketch};
+}
+
+TEST(SketchTest, LastCurrentCopyOfAFlatPatternCounts) {
+  const std::vector<std::vector<FlatPatternCopy>> cases = {
+      {{1, kRolledBack}, {5}},
+      {{1}, {5}},
+      {{1}, {5}, {2, kRolledBack}},
+      {{1, kRolledBack}, {2}, {5}, {5, kRolledBack}}};
+  for (const auto& copies : cases) {
+    const auto sketches = ReadFlatPattern(copies);
+    ASSERT_TRUE(sketches[0]);
+    EXPECT_EQ(sketches[0]->points, (std::vector{SketchPoint{5, 1}}));
+    ASSERT_TRUE(sketches[1]);
+    EXPECT_EQ(sketches[1]->points, (std::vector{SketchPoint{5, 2}}));
+  }
+}
+
+TEST(SketchTest, DoesNotChooseBetweenOutdatedFlatPatterns) {
+  for (const auto& sketch :
+       ReadFlatPattern({{1, kRolledBack}, {2, kRolledBack}}))
+    EXPECT_FALSE(sketch);
+  for (const auto& sketch :
+       ReadFlatPattern({{1, kRolledBack}, {1, kRolledBack}}))
+    EXPECT_TRUE(sketch);
 }
 
 TEST(SketchTest, ContradictionsAreUnreadable) {
