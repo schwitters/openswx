@@ -16,11 +16,11 @@
 // A cosmetic thread first refers to the edge that it starts from. Then follows
 // a moCThreadData_c, which is found by its fields:
 //
-//   u32 one, u32 zero or one, u32 zero, u8 end, f64 depth of the profile, f64
-//   length, f64 default length, u32 one if internal, f64 length of the
-//   cylinder, two points on the cylinder, centre of the edge twice, direction,
-//   f64 radius of the edge, 48 bytes, u32, u32 number of copies, their
-//   transforms
+//   u32 one, u32 zero or one, u32 zero (or zero, one, zero), u8 end, f64 depth
+//   of the profile, f64 length, f64 default length, u32 one if internal, f64
+//   length of the cylinder, two points on the cylinder, centre of the edge
+//   twice, direction, f64 radius of the edge, 48 bytes, u32, u32 number of
+//   copies, their transforms
 //
 // A point and a direction are three f64. A transform is u8 one and nine f64 of
 // a rotation, or u8 zero without one, then a translation, f64 scale and u8
@@ -69,7 +69,11 @@ struct Data {
 
 std::optional<Data> ReadData(Cursor& in) {
   constexpr uint8_t kMaxEnd = static_cast<uint8_t>(ThreadEnd::kTwoDiameters);
-  if (in.U32() != 1 || in.U32() > 1 || in.U32() != 0) return std::nullopt;
+  const uint32_t first_flag = in.U32();
+  const uint32_t second_flag = in.U32();
+  if (first_flag > 1 || second_flag > 1 || first_flag + second_flag == 0 ||
+      in.U32() != 0)
+    return std::nullopt;
   Data data;
   data.end = in.U8();
   data.depth = in.F64();
@@ -221,7 +225,7 @@ std::optional<Thread> ReadThread(std::span<const uint8_t> data,
   data = data.first(end);
   std::optional<Thread> result;
   for (std::size_t at = begin; at < end; ++at) {
-    if (data[at] != 1) continue;
+    if (data[at] > 1) continue;
     Cursor in(data, at);
     const auto found = ReadData(in);
     if (!found) continue;

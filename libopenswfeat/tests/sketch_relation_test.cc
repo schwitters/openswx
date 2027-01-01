@@ -163,6 +163,27 @@ TEST(SketchConstraintsTest, TellTheCurrentStateOfADimension) {
   EXPECT_EQ(sketch.dimensions[1].name, "Height");
 }
 
+// SolidWorks keeps the dimensions that the user has deleted.
+TEST(SketchConstraintsTest, DeletedDimensionsAreNotOfTheSketch) {
+  const StoredLink active{kDistance, {{kPoint, 0}, {kPoint, 1}}};
+  const StoredLink deleted{kDistance, {{kPoint, 0}, {kPoint, 1}}, 2, true};
+  auto in = Start();
+  in.Dimension(5, "Width", 1, active);
+  in.Dimension(0, "Deleted", 2, deleted);
+  in.Dimension(0, "Deleted twice", 3, deleted);
+  in.Dimension(0, "Deleted twice", 4, deleted);
+  // From something to itself, which is not certain.
+  in.Dimension(0, "Uncertain", 5, {kDistance, {{kPoint, 1}, {kPoint, 1}}});
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& sketch = stream->features.at(1);
+  EXPECT_TRUE(sketch.unreadable_dimensions.empty());
+  ASSERT_EQ(sketch.dimensions.size(), 2);
+  EXPECT_EQ(sketch.dimensions[0].name, "Width");
+  EXPECT_EQ(sketch.dimensions[1].name, "Uncertain");
+}
+
 TEST(SketchConstraintsTest, UnknownReferences) {
   auto in = Start();
   in.Relation(3, {kHorizontal, {{kLine, 8}}});

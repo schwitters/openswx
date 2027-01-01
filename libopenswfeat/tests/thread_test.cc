@@ -64,6 +64,14 @@ TEST(ThreadTest, ReadsTheEnd) {
   EXPECT_FALSE(Read({.end = 4}));
 }
 
+TEST(ThreadTest, NeedsKnownFlags) {
+  EXPECT_TRUE(Read({.flags = {1, 1, 0}}));
+  EXPECT_TRUE(Read({.flags = {0, 1, 0}}));
+  EXPECT_FALSE(Read({.flags = {0, 0, 0}}));
+  EXPECT_FALSE(Read({.flags = {1, 2, 0}}));
+  EXPECT_FALSE(Read({.flags = {1, 0, 1}}));
+}
+
 TEST(ThreadTest, NeedsPlausibleFields) {
   EXPECT_FALSE(Read({.depth = 0}));
   EXPECT_FALSE(Read({.length = -1}));
@@ -166,6 +174,30 @@ TEST(ThreadTest, BelongsToItsFeature) {
   EXPECT_FALSE(stream->features[2].thread);
   EXPECT_FALSE(stream->features[3].thread);
   EXPECT_EQ(stream->unreadable_threads, 1);
+}
+
+// Its edge can refer to a chamfer that is stored inside the thread.
+TEST(ThreadTest, CanHaveOtherFeaturesInside) {
+  struct Case {
+    std::string inside = "Chamfer_c";
+    std::optional<double> diameter = 0.006;
+    bool is_read = false;
+  };
+  for (const auto& [inside, diameter, is_read] :
+       {Case{.is_read = true}, Case{.diameter = 0.008},
+        Case{.diameter = std::nullopt}, Case{.inside = kThread}}) {
+    auto in = Start();
+    in.Feature(kThread, 30, "Thread");
+    in.Feature(inside, 40, "Inside");
+    in.Thread({});
+    if (diameter)
+      in.Dimension("ThreeDdiameterDim_c", "moLengthParameter_c", "D2",
+                   *diameter, 28);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(stream->features.at(1).thread.has_value(), is_read) << inside;
+    EXPECT_EQ(stream->unreadable_threads, is_read ? 0 : 1) << inside;
+  }
 }
 
 TEST(ThreadTest, DoesNotChooseBetweenTwoBlocks) {

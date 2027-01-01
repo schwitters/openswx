@@ -690,6 +690,7 @@ struct StoredThread {
   std::string callout = {};
   StoredThreadText text = StoredThreadText::kPointAndNumber;
   double pitch = 0;
+  std::array<uint32_t, 3> flags{1, 0, 0};
 };
 
 struct StoredTolerance {
@@ -830,9 +831,7 @@ class ThreadWriter : public DimensionWriter {
   using DimensionWriter::DimensionWriter;
 
   void Thread(const StoredThread& thread) {
-    AppendU32(out, 1);
-    AppendU32(out, 0);
-    AppendU32(out, 0);
+    for (const uint32_t flag : thread.flags) AppendU32(out, flag);
     out.push_back(thread.end);
     for (const double value : {thread.depth, thread.length, 0.006})
       AppendF64(value);

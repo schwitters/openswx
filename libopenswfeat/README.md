@@ -237,7 +237,10 @@ its value. If this class is not known, the value has to follow within 1000 bytes
 `ffffffff`, the value, 16 bytes and the value again.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
-earlier states of its dimensions. Its constraints tell which one is the current one.
+earlier states of its dimensions and those that the user has deleted. Its constraints
+mark them as outdated, and they are left out. This matters for holes of the hole wizard:
+if the user replaces one of their dimensions, the old one no longer fits to the hole. Of
+1080 references from equations to dimensions of sketches, none is to a deleted one.
 
 ## Colours
 
@@ -1350,7 +1353,7 @@ A cosmetic thread, also one inside a hole, refers to an edge and then has a
 
 | Contents |
 | --- |
-| u32 1, u32 zero or one, u32 zero |
+| u32 1, u32 zero or one, u32 zero. In some files zero, one and zero |
 | u8, end as in `swCosmeticEndConditions_e` |
 | f64, depth of the profile; f64, length; f64, a default length |
 | u32, 1 if it is internal |
@@ -1361,6 +1364,10 @@ A cosmetic thread, also one inside a hole, refers to an edge and then has a
 | further objects |
 | standard, type and size as text, each with a u32 for the choice or `fffffffe` |
 | an empty text; f64 pitch or zero; a point; u32 zero; the callout |
+
+If the edge refers to a feature that is not stored before, such as a chamfer, this
+feature is stored inside of the thread. The data then come behind it. They only count if
+no other thread is in between and if they fit to the dimension D2.
 
 A transform has u8 one and nine f64 of a rotation, or u8 zero without one, then a
 translation, f64 scale and u8 zero. A point p becomes p·R + t. SolidWorks 2025 stores

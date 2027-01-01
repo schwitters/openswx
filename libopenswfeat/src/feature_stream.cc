@@ -483,13 +483,15 @@ HoleSpecifications ReadHoles(std::span<const uint8_t> data,
   return specifications;
 }
 
+constexpr std::string_view kThreadDiameter = "D2";
+
 // Whether the diameter that SolidWorks draws is that of the dimension D2. Both
 // can contradict each other if the hole or shaft was changed later.
 bool AgreesWithDimensions(const Thread& thread,
                           const std::vector<Dimension>& dimensions) {
   constexpr double kTolerance = 1e-6;
-  constexpr std::string_view kDiameter = "D2";
-  const auto found = std::ranges::find(dimensions, kDiameter, &Dimension::name);
+  const auto found =
+      std::ranges::find(dimensions, kThreadDiameter, &Dimension::name);
   if (found == dimensions.end()) return true;
   const auto* length = std::get_if<Length>(&found->value);
   if (length == nullptr) return true;
@@ -497,6 +499,27 @@ bool AgreesWithDimensions(const Thread& thread,
                            ? thread.major_diameter
                            : thread.minor_diameter;
   return std::abs(length->metres - drawn) <= kTolerance;
+}
+
+// Reads a cosmetic thread that has other features inside. Its edge can refer to
+// them if they are not stored before, such as a chamfer. The data behind them
+// are its own if there is no other thread and if they fit to its diameter.
+std::optional<Thread> ReadThreadAroundOthers(
+    std::span<const uint8_t> data, const std::vector<StoredFeature>& stored,
+    const std::vector<Feature>& features, std::size_t position) {
+  const auto& dimensions = features[stored[position].feature_index].dimensions;
+  if (std::ranges::find(dimensions, kThreadDiameter, &Dimension::name) ==
+      dimensions.end())
+    return std::nullopt;
+  const auto next = std::find_if(
+      stored.begin() + static_cast<std::ptrdiff_t>(position) + 1, stored.end(),
+      [&](const StoredFeature& other) {
+        const auto& feature = features[other.feature_index];
+        return IsThreadClass(feature.class_name) ||
+               std::ranges::any_of(feature.possible_classes, IsThreadClass);
+      });
+  const std::size_t end = next == stored.end() ? data.size() : next->begin;
+  return ReadThread(data, stored[position].begin, end);
 }
 
 // Reads the cosmetic threads. Those that are stored several times must agree.
@@ -517,6 +540,8 @@ void ReadThreads(std::span<const uint8_t> data, const FaceReader& faces,
     const std::size_t end =
         i + 1 < stored.size() ? stored[i + 1].begin : data.size();
     auto thread = ReadThread(data, stored[i].begin, end);
+    if (!thread)
+      thread = ReadThreadAroundOthers(data, stored, result.features, i);
     if (thread && !AgreesWithDimensions(*thread, feature.dimensions))
       thread.reset();
     const bool is_new = read.insert(index).second;
@@ -1298,13 +1323,26 @@ void ReadMovedFeatures(std::span<const uint8_t> configuration_data,
     result.*count += (*read).*count;
 }
 
-// Takes the dimensions of a sketch that are stored in several states from its
-// constraints, which tell the current one. They keep the order of the stream.
-void CompleteDimensions(Feature& sketch) {
+// Corrects the dimensions of a sketch with its constraints, which tell the
+// current ones. SolidWorks also keeps those that the user has deleted, and
+// earlier states. They keep the order of the stream.
+void CorrectDimensions(Feature& sketch) {
   auto& unreadable = sketch.unreadable_dimensions;
-  if (unreadable.empty() || !sketch.sketch || !sketch.sketch->constraints)
-    return;
-  const auto& current = sketch.sketch->constraints->dimensions;
+  if (!sketch.sketch || !sketch.sketch->constraints) return;
+  const auto& constraints = *sketch.sketch->constraints;
+  const auto& current = constraints.dimensions;
+  const auto is_deleted = [&](const std::string& name) {
+    return std::ranges::none_of(current,
+                                [&](const SketchDimension& constraint) {
+                                  return constraint.dimension.name == name;
+                                }) &&
+           std::ranges::find(constraints.unreadable_dimensions, name) ==
+               constraints.unreadable_dimensions.end();
+  };
+  std::erase_if(unreadable, is_deleted);
+  std::erase_if(sketch.dimensions, [&](const Dimension& dimension) {
+    return is_deleted(dimension.name);
+  });
   if (std::ranges::none_of(current, [&](const auto& constraint) {
         return std::ranges::find(unreadable, constraint.dimension.name) !=
                unreadable.end();
@@ -1390,8 +1428,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
       with_geometry.insert(index);
       result.features[index].sketch = std::move(sketch.sketch);
     }
-  for (const std::size_t index : all)
-    CompleteDimensions(result.features[index]);
+  for (const std::size_t index : all) CorrectDimensions(result.features[index]);
   result.unreadable_sketches = unreadable.size();
   result.unreadable_constraints = static_cast<std::size_t>(
       std::ranges::count_if(result.features, [](const Feature& feature) {
