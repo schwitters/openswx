@@ -65,9 +65,22 @@ namespace {
 //   +0x1a+nsz raw-deflate payload
 constexpr std::size_t kHeaderSizeFromMarker = 0x1A;
 constexpr uint32_t kMaxNameSize = 512;
-constexpr uint32_t kMaxCompressedSize = 64 * 1024 * 1024;  // 64 MiB sanity cap
+// VBLists of large assemblies have more than 100 MiB, and 500 MiB unpacked.
+constexpr uint32_t kMaxCompressedSize = 512u * 1024u * 1024u;
+constexpr std::size_t kMaxUncompressedSize = 1024u * 1024u * 1024u;
 constexpr std::size_t kDirectoryHeaderSize = 40;
 constexpr std::size_t kDirectoryTrailerSize = 6;
+
+// Returns the declared size of a stream if its data can have it, otherwise 0.
+// A damaged header must not cause a large allocation.
+[[nodiscard]] std::size_t PlausibleSize(const StreamInfo& info) {
+  constexpr std::size_t kMaxDeflateRatio = 1032;
+  const auto size = static_cast<std::size_t>(info.uncompressed_size);
+  return size <= kMaxUncompressedSize &&
+                 size / kMaxDeflateRatio <= info.compressed_size
+             ? size
+             : 0u;
+}
 
 // Stable six-byte marker shared by modern container record families.
 constexpr uint8_t kMarkerPrefix[] = {0x14, 0x00, 0x06, 0x00, 0x08, 0x00};
@@ -291,8 +304,9 @@ bool ParseModernFormat(std::span<const uint8_t> data, StreamMap& streams,
       continue;
     }
 
-    auto decompressed = InflateRaw(
-        data.subspan(data_start, info.compressed_size));
+    auto decompressed =
+        InflateRaw(data.subspan(data_start, info.compressed_size),
+                   kMaxUncompressedSize, PlausibleSize(info));
     if (!decompressed) {
       if (!ClassifyIndexRecord(data, marker_pos, key, inspection)) {
         finish_unknown(StreamDecodeStatus::kDecompressionFailed);

@@ -688,6 +688,35 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
   return found;
 }
 
+std::optional<DetailOutline> ClipToOutlineAroundHatch(
+    std::span<const DetailOutline> outlines,
+    std::span<const DrawingViewPlacement> placements,
+    std::span<const Vec2> hatch, DrawingViewPlacement& cropped) {
+  constexpr double kToleranceM = 1e-4;
+  const DetailOutline* found = nullptr;
+  for (const DetailOutline& outline : outlines) {
+    const auto owner = FindOwner(outline, placements);
+    if (!outline.cropped || !owner || placements[*owner].name != cropped.name)
+      continue;
+    if (found != nullptr) return std::nullopt;
+    found = &outline;
+  }
+  if (found == nullptr || found->in_broken_view || hatch.empty())
+    return std::nullopt;
+  const DetailOutline turned = TurnToView(*found, cropped);
+  const Rect2 bounds = OutlineBounds(turned, cropped);
+  if (!std::all_of(hatch.begin(), hatch.end(), [&](Vec2 point) {
+        return point.x > bounds.min.x - kToleranceM &&
+               point.x < bounds.max.x + kToleranceM &&
+               point.y > bounds.min.y - kToleranceM &&
+               point.y < bounds.max.y + kToleranceM;
+      }))
+    return std::nullopt;
+  cropped.clip_bounds = bounds;
+  ClipToShape(turned, cropped);
+  return turned;
+}
+
 const DetailOutline* FindOutlineOfView(std::span<const DetailOutline> outlines,
                                        uint32_t view_id) {
   const DetailOutline* found = nullptr;

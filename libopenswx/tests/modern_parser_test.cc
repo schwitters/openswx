@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 openswx contributors
 
+#include "internal/modern_parser.h"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -9,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "internal/modern_parser.h"
+#include "internal/decompressor.h"
 #include "internal/stream_store.h"
 #include "test_helpers.h"
 
@@ -219,6 +221,28 @@ TEST(ModernParserTest, IgnoresChunkWithOversizedCompressedSize) {
   StreamMap streams;
   EXPECT_TRUE(ParseModernFormat(file, streams));
   EXPECT_TRUE(streams.empty());
+}
+
+TEST(ModernParserTest, ReadsStreamLargerThanTheUsualLimit) {
+  const std::vector<uint8_t> payload(kMaxInflatedSize + 1u, 0u);
+  StreamMap streams;
+  EXPECT_TRUE(ParseModernFormat(
+      test::MakeModernChunkFile("PreviewPNG", payload), streams));
+  ASSERT_EQ(streams.size(), 1u);
+  EXPECT_EQ(streams.begin()->second.size(), payload.size());
+}
+
+TEST(ModernParserTest, IgnoresChunkWithImplausibleDeclaredSize) {
+  const std::array<uint8_t, 1> payload = {0x42};
+  std::vector<uint8_t> file = test::MakeModernChunkFile("PreviewPNG", payload);
+  constexpr std::size_t kDeclaredSizeOffset = 8u + 0x16u;
+  // One compressed byte cannot have 768 MiB, and no stream has 4 GiB.
+  for (const uint8_t highest : {uint8_t{0x30}, uint8_t{0xFF}}) {
+    file[kDeclaredSizeOffset + 3u] = highest;
+    StreamMap streams;
+    EXPECT_TRUE(ParseModernFormat(file, streams));
+    EXPECT_TRUE(streams.empty());
+  }
 }
 
 TEST(ModernParserTest, IgnoresChunkWhenDecompressionFails) {

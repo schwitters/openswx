@@ -5,6 +5,7 @@
 
 // internal/decompressor.h — decompression of zlib and PKWARE streams.
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -12,10 +13,16 @@
 
 namespace openswx::internal {
 
+// The largest output of a decompression, if the caller does not set another.
+inline constexpr std::size_t kMaxInflatedSize = 128u * 1024u * 1024u;
+
 // Decompresses raw deflate data (no zlib header, wbits = -15).
-// Returns nullopt if decompression fails (corrupt data or wrong format).
+// Returns nullopt if decompression fails (corrupt data or wrong format) or if
+// the output is larger than `max_size`. The size hint is used only for the
+// initial allocation.
 [[nodiscard]] std::optional<std::vector<uint8_t>> InflateRaw(
-    std::span<const uint8_t> compressed);
+    std::span<const uint8_t> compressed,
+    std::size_t max_size = kMaxInflatedSize, std::size_t hint_uncompressed = 0);
 
 // Decompresses a standard zlib-wrapped deflate stream.  The size hint is used
 // only for the initial allocation; output is still bounded by the global cap.

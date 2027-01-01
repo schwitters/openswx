@@ -183,7 +183,8 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
   node.low.fill(kInfinity);
   node.high.fill(-kInfinity);
   node.depth = -kInfinity;
-  for (std::size_t i = first; i < last; ++i) {
+  const bool is_leaf = last - first <= kLeafSize;
+  for (std::size_t i = first; is_leaf && i < last; ++i) {
     for (const Point &point : triangles_[order_[i]]) {
       for (std::size_t k = 0u; k < directions_.size(); ++k) {
         const double value = Along(directions_[k], point);
@@ -194,8 +195,7 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
     }
   }
   nodes_.push_back(node);
-  if (last - first <= kLeafSize)
-    return;
+  if (is_leaf) return;
   // Three times the coordinate of the center.
   const auto position = [&](std::size_t triangle, std::size_t direction) {
     const auto &[a, b, c] = triangles_[triangle];
@@ -204,12 +204,15 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
   };
   // The direction in which the centers are farthest apart. The size of the node
   // does not tell it: a single long triangle would choose the same direction
-  // again and again, although it does not separate the other ones.
+  // again and again, although it does not separate the other ones. Some of the
+  // triangles tell it well enough, and any direction gives a correct tree.
+  constexpr std::size_t kMaximumSamples = 1024u;
+  const std::size_t step = 1u + (last - first) / kMaximumSamples;
   std::size_t widest = 0u;
   double width = -1.0;
   for (std::size_t k = 0u; k < directions_.size(); ++k) {
     double low = kInfinity, high = -kInfinity;
-    for (std::size_t i = first; i < last; ++i) {
+    for (std::size_t i = first; i < last; i += step) {
       const double value = position(order_[i], k);
       low = std::min(low, value);
       high = std::max(high, value);
@@ -221,16 +224,32 @@ void FaceOccluder::BuildNode(std::size_t first, std::size_t last) {
   }
   // Halves the number of triangles, so that the depth of the tree is limited.
   const std::size_t middle = first + (last - first) / 2u;
-  const auto begin = order_.begin();
-  std::nth_element(begin + static_cast<std::ptrdiff_t>(first),
-                   begin + static_cast<std::ptrdiff_t>(middle),
-                   begin + static_cast<std::ptrdiff_t>(last),
-                   [&](std::size_t a, std::size_t b) {
-                     return position(a, widest) < position(b, widest);
-                   });
+  {
+    std::vector<std::pair<double, std::size_t>> positions;
+    positions.reserve(last - first);
+    for (std::size_t i = first; i < last; ++i)
+      positions.emplace_back(position(order_[i], widest), order_[i]);
+    std::nth_element(
+        positions.begin(),
+        positions.begin() + static_cast<std::ptrdiff_t>(middle - first),
+        positions.end());
+    for (std::size_t i = first; i < last; ++i)
+      order_[i] = positions[i - first].second;
+  }
   BuildNode(first, middle);
-  nodes_[index].right = nodes_.size();
+  const std::size_t right = nodes_.size();
+  nodes_[index].right = right;
   BuildNode(middle, last);
+  // The box around those of both halves.
+  for (const std::size_t child : {index + 1u, right}) {
+    const Node part = nodes_[child];
+    Node& whole = nodes_[index];
+    for (std::size_t k = 0u; k < directions_.size(); ++k) {
+      whole.low[k] = std::min(whole.low[k], part.low[k]);
+      whole.high[k] = std::max(whole.high[k], part.high[k]);
+    }
+    whole.depth = std::max(whole.depth, part.depth);
+  }
 }
 
 FaceOccluder::CurveIndex

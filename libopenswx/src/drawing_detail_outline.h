@@ -71,6 +71,15 @@ std::vector<std::optional<DetailOutline>> ClipCroppedViews(
     std::span<const DetailOutline> outlines,
     std::span<DrawingViewPlacement> placements);
 
+/// Limits a cropped view to the only outline that it contains, if that is
+/// around all points of its hatch, which ends at the outline. The size of the
+/// view can be anything, because SolidWorks only estimates it. Returns the
+/// outline.
+std::optional<DetailOutline> ClipToOutlineAroundHatch(
+    std::span<const DetailOutline> outlines,
+    std::span<const DrawingViewPlacement> placements,
+    std::span<const Vec2> hatch, DrawingViewPlacement& cropped);
+
 /// Returns the outline of the detail view with the number `view_id`, or nothing
 /// if there is not exactly one. SolidWorks numbers a detail view directly after
 /// its outline, or after two more objects.

@@ -471,6 +471,50 @@ Vec2 Project(Vec3 point, Vec3 horizontal, Vec3 vertical, double scale) {
   return {Dot(point, horizontal) / scale, Dot(point, vertical) / scale};
 }
 
+// Reads the hatch of a shaded section, whose bucket has no edges: a count, then
+// polylines with coordinates of 32 bits. Returns nothing if any part of the
+// list is not as expected.
+std::vector<Line3D> ReadHatchOfShadedView(std::span<const uint8_t> data,
+                                          std::size_t start, std::size_t end) {
+  constexpr std::size_t kCountOffset = 64u, kListOffset = 68u;
+  constexpr std::size_t kHeaderBytes = 16u, kPointBytes = 12u;
+  constexpr uint32_t kNone = 0xFFFFFFFFu, kMaximumPoints = 1000u;
+  // Newer versions have four bytes more behind the points.
+  constexpr std::array<std::size_t, 2> kTrailerBytes = {25u, 29u};
+  if (end - start < kListOffset) return {};
+  const uint32_t count = ReadU32Le(data, start + kCountOffset);
+  for (const std::size_t trailer : kTrailerBytes) {
+    std::vector<Line3D> lines;
+    std::size_t at = start + kListOffset;
+    uint32_t read = 0u;
+    for (; read < count; ++read) {
+      if (end - at < kHeaderBytes || ReadU32Le(data, at) != kNone ||
+          ReadU32Le(data, at + 4u) != kNone || ReadU32Le(data, at + 8u) != 0u)
+        break;
+      const uint32_t points = ReadU32Le(data, at + 12u);
+      if (points < 2u || points > kMaximumPoints ||
+          end - at < kHeaderBytes + points * kPointBytes + trailer)
+        break;
+      const auto point_at = [&](uint32_t point) {
+        const std::size_t offset = at + kHeaderBytes + point * kPointBytes;
+        return Vec3{ReadF32Le(data, offset), ReadF32Le(data, offset + 4u),
+                    ReadF32Le(data, offset + 8u)};
+      };
+      for (uint32_t point = 1u; point < points; ++point)
+        lines.push_back(
+            {point_at(point - 1u), point_at(point), uint64_t{at}, 0u});
+      at += kHeaderBytes + points * kPointBytes + trailer;
+    }
+    const bool finite =
+        std::all_of(lines.begin(), lines.end(), [](const Line3D& line) {
+          return std::isfinite(line.start.x + line.start.y + line.start.z) &&
+                 std::isfinite(line.end.x + line.end.y + line.end.z);
+        });
+    if (read == count && finite) return lines;
+  }
+  return {};
+}
+
 } // namespace
 
 std::vector<std::optional<uint64_t>> internal::FindViewEntries(
@@ -765,7 +809,9 @@ DrawingGeometryReader::ReadViewBuckets(std::span<const uint8_t> data) {
         emit_record(offset, point_count, LineStyle{}, tangent ? 0x23u : 0x21u);
       }
     }
-    if (!view.source_lines.empty()) {
+    if (view.source_lines.empty())
+      view.hatch_lines = ReadHatchOfShadedView(data, start, end);
+    if (!view.source_lines.empty() || !view.hatch_lines.empty()) {
       views.push_back(std::move(view));
       continue;
     }

@@ -36,6 +36,21 @@ TEST(DecompressorTest, InflateRawDecompressesValidPayload) {
   EXPECT_EQ(std::string(result->begin(), result->end()), payload);
 }
 
+TEST(DecompressorTest, InflateRawLimitsTheOutput) {
+  const std::vector<uint8_t> payload(1000u, 0x42u);
+  const std::vector<uint8_t> compressed = test::DeflateRaw(payload);
+  EXPECT_EQ(InflateRaw(compressed, 1001u), payload);
+  EXPECT_FALSE(InflateRaw(compressed, 999u));
+}
+
+TEST(DecompressorTest, InflateRawUsesTheHintOnlyForTheAllocation) {
+  const std::vector<uint8_t> payload(1000u, 0x42u);
+  const std::vector<uint8_t> compressed = test::DeflateRaw(payload);
+  for (const std::size_t hint : {1u, 1000u, 5000u})
+    EXPECT_EQ(InflateRaw(compressed, kMaxInflatedSize, hint), payload);
+  EXPECT_FALSE(InflateRaw(compressed, 2000u, 2001u));
+}
+
 TEST(DecompressorTest, InflateZlbRejectsTruncatedHeader) {
   const std::array<uint8_t, 12> short_block = {0};
   EXPECT_FALSE(InflateZlb(short_block).has_value());

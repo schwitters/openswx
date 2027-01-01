@@ -1295,6 +1295,150 @@ TEST(DrawingShadingTest, ShowsWholePartThatSectionCuts) {
   EXPECT_TRUE(ColourAt(sheet, 1.5, 0.5));
 }
 
+class ShadedSectionTest : public testing::Test {
+ protected:
+  static constexpr uint32_t kViewId = 50u;
+  static constexpr std::string_view kCutPart =
+      "asm-1@asm-SectionAssembly-1/part-1@asm";
+
+  /// A cache without any edge. The bucket does not name its view, but the
+  /// component of the section assembly if it has the hatch.
+  static Bytes Cache(std::span<const Component> components, bool hatched) {
+    const std::array<std::string_view, 1> shown = {kCutPart};
+    Bytes cache =
+        AssemblyCache(components, std::span(shown).first(hatched ? 1u : 0u));
+    Bytes hatch(24u, 0u);
+    Append(hatch, uint32_t{hatched ? 1u : 0u});
+    if (hatched) {
+      for (const uint32_t value : {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 2u})
+        Append(hatch, value);
+      for (const float value : {0.375F, 0.5F, 0.F, 0.625F, 0.5F, 0.F})
+        Append(hatch, value);
+      hatch.resize(hatch.size() + 25u, 0u);
+    }
+    constexpr std::ptrdiff_t kEdge = 64, kEdgeBytes = 58, kNameBytes = 22;
+    cache.erase(cache.begin() + kEdge,
+                cache.begin() + kEdge + kEdgeBytes + kNameBytes);
+    cache.insert(cache.begin() + kEdge, hatch.begin(), hatch.end());
+    return cache;
+  }
+
+  /// Appends the section assembly, its folders and its view to the history.
+  static void AppendHistory(Bytes& data, std::string_view assembly) {
+    const auto append_entry = [&data](uint32_t id, std::string_view name) {
+      data.insert(data.end(), 12u, uint8_t{0x0A});
+      AppendString(data, "Created");
+      Append(data, id);
+      AppendString(data, name);
+    };
+    append_entry(0u, assembly);
+    for (int folder = 0; folder < 8; ++folder)
+      append_entry(kViewId + 100u, "Folder");
+    append_entry(kViewId, "View");
+  }
+
+  static DrawingSheetGeometry Read(Bytes definition, const Bytes& cache,
+                                   std::string_view assembly) {
+    SetViewId(definition, kViewId);
+    AppendDocument(definition, kViewId);
+    if (!assembly.empty()) AppendHistory(definition, assembly);
+    constexpr std::string_view kKeywords =
+        "<Keywords><Sheet Name=\"List1\" Type=\"Sheet\">"
+        "<View Name=\"View1\"></View></Sheet></Keywords>";
+    auto sheet = DrawingGeometryReader::ReadCachedSheet(
+        {reinterpret_cast<const uint8_t*>(kKeywords.data()), kKeywords.size()},
+        definition, cache, {}, "List1", Bytes(64u));
+    // A sheet without anything on it is an error.
+    return sheet.ok() ? std::move(sheet).value() : DrawingSheetGeometry{};
+  }
+
+  static bool IsCut(const DrawingSheetGeometry& sheet) {
+    return !ColourAt(sheet, 0.4, 0.45) && ColourAt(sheet, 0.6, 0.45);
+  }
+
+  static bool HasHatch(const DrawingSheetGeometry& sheet) {
+    return std::any_of(sheet.entities.begin(), sheet.entities.end(),
+                       [](const DrawingEntity& entity) {
+                         const auto* line = std::get_if<Line2D>(&entity);
+                         return line != nullptr &&
+                                std::abs(line->start.x - 0.1375) < 1e-6 &&
+                                std::abs(line->start.y - 0.15) < 1e-6;
+                       });
+  }
+
+  /// The whole part, and the cut one, which begins at x = 0.5.
+  static std::array<Component, 2> Components(double cut_scale = 1.0) {
+    std::array components = {
+        Component{"part-1@asm", {}, {}, 1.0, {}},
+        Component{kCutPart, {}, {0.5, 0, 0}, cut_scale, {}}};
+    components[1].cut_x = 0.F;
+    return components;
+  }
+};
+
+TEST_F(ShadedSectionTest, ShowsTheCutModel) {
+  const auto components = Components();
+  for (const bool hatched : {false, true}) {
+    const auto sheet = Read(CroppedDefinition(), Cache(components, hatched),
+                            "asm-SectionAssembly-1");
+    EXPECT_TRUE(IsCut(sheet));
+    EXPECT_EQ(HasHatch(sheet), hatched);
+    EXPECT_TRUE(sheet.views_without_edges.empty());
+  }
+}
+
+TEST_F(ShadedSectionTest, NeverShowsTheWholeModelInstead) {
+  const auto components = Components();
+  const auto whole = std::span(components).first(1u);
+  EXPECT_TRUE(
+      ColourAt(Read(CroppedDefinition(), Cache(whole, false), {}), 0.5, 0.45));
+  EXPECT_FALSE(ColourAt(
+      Read(CroppedDefinition(), Cache(whole, false), "asm-SectionAssembly-1"),
+      0.5, 0.45));
+  // The cache only has another section.
+  EXPECT_FALSE(ColourAt(Read(CroppedDefinition(), Cache(components, false),
+                             "asm-SectionAssembly-2"),
+                        0.5, 0.45));
+}
+
+TEST_F(ShadedSectionTest, IsNamedByTheHatchWithoutHistory) {
+  const auto components = Components();
+  const auto sheet = Read(CroppedDefinition(), Cache(components, true), {});
+  EXPECT_TRUE(IsCut(sheet));
+  EXPECT_TRUE(HasHatch(sheet));
+}
+
+TEST_F(ShadedSectionTest, MustFitTheViewWithoutOutline) {
+  const Bytes definition = Definition(DrawingDisplayMode::kShaded, kIdentity);
+  const auto fits = [&](double scale) {
+    return IsCut(Read(definition, Cache(Components(scale), false),
+                      "asm-SectionAssembly-1"));
+  };
+  EXPECT_TRUE(fits(1.58));
+  EXPECT_FALSE(fits(1.0));
+  EXPECT_FALSE(fits(3.0));
+}
+
+TEST(DrawingShadingTest, AcceptsReferencePointOutsideTheSheetPlane) {
+  const auto count = [](double depth, double left_inset) {
+    Bytes definition = Definition(DrawingDisplayMode::kShaded, kIdentity);
+    constexpr std::size_t kLeft = 400u + 4u * 8u, kDepth = 400u + 10u * 8u;
+    const double left = 0.02 + left_inset;
+    std::memcpy(definition.data() + kLeft, &left, sizeof(left));
+    std::memcpy(definition.data() + kDepth, &depth, sizeof(depth));
+    const std::array<std::string, 1> names = {"View1"};
+    const auto placements =
+        DrawingGeometryReader::ReadViewPlacements(definition, names);
+    return placements.ok() ? placements.value().size() : 0u;
+  };
+  EXPECT_EQ(count(0.0, 0.01), 1u);
+  EXPECT_EQ(count(0.0, 0.02), 1u);
+  EXPECT_EQ(count(0.04, 0.01), 1u);
+  // Only equal insets tell it from other numbers.
+  EXPECT_EQ(count(0.04, 0.02), 0u);
+  EXPECT_EQ(count(5.0, 0.01), 0u);
+}
+
 TEST(DrawingShadingTest, PrefersModelToFlatEdgesWithoutView) {
   // Turned around x, the view shows -0.7 to 2.4 and -1.6 to 0.8 of the model.
   constexpr std::array<double, 9> kTurned = {1, 0, 0, 0, -1, 0, 0, 0, -1};

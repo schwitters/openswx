@@ -42,6 +42,11 @@ struct SectionView {
 [[nodiscard]] std::vector<SectionView> ReadSectionViews(
     std::span<const uint8_t> definition);
 
+/// The number in the name of a section assembly, which is the one of its model
+/// and "-SectionAssembly-1". Returns nothing for another name.
+[[nodiscard]] std::optional<uint32_t> SectionAssemblyNumber(
+    std::string_view name);
+
 /// The number of the section assembly that the components of the bucket name.
 /// Returns nothing if they name none or several.
 [[nodiscard]] std::optional<uint32_t> AssemblyNumberOf(

@@ -247,6 +247,44 @@ TEST(DrawingDetailOutlineTest, ClipsCroppedViewToTheOutlineItContains) {
   EXPECT_FALSE(ClipCroppedViews(outlines, views)[1]);
 }
 
+TEST(DrawingDetailOutlineTest, CropsToTheOnlyOutlineAroundTheHatch) {
+  DetailOutline outline;
+  outline.round = true;
+  outline.center = {1, 2};
+  outline.half_width = outline.half_height = 0.5;
+  outline.cropped = true;
+  outline.offset = 500;
+  std::vector<DetailOutline> outlines = {outline};
+  // The rectangle of the view does not contain the outline, which is a circle
+  // around (0.6, 0.45) with a radius of 0.05 on the sheet.
+  std::vector<DrawingViewPlacement> views(2,
+                                          Placement({{0.5, 0.3}, {0.58, 0.6}}));
+  views[0].name = "View1";
+  views[0].name_offset = 100;
+  views[1].name = "View2";
+  views[1].name_offset = 1000;
+  const auto clip = [&](const std::vector<Vec2>& hatch, std::size_t view = 0u) {
+    DrawingViewPlacement cropped = views[view];
+    const auto found =
+        ClipToOutlineAroundHatch(outlines, views, hatch, cropped);
+    EXPECT_NEAR(cropped.clip_bounds.max.x, found ? 0.65 : 0.58, 1e-12);
+    return found.has_value();
+  };
+  const std::vector<Vec2> within = {{0.56, 0.44}, {0.64, 0.46}};
+  EXPECT_TRUE(clip(within));
+  EXPECT_FALSE(clip({}));
+  EXPECT_FALSE(clip({{0.56, 0.44}, {0.66, 0.46}}));
+  // The other view does not contain the outline.
+  EXPECT_FALSE(clip(within, 1u));
+  outlines[0].in_broken_view = true;
+  EXPECT_FALSE(clip(within));
+  outlines[0] = outline;
+  outlines[0].cropped = false;
+  EXPECT_FALSE(clip(within));
+  outlines = {outline, outline};
+  EXPECT_FALSE(clip(within));
+}
+
 TEST(DrawingDetailOutlineTest, CropsRectangleBeyondTheModel) {
   DetailOutline outline{false, {1, 0}, 0.5, 0.5};
   outline.cropped = true;

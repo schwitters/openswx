@@ -103,6 +103,12 @@ bool IsOnSheetWithin(const DrawingViewPlacement& placement,
 
 }  // namespace
 
+std::optional<uint32_t> SectionAssemblyNumber(std::string_view name) {
+  std::string_view rest;
+  const auto number = ParseAssemblyNumber(name, &rest);
+  return rest.empty() ? number : std::nullopt;
+}
+
 std::optional<uint32_t> AssemblyNumberOf(const CachedDrawingView& bucket) {
   std::optional<uint32_t> found;
   for (const std::string& component : bucket.components) {

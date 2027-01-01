@@ -268,6 +268,61 @@ void AppendWeldmentCellText(std::vector<uint8_t> &data, std::string_view text,
   AppendF64(data, measured_height);
 }
 
+/// A bucket without edges whose hatch has a polyline of three points and one of
+/// two. `trailer` bytes follow each of them.
+std::vector<uint8_t> HatchOfShadedView(std::size_t trailer, uint32_t count) {
+  constexpr std::string_view kClass = "uiViewBucket_c";
+  std::vector<uint8_t> data = {1, 0, 0, 0, 0xFF, 0xFF, 1, 0, kClass.size(), 0};
+  data.insert(data.end(), kClass.begin(), kClass.end());
+  const auto append = [&data](auto value) {
+    const std::size_t offset = data.size();
+    data.resize(offset + sizeof(value));
+    std::memcpy(data.data() + offset, &value, sizeof(value));
+  };
+  for (const double value : {0.0, 0.0, 1.0, 1.0, 10.0}) append(value);
+  data.resize(data.size() + 24u, 0u);
+  append(count);
+  float x = 0.F;
+  for (const uint32_t points : {3u, 2u}) {
+    for (const uint32_t value : {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, points})
+      append(value);
+    for (uint32_t point = 0u; point < points; ++point) {
+      for (const float value : {x, 0.5F, 0.F}) append(value);
+      x += 1.F;
+    }
+    data.resize(data.size() + trailer, 0u);
+  }
+  return data;
+}
+
+TEST(DrawingViewGeometryTest, ReadsHatchOfViewWithoutEdges) {
+  for (const std::size_t trailer : {25u, 29u}) {
+    const auto views =
+        DrawingGeometryReader::ReadViewBuckets(HatchOfShadedView(trailer, 2u));
+    ASSERT_TRUE(views.ok()) << views.error();
+    ASSERT_EQ(views.value().size(), 1u);
+    const CachedDrawingView& view = views.value().front();
+    EXPECT_TRUE(view.source_lines.empty());
+    ASSERT_EQ(view.hatch_lines.size(), 3u);
+    EXPECT_EQ(view.hatch_lines[1].start.x, 1.0);
+    EXPECT_EQ(view.hatch_lines[1].end.x, 2.0);
+    EXPECT_EQ(view.hatch_lines[2].start.x, 3.0);
+  }
+}
+
+TEST(DrawingViewGeometryTest, IgnoresDamagedHatchOfViewWithoutEdges) {
+  const auto has_hatch = [](const std::vector<uint8_t>& data) {
+    const auto views = DrawingGeometryReader::ReadViewBuckets(data);
+    return views.ok() && !views.value().empty();
+  };
+  const std::vector<uint8_t> intact = HatchOfShadedView(25u, 2u);
+  ASSERT_TRUE(has_hatch(intact));
+  EXPECT_FALSE(has_hatch(HatchOfShadedView(25u, 3u)));
+  EXPECT_FALSE(has_hatch(HatchOfShadedView(25u, 0xFFFFFFFFu)));
+  EXPECT_FALSE(has_hatch(HatchOfShadedView(27u, 2u)));
+  EXPECT_FALSE(has_hatch({intact.begin(), intact.end() - 26}));
+}
+
 TEST(DrawingViewGeometryTest, ReadsAndProjectsConfirmedCachedSegment) {
   const std::string_view class_name = "uiViewBucket_c";
   std::vector<uint8_t> data = {

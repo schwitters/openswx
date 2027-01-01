@@ -82,6 +82,13 @@ TEST(DrawingSectionViewsTest, ReadsViewsFromHistory) {
   EXPECT_EQ(views[1].view_id, 50u);
 }
 
+TEST(DrawingSectionViewsTest, ReadsNumberOfAssembly) {
+  EXPECT_EQ(SectionAssemblyNumber("Model-SectionAssembly-12"), 12u);
+  EXPECT_FALSE(SectionAssemblyNumber("Model"));
+  EXPECT_FALSE(SectionAssemblyNumber("Model-SectionAssembly-"));
+  EXPECT_FALSE(SectionAssemblyNumber("Model-SectionAssembly-1/Part-1"));
+}
+
 TEST(DrawingSectionViewsTest, FindsIdBehindNameOfView) {
   Bytes data(3u, uint8_t{0});
   DrawingViewPlacement placement = AppendView(data, "View", 0x12345u, 1, 1);
