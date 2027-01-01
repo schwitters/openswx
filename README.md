@@ -522,8 +522,8 @@ for 49 mates of synthetic assemblies.
 Component names and sides are stored from model version 12000 on. Files of version
 4400 and earlier and configurations that were never active have no list of mates.
 
-`swx_dump --dimension-references drawing.SLDDRW` lists the model edges that the
-dimensions of a drawing are attached to:
+`swx_dump --dimension-references drawing.SLDDRW` lists the edges, vertices and
+silhouettes of the model that the dimensions of a drawing are attached to:
 
 ```json
 {
@@ -559,9 +559,16 @@ face by the features that made it. The same steps are stored with the face in th
 part, see `ModelNode::face_ids` in `libopenparasolid`, and `openswx::IsSameFace()`
 compares them. Faces with `section_cut` are the cut of a section view and do not
 exist in the part. The class is left out if the file does not show it
-unambiguously, and `complete` is false if some edges could not be read. Vertices,
-silhouettes, sketches and ordinate dimensions are not listed, and neither are
-drawings before model version 10000.
+unambiguously, and `complete` is false if some references could not be read.
+
+Two further lists are only there if they are not empty. `vertices` have the `faces`
+that meet at the vertex. `silhouettes` are outlines of a curved `face`, such as the
+side of a shaft, with their `end_faces`. The faces were compared with the bodies of the
+parts for 260 drawings, as far as they were found there: they meet in 250 of 253
+vertices, and all 121 silhouettes are on a cylinder, cone or torus.
+
+Ordinate dimensions and others that are attached to a sketch are not listed, and
+neither are drawings before model version 10000.
 
 `swx_dump --drawing-annotations drawing.SLDDRW` lists what the annotations of a
 drawing say, independent of how they are drawn. Setting
@@ -583,13 +590,20 @@ drawing say, independent of how they are drawn. Setting
   ],
   "link": "linked",
   "edges": [],
-  "edges_complete": true
+  "silhouettes": [
+    {
+      "face": {"steps": [{"feature": 31, "time_stamp": 1700000000, "numbers": [1]}],
+               "document_number": 812},
+      "end_faces": []
+    }
+  ],
+  "complete": true
 }
 ```
 
 The other types are `geometric tolerance`, `datum` and `surface finish`. Values are
-in metres or radians, and `edges` are those of `--dimension-references`. `link` tells
-why a dimension has none: it has no number, its number is missing or ambiguous in the
+in metres or radians, and `edges`, `vertices`, `silhouettes` and `complete` are those of
+`--dimension-references`. `link` tells why a dimension has none: it has no number, its number is missing or ambiguous in the
 drawing, or its references are not read. What other annotations are attached to is not
 read yet (`not read`).
 

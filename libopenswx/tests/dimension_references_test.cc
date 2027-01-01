@@ -95,18 +95,20 @@ void AppendStep(Bytes& out, const Step& step, int version) {
   for (const auto& inner : step.inner) AppendStep(out, inner, version);
   for (const auto number : step.numbers) AppendU32(out, number);
 }
-void AppendEdge(Bytes& out, const Edge& edge, int version) {
-  AppendU32(out, 1);
-  AppendU32(out, 0);
-  AppendU32(out, 4);
+// The part that all references have.
+void AppendFaces(Bytes& out, uint32_t pieces, uint32_t piece, uint32_t count,
+                 const std::vector<std::optional<Step>>& faces, int version) {
+  AppendU32(out, pieces);
+  AppendU32(out, piece);
+  AppendU32(out, count);
   AppendU32(out, 0);
   AppendU32(out, 77);
   for (int i = 0; i < 2; ++i)
     AppendAll(out, {0x7d, 0xc3, 0x94, 0x25, 0xad, 0x49, 0xb2, 0x54});
   AppendU16(out, 0);
-  for (std::size_t i = 0; i < 4; ++i)
-    if (i < edge.faces.size() && edge.faces[i])
-      AppendStep(out, *edge.faces[i], version);
+  for (std::size_t i = 0; i < count; ++i)
+    if (i < faces.size() && faces[i])
+      AppendStep(out, *faces[i], version);
     else
       AppendU16(out, 0);
   AppendZeros(out, 8);
@@ -114,6 +116,35 @@ void AppendEdge(Bytes& out, const Edge& edge, int version) {
     AppendU32(out, static_cast<uint32_t>(version));
     AppendU32(out, 0);
   }
+}
+constexpr uint32_t kNone = 0xffffffff;
+void AppendVertex(Bytes& out, const std::vector<std::optional<Step>>& faces,
+                  int version = 18000) {
+  AppendFaces(out, kNone, kNone, static_cast<uint32_t>(faces.size()), faces,
+              version);
+  if (version >= 14000) {
+    AppendU32(out, 1);
+    AppendZeros(out, 32);
+  }
+  AppendZeros(out, 60);
+}
+// Has a curved face, two faces at the ends, and an edge for each of them.
+void AppendSilhouette(Bytes& out, const Class& type,
+                      const std::vector<std::optional<Step>>& faces,
+                      int version = 18000, uint32_t inner_edges = 3) {
+  AppendClass(out, type);
+  AppendFaces(out, kNone, kNone, 3, faces, version);
+  for (uint32_t i = 0; i < inner_edges; ++i) {
+    AppendClass(out, {"", 640});
+    AppendFaces(out, 1, 0, 4 + i, {faces[0], faces[1]}, version);
+    AppendU32(out, 0);
+  }
+  AppendU32(out, 12);
+  AppendZeros(out, 56);
+  AppendZeros(out, 60);
+}
+void AppendEdge(Bytes& out, const Edge& edge, int version = 18000) {
+  AppendFaces(out, 1, 0, 4, edge.faces, version);
   AppendU16(out, 0);
   AppendU32(out, edge.children > 0 ? 23 : 16);
   AppendZeros(out, 48);
@@ -303,6 +334,147 @@ TEST(DimensionReferences, MarksUnreadableEdges) {
   EXPECT_TRUE(dimensions[0].edges.empty());
 }
 
+TEST(DimensionReferences, ReadsVertices) {
+  for (const int version : {10000, 13000, 16000, 18000}) {
+    Bytes data;
+    AppendObject(data, "RD1", 0.5);
+    AppendVertex(data, {Side(31, 1), Side(31, 2), Side(31, 3)}, version);
+    AppendEdge(data, {.faces = {Side(31, 4), Side(31, 5)}}, version);
+    AppendVertex(data, {Side(31, 6), Side(31, 7), Side(31, 8), Side(31, 9)},
+                 version);
+    const auto dimensions = Read(data, version);
+    ASSERT_EQ(dimensions.size(), 1u) << version;
+    const auto& dimension = dimensions[0];
+    EXPECT_TRUE(dimension.complete) << version;
+    EXPECT_EQ(dimension.edges.size(), 1u);
+    EXPECT_TRUE(dimension.silhouettes.empty());
+    ASSERT_EQ(dimension.vertices.size(), 2u);
+    const auto& faces = dimension.vertices[0].faces;
+    ASSERT_EQ(faces.size(), 3u);
+    EXPECT_EQ(faces[2].steps[0].numbers, (std::vector<uint32_t>{3}));
+    EXPECT_EQ(dimension.vertices[1].faces.size(), 4u);
+  }
+}
+
+TEST(DimensionReferences, MarksVertexWithoutAllFaces) {
+  Bytes data;
+  AppendObject(data, "RD1", 0.5);
+  AppendVertex(data, {Side(31, 1), std::nullopt, Side(31, 3)});
+  const auto dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 1u);
+  EXPECT_FALSE(dimensions[0].complete);
+  EXPECT_TRUE(dimensions[0].vertices.empty());
+}
+
+const Class kSilhouetteEdge{"moSilhEdgeRef_c"},
+    kSilhouetteVertex{"moSilhVertexRef_c"};
+
+TEST(DimensionReferences, ReadsSilhouettesWithoutTheirInnerEdges) {
+  for (const int version : {13000, 18000}) {
+    Bytes data;
+    AppendObject(data, "RD1", 0.5);
+    AppendSilhouette(data, kSilhouetteEdge,
+                     {Side(31, 1), Side(31, 2), Side(31, 3)}, version);
+    AppendSilhouette(data, {"", 650}, {Side(31, 4), Side(31, 5), std::nullopt},
+                     version);
+    AppendEdge(data, {.faces = {Side(31, 6), Side(31, 7)}}, version);
+    const auto dimensions = Read(data, version);
+    ASSERT_EQ(dimensions.size(), 1u) << version;
+    const auto& dimension = dimensions[0];
+    EXPECT_TRUE(dimension.complete) << version;
+    EXPECT_TRUE(dimension.vertices.empty());
+    ASSERT_EQ(dimension.edges.size(), 1u);
+    EXPECT_EQ(dimension.edges[0].faces[0].steps[0].numbers,
+              (std::vector<uint32_t>{6}));
+    ASSERT_EQ(dimension.silhouettes.size(), 2u);
+    const auto& silhouette = dimension.silhouettes[0];
+    EXPECT_EQ(silhouette.face.steps[0].numbers, (std::vector<uint32_t>{1}));
+    ASSERT_EQ(silhouette.end_faces.size(), 2u);
+    EXPECT_EQ(silhouette.end_faces[1].steps[0].numbers,
+              (std::vector<uint32_t>{3}));
+    EXPECT_EQ(dimension.silhouettes[1].end_faces.size(), 1u);
+  }
+}
+
+TEST(DimensionReferences, DoesNotGuessWhatASilhouetteIs) {
+  const std::vector<std::optional<Step>> faces = {Side(31, 1), Side(31, 2),
+                                                  Side(31, 3)};
+  // The end of an outline.
+  Bytes data;
+  AppendObject(data, "RD1", 0.5);
+  AppendSilhouette(data, kSilhouetteVertex, faces);
+  auto dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 1u);
+  EXPECT_FALSE(dimensions[0].complete);
+  EXPECT_TRUE(dimensions[0].silhouettes.empty());
+  // Now the class of the second one is not certain.
+  AppendObject(data, "RD2", 0.5);
+  AppendSilhouette(data, kSilhouetteEdge, faces);
+  AppendSilhouette(data, {"", 650}, faces);
+  dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 2u);
+  EXPECT_FALSE(dimensions[1].complete);
+  EXPECT_EQ(dimensions[1].silhouettes.size(), 1u);
+  // An inner edge is missing.
+  data.clear();
+  AppendObject(data, "RD1", 0.5);
+  AppendSilhouette(data, kSilhouetteEdge, faces, 18000, 2);
+  dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 1u);
+  EXPECT_FALSE(dimensions[0].complete);
+  EXPECT_TRUE(dimensions[0].silhouettes.empty());
+}
+
+TEST(DimensionReferences, TellsSilhouettesApartByTheirClassNumbers) {
+  const std::vector<std::optional<Step>> faces = {Side(31, 1), Side(31, 2),
+                                                  Side(31, 3)};
+  const auto count = [&](const std::vector<Class>& classes) {
+    Bytes data;
+    for (const auto& type : classes) {
+      AppendObject(data, "RD1", 0.5);
+      AppendSilhouette(data, type, faces);
+    }
+    std::vector<std::size_t> result;
+    for (const auto& dimension : Read(data)) {
+      EXPECT_EQ(dimension.complete, dimension.silhouettes.size() == 1);
+      result.push_back(dimension.silhouettes.size());
+    }
+    return result;
+  };
+  using Counts = std::vector<std::size_t>;
+  // The class declared first has the lower number.
+  EXPECT_EQ(count({kSilhouetteEdge, kSilhouetteVertex, {"", 650}, {"", 660}}),
+            (Counts{1, 0, 1, 0}));
+  EXPECT_EQ(count({kSilhouetteVertex, kSilhouetteEdge, {"", 650}, {"", 660}}),
+            (Counts{0, 1, 0, 1}));
+  // The number was already used before the other class.
+  EXPECT_EQ(count({kSilhouetteEdge, {"", 650}, kSilhouetteVertex, {"", 650}}),
+            (Counts{1, 1, 0, 1}));
+  EXPECT_EQ(count({kSilhouetteEdge, kSilhouetteVertex, {"", 750}}),
+            (Counts{1, 0, 0}));
+}
+
+TEST(DimensionReferences, ReportsUnknownKindsOfReferences) {
+  Bytes data;
+  AppendObject(data, "RD1", 1);
+  AppendFaces(data, 6, 2, 4, {Side(31, 1), Side(31, 2)}, 18000);
+  AppendZeros(data, 100);
+  auto dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 1u);
+  EXPECT_FALSE(dimensions[0].complete);
+  EXPECT_TRUE(dimensions[0].edges.empty());
+
+  data.clear();
+  AppendObject(data, "RD1", 1);
+  AppendEdge(data, {.faces = {Side(31, 1), Side(31, 2)}});
+  AppendFaces(data, 1, 0, 5, {Side(31, 1), Side(31, 2)}, 18000);
+  AppendZeros(data, 100);
+  dimensions = Read(data);
+  ASSERT_EQ(dimensions.size(), 1u);
+  EXPECT_FALSE(dimensions[0].complete);
+  EXPECT_EQ(dimensions[0].edges.size(), 1u);
+}
+
 TEST(DimensionReferences, IgnoresOtherObjects) {
   const Edge edge{.faces = {Side(31, 1), Side(31, 2)}};
   // Edges of the next object do not belong to the dimension before it.
@@ -322,8 +494,11 @@ TEST(DimensionReferences, IgnoresOtherObjects) {
 TEST(DimensionReferences, SurvivesDamagedData) {
   Step first = Side(31, 1);
   first.in_place = InPlace{"block", "Default"};
-  const auto data = Dimension(
+  auto data = Dimension(
       "RD1", 1, {{.faces = {first, Side(31, 2)}}, {.faces = {first, first}}});
+  AppendObject(data, "RD2", 1);
+  AppendVertex(data, {first, Side(31, 2), Side(31, 3)});
+  AppendSilhouette(data, kSilhouetteEdge, {first, Side(31, 2), Side(31, 3)});
   for (std::size_t size = 0; size < data.size(); ++size)
     Read(Bytes(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(size)));
   for (std::size_t i = 0; i < data.size(); ++i) {

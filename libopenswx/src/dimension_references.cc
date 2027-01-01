@@ -19,7 +19,9 @@ namespace {
 // Contents/Definition is an MFC archive whose objects have no length, so the
 // dimensions and their references are found by fixed parts of their records.
 // From there on, the references are read completely. A reference to an edge
-// lists the faces beside the edge and those at its ends.
+// lists the faces beside the edge and those at its ends, one to a vertex the
+// faces around it. One to a silhouette lists the curved face and the two at its
+// ends, and then has an edge for each of them. These edges are not used.
 //
 // The archive declares a class by its name once, and gives its number later.
 // The numbers count classes and objects in the order of their appearance, so
@@ -29,6 +31,10 @@ constexpr int kOldestVersion = 10000;
 constexpr int kVersionInReferences = 14000;
 constexpr int kLongDocuments = 17000;
 constexpr uint32_t kFacesOfEdge = 4;
+constexpr uint32_t kFacesOfSilhouette = 3;
+constexpr uint32_t kMinFacesOfVertex = 3, kMaxFacesOfVertex = 16;
+constexpr std::string_view kSilhouetteEdge = "moSilhEdgeRef_c";
+constexpr std::string_view kSilhouetteVertex = "moSilhVertexRef_c";
 // Section views show the cut in a document of their own, such as
 // "part-SectionPart-1". It is never saved and has this time instead.
 constexpr uint32_t kTimeOfSection = 0x37480902;
@@ -208,7 +214,16 @@ struct OldNumber {
   uint32_t relative = 0;  // number of the next object
   bool is_document = false;
 };
+enum class ReferenceKind {
+  kEdge,
+  kVertex,
+  // Of an edge or of its end.
+  kSilhouette,
+  // Something else with the same mark, such as a piece of an edge.
+  kOther
+};
 struct Reference {
+  ReferenceKind kind = ReferenceKind::kEdge;
   std::vector<std::optional<Face>> faces;
   uint32_t children = 0;
   std::size_t end = 0;
@@ -227,28 +242,76 @@ struct Classes {
 
 class ReferenceReader {
  public:
+  // The number of the faces stands before the mark.
   ReferenceReader(std::span<const uint8_t> data, int version, std::size_t mark,
+                  ReferenceKind kind, uint32_t face_count,
                   const Classes& classes)
       : in_(data, mark + kReferenceMark.size()),
         version_(version),
-        classes_(classes) {}
+        face_count_(face_count),
+        classes_(classes) {
+    out_.kind = kind;
+  }
 
   Reference Read() {
-    if (in_.U16() != 0) return std::move(out_);
-    for (uint32_t i = 0; i < kFacesOfEdge; ++i) {
-      Face face;
-      bool is_null = false;
-      if (!ReadStep(face, 0, is_null)) return std::move(out_);
-      out_.faces.push_back(is_null ? std::nullopt
-                                   : std::optional(std::move(face)));
+    if (!ReadFaces(face_count_, out_.faces)) return std::move(out_);
+    if (out_.kind == ReferenceKind::kEdge) {
+      out_.readable = true;
+      if (in_.U16() == 0) ReadTail();
+      return std::move(out_);
     }
-    if (in_.U32() != 0 || in_.U32() != 0 || !in_.ok) return std::move(out_);
+    // Only a silhouette goes on with an object. The others have a small number
+    // here.
+    if (NextIsObject()) {
+      out_.kind = ReferenceKind::kSilhouette;
+      if (face_count_ != kFacesOfSilhouette || !ReadInnerEdges())
+        return std::move(out_);
+    }
     out_.readable = true;
+    if (out_.kind == ReferenceKind::kVertex &&
+        version_ < kVersionInReferences) {
+      out_.end = in_.at();
+      out_.has_tail = in_.ok;
+      return std::move(out_);
+    }
     ReadTail();
     return std::move(out_);
   }
 
  private:
+  bool ReadFaces(uint32_t count, std::vector<std::optional<Face>>& faces) {
+    if (in_.U16() != 0) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+      Face face;
+      bool is_null = false;
+      if (!ReadStep(face, 0, is_null)) return false;
+      faces.push_back(is_null ? std::nullopt : std::optional(std::move(face)));
+    }
+    if (in_.U32() != 0 || in_.U32() != 0) return false;
+    if (version_ >= kVersionInReferences) in_.Skip(8);
+    return in_.ok;
+  }
+  [[nodiscard]] bool NextIsObject() const {
+    Cursor next = in_;
+    return next.U16() >= 0x7fff;
+  }
+  bool ReadInnerEdges() {
+    constexpr uint32_t kMaxFaces = 64;
+    for (uint32_t i = 0; i < kFacesOfSilhouette; ++i) {
+      if (ReadPointer().kind != Pointer::Kind::kNewObject || in_.U32() != 1 ||
+          in_.U32() != 0)
+        return false;
+      const uint32_t count = in_.U32();
+      in_.Skip(8);
+      for (const uint8_t byte : kReferenceMark)
+        if (in_.U8() != byte) return false;
+      std::vector<std::optional<Face>> unused;
+      if (!in_.ok || count > kMaxFaces || !ReadFaces(count, unused) ||
+          in_.U32() != 0)
+        return false;
+    }
+    return in_.ok;
+  }
   Pointer ReadPointer() {
     using Kind = Pointer::Kind;
     uint32_t value = in_.U16();
@@ -343,15 +406,14 @@ class ReferenceReader {
       face.steps[position].numbers.push_back(in_.U32());
     return in_.ok;
   }
-  // Two points, whose meaning is not certain, and the number of the edges that
-  // belong to this one.
+  // Two points, whose meaning is not certain, or that of a vertex, and the
+  // number of the edges that belong to this one.
   void ReadTail() {
     constexpr uint32_t kMaxKind = 0x20, kMaxChildren = 256;
-    if (version_ >= kVersionInReferences) in_.Skip(8);
-    const bool starts = in_.U16() == 0;
     const uint32_t kind = in_.U32();
     std::array<double, 6> values{};
-    for (auto& value : values) value = in_.F64();
+    const std::size_t count = out_.kind == ReferenceKind::kVertex ? 3 : 6;
+    for (std::size_t i = 0; i < count; ++i) values[i] = in_.F64();
     in_.U32();
     const uint32_t children = in_.U32();
     out_.end = in_.at();
@@ -359,8 +421,7 @@ class ReferenceReader {
         std::all_of(values.begin(), values.end(), [](double value) {
           return std::isfinite(value) && std::abs(value) < 1e6;
         });
-    if (!in_.ok || !starts || kind > kMaxKind || children > kMaxChildren ||
-        !finite)
+    if (!in_.ok || kind > kMaxKind || children > kMaxChildren || !finite)
       return;
     out_.has_tail = true;
     out_.children = children;
@@ -368,6 +429,7 @@ class ReferenceReader {
 
   Cursor in_;
   int version_;
+  uint32_t face_count_;
   const Classes& classes_;
   uint32_t count_ = 0;
   Reference out_;
@@ -401,10 +463,12 @@ class Reader {
     FindDimensions(marks);
     FindDeclarations();
     for (const auto& dimension : dimensions_)
-      for (const auto mark : dimension.marks) references_[mark];
+      for (const auto mark : dimension.marks)
+        if (KindOf(mark) != ReferenceKind::kOther) references_[mark];
     FindClasses();
     FindDocuments();
     FindSections(marks);
+    FindSilhouetteClass();
     std::vector<DimensionReferences> result;
     for (const auto& dimension : dimensions_)
       if (auto references = ReadDimension(dimension))
@@ -414,17 +478,28 @@ class Reader {
 
  private:
   Reference ReadReference(std::size_t mark, const Classes& classes) const {
-    return ReferenceReader(data_, version_, mark, classes).Read();
+    return ReferenceReader(data_, version_, mark, KindOf(mark), U32(mark - 12),
+                           classes)
+        .Read();
+  }
+  // A silhouette still counts as a vertex here.
+  [[nodiscard]] ReferenceKind KindOf(std::size_t mark) const {
+    constexpr uint32_t kNone = 0xffffffff;
+    const uint32_t pieces = U32(mark - 20), piece = U32(mark - 16);
+    const uint32_t faces = U32(mark - 12);
+    if (pieces == 1 && piece == 0 && faces == kFacesOfEdge)
+      return ReferenceKind::kEdge;
+    if (pieces == kNone && piece == kNone && faces >= kMinFacesOfVertex &&
+        faces <= kMaxFacesOfVertex)
+      return ReferenceKind::kVertex;
+    return ReferenceKind::kOther;
   }
   [[nodiscard]] uint32_t U32(std::size_t at) const {
     return Cursor(data_, at).U32();
   }
   std::vector<std::size_t> FindReferences() const {
     auto marks = FindAll(data_, kReferenceMark);
-    std::erase_if(marks, [&](std::size_t mark) {
-      return mark < 20 || U32(mark - 20) != 1 || U32(mark - 16) != 0 ||
-             U32(mark - 12) != kFacesOfEdge;
-    });
+    std::erase_if(marks, [](std::size_t mark) { return mark < 20; });
     return marks;
   }
   void FindDimensions(const std::vector<std::size_t>& marks) {
@@ -465,6 +540,8 @@ class Reader {
       if (in.ok && IsIdentifier(name) &&
           name.find("SurfIdRep") != std::string_view::npos)
         declared_.emplace(name, KnownShape(name));
+      if (in.ok && name == kSilhouetteVertex) silhouette_vertex_at_ = at;
+      if (in.ok && name == kSilhouetteEdge) silhouette_edge_at_ = at;
     }
   }
   // The first new number of a reference, if its objects show it.
@@ -582,6 +659,7 @@ class Reader {
   void FindSections(const std::vector<std::size_t>& marks) {
     std::vector<Reference> all;
     for (const auto mark : marks) {
+      if (KindOf(mark) != ReferenceKind::kEdge) continue;
       all.push_back(ReadReference(mark, classes_));
       for (const auto& face : all.back().faces) {
         if (!face || !face->document.in_place) continue;
@@ -624,6 +702,96 @@ class Reader {
       result.is_section_cut = true;
     return result;
   }
+  // The number of the class of a reference, unless its name stands there.
+  [[nodiscard]] std::optional<uint32_t> ClassNumber(std::size_t mark) const {
+    constexpr std::size_t kFromClass = 22, kFromLongClass = 26;  // to the mark
+    if (mark < kFromLongClass) return std::nullopt;
+    const uint32_t number = Cursor(data_, mark - kFromClass).U16();
+    if (Cursor(data_, mark - kFromLongClass).U16() == 0x7fff &&
+        (number & 0x8000) != 0)
+      return U32(mark - kFromLongClass + 2) & 0x7fffffff;
+    if ((number & 0x8000) == 0 || IsDeclaredAt(mark)) return std::nullopt;
+    return number & 0x7fff;
+  }
+  [[nodiscard]] bool IsDeclaredAt(std::size_t mark) const {
+    return HasClassName(mark, kSilhouetteEdge) ||
+           HasClassName(mark, kSilhouetteVertex);
+  }
+  [[nodiscard]] bool HasClassName(std::size_t mark,
+                                  std::string_view name) const {
+    constexpr std::size_t kFromName = 20;  // to the mark
+    return mark >= kFromName + name.size() &&
+           Cursor(data_, mark - kFromName - name.size())
+                   .Characters(name.size()) == name;
+  }
+  // The outlines of a face and their ends look the same except for the class,
+  // whose name only stands before the first one of the drawing. If both occur,
+  // the class that is declared first has the lower number, and all numbers in
+  // front of the second declaration are lower than that of the second class.
+  void FindSilhouetteClass() {
+    if (!silhouette_edge_at_ || !silhouette_vertex_at_) return;
+    const bool edge_is_first = *silhouette_edge_at_ < *silhouette_vertex_at_;
+    const std::size_t second =
+        std::max(*silhouette_edge_at_, *silhouette_vertex_at_);
+    std::set<uint32_t> classes;
+    uint32_t highest_before = 0;
+    for (const auto& [mark, reference] : references_) {
+      const auto number = ClassNumber(mark);
+      if (reference.kind == ReferenceKind::kSilhouette && number)
+        classes.insert(*number);
+      if (mark >= second) continue;
+      if (number) highest_before = std::max(highest_before, *number);
+      for (const auto& old : reference.numbers)
+        highest_before = std::max(highest_before, old.number);
+    }
+    if (classes.size() == 2)
+      silhouette_edge_class_ =
+          edge_is_first ? *classes.begin() : *classes.rbegin();
+    else if (classes.size() == 1 && edge_is_first &&
+             *classes.begin() <= highest_before)
+      silhouette_edge_class_ = *classes.begin();
+  }
+  [[nodiscard]] bool IsSilhouetteEdge(std::size_t mark) const {
+    if (!silhouette_vertex_at_ || HasClassName(mark, kSilhouetteEdge))
+      return true;
+    const auto number = ClassNumber(mark);
+    return number && number == silhouette_edge_class_;
+  }
+  // Returns false if it is not certain what the reference means.
+  [[nodiscard]] bool AddReference(const Reference& reference, std::size_t mark,
+                                  DimensionReferences& result) const {
+    const auto& faces = reference.faces;
+    const bool is_vertex = reference.kind == ReferenceKind::kVertex;
+    const std::size_t needed =
+        is_vertex ? faces.size()
+                  : (reference.kind == ReferenceKind::kSilhouette ? 1 : 2);
+    if (faces.size() < needed ||
+        !std::all_of(faces.begin(),
+                     faces.begin() + static_cast<std::ptrdiff_t>(needed),
+                     [](const auto& face) { return face.has_value(); }))
+      return false;
+    std::vector<FaceIdentity> others;
+    for (std::size_t i = is_vertex ? 0 : needed; i < faces.size(); ++i)
+      if (faces[i]) others.push_back(Identity(*faces[i], mark));
+    switch (reference.kind) {
+      case ReferenceKind::kEdge:
+        result.edges.push_back(
+            {{Identity(*faces[0], mark), Identity(*faces[1], mark)},
+             std::move(others)});
+        return true;
+      case ReferenceKind::kVertex:
+        result.vertices.push_back({std::move(others)});
+        return true;
+      case ReferenceKind::kSilhouette:
+        if (!IsSilhouetteEdge(mark)) return false;
+        result.silhouettes.push_back(
+            {Identity(*faces[0], mark), std::move(others)});
+        return true;
+      case ReferenceKind::kOther:
+        break;
+    }
+    return false;
+  }
   [[nodiscard]] std::optional<DimensionReferences> ReadDimension(
       const NamedObject& dimension) const {
     // The first reference follows the text and the tolerance of the dimension,
@@ -642,26 +810,27 @@ class Reader {
     std::size_t end = 0;
     uint32_t children = 0;
     for (const auto mark : dimension.marks) {
-      if (end != 0 && (mark < end || mark > end + kMaxNext)) break;
-      const auto& reference = references_.at(mark);
-      if (!reference.readable || !reference.has_tail) result.complete = false;
-      if (!reference.readable) break;
+      if (mark < end) continue;  // an edge inside a silhouette
+      if (end != 0 && mark > end + kMaxNext) break;
+      const auto found = references_.find(mark);
+      if (found == references_.end() || !found->second.readable) {
+        result.complete = false;
+        break;
+      }
+      const auto& reference = found->second;
       if (children > 0) {
         --children;
       } else {
         children = reference.children;
-        const auto& faces = reference.faces;
-        if (!faces[0] || !faces[1]) {
+        if (!AddReference(reference, mark, result)) {
           result.complete = false;
           break;
         }
-        EdgeReference edge;
-        edge.faces = {Identity(*faces[0], mark), Identity(*faces[1], mark)};
-        for (std::size_t i = 2; i < faces.size(); ++i)
-          if (faces[i]) edge.end_faces.push_back(Identity(*faces[i], mark));
-        result.edges.push_back(std::move(edge));
       }
-      if (!reference.has_tail) break;
+      if (!reference.has_tail) {
+        result.complete = false;
+        break;
+      }
       end = reference.end;
     }
     if (children > 0) result.complete = false;
@@ -679,6 +848,9 @@ class Reader {
   std::map<uint32_t, StoredDocument> documents_;
   std::set<Feature> section_features_;
   std::set<uint32_t> section_numbers_;
+  // Where these classes are declared.
+  std::optional<std::size_t> silhouette_edge_at_, silhouette_vertex_at_;
+  std::optional<uint32_t> silhouette_edge_class_;
 };
 }  // namespace
 

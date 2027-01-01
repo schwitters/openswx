@@ -1021,20 +1021,32 @@ json SerializeFace(const openswx::FaceIdentity& face) {
   return out;
 }
 
-json SerializeEdges(const openswx::DimensionReferences& dimension) {
+json SerializeFaces(const std::vector<openswx::FaceIdentity>& faces) {
   json out = json::array();
-  for (const auto& edge : dimension.edges) {
-    json item{{"faces", json::array()}, {"end_faces", json::array()}};
-    for (const auto& face : edge.faces)
-      item["faces"].push_back(SerializeFace(face));
-    for (const auto& face : edge.end_faces)
-      item["end_faces"].push_back(SerializeFace(face));
-    out.push_back(std::move(item));
-  }
+  for (const auto& face : faces) out.push_back(SerializeFace(face));
   return out;
 }
 
-// Prints the model edges that the dimensions of a drawing refer to.
+// Adds the geometry that a dimension refers to.
+void AddReferences(json& out, const openswx::DimensionReferences& dimension) {
+  out["edges"] = json::array();
+  for (const auto& edge : dimension.edges) {
+    json item{{"faces", json::array()}};
+    for (const auto& face : edge.faces)
+      item["faces"].push_back(SerializeFace(face));
+    item["end_faces"] = SerializeFaces(edge.end_faces);
+    out["edges"].push_back(std::move(item));
+  }
+  for (const auto& vertex : dimension.vertices)
+    out["vertices"].push_back({{"faces", SerializeFaces(vertex.faces)}});
+  for (const auto& silhouette : dimension.silhouettes)
+    out["silhouettes"].push_back(
+        {{"face", SerializeFace(silhouette.face)},
+         {"end_faces", SerializeFaces(silhouette.end_faces)}});
+  out["complete"] = dimension.complete;
+}
+
+// Prints the model geometry that the dimensions of a drawing refer to.
 bool PrintDimensionReferences(const std::filesystem::path& path) {
   const auto document = openswx::SwxDocument::Open(path);
   if (!document.ok()) {
@@ -1056,9 +1068,8 @@ bool PrintDimensionReferences(const std::filesystem::path& path) {
   for (const auto& dimension : dimensions.value()) {
     json entry{{"name", dimension.name},
                {"value", dimension.value},
-               {"source_offset", dimension.source_offset},
-               {"complete", dimension.complete},
-               {"edges", SerializeEdges(dimension)}};
+               {"source_offset", dimension.source_offset}};
+    AddReferences(entry, dimension);
     if (!dimension.view.empty()) entry["view"] = dimension.view;
     out["dimensions"].push_back(std::move(entry));
   }
@@ -1189,8 +1200,7 @@ bool PrintDrawingAnnotations(const std::filesystem::path& path) {
     if (annotation.reference) {
       const auto& reference = references[*annotation.reference];
       AddText(entry, "view", reference.view);
-      entry["edges"] = SerializeEdges(reference);
-      entry["edges_complete"] = reference.complete;
+      AddReferences(entry, reference);
     }
     out["annotations"].push_back(std::move(entry));
   }

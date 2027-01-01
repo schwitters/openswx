@@ -4,7 +4,7 @@
 #define OPENSWX_DIMENSION_REFERENCES_H_
 
 /// @file
-/// @brief Reads the model edges that the dimensions of a drawing refer to.
+/// @brief Reads the model geometry that the dimensions of a drawing refer to.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -56,7 +56,20 @@ struct EdgeReference {
   std::vector<FaceIdentity> end_faces;
 };
 
-/// The edges that a dimension refers to.
+/// A vertex, described by the faces that meet there.
+struct VertexReference {
+  std::vector<FaceIdentity> faces;
+};
+
+/// The outline of a curved face, which is no edge of the model.
+struct SilhouetteReference {
+  /// The curved face.
+  FaceIdentity face;
+  /// The faces at the ends of the outline, as far as there are any.
+  std::vector<FaceIdentity> end_faces;
+};
+
+/// The geometry that a dimension refers to.
 struct DimensionReferences {
   /// Name of the dimension without the view, such as "RD1".
   std::string name;
@@ -68,13 +81,15 @@ struct DimensionReferences {
   /// Position in Contents/Definition.
   uint64_t source_offset = 0;
   std::vector<EdgeReference> edges;
-  /// False if there are edges that could not be read.
+  std::vector<VertexReference> vertices;
+  std::vector<SilhouetteReference> silhouettes;
+  /// False if there are references that could not be read.
   bool complete = true;
 };
 
-/// Reads the references of all dimensions that are attached to model edges.
-/// Vertices, silhouettes, sketches and ordinate dimensions are not read, so a
-/// dimension between an edge and a vertex has one edge here.
+/// Reads the references of all dimensions that are attached to edges, vertices
+/// or silhouettes of the model. Dimensions that are attached to sketches, such
+/// as ordinate dimensions, are not listed.
 ///
 /// @param inspection Complete result of InspectContainer().
 /// @param document The same drawing.
