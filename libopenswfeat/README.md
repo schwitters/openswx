@@ -79,6 +79,9 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
+| Imported surfaces | `moRefSurface_c` has no values of its own. Its content is one body, all of whose faces name the feature in their `FaceHistory`. This is so for all 314 of them in other files |
+| Mitered flanges | Read: the edges, the gap, both offsets, the position and what differs from the parameters of the body. The sketch with the role `profile` has the profile. Edges between faces of an uncertain kind are counted as unreadable. See [Sheet metal](#sheet-metal) |
+| Helices and spirals | Read: how they are defined, height, pitch, revolutions, start angle, both directions, taper and radius. Where a variable pitch or diameter changes is not read and reported. See [Helices](#helices) |
 | Closed corners | Read: the type, the gap, the ratio, whether the bend region is open, and the faces that are extended, with those that they are extended to if the file has them. Whether the bend region is open is absent and reported for a few. See [Sheet metal](#sheet-metal) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
@@ -94,7 +97,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Places of patterns and mirrors | Read for linear and circular patterns and for mirrors: directions, axis or plane with their references, numbers, distances, angles, how the end is given, skipped instances and whether only the geometry is copied. Read for sketch patterns: the sketch with the points, and the centroid or selected point that moves to them. Not read are directions that a dimension gives, the side of the distance from the end, patterns along curves and those that fill an area, and mirrored parts. Some mirrors have no plane in the file. What is missing is reported |
 | Patterns and mirrors of components in assemblies | Read: the components that they repeat, also through another pattern, what they generate with its seed, position and placement, and the directions, axis or plane like those of features. For mirrors, also how each component is turned and what of it is mirrored. Not read are the component of a reference to something in a component, how far each instance of a linear pattern turns, for which only the placements tell it, and the options of patterns along sketches, curves and other patterns. In older files, it is not known what of a component a mirror shows. What is missing is reported |
 | Components that features of an assembly change | Read for cuts, holes and what repeats them: their scope, with the path to each component, whether it is all components, and whether the parts get the feature, too. Also which of them it has really changed, with the number of bodies. Not read is whether the user or SolidWorks has selected the components. What is not certain is absent and reported. See [Features of assemblies](#features-of-assemblies) |
-| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
+| Sketches that features start from | Read for extruded and revolved bosses and cuts, ribs, base and mitered flanges, sketched bends, helices, holes, sweeps and lofts. Several features can use the same sketch. Absent if it is not certain. Guide curves of sweeps and lofts are read as well, unless they are edges. Not read are surface sweeps and lofts |
 | Contours that a feature selects of its sketch | Read from the plane sketch: the whole sketch, or the curves around each selected contour or area. A curve that others cross can be there with only a part of it. Which part is not read. The selection is unknown for most 3D sketches of parts that select contours anywhere, for a few plane sketches, and for a sketch that another feature uses again with other contours |
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
@@ -937,6 +940,32 @@ Older flanges that use the radius and the allowance of the body can lack `D2` an
 The edges are behind it in a list like that of a [fillet](#edges-of-fillets-and-chamfers).
 With several edges, the dimension `D8` has the gap between the flanges.
 
+A mitered flange (`moSMMiteredFlange_c`) has the names `D2` and `D3` twice. The second
+ones are its offsets. Behind the four texts are 8 zeros, two u32 like those of an edge
+flange, and the reference to the sketch of its profile. Directly in front of the second
+`D2` are:
+
+| Contents | Meaning |
+| --- | --- |
+| f64 | Gap between the flanges of neighbouring edges |
+| f64, f64, f64 | Ratio, width and depth of the relief |
+| u32 | The relief has a ratio |
+| u32 | 1 if it rips the sheet. 0 is not confirmed |
+| u32 | Uses the relief of the body |
+| u32 | Type of the relief, as above |
+| u32, u32 | Unknown. The first one is always 2 |
+| u32 | Position: 0 material inside, 1 material outside, 2 bend outside |
+| u32 | Trims side bends |
+| f64, f64 | Offsets at the start and at the end, same as the two dimensions |
+| u32, u32 | Type of the relief and whether it has a ratio again. They can differ if the relief of the body is used |
+
+Behind the second `D3` are the number of edges (u16) and a reference to each. An edge that
+one of the bends inside the flange already has is only there as its number, which counts
+the objects of the stream like those of [patterns](#patterns-and-mirrors). The others
+follow the common fields of the reference. All 46 mitered flanges of other files have
+these contents. In 9 of them, some edges are unreadable. The values agree with the API of
+SolidWorks 2025 for 7 synthetic flanges in `verification/helices-001` of the test data.
+
 A hem has the list of its edges in front of the dimensions `D7` with its length and `D8`
 with its gap. Then follow the angle (f64), whether it is reversed, its type (1 open,
 2 closed, 3 tear drop, 4 rolled) and its position (0 material inside, 1 bend outside), and
@@ -998,6 +1027,30 @@ removed face is no longer part of the body, but its steps tell which one it was.
 
 This was compared with the API of SolidWorks 2025 for 7 synthetic shells. The parts are
 in `verification/shells-001` of the test data.
+
+## Helices
+
+A helix or a spiral (`moHelix_c`) has these contents in front of its dimensions:
+
+| Contents | Meaning |
+| --- | --- |
+| f64 | Start angle |
+| u32 | 0 if it is reversed, which means inwards for a spiral |
+| u32 | 1 if it is clockwise. Can be -1 if the API has changed it |
+| f64, f64, f64 | Height, which is zero for a spiral, pitch and revolutions |
+| f64 | Taper: positive outwards, negative inwards |
+| f64 | Radius of the circle |
+| 40 zeros, u8 | Has a variable pitch |
+
+The dimensions have the same values: `D3` height, `D4` pitch, `D5` revolutions, `D6` taper
+without its sign, and `D7` start angle. A spiral has no `D3`, and `D6` is only there with a
+taper. With a variable pitch, there is only `D7`, and others have the values of each
+region. Directly in front of the object that shows `D7` is a u32 with the definition:
+0 pitch and revolutions, 1 height and revolutions, 2 height and pitch, 3 spiral.
+
+These contents are only used if they fit to the dimensions at a single place. All helices
+of other files have them. They agree with the API of SolidWorks 2025 for 14 synthetic
+ones in `verification/helices-001` of the test data. One of these has a variable pitch.
 
 ## Scales
 

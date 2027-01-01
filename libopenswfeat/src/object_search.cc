@@ -3,6 +3,7 @@
 #include "object_search.h"
 
 #include <algorithm>
+#include <array>
 
 #include "object_stream.h"
 
@@ -60,6 +61,26 @@ std::size_t FindNextFeature(std::span<const uint8_t> data,
     return owner.begin > at && !owner.is_inside;
   });
   return next == owners.end() ? data.size() : next->begin;
+}
+
+std::optional<std::size_t> FindShownDimension(std::span<const uint8_t> data,
+                                              const TagFinder& tags,
+                                              std::size_t begin,
+                                              std::size_t end) {
+  // Behind the tag are 16 bytes, ffff, u16 zero, u8 and these.
+  constexpr std::array<uint8_t, 12> kMark{0xff, 0xff, 0xff, 0xff, 0,    0,
+                                          0,    0,    0,    0,    0x80, 0xbf};
+  constexpr std::size_t kOffset = 16 + 5;
+  end = std::min(end, data.size());
+  if (begin > end) return std::nullopt;
+  const auto part = data.subspan(begin, end - begin);
+  const auto found = std::ranges::find_end(part, kMark);
+  if (found.empty()) return std::nullopt;
+  const auto at = static_cast<std::size_t>(found.begin() - data.begin());
+  if (at < begin + kOffset) return std::nullopt;
+  const auto object = tags.EndingAt(at - kOffset);
+  if (!object || object->begin < begin) return std::nullopt;
+  return object->begin;
 }
 
 }  // namespace openswfeat::internal

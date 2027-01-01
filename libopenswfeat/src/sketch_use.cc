@@ -366,13 +366,23 @@ std::size_t SkipPartsOfHole(const std::vector<Feature>& features,
 }  // namespace
 
 bool UsesSketches(std::string_view class_name) {
-  constexpr std::array<std::string_view, 16> kNames{
-      "moExtrusion_c",   "moExtruThin_c",  "moBoss_c",
-      "moBossThin_c",    "moCut_c",        "moCutThin_c",
-      "moICE_c",         "moRevolution_c", "moRevolutionThin_c",
-      "moRevCut_c",      "moRib_c",        "moSMBaseFlange_c",
-      "moHelix_c",       kWizardHoleClass, kSimpleHoleClass,
-      kSketchedBendClass};
+  constexpr std::array<std::string_view, 17> kNames{"moExtrusion_c",
+                                                    "moExtruThin_c",
+                                                    "moBoss_c",
+                                                    "moBossThin_c",
+                                                    "moCut_c",
+                                                    "moCutThin_c",
+                                                    "moICE_c",
+                                                    "moRevolution_c",
+                                                    "moRevolutionThin_c",
+                                                    "moRevCut_c",
+                                                    "moRib_c",
+                                                    "moSMBaseFlange_c",
+                                                    "moHelix_c",
+                                                    kWizardHoleClass,
+                                                    kSimpleHoleClass,
+                                                    kSketchedBendClass,
+                                                    "moSMMiteredFlange_c"};
   return std::ranges::find(kNames, class_name) != kNames.end() ||
          IsSweep(class_name) || IsLoft(class_name);
 }

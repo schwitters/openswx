@@ -4,9 +4,9 @@
 #define OPENSWFEAT_SHEET_METAL_H_
 
 /// @file
-/// @brief The features of sheet metal: its parameters, flanges, hems, sketched
-/// bends, flat patterns and closed corners. Lengths are in metres and angles in
-/// radians.
+/// @brief The features of sheet metal: its parameters, flanges, mitered
+/// flanges, hems, sketched bends, flat patterns and closed corners. Lengths are
+/// in metres and angles in radians.
 #include <cstddef>
 #include <optional>
 #include <vector>
@@ -144,6 +144,23 @@ struct EdgeFlange {
   bool operator==(const EdgeFlange&) const = default;
 };
 
+/// A profile along a chain of edges. Feature::sketches has its sketch.
+struct MiteredFlange {
+  /// See ReplacedEdges. The flange starts from these.
+  ReplacedEdges edges;
+  /// One of kMaterialInside, kMaterialOutside and kBendOutside.
+  BendPosition position = BendPosition::kMaterialInside;
+  /// Between the flanges of neighbouring edges. SolidWorks also stores it for a
+  /// single edge, where it has no effect.
+  double gap = 0;
+  /// Distances from the ends of the chain.
+  double start_offset = 0;
+  double end_offset = 0;
+  bool trims_side_bends = false;
+  BendOverrides overrides;
+  bool operator==(const MiteredFlange&) const = default;
+};
+
 enum class HemType { kOpen, kClosed, kTearDrop, kRolled };
 
 struct Hem {
@@ -243,6 +260,7 @@ struct ClosedCorner {
 /// Whether everything that a feature of this kind has could be read.
 [[nodiscard]] bool IsComplete(const SheetMetalParameters& parameters);
 [[nodiscard]] bool IsComplete(const EdgeFlange& flange);
+[[nodiscard]] bool IsComplete(const MiteredFlange& flange);
 [[nodiscard]] bool IsComplete(const Hem& hem);
 [[nodiscard]] bool IsComplete(const SketchedBend& bend);
 [[nodiscard]] bool IsComplete(const BendStates& states);

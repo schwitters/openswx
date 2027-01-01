@@ -7,10 +7,13 @@
 #include <cmath>
 #include <iterator>
 #include <numbers>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <variant>
 
+#include "feature_numbers.h"
+#include "object_search.h"
 #include "object_stream.h"
 
 // The parameters of the sheet metal, flanges and hems have some fields in
@@ -46,6 +49,22 @@
 //   ..., u16 number of edges, for each one its reference
 //   dimension D8 with the gap, only if there are several edges
 //   ..., list of the edges as in edge_stream.cc
+//
+// Mitered flanges continue with
+//
+//   8 zeros, u32 has the common allowance, u32 has the common radius, ...
+//   reference to the profile, ...
+//   f64 gap, f64 ratio, f64 width and f64 depth of the relief, u32 relief has a
+//   ratio, u32 rips the sheet, u32 has the common relief, u32 type of the
+//   relief, u32, u32, u32 position, u32 trims side bends, f64 start offset, f64
+//   end offset, u32 type of the relief, u32 relief has a ratio
+//   dimension D2 with the start offset, dimension D3 with the end offset
+//   ..., u16 number of edges, for each one its reference
+//
+// Such a reference has the edge itself or, if a bend inside the flange has the
+// same one already, its number. Behind the common fields of all references are
+//
+//   u32 version in newer files, u8 zero, the edge or its number
 //
 // Hems have the list of the edges in front of D7 and continue with
 //
@@ -199,6 +218,14 @@ std::optional<BendRelief> ToRelief(const ReliefFields& fields) {
   return relief;
 }
 
+// @param at Behind the common fields of the reference to an edge.
+// @return Where the edge or its number is.
+std::size_t SkipVersion(std::span<const uint8_t> data, std::size_t at) {
+  // The low byte of a version is never zero.
+  const bool has_version = Cursor(data, at).U8() != 0;
+  return at + (has_version ? kWordSize : 0) + 1;
+}
+
 bool IsComplete(const BendAllowance& allowance) {
   return allowance.type == BendAllowanceType::kTable || allowance.value;
 }
@@ -219,6 +246,7 @@ SheetMetalReader::SheetMetalReader(std::span<const uint8_t> data,
                                    const FaceReader& faces,
                                    const std::vector<Parameter>& parameters)
     : data_(data),
+      classes_(classes),
       faces_(faces),
       parameters_(parameters),
       parents_(data, classes, faces),
@@ -265,24 +293,6 @@ std::optional<bool> SheetMetalReader::ReadFollowsFolder(std::size_t at) const {
   return in.ok() ? follows_folder : std::nullopt;
 }
 
-std::optional<std::size_t> SheetMetalReader::FindShownDimension(
-    std::size_t begin, std::size_t end) const {
-  // Behind the tag are 16 bytes, ffff, u16 zero, u8 and these.
-  constexpr std::array<uint8_t, 12> kMark{0xff, 0xff, 0xff, 0xff, 0,    0,
-                                          0,    0,    0,    0,    0x80, 0xbf};
-  constexpr std::size_t kOffset = 16 + 5;
-  end = std::min(end, data_.size());
-  if (begin > end) return std::nullopt;
-  const auto part = data_.subspan(begin, end - begin);
-  const auto found = std::ranges::find_end(part, kMark);
-  if (found.empty()) return std::nullopt;
-  const auto at = static_cast<std::size_t>(found.begin() - data_.begin());
-  if (at < begin + kOffset) return std::nullopt;
-  const auto object = tags_.EndingAt(at - kOffset);
-  if (!object || object->begin < begin) return std::nullopt;
-  return object->begin;
-}
-
 std::optional<std::size_t> SheetMetalReader::FindTextsEnd(
     std::size_t begin, std::size_t end) const {
   // Newer files have the greater distance to the last text of the dimension.
@@ -310,8 +320,8 @@ std::optional<SheetMetalReader::BendFields> SheetMetalReader::ReadBendFields(
   if (own.radius == nullptr || own.factor == nullptr ||
       own.allowance == nullptr)
     return std::nullopt;
-  const auto shown =
-      FindShownDimension(own.radius->value_at, own.factor->object.begin);
+  const auto shown = FindShownDimension(data_, tags_, own.radius->value_at,
+                                        own.factor->object.begin);
   const auto texts_end = FindTextsEnd(own.allowance->value_at, end);
   if (!shown || !texts_end) return std::nullopt;
   BendFields fields;
@@ -389,8 +399,8 @@ std::optional<StoredSheetMetal> SheetMetalReader::ReadParameters(
     ReadRelief(own, is_folder, in.at(), text_at, parameters);
   } else if (own.fourth != nullptr) {
     // The dimension of the thickness is in front of the flag.
-    const auto shown =
-        FindShownDimension(behind_thickness, own.fourth->object.begin);
+    const auto shown = FindShownDimension(data_, tags_, behind_thickness,
+                                          own.fourth->object.begin);
     if (shown && *shown >= behind_thickness + kWordSize)
       ReadRelief(own, is_folder, *shown - kWordSize, text_at, parameters);
   } else if (text_at >= behind_thickness + kFlagOffset) {
@@ -473,9 +483,10 @@ SheetMetalReader::FindFlangeNumbers(const OwnDimensions& own, std::size_t begin,
   // Newer files have the greater distance to the text.
   constexpr std::array<std::size_t, 2> kDistances{50, 54};
   constexpr std::size_t kZerosWithoutLength = 20;
-  const auto shown = own.length != nullptr
-                         ? FindShownDimension(begin, own.length->object.begin)
-                         : std::nullopt;
+  const auto shown =
+      own.length != nullptr
+          ? FindShownDimension(data_, tags_, begin, own.length->object.begin)
+          : std::nullopt;
   if (own.length != nullptr && !shown) return std::nullopt;
   const auto is_end = [&](std::size_t at) {
     if (shown) return at == *shown;
@@ -522,7 +533,8 @@ bool SheetMetalReader::HasOnlyCommonValues(const OwnDimensions& own) const {
       own.allowance != nullptr || own.fourth == nullptr)
     return false;
   const std::size_t begin = own.radius->value_at;
-  const auto shown = FindShownDimension(begin, own.fourth->object.begin);
+  const auto shown =
+      FindShownDimension(data_, tags_, begin, own.fourth->object.begin);
   if (!shown) return false;
   for (std::size_t bends = 1; bends <= kMaxBends; ++bends) {
     const std::size_t size = kFixedSize + bends * sizeof(uint16_t);
@@ -606,6 +618,155 @@ std::optional<EdgeFlange> SheetMetalReader::ReadEdgeFlange(
   return flange;
 }
 
+SheetMetalReader::MiteredDimensions SheetMetalReader::FindMitered(
+    const SheetMetalPlace& place) const {
+  MiteredDimensions result;
+  const auto add = [](const Parameter& parameter, const Parameter*& first,
+                      const Parameter*& second) {
+    (first == nullptr ? first : second) = &parameter;
+  };
+  for (const auto& parameter : parameters_) {
+    if (parameter.object.begin < place.last_part ||
+        parameter.object.begin >= place.end || !parameter.dimension)
+      continue;
+    if (parameter.name == "D1") {
+      // Those behind the last radius are its own.
+      result = {};
+      result.bend.radius = &parameter;
+    } else if (parameter.name == "D2") {
+      add(parameter, result.bend.factor, result.start);
+    } else if (parameter.name == "D3") {
+      add(parameter, result.bend.allowance, result.end);
+    }
+  }
+  return result;
+}
+
+std::optional<MiteredFlange> SheetMetalReader::ReadMiteredFlange(
+    const SheetMetalPlace& place) const {
+  constexpr std::size_t kZeros = 8;
+  constexpr std::size_t kSize = 6 * kNumberSize + 10 * kWordSize;
+  constexpr uint32_t kMaxPosition = 2;
+  const auto own = FindMitered(place);
+  if (own.start == nullptr || own.end == nullptr) return std::nullopt;
+  const auto bend = ReadBendFields(own.bend, own.start->object.begin);
+  if (!bend) return std::nullopt;
+  const auto shown = FindShownDimension(data_, tags_, bend->texts_end,
+                                        own.start->object.begin);
+  if (!shown || *shown < bend->texts_end + kSize) return std::nullopt;
+
+  Cursor flags(data_, bend->texts_end);
+  flags.Zeros(kZeros);
+  const auto has_common_allowance = ToFlag(flags.U32());
+  const auto has_common_radius = ToFlag(flags.U32());
+  Cursor in(data_, *shown - kSize);
+  MiteredFlange flange;
+  ReliefFields fields;
+  flange.gap = in.F64();
+  fields.ratio = in.F64();
+  fields.width = in.F64();
+  fields.depth = in.F64();
+  fields.uses_ratio = in.U32();
+  fields.rips_sheet = in.U32();
+  const auto has_common_relief = ToFlag(in.U32());
+  fields.type = in.U32();
+  in.Skip(2 * kWordSize);
+  const uint32_t position = in.U32();
+  const auto trims_side_bends = ToFlag(in.U32());
+  flange.start_offset = in.F64();
+  flange.end_offset = in.F64();
+  const uint32_t second_type = in.U32();
+  auto relief = ToRelief(fields);
+  if (!flags.ok() || !in.ok() || !has_common_allowance || !has_common_radius ||
+      !has_common_relief || !relief || position > kMaxPosition ||
+      !trims_side_bends || !IsSize(flange.gap) ||
+      ReadValue(own.start) != flange.start_offset ||
+      ReadValue(own.end) != flange.end_offset)
+    return std::nullopt;
+
+  // Edge flanges have the same positions, but begin with one.
+  const auto known_position = ToFlangePosition(position + 1);
+  if (!known_position) return std::nullopt;
+  flange.position = *known_position;
+  flange.trims_side_bends = *trims_side_bends;
+  if (!*has_common_radius) {
+    flange.overrides.radius = ReadValue(own.bend.radius);
+    if (!flange.overrides.radius) return std::nullopt;
+  }
+  if (!*has_common_allowance) {
+    if (!bend->allowance) return std::nullopt;
+    flange.overrides.allowance = bend->allowance;
+  }
+  if (!*has_common_relief) {
+    if (second_type != fields.type) return std::nullopt;
+    // Only the number for a ripped sheet is confirmed.
+    if (relief->extends_sheet == true) relief->extends_sheet.reset();
+    flange.overrides.relief = std::move(relief);
+  }
+  flange.edges = ReadChain(place, own.end->value_at);
+  return flange;
+}
+
+std::optional<KnownObject> SheetMetalReader::FindComponent(
+    const StoredReference& stored) const {
+  const auto last = tags_.EndingAt(stored.fields_end - kReferenceFieldsSize);
+  return last ? tags_.EndingAt(last->begin) : std::nullopt;
+}
+
+// The numbers are those of edges that are stored in the same flange.
+ReplacedEdges SheetMetalReader::ReadChain(const SheetMetalPlace& place,
+                                          std::size_t begin) const {
+  constexpr std::size_t kCountSize = 2;
+  const auto references = FindReferences(data_, faces_, place.begin, place.end);
+  const auto first = std::ranges::upper_bound(references, begin, {},
+                                              &StoredReference::fields_end);
+  if (first == references.end()) return {};
+  const auto component = FindComponent(*first);
+  const auto line = component ? tags_.EndingAt(component->begin) : std::nullopt;
+  if (!line || line->begin < kCountSize) return {};
+  const std::size_t count = U16At(data_, line->begin - kCountSize);
+  const auto list = std::ranges::subrange(first, references.end());
+  if (count == 0 || count > list.size()) return {};
+
+  const auto is_edge = [&](const StoredReference& reference) {
+    const auto object = FindComponent(reference);
+    if (!object || !reference.faces_mark) return false;
+    if (object->class_number != 0)
+      return object->class_number == component->class_number;
+    return classes_.declarations[object->declaration].name == "moCompEdge_c";
+  };
+  std::vector<FeaturePlace> places;
+  for (std::size_t i = 0; i < references.size(); ++i) {
+    if (!is_edge(references[i])) continue;
+    FeaturePlace edge;
+    edge.begin = SkipVersion(data_, references[i].fields_end);
+    edge.feature_index = i;
+    edge.can_be_repeated = true;
+    places.push_back(edge);
+  }
+  FeatureNumbers numbers(data_, classes_.declarations, classes_.numbers,
+                         std::move(places));
+  ReplacedEdges result;
+  for (const auto& reference : list | std::views::take(count)) {
+    auto mark = reference.faces_mark;
+    if (!mark) {
+      const std::size_t at = SkipVersion(data_, reference.fields_end);
+      Cursor in(data_, at);
+      const auto number = ReadNumber(in);
+      const auto index =
+          number ? numbers.Find(*number, at, &FeaturePlace::can_be_repeated)
+                 : std::nullopt;
+      if (index) mark = references[*index].faces_mark;
+    }
+    auto edge = mark ? ReadEdge(data_, faces_, *mark) : std::nullopt;
+    if (edge)
+      result.edges.push_back(std::move(*edge));
+    else
+      ++result.unreadable;
+  }
+  return result;
+}
+
 bool SheetMetalReader::ReadHemRelief(const OwnDimensions& own, std::size_t end,
                                      std::optional<BendRelief>& relief) const {
   // Behind the last text of the dimension, in newer and in older files.
@@ -682,8 +843,8 @@ std::optional<Hem> SheetMetalReader::ReadHem(
   if (own.length == nullptr || own.gap == nullptr || own.last == nullptr)
     return std::nullopt;
   const auto bend = ReadHemFields(own);
-  const auto shown =
-      FindShownDimension(own.gap->value_at, own.last->object.begin);
+  const auto shown = FindShownDimension(data_, tags_, own.gap->value_at,
+                                        own.last->object.begin);
   if (!bend || !shown || *shown < own.gap->value_at + kSize)
     return std::nullopt;
   Cursor flags(data_, bend->texts_end);
@@ -862,6 +1023,11 @@ bool IsComplete(const EdgeFlange& flange) {
       flange.end == FlangeEnd::kLength || flange.end_reference.has_value();
   return has_end && internal::AreComplete(flange.edges) &&
          (flange.edges.edges.size() == 1 || flange.gap) &&
+         internal::IsComplete(flange.overrides);
+}
+
+bool IsComplete(const MiteredFlange& flange) {
+  return internal::AreComplete(flange.edges) &&
          internal::IsComplete(flange.overrides);
 }
 

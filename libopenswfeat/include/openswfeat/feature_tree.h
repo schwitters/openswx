@@ -25,6 +25,7 @@
 #include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/fillet.h"
+#include "openswfeat/helix.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/loft.h"
 #include "openswfeat/parent_reference.h"
@@ -146,6 +147,7 @@ struct Feature {
   /// missing.
   std::optional<SheetMetalParameters> sheet_metal;
   std::optional<EdgeFlange> edge_flange;
+  std::optional<MiteredFlange> mitered_flange;
   std::optional<Hem> hem;
   std::optional<SketchedBend> sketched_bend;
   std::optional<BendStates> bend_states;
@@ -158,6 +160,10 @@ struct Feature {
   /// By how much a feature scales the bodies. Absent for other features. What
   /// is not certain is reported as LimitationCode::kIncompleteScales.
   std::optional<Scale> scale;
+  /// A helix or a spiral. Absent for other features, and if it cannot be read
+  /// for certain. The latter is reported as LimitationCode::kIncompleteHelices,
+  /// also if it has a variable pitch.
+  std::optional<Helix> helix;
   /// The options of a sweep or a loft. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
@@ -297,6 +303,9 @@ enum class LimitationCode {
   /// The factors or the centres of some scaled bodies of a configuration are
   /// not certain.
   kIncompleteScales,
+  /// The sizes or directions of some helices of a configuration are not
+  /// certain, or where their pitch changes.
+  kIncompleteHelices,
   /// The options, the sizes or the path of some sweeps, or the options or sizes
   /// of some lofts of a configuration are not certain.
   kIncompleteSweeps,

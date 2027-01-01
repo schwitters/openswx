@@ -681,6 +681,16 @@ void PrintEdgeFlange(const Feature& feature,
   PrintOverrides(feature, flange.overrides);
 }
 
+void PrintMiteredFlange(const Feature& feature,
+                        const openswfeat::MiteredFlange& flange) {
+  std::cout << "mitered flange\t" << feature.id.value << "\t"
+            << ToString(flange.position) << "\t" << flange.gap << "\t"
+            << flange.start_offset << "\t" << flange.end_offset << "\n";
+  PrintFlag(feature, "trims side bends", flange.trims_side_bends);
+  PrintEdges(feature, flange.edges);
+  PrintOverrides(feature, flange.overrides);
+}
+
 void PrintHem(const Feature& feature, const openswfeat::Hem& hem) {
   std::cout << "hem\t" << feature.id.value << "\t" << ToString(hem.type) << "\t"
             << ToString(hem.position) << "\t"
@@ -733,6 +743,8 @@ void PrintSheetMetal(const Feature& feature) {
   if (feature.sheet_metal)
     PrintSheetMetalParameters(feature, *feature.sheet_metal);
   if (feature.edge_flange) PrintEdgeFlange(feature, *feature.edge_flange);
+  if (feature.mitered_flange)
+    PrintMiteredFlange(feature, *feature.mitered_flange);
   if (feature.hem) PrintHem(feature, *feature.hem);
   if (feature.sketched_bend) PrintSketchedBend(feature, *feature.sketched_bend);
   if (feature.bend_states) PrintBendStates(feature, *feature.bend_states);
@@ -761,6 +773,21 @@ void PrintShell(const Feature& feature) {
     std::cout << "wall\t" << feature.id.value << "\t" << wall.thickness << "\n";
     PrintParent(feature, "wall of face", wall.face);
   }
+}
+
+void PrintHelix(const Feature& feature) {
+  if (!feature.helix) return;
+  const auto& helix = *feature.helix;
+  std::cout << "helix\t" << feature.id.value << "\t"
+            << ToString(helix.definition);
+  PrintValue(helix.height);
+  std::cout << "\t" << helix.pitch << "\t" << helix.revolutions << "\t"
+            << helix.start_angle << "\t"
+            << (helix.is_reversed ? "reversed" : "-") << "\t"
+            << (helix.is_clockwise ? "clockwise" : "counterclockwise");
+  PrintValue(helix.taper_angle);
+  std::cout << "\t" << helix.radius << "\t"
+            << (helix.has_variable_pitch ? "variable pitch" : "-") << "\n";
 }
 
 void PrintScale(const Feature& feature) {
@@ -1130,6 +1157,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteSheetMetal ||
          code == LimitationCode::kIncompleteShells ||
          code == LimitationCode::kIncompleteScales ||
+         code == LimitationCode::kIncompleteHelices ||
          code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
@@ -1182,6 +1210,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintSheetMetal(feature);
     PrintShell(feature);
     PrintScale(feature);
+    PrintHelix(feature);
     PrintSweep(feature);
     PrintLoft(feature);
     PrintCombineBodies(feature);

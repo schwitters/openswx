@@ -67,6 +67,10 @@ class SheetMetalReader {
       const SheetMetalPlace& place) const;
 
   /// @return As above.
+  [[nodiscard]] std::optional<MiteredFlange> ReadMiteredFlange(
+      const SheetMetalPlace& place) const;
+
+  /// @return As above.
   [[nodiscard]] std::optional<Hem> ReadHem(const SheetMetalPlace& place) const;
 
   /// @param known The features in front of this one.
@@ -94,6 +98,12 @@ class SheetMetalReader {
     const Parameter* last = nullptr;       // D9
   };
 
+  struct MiteredDimensions {
+    OwnDimensions bend;
+    const Parameter* start = nullptr;  // the second D2
+    const Parameter* end = nullptr;    // the second D3
+  };
+
   /// What all features with bends have in common.
   struct BendFields {
     std::optional<BendAllowance> allowance;
@@ -115,12 +125,12 @@ class SheetMetalReader {
   /// Only the last dimension with each name counts, as the bends inside the
   /// feature have the same names.
   [[nodiscard]] OwnDimensions FindOwn(const SheetMetalPlace& place) const;
+  /// The same for a mitered flange, which uses two names twice.
+  [[nodiscard]] MiteredDimensions FindMitered(
+      const SheetMetalPlace& place) const;
   /// @param parameter Can be null.
   [[nodiscard]] std::optional<double> ReadValue(
       const Parameter* parameter) const;
-  /// Finds the tag of the last object that shows a dimension.
-  [[nodiscard]] std::optional<std::size_t> FindShownDimension(
-      std::size_t begin, std::size_t end) const;
   [[nodiscard]] std::optional<std::size_t> FindTextsEnd(std::size_t begin,
                                                         std::size_t end) const;
   [[nodiscard]] std::optional<BendFields> ReadBendFields(
@@ -149,6 +159,15 @@ class SheetMetalReader {
                                    std::optional<BendRelief>& relief) const;
   [[nodiscard]] ReplacedEdges ReadEdges(std::size_t begin,
                                         std::size_t end) const;
+  /// The object of a reference with the kind of what it refers to, such as
+  /// moCompEdge_c.
+  [[nodiscard]] std::optional<KnownObject> FindComponent(
+      const StoredReference& stored) const;
+  /// Reads the edges of a mitered flange.
+  ///
+  /// @param begin Where the last dimension is.
+  [[nodiscard]] ReplacedEdges ReadChain(const SheetMetalPlace& place,
+                                        std::size_t begin) const;
   /// Finds the list of numbers that ends at `end`.
   [[nodiscard]] std::optional<BendList> ReadBendList(std::size_t begin,
                                                      std::size_t end) const;
@@ -160,6 +179,7 @@ class SheetMetalReader {
       const SheetMetalPlace& place) const;
 
   std::span<const uint8_t> data_;
+  StreamClasses classes_;
   const FaceReader& faces_;
   const std::vector<Parameter>& parameters_;
   ParentReader parents_;

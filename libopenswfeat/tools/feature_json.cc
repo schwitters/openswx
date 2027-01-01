@@ -528,6 +528,16 @@ Json ToJson(const openswfeat::EdgeFlange& flange) {
           {"overrides", ToJson(flange.overrides)}};
 }
 
+Json ToJson(const openswfeat::MiteredFlange& flange) {
+  return {{"edges", ToJson(flange.edges)},
+          {"position", ToString(flange.position)},
+          {"gap", flange.gap},
+          {"start_offset", flange.start_offset},
+          {"end_offset", flange.end_offset},
+          {"trims_side_bends", flange.trims_side_bends},
+          {"overrides", ToJson(flange.overrides)}};
+}
+
 Json ToJson(const openswfeat::Hem& hem) {
   return {{"type", ToString(hem.type)},
           {"position", ToString(hem.position)},
@@ -620,6 +630,19 @@ Json ToJson(const openswfeat::Loft& loft) {
           {"advanced_smoothing", loft.uses_advanced_smoothing},
           {"merges_result", loft.merges_result},
           {"thin_wall", ToJson(loft.wall)}};
+}
+
+Json ToJson(const openswfeat::Helix& helix) {
+  return {{"definition", ToString(helix.definition)},
+          {"height", NumberToJson(helix.height)},
+          {"pitch", helix.pitch},
+          {"revolutions", helix.revolutions},
+          {"start_angle", helix.start_angle},
+          {"reversed", helix.is_reversed},
+          {"clockwise", helix.is_clockwise},
+          {"taper_angle", NumberToJson(helix.taper_angle)},
+          {"radius", helix.radius},
+          {"variable_pitch", helix.has_variable_pitch}};
 }
 
 Json ToJson(const openswfeat::Scale& scale) {
@@ -984,6 +1007,8 @@ Json ToJson(const Feature& feature) {
     json["repeated_components"] = ToJson(*feature.repeated_components);
   if (feature.sheet_metal) json["sheet_metal"] = ToJson(*feature.sheet_metal);
   if (feature.edge_flange) json["edge_flange"] = ToJson(*feature.edge_flange);
+  if (feature.mitered_flange)
+    json["mitered_flange"] = ToJson(*feature.mitered_flange);
   if (feature.hem) json["hem"] = ToJson(*feature.hem);
   if (feature.sketched_bend)
     json["sketched_bend"] = ToJson(*feature.sketched_bend);
@@ -994,6 +1019,7 @@ Json ToJson(const Feature& feature) {
     json["closed_corner"] = ToJson(*feature.closed_corner);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (feature.scale) json["scale"] = ToJson(*feature.scale);
+  if (feature.helix) json["helix"] = ToJson(*feature.helix);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
   if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);
@@ -1140,6 +1166,9 @@ void AddSheetMetalNodes(const Feature& feature,
                         const std::vector<PartFace>& faces, Json& json) {
   if (feature.edge_flange)
     AddNodes(feature.edge_flange->edges, faces, json["edge_flange"]["edges"]);
+  if (feature.mitered_flange)
+    AddNodes(feature.mitered_flange->edges, faces,
+             json["mitered_flange"]["edges"]);
   if (feature.hem) AddNodes(feature.hem->edges, faces, json["hem"]["edges"]);
   if (feature.sketched_bend)
     AddNodes(feature.sketched_bend->fixed_face, faces,

@@ -58,5 +58,11 @@ struct Tag {
     std::span<const uint8_t> data, const std::vector<ObjectOwner>& owners,
     std::size_t at);
 
+/// Finds the tag of the last object in a part of the stream that shows a
+/// dimension. It is in front of the dimension itself.
+[[nodiscard]] std::optional<std::size_t> FindShownDimension(
+    std::span<const uint8_t> data, const TagFinder& tags, std::size_t begin,
+    std::size_t end);
+
 }  // namespace openswfeat::internal
 #endif  // OPENSWFEAT_SRC_OBJECT_SEARCH_H_

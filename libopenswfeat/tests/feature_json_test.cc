@@ -696,6 +696,51 @@ TEST(FeatureJsonTest, WritesFlangesAndHems) {
   EXPECT_TRUE(written["hem"]["length"].is_null());
 }
 
+TEST(FeatureJsonTest, WritesMiteredFlangesWithTheirEdges) {
+  Feature feature;
+  auto& flange = feature.mitered_flange.emplace();
+  flange.edges.edges.push_back({PatternFace().face, PatternFace().face});
+  flange.position = openswfeat::BendPosition::kBendOutside;
+  flange.gap = 0.5;
+  flange.start_offset = 0.25;
+  flange.end_offset = 0.125;
+  flange.trims_side_bends = true;
+  const Json written = PatternJson(feature)["mitered_flange"];
+  EXPECT_EQ(written["position"], "bend outside");
+  EXPECT_EQ(written["gap"], 0.5);
+  EXPECT_EQ(written["start_offset"], 0.25);
+  EXPECT_EQ(written["end_offset"], 0.125);
+  EXPECT_EQ(written["trims_side_bends"], true);
+  EXPECT_TRUE(written["overrides"]["radius"].is_null());
+  EXPECT_EQ(written["edges"]["edges"][0]["faces"][1]["nodes"],
+            Json::array({5}));
+}
+
+TEST(FeatureJsonTest, WritesHelices) {
+  Feature feature;
+  feature.helix = {.definition = openswfeat::HelixDefinition::kSpiral,
+                   .height = std::nullopt,
+                   .pitch = 0.5,
+                   .revolutions = 3,
+                   .start_angle = 0.25,
+                   .is_reversed = true,
+                   .is_clockwise = false,
+                   .taper_angle = -0.125,
+                   .radius = 2,
+                   .has_variable_pitch = false};
+  const Json written = PatternJson(feature)["helix"];
+  EXPECT_EQ(written["definition"], "spiral");
+  EXPECT_TRUE(written["height"].is_null());
+  EXPECT_EQ(written["pitch"], 0.5);
+  EXPECT_EQ(written["revolutions"], 3);
+  EXPECT_EQ(written["start_angle"], 0.25);
+  EXPECT_EQ(written["reversed"], true);
+  EXPECT_EQ(written["clockwise"], false);
+  EXPECT_EQ(written["taper_angle"], -0.125);
+  EXPECT_EQ(written["radius"], 2);
+  EXPECT_EQ(written["variable_pitch"], false);
+}
+
 TEST(FeatureJsonTest, WritesClosedCorners) {
   Feature feature;
   feature.closed_corner = {openswfeat::ClosedCornerType::kUnderlap,

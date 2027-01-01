@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "feature_stream.h"
@@ -86,6 +87,29 @@ struct StoredFlange {
   std::vector<StoredEdge> edges{kEdge};
 };
 
+/// An edge that is stored here or the number of one that is stored already.
+using ChainEdge = std::variant<StoredEdge, uint32_t>;
+
+struct StoredMiteredFlange {
+  StoredBend bend;
+  bool has_common_allowance = true;
+  bool has_common_radius = true;
+  bool has_common_relief = true;
+  StoredRelief relief;
+  /// Is there twice.
+  std::optional<uint32_t> second_relief_type;
+  double gap = 0.0005;
+  uint32_t position = 0;
+  uint32_t trims_side_bends = 0;
+  double start_offset = 0.011;
+  double end_offset = 0.013;
+  /// Those of the dimensions if they differ.
+  std::optional<double> other_start, other_end;
+  /// Older files have no version in the references.
+  bool has_version = true;
+  std::vector<ChainEdge> edges{kEdge};
+};
+
 struct StoredHem {
   StoredBend bend;
   /// Zeros behind the radius if there are no dimensions of the allowance.
@@ -119,7 +143,7 @@ class SheetMetalWriter : public DimensionWriter {
 
   /// @return The number of its object.
   uint32_t Bend(uint32_t id) {
-    const uint32_t name = FeatureNumber("moOneBend_c");
+    const uint32_t name = NextNumber("moOneBend_c");
     Feature("moOneBend_c", id, "Bend" + std::to_string(id));
     // A bend has a radius, too.
     Size("D1", 0.009);
@@ -200,6 +224,45 @@ class SheetMetalWriter : public DimensionWriter {
     for (const auto& edge : flange.edges) Edge(edge);
   }
 
+  /// @return The number of the edge that is stored in the bend.
+  uint32_t MiterBend(uint32_t id, const StoredEdge& edge) {
+    Feature("moSketchBend_c", id, "Miter" + std::to_string(id));
+    Size("D1", 0.009);
+    const uint32_t number = ChainReference(edge, true);
+    AppendZeros(out, 20);
+    return number;
+  }
+
+  void Mitered(const StoredMiteredFlange& flange) {
+    BendFields(flange.bend);
+    CommonFlags(flange.has_common_allowance, flange.has_common_radius);
+    AppendZeros(out, 40);
+    Number(flange.gap);
+    Number(flange.relief.ratio);
+    Number(flange.relief.width);
+    Number(flange.relief.depth);
+    Flag(flange.relief.uses_ratio);
+    Flag(flange.relief.rips_sheet);
+    Flag(flange.has_common_relief);
+    AppendU32(out, flange.relief.type);
+    AppendU32(out, 2);
+    AppendU32(out, static_cast<uint32_t>(flange.edges.size() + 1));
+    AppendU32(out, flange.position);
+    AppendU32(out, flange.trims_side_bends);
+    Number(flange.start_offset);
+    Number(flange.end_offset);
+    AppendU32(out, flange.second_relief_type.value_or(flange.relief.type));
+    Flag(flange.relief.uses_ratio);
+    Size("D2", flange.other_start.value_or(flange.start_offset));
+    Size("D3", flange.other_end.value_or(flange.end_offset));
+    AppendZeros(out, 54);
+    Flag(flange.has_common_relief);
+    EdgeCount(flange.edges.size());
+    for (const auto& edge : flange.edges)
+      static_cast<void>(ChainReference(edge, flange.has_version));
+    AppendZeros(out, 20);
+  }
+
   void Hem(const StoredHem& hem) {
     if (hem.zeros_without_allowance) {
       Size("D1", hem.bend.radius);
@@ -271,24 +334,38 @@ class SheetMetalWriter : public DimensionWriter {
   void Zeros(std::size_t size) { AppendZeros(out, size); }
 
  private:
-  uint32_t FeatureNumber(const std::string& class_name) {
+  /// The number that the next object gets.
+  uint32_t NextNumber(const std::string& class_name) {
     // The class has a number of its own when it is declared.
     const bool is_new = declared_.insert({class_name, true}).second;
     return next() + (is_new ? 1 : 0);
   }
+  /// @return The number of the edge.
+  uint32_t ChainReference(const ChainEdge& edge, bool has_version) {
+    Object("moLineRef_w");
+    Object("moCompEdge_c");
+    Tag(kOtherTag);
+    AppendU32(out, 2);
+    AppendZeros(out, 39);
+    out.insert(out.end(), 16, 0xff);
+    AppendZeros(out, 20);
+    if (has_version) AppendU32(out, 18000);
+    AppendZeros(out, 1);
+    uint32_t number = 0;
+    if (const auto* stored = std::get_if<StoredEdge>(&edge)) {
+      auto named = *stored;
+      named.class_name = "moEdgeRef_c";
+      number = NextNumber(named.class_name);
+      Edge(named);
+    } else {
+      number = std::get<uint32_t>(edge);
+      AppendU16(out, number);
+    }
+    AppendZeros(out, 30);
+    return number;
+  }
   void Flag(bool value) { AppendU32(out, value ? 1 : 0); }
 
-  void Shown() {
-    Object("moDisplayDistanceDim_c");
-    AppendZeros(out, 16);
-    AppendU16(out, 0xffff);
-    AppendU16(out, 0);
-    out.push_back(3);
-    AppendU32(out, 0xffffffff);
-    AppendZeros(out, 6);
-    AppendU16(out, 0xbf80);
-    AppendZeros(out, 40);
-  }
   void Size(const std::string& name, double value) {
     Shown();
     Dimension("ParallelPlaneDistanceDim_c", "moLengthParameter_c", name, value,
@@ -354,6 +431,13 @@ std::optional<Result> ReadFlange(const StoredFlange& flange) {
   SheetMetalWriter in;
   in.Feature("moEdgeFlange_c", kFeatureId, "Flange");
   in.Flange(flange);
+  return Read(in.out);
+}
+
+std::optional<Result> ReadMitered(const StoredMiteredFlange& flange) {
+  SheetMetalWriter in;
+  in.Feature("moSMMiteredFlange_c", kFeatureId, "Mitered");
+  in.Mitered(flange);
   return Read(in.out);
 }
 
@@ -680,6 +764,118 @@ TEST(EdgeFlangeTest, UnknownEdgesAreIncomplete) {
   EXPECT_TRUE(read->feature.edge_flange->edges.edges.empty());
   EXPECT_EQ(read->feature.edge_flange->edges.unreadable, 1);
   EXPECT_EQ(read->incomplete, 1);
+}
+
+TEST(MiteredFlangeTest, HasEdgesGapAndOffsets) {
+  const auto read = ReadMitered({.trims_side_bends = 1});
+  ASSERT_TRUE(read && read->feature.mitered_flange);
+  const auto& flange = *read->feature.mitered_flange;
+  EXPECT_EQ(flange.gap, 0.0005);
+  EXPECT_EQ(flange.start_offset, 0.011);
+  EXPECT_EQ(flange.end_offset, 0.013);
+  EXPECT_EQ(flange.position, BendPosition::kMaterialInside);
+  EXPECT_TRUE(flange.trims_side_bends);
+  EXPECT_EQ(flange.overrides, BendOverrides{});
+  ASSERT_EQ(flange.edges.edges.size(), 1);
+  EXPECT_EQ(flange.edges.unreadable, 0);
+  EXPECT_EQ(flange.edges.edges[0].first_face.at(0).feature_id,
+            FeatureId{kBaseId});
+  EXPECT_EQ(read->incomplete, 0);
+}
+
+TEST(MiteredFlangeTest, PositionsHaveNumbers) {
+  for (const auto& [number, position] :
+       {std::pair{0U, BendPosition::kMaterialInside},
+        std::pair{1U, BendPosition::kMaterialOutside},
+        std::pair{2U, BendPosition::kBendOutside}}) {
+    const auto read = ReadMitered({.position = number});
+    ASSERT_TRUE(read && read->feature.mitered_flange) << number;
+    EXPECT_EQ(read->feature.mitered_flange->position, position);
+  }
+}
+
+TEST(MiteredFlangeTest, CanHaveOwnValues) {
+  const auto read = ReadMitered(
+      {.bend = {.radius = 0.0027, .allowance = 0.0031, .type = kDeduction},
+       .has_common_allowance = false,
+       .has_common_radius = false,
+       .has_common_relief = false,
+       .relief = {.type = 2, .ratio = 0.7}});
+  ASSERT_TRUE(read && read->feature.mitered_flange);
+  const auto& overrides = read->feature.mitered_flange->overrides;
+  EXPECT_EQ(overrides.radius, 0.0027);
+  EXPECT_EQ(overrides.allowance,
+            (BendAllowance{BendAllowanceType::kDeduction, 0.0031}));
+  ASSERT_TRUE(overrides.relief);
+  EXPECT_EQ(overrides.relief->type, BendReliefType::kObround);
+  EXPECT_EQ(overrides.relief->ratio, 0.7);
+  EXPECT_EQ(read->incomplete, 0);
+}
+
+TEST(MiteredFlangeTest, OnlyRippedSheetsAreCertain) {
+  for (const bool rips_sheet : {false, true}) {
+    const auto read =
+        ReadMitered({.has_common_relief = false,
+                     .relief = {.type = 1, .rips_sheet = rips_sheet}});
+    ASSERT_TRUE(read && read->feature.mitered_flange);
+    const auto& relief = read->feature.mitered_flange->overrides.relief;
+    ASSERT_TRUE(relief);
+    EXPECT_EQ(relief->type, BendReliefType::kTear);
+    EXPECT_EQ(relief->extends_sheet,
+              rips_sheet ? std::optional(false) : std::nullopt);
+  }
+}
+
+TEST(MiteredFlangeTest, EdgesCanBeStoredInTheBends) {
+  const StoredEdge other{
+      .faces = {kTop,
+                {{"moFromSktEnt3IntSurfIdRep_c", 32, {6, 0xffffffff, 0}}}}};
+  const StoredEdge third{
+      .faces = {kTop,
+                {{"moFromSktEnt3IntSurfIdRep_c", 32, {7, 0xffffffff, 0}}}}};
+  for (const bool has_version : {true, false}) {
+    SheetMetalWriter in;
+    in.Feature("moSMMiteredFlange_c", kFeatureId, "Mitered");
+    const uint32_t first = in.MiterBend(kFirstBendId, kEdge);
+    const uint32_t second = in.MiterBend(kSecondBendId, other);
+    in.Mitered({.has_version = has_version, .edges = {second, third, first}});
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    const auto& flange = stream->features.at(2).mitered_flange;
+    ASSERT_TRUE(flange);
+    std::vector<uint32_t> sides;
+    for (const auto& edge : flange->edges.edges)
+      sides.push_back(edge.second_face.at(0).numbers.at(0));
+    EXPECT_EQ(sides, (std::vector<uint32_t>{6, 7, 5}));
+    EXPECT_EQ(stream->incomplete_sheet_metal, 0);
+  }
+}
+
+TEST(MiteredFlangeTest, UnknownEdgesAreIncomplete) {
+  // The number is that of something in front of the flange.
+  const auto read = ReadMitered({.edges = {kEdge, kStart + 1}});
+  ASSERT_TRUE(read && read->feature.mitered_flange);
+  EXPECT_EQ(read->feature.mitered_flange->edges.edges.size(), 1);
+  EXPECT_EQ(read->feature.mitered_flange->edges.unreadable, 1);
+  EXPECT_EQ(read->incomplete, 1);
+}
+
+TEST(MiteredFlangeTest, UncertainValuesAreIncomplete) {
+  const std::vector<StoredMiteredFlange> flanges{
+      {.position = 3},
+      {.gap = -1},
+      {.trims_side_bends = 2},
+      {.other_start = 0.5},
+      {.other_end = 0.5},
+      {.relief = {.type = 3}},
+      {.has_common_relief = false, .second_relief_type = 2},
+      {.bend = {.type = 7}, .has_common_allowance = false}};
+  for (std::size_t i = 0; i < flanges.size(); ++i) {
+    const auto read = ReadMitered(flanges[i]);
+    ASSERT_TRUE(read);
+    EXPECT_FALSE(read->feature.mitered_flange) << i;
+    EXPECT_EQ(read->incomplete, 1) << i;
+  }
 }
 
 TEST(HemTest, SizesDependOnTheType) {

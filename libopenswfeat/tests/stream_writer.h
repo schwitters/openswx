@@ -436,6 +436,8 @@ struct StoredEdge {
   std::vector<uint16_t> known_faces = {};
   /// It is behind the fields of a reference.
   bool is_selected = false;
+  /// Of the edge itself. Empty if it is declared in another stream.
+  std::string class_name = {};
 };
 
 class EdgeWriter : public ExtrusionWriter {
@@ -454,7 +456,10 @@ class EdgeWriter : public ExtrusionWriter {
       AppendU16(out, 18000);
       AppendU16(out, 0);
     }
-    Tag(kOtherTag);
+    if (edge.class_name.empty())
+      Tag(kOtherTag);
+    else
+      Object(edge.class_name);
     AppendU32(out, 1);
     AppendU32(out, 0);
     AppendU32(out, static_cast<uint32_t>(edge.known_faces.size() +
@@ -757,6 +762,18 @@ class DimensionWriter : public EdgeWriter {
     else
       AppendF64(std::get<double>(value));
     End({}, number);
+  }
+  // The object that shows the dimension that follows.
+  void Shown() {
+    Object("moDisplayDistanceDim_c");
+    AppendZeros(out, 16);
+    AppendU16(out, 0xffff);
+    AppendU16(out, 0);
+    out.push_back(3);
+    AppendU32(out, 0xffffffff);
+    AppendZeros(out, 6);
+    AppendU16(out, 0xbf80);
+    AppendZeros(out, 40);
   }
   // With a class that another stream declares.
   void WithTag(uint32_t tag, std::string_view name, double value,

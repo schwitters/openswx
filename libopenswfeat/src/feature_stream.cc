@@ -31,6 +31,7 @@
 #include "face_reader.h"
 #include "feature_numbers.h"
 #include "fillet_stream.h"
+#include "helix_stream.h"
 #include "hole_stream.h"
 #include "object_search.h"
 #include "object_stream.h"
@@ -65,6 +66,8 @@ constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kScaleClass = "moScale_c";
+constexpr std::string_view kHelixClass = "moHelix_c";
+constexpr std::string_view kMiteredFlangeClass = "moSMMiteredFlange_c";
 constexpr std::string_view kSketchPatternClass = "moSketchPattern_c";
 constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
@@ -263,7 +266,7 @@ DimensionOwner ToOwner(const Node& node, std::size_t feature_index) {
                     feature.class_name == kSpatialSketchClass;
   owner.is_shell = feature.class_name == kShellClass;
   owner.is_revolution = IsRevolutionClass(feature.class_name);
-  owner.is_mitered_flange = feature.class_name == "moSMMiteredFlange_c";
+  owner.is_mitered_flange = feature.class_name == kMiteredFlangeClass;
   owner.is_thread = IsThreadClass(feature.class_name);
   owner.is_component_pattern = RepeatsComponents(feature.class_name);
   owner.has_no_dimensions = HasNoDimensions(feature.class_name);
@@ -1970,9 +1973,9 @@ bool IsOfSheetMetal(const Feature& feature) {
   const std::string_view name = feature.class_name;
   return !feature.is_folder_end &&
          (HasSheetMetalParameters(name) || HasBendStates(name) ||
-          name == kEdgeFlangeClass || name == kHemClass ||
-          name == kSketchedBendClass || name == kFlatPatternClass ||
-          name == kClosedCornerClass);
+          name == kEdgeFlangeClass || name == kMiteredFlangeClass ||
+          name == kHemClass || name == kSketchedBendClass ||
+          name == kFlatPatternClass || name == kClosedCornerClass);
 }
 
 bool CanHaveClass(const Feature& feature, bool (*is_class)(std::string_view)) {
@@ -2122,6 +2125,7 @@ bool LacksSheetMetal(const Feature& feature) {
   if (HasSheetMetalParameters(name)) return !is_complete(feature.sheet_metal);
   if (HasBendStates(name)) return !is_complete(feature.bend_states);
   if (name == kEdgeFlangeClass) return !is_complete(feature.edge_flange);
+  if (name == kMiteredFlangeClass) return !is_complete(feature.mitered_flange);
   if (name == kHemClass) return !is_complete(feature.hem);
   if (name == kSketchedBendClass) return !is_complete(feature.sketched_bend);
   if (name == kClosedCornerClass) return !is_complete(feature.closed_corner);
@@ -2177,6 +2181,10 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
       auto flange = reader.ReadEdgeFlange(place);
       if (flange) ResolveEdges(known, flange->edges);
       keep_same(feature.edge_flange, flange);
+    } else if (name == kMiteredFlangeClass) {
+      auto flange = reader.ReadMiteredFlange(place);
+      if (flange) ResolveEdges(known, flange->edges);
+      keep_same(feature.mitered_flange, flange);
     } else if (name == kHemClass) {
       auto hem = reader.ReadHem(place);
       if (hem) ResolveEdges(known, hem->edges);
@@ -2255,6 +2263,35 @@ void ReadScales(std::span<const uint8_t> data,
   result.incomplete_scales = static_cast<std::size_t>(
       std::ranges::count_if(result.features, [](const Feature& feature) {
         return feature.scale && !IsComplete(*feature.scale);
+      }));
+}
+
+// Reads the helices. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadHelices(std::span<const uint8_t> data, const StreamClasses& classes,
+                 const std::vector<Parameter>& parameters,
+                 const std::vector<StoredFeature>& stored,
+                 FeatureStream& result) {
+  const TagFinder tags(data, classes.declarations);
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (feature.class_name != kHelixClass) continue;
+    const std::size_t end =
+        i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    const auto helix =
+        ReadHelix(data, tags, parameters, stored[i].name_text, end);
+    if (read.insert(index).second)
+      feature.helix = helix;
+    else if (feature.helix != helix)
+      feature.helix.reset();
+  }
+  result.incomplete_helices = static_cast<std::size_t>(
+      std::ranges::count_if(read, [&](std::size_t index) {
+        const auto& helix = result.features[index].helix;
+        return !helix || !IsComplete(*helix);
       }));
 }
 
@@ -2456,6 +2493,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadSheetMetal(data, stream_classes, faces, named.parameters, stored, result);
   ReadShells(data, stream_classes, faces, named.parameters, stored, result);
   ReadScales(data, stored, result);
+  ReadHelices(data, stream_classes, named.parameters, stored, result);
   ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);

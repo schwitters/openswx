@@ -43,6 +43,8 @@ struct FeaturePlace {
 
 /// Finds features by the numbers that other objects refer to them with. These
 /// are not the numbers that a FeatureId has.
+///
+/// Also works for other objects if each of them has a place.
 class FeatureNumbers {
  public:
   /// @param places In the order of the stream.
