@@ -1917,6 +1917,10 @@ constexpr std::string_view kSheetMetalFolderClass = "moTemplateSheetMetal_c";
 constexpr std::string_view kHemClass = "moHem_c";
 constexpr std::string_view kSketchedBendClass = "moSM3dBend_c";
 
+bool HasOutlines(std::string_view class_name) {
+  return class_name == kEdgeFlangeClass || class_name == kHemClass;
+}
+
 bool HasBendStates(std::string_view class_name) {
   return class_name == "moUnFold_c" || class_name == "moFold_c";
 }
@@ -1998,6 +2002,25 @@ std::size_t FindLastPart(std::span<const uint8_t> data,
   std::size_t last = next - 1;
   while (is_at(last + 1, is_sketch) && !has_own_dimensions(last)) ++last;
   return has_own_dimensions(last) ? last : next - 1;
+}
+
+// Finds the sketches with the outlines of an edge flange or a hem. Each bend
+// has one.
+//
+// @param parts The stored parts inside the feature.
+// @return Nothing if it is not certain.
+std::vector<UsedSketch> FindOutlines(std::span<const StoredFeature> parts,
+                                     const std::vector<Feature>& features) {
+  std::vector<UsedSketch> result;
+  std::ptrdiff_t bends = 0;
+  for (const auto& part : parts) {
+    const auto& feature = features[part.feature_index];
+    if (feature.class_name == "moOneBend_c") ++bends;
+    if (feature.class_name == kSketchClass)
+      result.push_back({SketchRole::kProfile, feature.id, part.feature_index});
+  }
+  if (std::ssize(result) != bends) result.clear();
+  return result;
 }
 
 // A body can use the relief of the folder of the sheet metal.
@@ -2097,6 +2120,13 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
       if (before != value) before.reset();
     };
     const std::string_view name = feature.class_name;
+    if (HasOutlines(name)) {
+      auto outlines = FindOutlines(std::span(stored).subspan(i + 1, last - i),
+                                   result.features);
+      if (read.contains(index) && feature.sketches != outlines)
+        outlines.clear();
+      feature.sketches = std::move(outlines);
+    }
     if (HasSheetMetalParameters(name)) {
       std::optional<SheetMetalParameters> sheet;
       if (const auto found = reader.ReadParameters(name, place))
@@ -2127,6 +2157,10 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
   }
   result.incomplete_sheet_metal = static_cast<std::size_t>(
       std::ranges::count_if(result.features, LacksSheetMetal));
+  result.unreadable_sketch_uses += static_cast<std::size_t>(
+      std::ranges::count_if(result.features, [](const Feature& feature) {
+        return HasOutlines(feature.class_name) && feature.sketches.empty();
+      }));
 }
 
 // Reads the shells. Those that are stored several times must agree.

@@ -171,7 +171,8 @@ struct Feature {
   std::optional<MoveCopyBodies> move_copy_bodies;
   std::optional<DeleteBodies> delete_bodies;
   /// The sketches that an extrusion, revolution, rib, base flange, sketched
-  /// bend, helix, hole, sweep or loft starts from. Empty for other features.
+  /// bend, helix, hole, sweep or loft starts from, and the outlines of an edge
+  /// flange or a hem. Empty for other features.
   /// What is not certain is missing and reported as
   /// LimitationCode::kUnknownFeatureSketches. A sweep has no profile if its
   /// section is a circle without a sketch, and no path if this is an edge.

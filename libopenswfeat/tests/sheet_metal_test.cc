@@ -88,6 +88,8 @@ struct StoredFlange {
 
 struct StoredHem {
   StoredBend bend;
+  /// Zeros behind the radius if there are no dimensions of the allowance.
+  std::optional<std::size_t> zeros_without_allowance;
   bool has_common_allowance = true;
   double angle = std::numbers::pi;
   bool is_reversed = false;
@@ -199,8 +201,16 @@ class SheetMetalWriter : public DimensionWriter {
   }
 
   void Hem(const StoredHem& hem) {
-    BendFields(hem.bend);
-    CommonFlags(hem.has_common_allowance, false);
+    if (hem.zeros_without_allowance) {
+      Size("D1", hem.bend.radius);
+      AppendZeros(out, *hem.zeros_without_allowance);
+      Flag(hem.has_common_allowance);
+      AppendZeros(out, 12);
+      Tag(kOtherTag);
+    } else {
+      BendFields(hem.bend);
+      CommonFlags(hem.has_common_allowance, false);
+    }
     AppendZeros(out, 30);
     EdgeCount(hem.edges.size());
     for (const auto& edge : hem.edges) Edge(edge);
@@ -577,7 +587,25 @@ TEST(EdgeFlangeTest, OwnValuesAreBehindTheSketchesAndBends) {
     const auto& flange = stream->features[2].edge_flange;
     ASSERT_TRUE(flange);
     EXPECT_EQ(flange->length, 0.02);
+    EXPECT_EQ(stream->features[2].sketches,
+              (std::vector<UsedSketch>{{SketchRole::kProfile, FeatureId{40},
+                                        sketch_is_last ? 4U : 3U}}));
   }
+}
+
+TEST(EdgeFlangeTest, OutlinesAreUnknownIfABendHasNone) {
+  SheetMetalWriter in;
+  in.Feature("moEdgeFlange_c", kFeatureId, "Flange");
+  in.Feature("moProfileFeature_c", 40, "Profile");
+  static_cast<void>(in.Bend(kFirstBendId));
+  static_cast<void>(in.Bend(kSecondBendId));
+  in.Flange({});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_TRUE(stream->features[2].edge_flange);
+  EXPECT_TRUE(stream->features[2].sketches.empty());
+  // The base flange of these streams has no sketch, either.
+  EXPECT_EQ(stream->unreadable_sketch_uses, 2);
 }
 
 TEST(EdgeFlangeTest, CanEndAtAVertex) {
@@ -705,11 +733,26 @@ TEST(HemTest, CanHaveOwnReliefAndAllowance) {
   }
 }
 
+TEST(HemTest, CanBeWithoutDimensionsOfTheAllowance) {
+  for (const std::size_t zeros : {15, 21}) {
+    const auto read = ReadHem({.zeros_without_allowance = zeros});
+    ASSERT_TRUE(read && read->feature.hem);
+    EXPECT_EQ(read->feature.hem->length, 0.008);
+    EXPECT_EQ(read->feature.hem->gap, 0.0011);
+    EXPECT_EQ(read->feature.hem->edges.edges.size(), 1);
+    EXPECT_EQ(read->feature.hem->overrides, BendOverrides{});
+    EXPECT_EQ(read->incomplete, 0);
+  }
+}
+
 TEST(HemTest, UncertainValuesAreIncomplete) {
-  const std::vector<StoredHem> uncertain{{.angle = 7},
-                                         {.type = 0},
-                                         {.position = 5},
-                                         {.relief = StoredRelief{.type = 8}}};
+  const std::vector<StoredHem> uncertain{
+      {.angle = 7},
+      {.type = 0},
+      {.position = 5},
+      {.zeros_without_allowance = 15, .has_common_allowance = false},
+      {.zeros_without_allowance = 12},
+      {.relief = StoredRelief{.type = 8}}};
   for (const auto& hem : uncertain) {
     const auto read = ReadHem(hem);
     ASSERT_TRUE(read);

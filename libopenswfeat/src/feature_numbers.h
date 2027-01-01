@@ -54,11 +54,12 @@ class FeatureNumbers {
   /// @param position Only features in front of it are found.
   /// @param can_be One of the members of FeaturePlace with such a name. Others
   /// are not found.
+  /// @param likely The place to choose if the number fits to several ones.
   /// @return Index of the feature in the result, or nothing if it is not
   /// certain. What is found helps to find others.
-  [[nodiscard]] std::optional<std::size_t> Find(uint32_t number,
-                                                std::size_t position,
-                                                bool FeaturePlace::* can_be);
+  [[nodiscard]] std::optional<std::size_t> Find(
+      uint32_t number, std::size_t position, bool FeaturePlace::* can_be,
+      std::optional<std::size_t> likely = std::nullopt);
 
  private:
   /// The number of a class or an object with a known position.

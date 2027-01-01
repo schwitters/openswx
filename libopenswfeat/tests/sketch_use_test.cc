@@ -129,10 +129,40 @@ TEST(UsedSketchTest, AbsentIfItIsNotCertain) {
   in.BytesLikeObjects(5, 3);
   const uint32_t second = in.Add(kSketch, 31);
   in.Add(kSketch, 32);
-  in.Add("moICE_c", 33, InputNumber(second));
+  in.Add("moRefPlane_c", 33);
+  in.Add("moICE_c", 34, InputNumber(second));
   const auto stream = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(stream);
-  EXPECT_EQ(Uses(*stream, 4), kNone);
+  EXPECT_EQ(Uses(*stream, 5), kNone);
+  EXPECT_EQ(stream->unreadable_sketch_uses, 1);
+}
+
+TEST(UsedSketchTest, IsTheOneInFrontIfSeveralFit) {
+  SketchUseWriter in;
+  in.Add(kSketch, 30);
+  in.BytesLikeObjects(5, 3);
+  in.Add(kSketch, 31);
+  const uint32_t third = in.Add(kSketch, 32);
+  in.Add("moICE_c", 33, InputNumber(third));
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 4),
+            (std::vector<Use>{{SketchRole::kProfile, 32, 3}}));
+  EXPECT_EQ(stream->unreadable_sketch_uses, 0);
+}
+
+TEST(UsedSketchTest, AbsentIfTheOneInFrontDoesNotFit) {
+  SketchUseWriter in;
+  in.Add(kSketch, 30);
+  in.BytesLikeObjects(5, 3);
+  const uint32_t second = in.Add(kSketch, 31);
+  in.Add(kSketch, 32);
+  in.OtherObjects(20);
+  in.Add(kSketch, 33);
+  in.Add("moICE_c", 34, InputNumber(second));
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Uses(*stream, 5), kNone);
   EXPECT_EQ(stream->unreadable_sketch_uses, 1);
 }
 

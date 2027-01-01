@@ -14,8 +14,7 @@ namespace openswfeat {
 enum class SketchRole {
   /// The shape that is extruded, revolved or swept, and each section of a loft
   /// in their order. For a hole the section that is revolved, or the circle of
-  /// a
-  /// simple hole.
+  /// a simple hole. For an edge flange or a hem the outline of each bend.
   kProfile,
   /// The points where the hole wizard has placed holes.
   kPosition,
@@ -35,8 +34,8 @@ enum class SketchRole {
 struct UsedSketch {
   SketchRole role = SketchRole::kProfile;
   FeatureId id;
-  /// Position in ConfigurationFeatures::features. The sketches of holes are
-  /// behind the hole, others in front of the feature.
+  /// Position in ConfigurationFeatures::features. The sketches of
+  /// holes, edge flanges and hems are behind the feature, others in front.
   std::size_t index = 0;
   bool operator==(const UsedSketch&) const = default;
 };

@@ -40,10 +40,12 @@
 // The fields of sweeps and lofts are known from the notes of
 // https://github.com/cadmpeg/cadmpeg.
 //
-// Extrusions and others have their sketch as the first input. A hole of the
-// hole wizard has two sketches inside: first the one with its positions and
-// then its section. Its threads are inputs, too, and can be in between. The
-// position sketch can have a group of dimensions behind it.
+// Extrusions and others have their sketch as the first input. If its number
+// fits to several sketches, it is the one directly in front of the feature. In
+// all known files where that one fits, it is the right one. A hole of the hole
+// wizard has two sketches inside: first the one with its positions and then its
+// section. Its threads are inputs, too, and can be in between. The position
+// sketch can have a group of dimensions behind it.
 
 namespace openswfeat::internal {
 namespace {
@@ -77,6 +79,16 @@ std::optional<FirstInput> ReadFirstInput(std::span<const uint8_t> data,
 bool IsSketch(const Feature& feature) {
   return feature.class_name == kSketchClass ||
          feature.class_name == kSpatialSketchClass;
+}
+
+// @return The place directly in front of the feature if it is a sketch.
+std::optional<std::size_t> FindSketchInFront(
+    const std::vector<Feature>& features,
+    const std::vector<FeaturePlace>& places, std::size_t position) {
+  if (position == 0 ||
+      features[places[position - 1].feature_index].class_name != kSketchClass)
+    return std::nullopt;
+  return position - 1;
 }
 
 bool IsSweep(std::string_view class_name) {
@@ -396,7 +408,8 @@ UsedSketches ReadUsedSketches(std::span<const uint8_t> data,
   };
   if (input->number) {
     const auto index =
-        numbers.Find(*input->number, place.begin, &FeaturePlace::can_be_sketch);
+        numbers.Find(*input->number, place.begin, &FeaturePlace::can_be_sketch,
+                     FindSketchInFront(features, places, position));
     if (!index) return unknown;
     return {
         {used(feature.class_name == kSketchedBendClass ? SketchRole::kBendLines

@@ -639,6 +639,38 @@ bool SheetMetalReader::ReadHemRelief(const OwnDimensions& own, std::size_t end,
   return false;
 }
 
+// Most hems of older files have no dimensions of the allowance. Behind a text
+// of the radius they have zeros and then
+//
+//   u32 one if they have the allowance of the sheet, 12 zeros, an object
+std::optional<SheetMetalReader::BendFields> SheetMetalReader::ReadHemFields(
+    const OwnDimensions& own) const {
+  // In older and in newer files.
+  constexpr std::array<std::size_t, 2> kZeros{15, 21};
+  constexpr std::size_t kZerosBehind = 12;
+  const std::size_t end = own.length->object.begin;
+  if (own.factor != nullptr || own.allowance != nullptr)
+    return ReadBendFields(own, end);
+  if (own.radius == nullptr || own.radius->value_at >= end) return std::nullopt;
+  const auto part = data_.first(end);
+  for (std::size_t at = own.radius->value_at;;) {
+    const auto text = std::ranges::search(part.subspan(at), kEmptyText);
+    if (text.empty()) return std::nullopt;
+    at = static_cast<std::size_t>(text.end() - part.begin());
+    for (const std::size_t zeros : kZeros) {
+      Cursor in(part, at);
+      in.Zeros(zeros);
+      const bool has_common_allowance = in.U32() == 1;
+      in.Zeros(kZerosBehind);
+      if (!has_common_allowance || !ReadClassTag(in) || !in.ok()) continue;
+      BendFields fields;
+      fields.texts_end = at;
+      fields.has_only_common = true;
+      return fields;
+    }
+  }
+}
+
 std::optional<Hem> SheetMetalReader::ReadHem(
     const SheetMetalPlace& place) const {
   constexpr std::size_t kSize = kNumberSize + 3 * kWordSize;
@@ -649,14 +681,17 @@ std::optional<Hem> SheetMetalReader::ReadHem(
   const auto own = FindOwn(place);
   if (own.length == nullptr || own.gap == nullptr || own.last == nullptr)
     return std::nullopt;
-  const auto bend = ReadBendFields(own, own.length->object.begin);
+  const auto bend = ReadHemFields(own);
   const auto shown =
       FindShownDimension(own.gap->value_at, own.last->object.begin);
   if (!bend || !shown || *shown < own.gap->value_at + kSize)
     return std::nullopt;
   Cursor flags(data_, bend->texts_end);
-  flags.Zeros(kZeros);
-  const auto has_common_allowance = ToFlag(flags.U32());
+  std::optional<bool> has_common_allowance = true;
+  if (!bend->has_only_common) {
+    flags.Zeros(kZeros);
+    has_common_allowance = ToFlag(flags.U32());
+  }
 
   Cursor in(data_, *shown - kSize);
   const double angle = in.F64();

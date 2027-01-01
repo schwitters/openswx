@@ -178,9 +178,9 @@ void FeatureNumbers::CollectOwnNumbers(std::span<const uint8_t> data) {
   }
 }
 
-std::optional<std::size_t> FeatureNumbers::Find(uint32_t number,
-                                                std::size_t position,
-                                                bool FeaturePlace::* can_be) {
+std::optional<std::size_t> FeatureNumbers::Find(
+    uint32_t number, std::size_t position, bool FeaturePlace::* can_be,
+    std::optional<std::size_t> likely) {
   if (number <= first_number_) return std::nullopt;
   std::set<std::size_t> found;
   if (const auto own = own_numbers_.find(number); own != own_numbers_.end()) {
@@ -217,14 +217,17 @@ std::optional<std::size_t> FeatureNumbers::Find(uint32_t number,
       high = std::min(high, point.position);
   }
   std::vector<std::size_t> begins;
-  for (const auto& place : places_) {
+  std::optional<std::size_t> likely_feature;
+  for (std::size_t i = 0; i < places_.size(); ++i) {
+    const auto& place = places_[i];
     if (!(place.*can_be) || place.begin <= low || place.begin >= high) continue;
     const auto numbers = NumbersOf(place);
     if (number < numbers.low || number > numbers.high) continue;
     found.insert(place.feature_index);
     begins.push_back(place.begin);
+    if (i == likely) likely_feature = place.feature_index;
   }
-  if (found.size() != 1) return std::nullopt;
+  if (found.size() != 1) return likely_feature;
   if (begins.size() == 1)
     points_.push_back({begins.front(), number, /*is_found=*/true});
   return *found.begin();

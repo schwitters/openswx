@@ -75,7 +75,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Equations and global variables | Read for each configuration: text, target, expression, comment, state, the names they use and the name of a linked file. The value is absent where SolidWorks does not store it. Not read is whether angles are in degrees or radians. See [Equations](#equations) |
 | Thickness of sheet metal | Read for each configuration, and for the features that use it. A use that is not certain is left out |
 | Parameters of sheet metal | Read for the folder and for each body: bend radius, thickness, K-factor, bend allowance or bend deduction, and the relief. Not read are bend tables, and the width and depth of a relief without a ratio. See [Sheet metal](#sheet-metal) |
-| Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Absent and reported for some older hems, and the vertex of a flange if the file has lost it |
+| Edge flanges, hems and sketched bends | Read: edges or fixed face, angle, length, position, direction and what differs from the parameters of the body. Their sketches have the outline of each bend. A flange whose outline was edited can be without a length. Absent and reported for hems if it is not certain which allowance they have, and the vertex of a flange if the file has lost it |
 | Unfolds, folds and flat patterns | Read are the fixed face and the bends of unfolds and folds. What is not certain is counted as unreadable or reported, as for flat patterns of older files without a fixed face |
 | Shells | Read: the thickness, the direction, the removed faces and the faces with a thickness of their own. What is not certain is absent and reported. See [Shells](#shells) |
 | Scales | Read: the factor and that the centroid stays where it is. Different factors for each direction and other centres are reported. See [Scales](#scales) |
@@ -531,9 +531,13 @@ of SolidWorks 2025 tells.
 
 The first input of an extrusion, a revolution, a rib, a base flange or a helix is the
 sketch that it starts from, mostly as the number of an object in the stream. How such a
-number is resolved is described in `src/feature_numbers.cc`. Holes have their sketches
-inside. A hole wizard hole first has the one with its positions and then the one with
-its section. Its cosmetic threads can be in between.
+number is resolved is described in `src/feature_numbers.cc`. If the number fits to several
+sketches, it is the one directly in front of the feature, provided that it is one of them.
+In the 13032 cases in which the number alone tells the sketch and the one in front fits,
+it is always that one. Edge flanges and hems have one sketch for each of their bends
+inside, in front of the bends or behind them. Holes have their sketches inside, too. A
+hole wizard hole first has the one with its positions and then the one with its section.
+Its cosmetic threads can be in between.
 
 The result was compared with the XML summary, which names the sketches of some features.
 
@@ -921,6 +925,9 @@ with its gap. Then follow the angle (f64), whether it is reversed, its type (1 o
 2 closed, 3 tear drop, 4 rolled) and its position (0 material inside, 1 bend outside), and
 the dimension `D9` with the gap between hems. The API calls the position 1 inside, but
 the sheet is only shortened for 0. A relief of its own is a `moReliefData_c` behind that.
+Older hems lack `D2` and `D3`. Behind the last text of `D1` they have 15 or, in newer
+files, 21 zeros, u32 one for the allowance of the body and 12 zeros. Hems without this one
+are reported as unreadable.
 
 A sketched bend has its angle (f64), whether it is reversed (u32) and the selected point
 (3 f64) in front of a list of bends (u16 number, then a number for each) and the reference

@@ -99,6 +99,8 @@ class SheetMetalReader {
     std::optional<BendAllowance> allowance;
     /// Behind the texts that follow the dimensions.
     std::size_t texts_end = 0;
+    /// There are no dimensions of an allowance, as it is that of the sheet.
+    bool has_only_common = false;
   };
 
   /// The numbers of a flange behind its offset.
@@ -134,6 +136,10 @@ class SheetMetalReader {
   /// Whether a flange has the radius and the allowance of the sheet, and no
   /// dimensions of an allowance.
   [[nodiscard]] bool HasOnlyCommonValues(const OwnDimensions& own) const;
+  /// Reads the fields of a hem. They are only found without the dimensions of
+  /// an allowance if it has the allowance of the sheet.
+  [[nodiscard]] std::optional<BendFields> ReadHemFields(
+      const OwnDimensions& own) const;
   void ReadRelief(const OwnDimensions& own, bool is_folder, std::size_t flag_at,
                   std::size_t text_at, SheetMetalParameters& parameters) const;
   /// @param at Behind the last text of the feature.
