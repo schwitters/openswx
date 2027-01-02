@@ -951,6 +951,7 @@ struct StoredLink {
   bool has_plane = false;
   /// Of each reference. It has another value in a block.
   uint32_t block = 0xffffffff;
+  bool is_driven = false;  // only for dimensions
 };
 
 struct StoredSpline {
@@ -1118,7 +1119,7 @@ class SketchWriter : public FeatureWriter {
     AppendU16(out, number);
     AppendU16(out, 0);
     AppendU32(out, parameter_number);
-    AppendZeros(out, GapSize());
+    DimensionGap(link);
     Link(link);
     References(link);
     AppendZeros(out, 40);
@@ -1283,10 +1284,16 @@ class SketchWriter : public FeatureWriter {
     AppendU32(out, 0);
     AppendText(out, "");
   }
+  void DimensionGap(const StoredLink& link) {
+    constexpr std::size_t kDrivenOffset = 14, kDrivenSize = 2;
+    AppendZeros(out, kDrivenOffset);
+    AppendU16(out, link.is_driven ? 1 : 0);
+    AppendZeros(out, GapSize() - kDrivenOffset - kDrivenSize);
+  }
   void EndDimension(const StoredLink& link) {
     AppendZeros(out, 3);
     AppendU32(out, parameter_number);
-    AppendZeros(out, GapSize());
+    DimensionGap(link);
     Link(link);
     References(link);
     AppendZeros(out, 40);

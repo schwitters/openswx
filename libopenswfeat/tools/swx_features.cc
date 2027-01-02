@@ -98,7 +98,9 @@ struct ValueText {
 };
 
 // Prints the fields from the name on.
-void PrintDimension(const openswfeat::Dimension& dimension) {
+// @param end What follows in the same line.
+void PrintDimension(const openswfeat::Dimension& dimension,
+                    const std::string& end = "") {
   std::cout << dimension.name << "\t"
             << std::visit(ValueText{}, dimension.value) << "\t"
             << ToString(dimension.form);
@@ -107,7 +109,7 @@ void PrintDimension(const openswfeat::Dimension& dimension) {
               << NumberText(tolerance->upper) << "\t"
               << NumberText(tolerance->lower) << "\t" << tolerance->hole_fit
               << "\t" << tolerance->shaft_fit;
-  std::cout << "\n";
+  std::cout << end << "\n";
 }
 
 void PrintDimensions(const Feature& feature) {
@@ -1194,6 +1196,12 @@ std::string ReferencesText(
   return text;
 }
 
+// The last column. It only exists if the state is not the usual one.
+std::string StateText(openswfeat::SketchConstraintState state) {
+  if (state == openswfeat::SketchConstraintState::kSolved) return "";
+  return std::string("\t") + ToString(state);
+}
+
 void PrintConstraints(const Feature& feature) {
   if (!feature.sketch->constraints) return;
   const auto& constraints = *feature.sketch->constraints;
@@ -1203,7 +1211,7 @@ void PrintConstraints(const Feature& feature) {
               << (dimension.is_driven ? "driven" : "driving") << "\t"
               << ReferencesText(dimension.references, feature.sketch->kind)
               << "\t";
-    PrintDimension(dimension.dimension);
+    PrintDimension(dimension.dimension, StateText(dimension.state));
   }
   for (const auto& name : constraints.unreadable_dimensions)
     std::cout << "unreadable sketch dimension\t" << feature.id.value << "\t"
@@ -1212,7 +1220,7 @@ void PrintConstraints(const Feature& feature) {
     std::cout << "relation\t" << feature.id.value << "\t"
               << ToString(relation.type) << "\t"
               << ReferencesText(relation.references, feature.sketch->kind)
-              << "\n";
+              << StateText(relation.state) << "\n";
 }
 
 void PrintContourSelection(const Feature& feature) {

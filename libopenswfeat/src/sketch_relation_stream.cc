@@ -39,15 +39,18 @@
 //
 // The dimensions of offsets have no references.
 //
-// The state is 2, or 3 for a driven dimension. The entries that count the
-// instances of a pattern are not in a list of dimensions.
+// The state is 2, 3 if the entry over defines the sketch, or 4 if it is not
+// solved. The 14 zeros behind the parameter of a dimension are followed by a
+// u16, which is one if the dimension is driven.
+// The entries that count the instances of a pattern are not in a list of
+// dimensions.
 
 namespace openswfeat::internal {
 namespace {
 
 constexpr uint32_t kMinusOne = 0xffffffff;
 constexpr uint32_t kNoCount = 0xffff;
-// Zeros in front of the link, less in older files.
+// Bytes in front of the link, less in older files.
 constexpr std::size_t kNewGap = 17, kOldGap = 16;
 
 struct StoredReference {
@@ -63,8 +66,23 @@ struct Link {
   SketchRelationType type = SketchRelationType::kUnknown;
   uint32_t state = 0;
   bool is_outdated = false;
+  bool is_driven = false;  // only for dimensions
   std::vector<StoredReference> references;
 };
+
+// Nothing if the state is only known for outdated entries.
+std::optional<SketchConstraintState> StateOf(const Link& link) {
+  switch (link.state) {
+    case 2:
+      return SketchConstraintState::kSolved;
+    case 3:
+      return SketchConstraintState::kOverDefining;
+    case 4:
+      return SketchConstraintState::kUnsolved;
+    default:
+      return {};
+  }
+}
 
 std::optional<StoredReference> ReadReference(Cursor& in) {
   StoredReference result;
@@ -125,6 +143,17 @@ std::optional<Link> ReadLink(std::span<const uint8_t> data, std::size_t at,
     result.references.push_back(*reference);
     in = next;
   }
+  return result;
+}
+
+// Reads the link of a dimension behind the end of its parameter.
+std::optional<Link> ReadDimensionLink(std::span<const uint8_t> data,
+                                      std::size_t parameter_end,
+                                      std::size_t gap) {
+  constexpr std::size_t kDrivenOffset = 14;  // in both sizes of the gap
+  auto result = ReadLink(data, parameter_end + gap, LinkOwner::kDimension);
+  if (result)
+    result->is_driven = U16At(data, parameter_end + kDrivenOffset) == 1;
   return result;
 }
 
@@ -374,7 +403,7 @@ std::optional<StoredDimension> ReadStoredDimension(
     auto end = ReadParameterEnd(data, in.at());
     if (!end) continue;
     for (const std::size_t gap : {kOldGap, kNewGap}) {
-      auto link = ReadLink(data, end->end + gap, LinkOwner::kDimension);
+      auto link = ReadDimensionLink(data, end->end, gap);
       if (!link) continue;
       const auto kind = KindOfValue(link->type);
       if (kind == ValueKind::kNone || (kind == ValueKind::kCount) != is_count ||
@@ -420,7 +449,7 @@ std::optional<NumberedUse> ReadUse(std::span<const uint8_t> data,
   auto behind = ReadParameterEnd(data, at + kTagSize - kMissing);
   if (!behind) return {};
   for (const std::size_t gap : {kOldGap, kNewGap}) {
-    auto link = ReadLink(data, behind->end + gap, LinkOwner::kDimension);
+    auto link = ReadDimensionLink(data, behind->end, gap);
     if (!link || !HasReferences(*link)) continue;
     result.kind = KindOfValue(link->type);
     if (result.kind != ValueKind::kLength && result.kind != ValueKind::kAngle)
@@ -497,7 +526,6 @@ std::optional<SketchConstraints> ReadSketchConstraints(
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
     const SketchLayout& layout, const NumberedDimensions& shared) {
-  constexpr uint32_t kActive = 2, kDriven = 3;
   const ReferenceFinder finder(declarations, classes, layout);
   const TagFinder tags(data, declarations);
 
@@ -545,13 +573,13 @@ std::optional<SketchConstraints> ReadSketchConstraints(
                                  : shared_names.contains(dimension.name) ||
                                        !names.insert(dimension.name).second;
     if (is_shared) shared_names.insert(dimension.name);
-    if ((link.state != kActive && link.state != kDriven) || IsEmpty(link) ||
-        is_repeated) {
+    const auto state = StateOf(link);
+    if (!state || IsEmpty(link) || is_repeated) {
       unreadable.insert(dimension.name);
       continue;
     }
     result.dimensions.push_back({std::move(dimension), link.type,
-                                 link.state == kDriven, finder.Of(link)});
+                                 link.is_driven, finder.Of(link), *state});
   }
   std::erase_if(result.dimensions, [&](const SketchDimension& dimension) {
     return unreadable.contains(dimension.dimension.name);
@@ -559,8 +587,9 @@ std::optional<SketchConstraints> ReadSketchConstraints(
   result.unreadable_dimensions.assign(unreadable.begin(), unreadable.end());
   for (const auto& [link, count] : relations) {
     if (link.is_outdated) continue;
-    if (link.state != kActive) return {};
-    result.relations.push_back({link.type, finder.Of(link)});
+    const auto state = StateOf(link);
+    if (!state) return {};
+    result.relations.push_back({link.type, finder.Of(link), *state});
   }
   return result;
 }
@@ -581,7 +610,6 @@ std::vector<PlacedSketchDimension> ReadPlacedSketchDimensions(
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
     const SketchLayout& layout) {
-  constexpr uint32_t kDriven = 3;
   const ReferenceFinder finder(declarations, classes, layout);
   const TagFinder tags(data, declarations);
   std::vector<PlacedSketchDimension> result;
@@ -591,9 +619,11 @@ std::vector<PlacedSketchDimension> ReadPlacedSketchDimensions(
     auto stored = ReadStoredDimension(data, tags, parameters[i]);
     if (!stored || stored->link.is_outdated) continue;
     const auto& link = stored->link;
+    const auto state = StateOf(link);
+    if (!state) continue;
     result.push_back({i,
-                      {std::move(stored->dimension), link.type,
-                       link.state == kDriven, finder.Of(link)},
+                      {std::move(stored->dimension), link.type, link.is_driven,
+                       finder.Of(link), *state},
                       finder.EntriesOf(link)});
   }
   return result;
@@ -602,6 +632,18 @@ std::vector<PlacedSketchDimension> ReadPlacedSketchDimensions(
 }  // namespace openswfeat::internal
 
 namespace openswfeat {
+
+const char* ToString(SketchConstraintState state) noexcept {
+  switch (state) {
+    case SketchConstraintState::kSolved:
+      return "solved";
+    case SketchConstraintState::kOverDefining:
+      return "over defining";
+    case SketchConstraintState::kUnsolved:
+      return "unsolved";
+  }
+  return "unknown";
+}
 
 const char* ToString(SketchRelationType type) noexcept {
   constexpr std::array kNames{

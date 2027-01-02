@@ -1407,7 +1407,8 @@ void CorrectDimensions(Feature& sketch) {
     return;
   std::vector<Dimension> result;
   auto known = std::move(sketch.dimensions);
-  for (const auto& [dimension, type, is_driven, references] : current) {
+  for (const auto& constraint : current) {
+    const auto& dimension = constraint.dimension;
     const auto same =
         std::ranges::find(known, dimension.name, &Dimension::name);
     if (same != known.end()) {

@@ -1550,7 +1550,7 @@ The link says what is connected:
 | Contents |
 | --- |
 | u32 type as in `swConstraintType_e` |
-| u16 state: 2, or 3 for a dimension that only measures |
+| u16 state: 2, 3 if the entry over defines the sketch, or 4 if it is not solved |
 | u16, 1 if the entry is outdated. SolidWorks does not show it. Only these have the state 6 |
 | Dimensions: u16, u16, which is 1 if 120 bytes with the plane of the dimension follow. Relations: 6 bytes |
 | for each reference: tag, u16 position, `ffffffff` or another number for something in a block, u32 zero |
@@ -1559,8 +1559,10 @@ The class of a reference, such as `sgPointHandle`, `sgLineHandle` or `sgArcHandl
 selects the list of the sketch and the position the entry in it. Copies of outside
 geometry and deleted entries count, too. If the numbers of the lists do not match
 what is found, neither dimensions nor relations are read. The value of type 41 is
-twice the distance. Offsets (types 16 and 47) have no references. Their value is zero for
-most converted edges.
+twice the distance. A dimension only measures if the 14 zeros behind its parameter are
+followed by the u16 1. In SolidWorks, 340 dimensions of 32 parts have the same state and
+measure or not as read here. Offsets (types 16 and 47) have no references. Their value
+is zero for most converted edges.
 
 ## Revolutions
 

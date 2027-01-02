@@ -65,7 +65,9 @@ class SketchConstraintsFormTest : public testing::TestWithParam<HeadForm> {};
 
 TEST_P(SketchConstraintsFormTest, ReadsDimensionsAndRelations) {
   auto in = Start(GetParam());
-  in.Dimension(1, "D1", 2, {kDiameter, {{kArc, 0}}, 3});
+  StoredLink driven{kDiameter, {{kArc, 0}}};
+  driven.is_driven = true;
+  in.Dimension(1, "D1", 2, driven);
   in.Dimension(2, "D2", 3, {kDistance, {{kLine, 0}, {kLine, 2}}});
   in.Dimension(0, "D3", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
   in.Relation(1, {kHorizontal, {{kLine, 0}}});
@@ -99,6 +101,38 @@ TEST_P(SketchConstraintsFormTest, ReadsDimensionsAndRelations) {
 }
 INSTANTIATE_TEST_SUITE_P(Forms, SketchConstraintsFormTest,
                          testing::Values(HeadForm::kNew, HeadForm::kOld));
+
+using State = openswfeat::SketchConstraintState;
+
+// The state does not depend on whether a dimension is driven.
+TEST_P(SketchConstraintsFormTest, ReadsStates) {
+  constexpr std::array kStates{State::kSolved, State::kOverDefining,
+                               State::kUnsolved};
+  constexpr uint16_t kFirstState = 2;
+  for (const bool is_driven : {false, true}) {
+    for (std::size_t i = 0; i < kStates.size(); ++i) {
+      const auto state = static_cast<uint16_t>(kFirstState + i);
+      StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 3}}, state};
+      link.is_driven = is_driven;
+      auto in = Start(GetParam());
+      in.Dimension(1, "D1", 5, link);
+      in.Relation(1, {kHorizontal, {{kLine, 0}}, state});
+      const auto constraints = Read(std::move(in));
+      ASSERT_TRUE(constraints);
+      ASSERT_EQ(constraints->dimensions.size(), 1);
+      EXPECT_EQ(constraints->dimensions[0].is_driven, is_driven);
+      EXPECT_EQ(constraints->dimensions[0].state, kStates[i]);
+      ASSERT_EQ(constraints->relations.size(), 1);
+      EXPECT_EQ(constraints->relations[0].state, kStates[i]);
+    }
+  }
+}
+
+TEST(SketchConstraintsTest, StatesHaveNames) {
+  EXPECT_EQ(std::string(ToString(State::kSolved)), "solved");
+  EXPECT_EQ(std::string(ToString(State::kOverDefining)), "over defining");
+  EXPECT_EQ(std::string(ToString(State::kUnsolved)), "unsolved");
+}
 
 TEST(SketchConstraintsTest, CanBeEmpty) {
   EXPECT_EQ(Read(Start()), SketchConstraints{});
@@ -325,7 +359,7 @@ TEST(SketchConstraintsTest, IncompleteListsAreUnreadable) {
   dimension.Dimension(2, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
   EXPECT_FALSE(Read(std::move(dimension)));
   auto state = Start();
-  state.Relation(1, {kHorizontal, {{kLine, 0}}, 4});
+  state.Relation(1, {kHorizontal, {{kLine, 0}}, 5});
   EXPECT_FALSE(Read(std::move(state)));
 }
 

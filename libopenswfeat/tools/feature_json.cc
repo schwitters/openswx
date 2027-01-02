@@ -890,6 +890,7 @@ Json ConstraintsToJson(const openswfeat::SketchConstraints& constraints,
     Json json = ToJson(dimension.dimension);
     json["type"] = ToString(dimension.type);
     json["driven"] = dimension.is_driven;
+    json["state"] = ToString(dimension.state);
     json["references"] = write.References(dimension.references);
     dimensions.push_back(std::move(json));
   }
@@ -897,6 +898,7 @@ Json ConstraintsToJson(const openswfeat::SketchConstraints& constraints,
   for (const auto& relation : constraints.relations)
     relations.push_back(
         {{"type", ToString(relation.type)},
+         {"state", ToString(relation.state)},
          {"references", write.References(relation.references)}});
   return {
       {"dimensions", std::move(dimensions)},

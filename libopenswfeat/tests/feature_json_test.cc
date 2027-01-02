@@ -319,7 +319,8 @@ TEST(FeatureJsonTest, WritesSketches) {
   sketch.constraints.emplace().relations = {
       {openswfeat::SketchRelationType::kTangent,
        {openswfeat::CurveReference{1}, openswfeat::ExternalReference{},
-        openswfeat::SketchPoint{1, 2}}}};
+        openswfeat::SketchPoint{1, 2}},
+       openswfeat::SketchConstraintState::kOverDefining}};
   sketch.selection = {openswfeat::ContourSelectionType::kContours, {{{1, 0}}}};
   Feature feature;
   feature.sketch = sketch;
@@ -333,6 +334,7 @@ TEST(FeatureJsonTest, WritesSketches) {
             Json::array({1, 0}));
   const Json& references = json["constraints"]["relations"][0]["references"];
   EXPECT_EQ(references[0]["curve"], 1);
+  EXPECT_EQ(json["constraints"]["relations"][0]["state"], "over defining");
   EXPECT_EQ(references[1], "external");
   EXPECT_EQ(references[2]["point"], Json::array({1.0, 2.0}));
 

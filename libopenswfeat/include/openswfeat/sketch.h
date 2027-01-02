@@ -288,9 +288,18 @@ struct CurveReference {
 using SketchReference = std::variant<UnknownReference, ExternalReference,
                                      SketchPoint, CurveReference>;
 
+/// Whether SolidWorks could solve a relation or dimension together with the
+/// others.
+enum class SketchConstraintState {
+  kSolved,
+  kOverDefining,  ///< Contradicts others, or is not needed beside them.
+  kUnsolved,
+};
+
 struct SketchRelation {
   SketchRelationType type = SketchRelationType::kUnknown;
   std::vector<SketchReference> references;
+  SketchConstraintState state = SketchConstraintState::kSolved;
 
   bool operator==(const SketchRelation&) const = default;
 };
@@ -302,6 +311,7 @@ struct SketchDimension {
   /// The dimension only measures and does not change the sketch.
   bool is_driven = false;
   std::vector<SketchReference> references;
+  SketchConstraintState state = SketchConstraintState::kSolved;
 
   bool operator==(const SketchDimension&) const = default;
 };
@@ -348,6 +358,7 @@ struct Sketch {
                            SketchPoint point) noexcept;
 [[nodiscard]] const char* ToString(UnreadCurve curve) noexcept;
 [[nodiscard]] const char* ToString(SketchRelationType type) noexcept;
+[[nodiscard]] const char* ToString(SketchConstraintState state) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_SKETCH_H_
