@@ -634,6 +634,9 @@ TEST(FeatureJsonTest, WritesOperationsOnBodies) {
   EXPECT_EQ(written["move_copy_bodies"]["copy"], true);
   EXPECT_EQ(written["move_copy_bodies"]["copies"], 3);
   EXPECT_EQ(written["move_copy_bodies"]["selected"], selected);
+  EXPECT_EQ(written["move_copy_bodies"]["inserted_part"], nullptr);
+  move.inserted_part = openswfeat::FeatureId{44};
+  EXPECT_EQ(PatternJson(feature)["move_copy_bodies"]["inserted_part"], 44);
 }
 
 TEST(FeatureJsonTest, WritesNullForUnknownOperationsOnBodies) {

@@ -27,6 +27,70 @@ bool MovesNothing(const BodyTransform& transform) {
   return transform == kNothing;
 }
 
+bool AreNear(const BodyTransform& a, const BodyTransform& b) {
+  constexpr double kTolerance = 1e-9;
+  const auto are_near = [](double x, double y) {
+    return std::abs(x - y) <= kTolerance;
+  };
+  for (std::size_t i = 0; i < a.rotation.size(); ++i)
+    if (!std::ranges::equal(a.rotation[i], b.rotation[i], are_near))
+      return false;
+  return are_near(a.translation.x, b.translation.x) &&
+         are_near(a.translation.y, b.translation.y) &&
+         are_near(a.translation.z, b.translation.z);
+}
+
+// Reads 9 f64 rotation, 2 u32, 3 f64 translation.
+std::optional<BodyTransform> ReadPlace(Cursor& in) {
+  constexpr double kMaxCoordinate = 1e4;  // metres
+  // The stream multiplies the point from the left, so its rows are columns.
+  Rotation stored{};
+  for (auto& row : stored)
+    for (double& value : row) value = in.F64();
+  if (!in.ok() || !IsRotation(stored)) return std::nullopt;
+  in.Skip(2 * kNumberSize);
+  BodyTransform result;
+  for (std::size_t i = 0; i < stored.size(); ++i)
+    for (std::size_t j = 0; j < stored.size(); ++j)
+      result.rotation[i][j] = stored[j][i];
+  result.translation = {in.F64(), in.F64(), in.F64()};
+  const auto& [x, y, z] = result.translation;
+  for (const double value : {x, y, z})
+    if (!(std::abs(value) <= kMaxCoordinate)) return std::nullopt;
+  if (!in.ok()) return std::nullopt;
+  return result;
+}
+
+// Reads the place of the component that mates move instead of an inserted part:
+//
+//   9 f64 rotation, 2 u32, 3 f64 translation, f64 one, 8 zeros, u32,
+//   u32 1, 4, 16, 1, 1
+std::optional<BodyTransform> ReadComponentPlace(std::span<const uint8_t> data,
+                                                std::size_t at) {
+  constexpr std::size_t kUnitOffset = 104, kUnitZeros = 8;
+  Cursor in(data, at + kUnitOffset);
+  if (in.F64() != 1) return std::nullopt;
+  in.Zeros(kUnitZeros);
+  in.Skip(kNumberSize);
+  for (const uint32_t expected : {1U, 4U, 16U, 1U, 1U})
+    if (in.U32() != expected) return std::nullopt;
+  in = Cursor(data, at);
+  return ReadPlace(in);
+}
+
+// @return Nothing if there is none, or if there are several that differ.
+std::optional<BodyTransform> FindComponentPlace(std::span<const uint8_t> data,
+                                                std::size_t begin) {
+  std::optional<BodyTransform> found;
+  for (std::size_t at = begin; at < data.size(); ++at) {
+    const auto place = ReadComponentPlace(data, at);
+    if (!place) continue;
+    if (found && !AreNear(*found, *place)) return std::nullopt;
+    found = place;
+  }
+  return found;
+}
+
 // Reads the fields behind the bodies of a feature that moves or copies them:
 //
 //   9 f64 rotation, 2 u32, 3 f64 translation, f64 one, 8 zeros,
@@ -39,7 +103,6 @@ std::optional<StoredTransform> ReadTransform(std::span<const uint8_t> data,
                                              std::size_t at) {
   constexpr std::size_t kUnitOffset = 104, kUnitZeros = 8;
   constexpr std::size_t kCenterSize = 24, kCenterZeros = 4, kEnteredSize = 48;
-  constexpr double kMaxCoordinate = 1e4;  // metres
   // Checked first, as this fails at most positions.
   Cursor in(data, at + kUnitOffset);
   if (in.F64() != 1) return std::nullopt;
@@ -52,21 +115,11 @@ std::optional<StoredTransform> ReadTransform(std::span<const uint8_t> data,
   if (!in.ok() || is_copy > 1 || (is_copy == 1 && copies == 0))
     return std::nullopt;
 
-  // The stream multiplies the point from the left, so its rows are columns.
-  Rotation stored{};
   in = Cursor(data, at);
-  for (auto& row : stored)
-    for (double& value : row) value = in.F64();
-  if (!IsRotation(stored)) return std::nullopt;
-  in.Skip(2 * kNumberSize);
+  const auto place = ReadPlace(in);
+  if (!place) return std::nullopt;
   StoredTransform result;
-  for (std::size_t i = 0; i < stored.size(); ++i)
-    for (std::size_t j = 0; j < stored.size(); ++j)
-      result.transform.rotation[i][j] = stored[j][i];
-  const Point translation{in.F64(), in.F64(), in.F64()};
-  for (const double value : {translation.x, translation.y, translation.z})
-    if (!(std::abs(value) <= kMaxCoordinate)) return std::nullopt;
-  result.transform.translation = translation;
+  result.transform = *place;
   if (is_copy == 1) result.copies = copies;
   return result;
 }
@@ -89,7 +142,8 @@ std::optional<std::vector<uint32_t>> ReadIdsBefore(
   return std::nullopt;
 }
 
-// Finds where the entry of the last body ends if its ids have the usual mark.
+// Finds where the entry of the last body ends. Its ids have the usual mark, or
+// only the mode and four zeros are between them and the end of the stream.
 std::optional<std::size_t> FindEntryEnd(std::span<const uint8_t> data,
                                         std::size_t begin, std::size_t end) {
   constexpr uint32_t kMark = 0xffffffff;
@@ -97,7 +151,13 @@ std::optional<std::size_t> FindEntryEnd(std::span<const uint8_t> data,
   for (std::size_t at = begin; at + kSize <= end; ++at)
     if (U32At(data, at) == kMark && ReadIdsBefore(data, begin, at + kSize))
       return at + kSize;
-  return std::nullopt;
+  constexpr std::size_t kRest = 2 * kNumberSize;
+  if (end != data.size() || end < begin + kRest) return std::nullopt;
+  const std::size_t ids_end = end - kRest;
+  if (U32At(data, ids_end + kNumberSize) != 0 ||
+      !ReadIdsBefore(data, begin, ids_end))
+    return std::nullopt;
+  return ids_end;
 }
 
 CombineOperation ToOperation(uint32_t value) {
@@ -227,6 +287,45 @@ MoveCopyBodies BodyOperationReader::ReadMove(
       return move;
     }
   }
+  return ReadMoveOfPart(place);
+}
+
+// The bodies are not listed. The fields are
+//
+//   tag of moMoveCopyBodyData_c, 14 zeros, u16 zero bodies, transform
+//
+// and behind them there can be the component that the mates move. The transform
+// does not always have their result, but this component does.
+MoveCopyBodies BodyOperationReader::ReadMoveOfPart(
+    const BodyOperationPlace& place) const {
+  constexpr std::size_t kZeros = 16;
+  const auto data = data_.first(place.end);
+  std::optional<StoredTransform> stored;
+  std::size_t stored_at = 0;
+  for (std::size_t at = place.begin + kZeros; at < place.end; ++at) {
+    const auto found = ReadTransform(data, at);
+    if (!found) continue;
+    Cursor in(data, at - kZeros);
+    in.Zeros(kZeros);
+    if (!in.ok() || !tags_.EndingAt(at - kZeros)) continue;
+    if (stored) return {};
+    stored = found;
+    stored_at = at;
+  }
+  if (!stored) return {};
+  MoveCopyBodies move;
+  move.inserted_part = place.inserted_part;
+  const auto component = FindComponentPlace(data, stored_at);
+  if (MovesNothing(stored->transform)) {
+    if (component)
+      stored->transform = *component;
+    else if (place.has_mates)
+      return move;
+  } else if (component && !AreNear(*component, stored->transform)) {
+    return move;
+  }
+  move.transform = stored->transform;
+  move.copies = stored->copies;
   return move;
 }
 
@@ -263,7 +362,7 @@ bool IsComplete(const CombineBodies& combine) {
 }
 
 bool IsComplete(const MoveCopyBodies& move) {
-  return move.transform && IsComplete(move.bodies);
+  return move.transform && (move.inserted_part || IsComplete(move.bodies));
 }
 
 bool IsComplete(const DeleteBodies& deletion) {

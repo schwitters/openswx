@@ -35,6 +35,8 @@ struct BodyOperationPlace {
   /// Where the next feature begins.
   std::size_t end = 0;
   bool has_mates = false;
+  /// The feature in front that has inserted a part.
+  std::optional<FeatureId> inserted_part;
 };
 
 class BodyOperationReader {
@@ -55,6 +57,9 @@ class BodyOperationReader {
       const BodyOperationPlace& place) const;
 
  private:
+  /// Reads a movement without selected bodies.
+  [[nodiscard]] MoveCopyBodies ReadMoveOfPart(
+      const BodyOperationPlace& place) const;
   /// The ids of a body.
   using Ids = std::vector<uint32_t>;
 

@@ -107,7 +107,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Drafts of extruded bosses and cuts | Read for both directions: none, inward or outward, with the angle |
 | Merging of extruded and revolved bosses | Read |
 | Reference planes, axes, points and coordinate systems | Read as points and directions in the part. How planes, axes and points were made is read if it was seen in SolidWorks 2025. What they refer to is read, see [Parents](#parents-of-reference-geometry). Some coordinate systems are not certain, see [below](#points-and-coordinate-systems) |
-| Combined, moved, copied and deleted bodies | Read: the operation, the transform, the number of copies and the selected bodies. What is not certain is absent and reported, as are most of these values in files of older versions. See [Operations on bodies](#operations-on-bodies) |
+| Combined, moved, copied and deleted bodies | Read: the operation, the transform, the number of copies and the selected bodies, or the inserted part that is moved. What is not certain is absent and reported, as are most of these values in files of older versions. See [Operations on bodies](#operations-on-bodies) |
 | Bodies that a feature changes | Read as the feature that made each body or was the last to change it, with the number of bodies that result. Not read is whether the user selected the bodies or left the choice to SolidWorks. Most fillets, chamfers and shells do not list their bodies. What is not certain is counted as unreadable |
 | Walls of thin extrusions and revolutions | Read: the side of the sketch, the thicknesses and the caps. The rounded corners of open sketches are not read |
 | Axes of revolved bosses and cuts | Read as a point and a direction in the part, with the sketch or the reference axis that contains the line. The feature is absent if the line is an edge of a body |
@@ -1298,7 +1298,7 @@ it had, followed by zeros and
 | Contents | Meaning |
 | --- | --- |
 | u32, u32 each | Number of ids and the ids. The first one is that of the body |
-| `ffffffff`, 2 u32 | Files of older versions can have another number instead of the first one |
+| `ffffffff`, 2 u32 | Files of older versions can have another number instead of the first one. For a deletion this is only read at the end of the stream, where the mode and 4 zeros follow |
 
 The ids are those behind the list of the bodies that result from a feature. A feature
 with several bodies and a different number of ids does not tell which one has which.
@@ -1323,8 +1323,26 @@ The transform has these fields:
 | 196 | u32 one for copies, u32 number of copies |
 
 The first two fields are the whole movement, also if it comes from mates or an edge.
-Some features with mates move nothing according to them. It is not known whether that is
-the result of the mates, so this is reported.
+Some features with mates move nothing according to them. For selected bodies it is not
+known whether that is the result of the mates, so this is reported.
+
+A part that is inserted into another one (`moStock_c`) can have such a feature to put it
+in its place. It comes directly behind the folders and threads of the inserted part. It
+has no list of bodies: behind the class `moMoveCopyBodyData_c` are 14 zeros, u16 zero and
+the transform. If mates give the place, the component that they move is stored as well,
+with these fields:
+
+| Contents | Meaning |
+| --- | --- |
+| 9 f64, 8 bytes, 3 f64 | Rotation and translation as above |
+| f64 one, 8 zeros, u32 | |
+| u32 1, 4, 16, 1, 1 | The same for all of them |
+
+In all 10 cases in which the transform moves something and there is a component, both are
+the same. Where only the component moves something, its place counts: in the one of 2 such
+parts that could be exported, it puts the inserted body exactly where it is in the
+result. If there is no component, this is reported as above. For a suppressed feature it
+is the place that the part had last.
 
 This was compared with the API of SolidWorks 2025 and with the places of the resulting
 bodies for 11 synthetic features. The parts are in `verification/body-operations-001` of

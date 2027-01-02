@@ -69,6 +69,7 @@ constexpr std::string_view kSimpleHoleClass = "moSketchHole";
 constexpr std::string_view kCombineClass = "moCombineBodies_c";
 constexpr std::string_view kMoveCopyClass = "moMoveCopyBody_c";
 constexpr std::string_view kDeleteBodyClass = "moDeleteBody_c";
+constexpr std::string_view kInsertedPartClass = "moStock_c";
 constexpr std::string_view kShellClass = "moShell_c";
 constexpr std::string_view kScaleClass = "moScale_c";
 constexpr std::string_view kHelixClass = "moHelix_c";
@@ -656,6 +657,23 @@ bool HasIncompleteBodyOperation(const Feature& feature) {
          is_incomplete(feature.delete_bodies);
 }
 
+// An inserted part has its folders and threads behind it, and then the feature
+// that moves it.
+//
+// @param position Of the feature that moves bodies in `stored`.
+std::optional<FeatureId> FindInsertedPart(
+    const std::vector<StoredFeature>& stored,
+    const std::vector<Feature>& features, std::size_t position) {
+  while (position-- > 0) {
+    const auto& feature = features[stored[position].feature_index];
+    if (feature.class_name == kInsertedPartClass) return feature.id;
+    if (!feature.class_name.ends_with("Folder_c") &&
+        !feature.class_name.ends_with("CosmeticThread_c"))
+      break;
+  }
+  return std::nullopt;
+}
+
 // Reads what features do with whole bodies. Those that are stored several times
 // must agree.
 //
@@ -687,7 +705,7 @@ void ReadBodyOperations(std::span<const uint8_t> data,
     const BodyOperationPlace place{
         stored[last].name_text,
         last + 1 < stored.size() ? stored[last + 1].begin : data.size(),
-        last > i};
+        last > i, FindInsertedPart(stored, result.features, i)};
     if (feature.class_name == kCombineClass)
       keep_same(feature.combine_bodies, reader.ReadCombine(feature, place));
     else if (feature.class_name == kMoveCopyClass)

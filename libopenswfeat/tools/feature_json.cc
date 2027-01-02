@@ -1004,6 +1004,8 @@ Json ToJson(const openswfeat::MoveCopyBodies& move) {
       {"transform", OptionalToJson(move.transform)},
       {"copy", move.transform ? Json(move.copies.has_value()) : Json(nullptr)},
       {"copies", move.copies ? Json(*move.copies) : Json(nullptr)},
+      {"inserted_part",
+       move.inserted_part ? Json(move.inserted_part->value) : Json(nullptr)},
       {"selected", ToJson(move.bodies)}};
 }
 

@@ -64,10 +64,10 @@ class OperationWriter : public EdgeWriter {
   }
 
   void Selected(const std::vector<Ids>& bodies, uint32_t mark = kUsualMark,
-                uint16_t more = 0) {
+                uint16_t more = 0, uint32_t flags = 2) {
     AppendU16(out, static_cast<uint32_t>(bodies.size()) + more);
     for (const auto& ids : bodies) {
-      Body();
+      Body(flags);
       AppendU32(out, static_cast<uint32_t>(ids.size()));
       for (const uint32_t id : ids) AppendU32(out, id);
       AppendU32(out, mark);
@@ -103,17 +103,29 @@ class OperationWriter : public EdgeWriter {
     AppendU32(out, move.copies);
     AppendZeros(out, 20);
   }
+  /// The component that mates move instead of an inserted part.
+  void Component(const StoredMove& move) {
+    for (const double value : move.rotation) Number(value);
+    AppendZeros(out, 8);
+    for (const double value : move.translation) Number(value);
+    Number(1);
+    AppendZeros(out, 8);
+    for (const uint32_t value : {6598709U, 1U, 4U, 16U, 1U, 1U})
+      AppendU32(out, value);
+    AppendZeros(out, 20);
+  }
 
  private:
   void Numbers(const Ids& numbers) {
     AppendU16(out, static_cast<uint32_t>(numbers.size()));
     for (const uint32_t number : numbers) AppendU16(out, number);
   }
-  void Body() {
+  void Body(uint32_t flags = 2) {
     Object("moCompSolidBody_c");
     Tag(kOtherTag);
     ReferenceFields(
-        {.face = {{"moEndFace3IntSurfIdRep_c", kFirstBlock, {1, 0, 0}}},
+        {.flags = flags,
+         .face = {{"moEndFace3IntSurfIdRep_c", kFirstBlock, {1, 0, 0}}},
          .list_class = "moFaceRef_c",
          .list_number = 1});
   }
@@ -160,14 +172,17 @@ struct StoredDeletion {
   uint32_t mode = 0;
   uint32_t mark = kUsualMark;
   uint16_t more_bodies = 0;
+  uint32_t flags = 2;
+  std::size_t zeros_behind = 20;
 };
 
 std::optional<Result> ReadDeletion(const StoredDeletion& deletion) {
   OperationWriter in;
   in.Feature("moDeleteBody_c", kOperation, "Deleted");
-  in.Selected(deletion.bodies, deletion.mark, deletion.more_bodies);
+  in.Selected(deletion.bodies, deletion.mark, deletion.more_bodies,
+              deletion.flags);
   AppendU32(in.out, deletion.mode);
-  AppendZeros(in.out, 20);
+  AppendZeros(in.out, deletion.zeros_behind);
   auto result = Read(in);
   return result && result->feature.delete_bodies ? result : std::nullopt;
 }
@@ -288,6 +303,98 @@ TEST(BodyOperationTest, ReportsMatesThatMoveNothing) {
   EXPECT_TRUE(by_user->feature.move_copy_bodies->transform);
 }
 
+constexpr uint32_t kPart = 44;
+constexpr StoredMove kNothing{.translation = {0, 0, 0}};
+
+struct StoredPartMove {
+  StoredMove move;
+  std::vector<StoredMove> components;
+  bool has_mate = true;
+  /// How often the movement is there.
+  int copies = 1;
+  std::string part_class = "moStock_c";
+  std::string class_between = "moFtrFolder_c";
+};
+
+std::optional<Result> ReadPartMove(const StoredPartMove& stored) {
+  OperationWriter in;
+  in.Feature(stored.part_class, kPart, "Inserted");
+  in.Feature(stored.class_between, 45, "Folder");
+  in.Feature("moMoveCopyBody_c", kOperation, "Moved");
+  if (stored.has_mate) in.Feature("moMateCoincident", 49, "Mate");
+  for (int i = 0; i < stored.copies; ++i) {
+    in.Object("moMoveCopyBodyData_c");
+    AppendZeros(in.out, 16);
+    in.Move(stored.move);
+  }
+  for (const auto& component : stored.components) in.Component(component);
+  auto result = Read(in);
+  return result && result->feature.move_copy_bodies ? result : std::nullopt;
+}
+
+TEST(BodyOperationTest, MovesAnInsertedPart) {
+  for (const std::string between :
+       {"moFtrFolder_c", "moFeatSolidBodyFolder_c", "moCosmeticThread_c"}) {
+    const auto result =
+        ReadPartMove({.components = {{}}, .class_between = between});
+    ASSERT_TRUE(result);
+    const auto& move = *result->feature.move_copy_bodies;
+    EXPECT_EQ(move.inserted_part, FeatureId{kPart});
+    EXPECT_EQ(move.bodies, SelectedBodies{});
+    ASSERT_TRUE(move.transform);
+    EXPECT_EQ(move.transform->translation, (Point{0.001, 0.052, 0.003}));
+    EXPECT_EQ(result->incomplete, 0);
+  }
+}
+
+TEST(BodyOperationTest, TakesTheResultOfMatesFromTheComponent) {
+  const StoredMove turned{.rotation = {0, 1, 0, -1, 0, 0, 0, 0, 1}};
+  const auto result =
+      ReadPartMove({.move = kNothing, .components = {turned, turned}});
+  ASSERT_TRUE(result && result->feature.move_copy_bodies->transform);
+  const auto& transform = *result->feature.move_copy_bodies->transform;
+  EXPECT_EQ(transform.translation, (Point{0.001, 0.052, 0.003}));
+  EXPECT_EQ(transform.rotation[0], (std::array<double, 3>{0, -1, 0}));
+  EXPECT_EQ(result->incomplete, 0);
+}
+
+TEST(BodyOperationTest, AnInsertedPartCanStayWhereItIs) {
+  for (const auto& stored :
+       {StoredPartMove{.move = kNothing, .has_mate = false},
+        StoredPartMove{.move = kNothing, .components = {kNothing}}}) {
+    const auto result = ReadPartMove(stored);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->feature.move_copy_bodies->transform);
+    EXPECT_EQ(result->incomplete, 0);
+  }
+}
+
+TEST(BodyOperationTest, ReportsAnUncertainPlaceOfAnInsertedPart) {
+  const StoredMove other{.translation = {1, 0, 0}};
+  const std::vector<StoredPartMove> uncertain{
+      {.move = kNothing},
+      {.move = kNothing, .components = {{}, other}},
+      {.components = {other}},
+      {.copies = 2}};
+  for (std::size_t i = 0; i < uncertain.size(); ++i) {
+    const auto result = ReadPartMove(uncertain[i]);
+    ASSERT_TRUE(result) << i;
+    EXPECT_FALSE(result->feature.move_copy_bodies->transform) << i;
+    EXPECT_EQ(result->incomplete, 1) << i;
+  }
+}
+
+TEST(BodyOperationTest, ReportsAMissingInsertedPart) {
+  for (const auto& stored : {StoredPartMove{.part_class = "moICE_c"},
+                             StoredPartMove{.class_between = "moICE_c"}}) {
+    const auto result = ReadPartMove(stored);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->feature.move_copy_bodies->transform);
+    EXPECT_FALSE(result->feature.move_copy_bodies->inserted_part);
+    EXPECT_EQ(result->incomplete, 1);
+  }
+}
+
 TEST(BodyOperationTest, RejectsWhatIsNoTransform) {
   const std::vector<StoredMove> invalid{
       {.rotation = {2, 0, 0, 0, 1, 0, 0, 0, 1}},
@@ -341,6 +448,29 @@ TEST(BodyOperationTest, ReportsADeletionWithoutTheUsualMark) {
   ASSERT_TRUE(result);
   EXPECT_EQ(*result->feature.delete_bodies, DeleteBodies{});
   EXPECT_EQ(result->incomplete, 1);
+}
+
+TEST(BodyOperationTest, ReadsADeletionWithoutTheUsualMarkAtTheEnd) {
+  const auto result =
+      ReadDeletion({.mode = 1, .mark = 2, .zeros_behind = sizeof(uint32_t)});
+  ASSERT_TRUE(result);
+  const auto& deletion = *result->feature.delete_bodies;
+  EXPECT_EQ(deletion.mode, DeleteMode::kKeep);
+  EXPECT_EQ(deletion.bodies, (SelectedBodies{{kSecondBody, kFirstBody}, 0}));
+  EXPECT_EQ(result->incomplete, 0);
+}
+
+TEST(BodyOperationTest, ReadsReferencesWithTheOtherFlag) {
+  const auto result = ReadDeletion({.flags = 0x04000002});
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->feature.delete_bodies->bodies,
+            (SelectedBodies{{kSecondBody, kFirstBody}, 0}));
+  EXPECT_EQ(result->incomplete, 0);
+
+  const auto unknown = ReadDeletion({.flags = 0x08000002});
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(*unknown->feature.delete_bodies, DeleteBodies{});
+  EXPECT_EQ(unknown->incomplete, 1);
 }
 
 TEST(BodyOperationTest, ReportsAWrongNumberOfBodies) {

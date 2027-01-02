@@ -158,6 +158,8 @@ struct StoredReferenceFields {
   uint32_t feature = 0;
   /// A face or a vertex, and not a plane or a sketch.
   bool is_on_body = true;
+  /// The first field of all references.
+  uint32_t flags = 2;
   std::optional<std::array<double, 3>> point;
   /// Zero leaves it out, as in older files.
   uint16_t version = 18000;
@@ -284,7 +286,7 @@ class ExtrusionWriter : public FeatureWriter {
     if (reference.is_in_component) {
       AppendZeros(out, 40);
     } else {
-      AppendU32(out, 2);
+      AppendU32(out, reference.flags);
       AppendZeros(out, 39);
     }
     out.insert(out.end(), 16, 0xff);

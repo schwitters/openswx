@@ -16,7 +16,8 @@
 //   object of the reference, object of the kind of component, tag, u32 two,
 //   39 bytes, 16 bytes 0xff, 20 zeros
 //
-// The highest bit of the u32 is set for an edge whose side is reversed.
+// The highest bit of the u32 is set for an edge whose side is reversed. The bit
+// 0x04000000 can be set too.
 //
 // A reference to something in a component of an assembly has a
 // moChainComponent_c, see component_chain.h, and 40 bytes instead of the tag,
@@ -67,6 +68,8 @@ std::optional<uint32_t> ReadFeature(std::span<const uint8_t> data,
 }
 
 constexpr uint32_t kFlipped = 0x80000000;
+// Its meaning is not known.
+constexpr uint32_t kOtherFlag = 0x04000000;
 
 // Finds the numbers behind the faces or the feature. For a vertex, and for a
 // point on an edge, they begin with its place.
@@ -137,7 +140,8 @@ std::vector<std::size_t> FindReferenceEnds(std::span<const uint8_t> data) {
   std::vector<std::size_t> result;
   for (std::size_t at = 1; at + kFieldsSize + kOnes + kZeros <= data.size();
        ++at) {
-    if ((data[at - 1] & 0x80) == 0 || (U32At(data, at) & ~kFlipped) != 2)
+    if ((data[at - 1] & 0x80) == 0 ||
+        (U32At(data, at) & ~(kFlipped | kOtherFlag)) != 2)
       continue;
     const std::size_t ones = at + kFieldsSize;
     if (std::ranges::all_of(data.subspan(ones, kOnes), is_one) &&

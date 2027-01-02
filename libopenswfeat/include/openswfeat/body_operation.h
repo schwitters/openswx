@@ -54,14 +54,18 @@ struct BodyTransform {
 
 struct MoveCopyBodies {
   /// Where a body is moved to. Each further copy is moved once more in the same
-  /// way. Also there if mates give the place, except where they move nothing:
-  /// This is the same in the stream as mates without a result. Absent if it is
-  /// not certain.
+  /// way. Also there if mates give the place. Absent if it is not certain, such
+  /// as for mates that move selected bodies nowhere: This is the same in the
+  /// stream as mates without a result.
   std::optional<BodyTransform> transform;
   /// The number of copies of each body, without the original. Absent if the
   /// bodies are moved, and without `transform`.
   std::optional<uint32_t> copies;
+  /// Empty if the bodies of an inserted part are moved.
   SelectedBodies bodies;
+  /// The feature that has inserted another part, which this one puts in its
+  /// place. Absent for selected bodies.
+  std::optional<FeatureId> inserted_part;
   bool operator==(const MoveCopyBodies&) const = default;
 };
 

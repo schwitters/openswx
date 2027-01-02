@@ -1047,6 +1047,9 @@ void PrintMoveCopyBodies(const Feature& feature) {
     PrintTransform(*move.transform);
     std::cout << "\n";
   }
+  if (move.inserted_part)
+    std::cout << "moved part\t" << feature.id.value << "\t"
+              << move.inserted_part->value << "\n";
   PrintSelectedBodies(feature, "moved body", move.bodies);
 }
 
