@@ -63,6 +63,15 @@
 // All of these fields are zero, except for the f64 one, if the sketch is on a
 // face in the front plane. Such a placement only counts without another one.
 //
+// The plane of the sketch can be in front, with the same transform:
+//
+//   tag, 3 f64 point, 3 f64 normal, u8 one if a rotation follows, rotation,
+//   3 f64 translation, f64 one, u8 zero, 4 f64, 6 zeros, u32 between 1 and 8,
+//   i32
+//
+// If the sketch has been moved within its plane later, only the placement at
+// the end is right.
+//
 // See contour_stream.cc for what is behind it.
 //
 // The object of an entry that belongs to another one stands between the state
@@ -529,6 +538,18 @@ struct StoredPlacement {
   bool is_zero = false;
 };
 
+SketchPlacement ToPlacement(const Rotation& rotation,
+                            const std::array<double, 3>& t) {
+  const auto& r = rotation.rows;
+  // Avoids negative zeros.
+  const auto origin = [&](std::size_t i) {
+    return 0.0 - (r[3 * i] * t[0] + r[3 * i + 1] * t[1] + r[3 * i + 2] * t[2]);
+  };
+  return {{origin(0), origin(1), origin(2)},
+          {r[0] + 0.0, r[3] + 0.0, r[6] + 0.0},
+          {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}};
+}
+
 // Reads the placement that ends with the number one at `one_at`.
 std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
                                              std::size_t begin,
@@ -561,15 +582,62 @@ std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
   // face is in the front plane.
   const bool is_zero = feature == 0 && plane == 0 && !has_rotation &&
                        t == std::array<double, 3>{};
-  const auto& r = rotation.rows;
-  // Avoids negative zeros.
-  const auto origin = [&](std::size_t i) {
-    return 0.0 - (r[3 * i] * t[0] + r[3 * i + 1] * t[1] + r[3 * i + 2] * t[2]);
+  return StoredPlacement{ToPlacement(rotation, t), is_zero};
+}
+
+// Reads the transform behind the plane of a sketch. It ends with the number one
+// at `one_at`.
+std::optional<SketchPlacement> ReadPlaneTransform(std::span<const uint8_t> data,
+                                                  std::size_t begin,
+                                                  std::size_t one_at,
+                                                  bool has_rotation) {
+  constexpr std::size_t kNumberSize = 8, kZeros = 6;
+  constexpr std::size_t kNormalSize = 3 * kNumberSize;
+  constexpr uint32_t kMaxFirst = 8;
+  constexpr int32_t kMaxSecond = 16;
+  constexpr double kTolerance = 1e-9;
+  const std::size_t size =
+      kNormalSize + 1 + kNumberSize * (has_rotation ? 12 : 3);
+  if (one_at < begin + size) return {};
+  Cursor behind(data, one_at + kNumberSize);
+  behind.Zeros(1);
+  for (int i = 0; i < 4; ++i)
+    if (!IsPlausible(behind.F64())) return {};
+  behind.Zeros(kZeros);
+  const uint32_t first = behind.U32();
+  const auto second = static_cast<int32_t>(behind.U32());
+  if (!behind.ok() || first < 1 || first > kMaxFirst || second < -kMaxSecond ||
+      second > kMaxSecond)
+    return {};
+
+  Cursor in(data, one_at - size);
+  double length = 0;
+  for (int i = 0; i < 3; ++i) {
+    const double value = in.F64();
+    length += value * value;
+  }
+  // The comparisons also exclude numbers that are not finite.
+  if (!(std::abs(length - 1) <= kTolerance)) return {};
+  if (in.U8() != (has_rotation ? 1U : 0U)) return {};
+  Rotation rotation;
+  if (has_rotation)
+    for (double& value : rotation.rows) value = in.F64();
+  std::array<double, 3> t{};
+  for (double& value : t) value = in.F64();
+  if (!in.ok() || !std::ranges::all_of(t, IsPlausible) || !IsRotation(rotation))
+    return {};
+  return ToPlacement(rotation, t);
+}
+
+bool AreNear(const SketchPlacement& a, const SketchPlacement& b) {
+  constexpr double kTolerance = 1e-9;
+  const auto are_near = [](const auto& p, const auto& q) {
+    return std::abs(p.x - q.x) <= kTolerance &&
+           std::abs(p.y - q.y) <= kTolerance &&
+           std::abs(p.z - q.z) <= kTolerance;
   };
-  return StoredPlacement{{{origin(0), origin(1), origin(2)},
-                          {r[0] + 0.0, r[3] + 0.0, r[6] + 0.0},
-                          {r[1] + 0.0, r[4] + 0.0, r[7] + 0.0}},
-                         is_zero};
+  return are_near(a.origin, b.origin) && are_near(a.x_axis, b.x_axis) &&
+         are_near(a.y_axis, b.y_axis);
 }
 
 }  // namespace
@@ -593,6 +661,45 @@ bool IsEmptySketch(std::span<const uint8_t> data, std::size_t name_text) {
   return in.ok() && tag != 0 && tag != kNewClass;
 }
 
+namespace {
+
+constexpr std::array<uint8_t, 8> kOne{0, 0, 0, 0, 0, 0, 0xf0, 0x3f};
+
+// @return The next number one from `at` on, or the size of the data.
+std::size_t FindOne(std::span<const uint8_t> data, std::size_t at) {
+  const auto found = std::ranges::search(data.subspan(at), kOne);
+  return found.empty() ? data.size()
+                       : at + static_cast<std::size_t>(
+                                  found.begin() - data.subspan(at).begin());
+}
+
+// Finds the placement of a sketch by its plane, which is stored from `begin` to
+// `end`. It only counts if the same one follows, even behind `end`.
+std::optional<FoundPlacement> FindPlacementOfPlane(
+    std::span<const uint8_t> data, std::size_t begin, std::size_t end) {
+  constexpr std::size_t kZeros = 3;
+  std::optional<SketchPlacement> plane;
+  std::size_t at = FindOne(data, begin);
+  for (; at < end && !plane; at = FindOne(data, at + 1)) {
+    plane = ReadPlaneTransform(data, begin, at, true);
+    if (!plane) plane = ReadPlaneTransform(data, begin, at, false);
+  }
+  if (!plane) return std::nullopt;
+  for (; at < data.size(); at = FindOne(data, at + 1)) {
+    Cursor behind(data, at + kOne.size());
+    behind.Zeros(kZeros);
+    if (!behind.ok()) continue;
+    auto placement = ReadPlacement(data, begin, at, true);
+    if (!placement) placement = ReadPlacement(data, begin, at, false);
+    if (placement && !placement->is_zero &&
+        AreNear(placement->placement, *plane))
+      return FoundPlacement{placement->placement, std::nullopt};
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 // Placements of other objects can be there too. That of the sketch is followed
 // by certain fields, of which there are two forms. One with zeros only could
 // be something else, and is thus taken if there is no other one.
@@ -600,7 +707,6 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
                                             std::size_t begin,
                                             std::size_t end) {
   constexpr std::size_t kEndSize = 3, kContinuedEndSize = 37;
-  constexpr std::array<uint8_t, 8> kOne{0, 0, 0, 0, 0, 0, 0xf0, 0x3f};
   const auto is_end = [&](std::size_t at) {
     constexpr uint32_t kMaxFirst = 8;
     constexpr int32_t kMinSecond = -16;
@@ -639,7 +745,8 @@ std::optional<FoundPlacement> FindPlacement(std::span<const uint8_t> data,
       (first_form ? ended : continued) = found;
   }
   if (ended) return ended;
-  return continued ? continued : zero;
+  if (continued) return continued;
+  return zero ? zero : FindPlacementOfPlane(data, begin, end);
 }
 
 std::string ReadExternalName(std::span<const uint8_t> data, StreamRange entry) {

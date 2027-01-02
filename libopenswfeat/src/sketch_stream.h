@@ -81,12 +81,14 @@ struct StoredSketch {
 
 struct FoundPlacement {
   SketchPlacement placement;
-  /// Of its fields.
-  std::size_t end = 0;
+  /// Of its fields. Absent if it is not known what follows.
+  std::optional<std::size_t> end;
 };
 
 /// Finds the placement of the plane sketch that is stored from `begin` to
-/// `end`. It is there even if the geometry is stored elsewhere.
+/// `end`. It is there even if the geometry is stored elsewhere. Another feature
+/// can be stored inside of the sketch. The placement is then behind `end`, and
+/// only found if the plane of the sketch is in front.
 [[nodiscard]] std::optional<FoundPlacement> FindPlacement(
     std::span<const uint8_t> data, std::size_t begin, std::size_t end);
 

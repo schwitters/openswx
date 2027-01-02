@@ -943,6 +943,14 @@ struct StoredSpline {
   uint32_t dimension = 2;
 };
 
+/// The entry of a block in the sketch.
+struct StoredBlock {
+  uint32_t instance = 0;
+  std::array<double, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  double scale = 1;
+  uint32_t count = 1;
+};
+
 enum class HeadForm { kNew, kOld, kOldest, kOldestWithOtherNumbers };
 
 class SketchWriter : public FeatureWriter {
@@ -1076,6 +1084,21 @@ class SketchWriter : public FeatureWriter {
     AppendU32(out, value);
     EndDimension(link);
   }
+  // The origin of the block is at (10, 20) in the sketch.
+  void Block(const StoredBlock& block) {
+    AppendU32(out, block.count);
+    AppendU32(out, block.instance);
+    Object("sgBlock");
+    AppendU32(out, 0);
+    AppendU32(out, block.instance);
+    AppendZeros(out, 48);
+    AppendF64(1);
+    AppendZeros(out, 8);
+    for (const double value : block.rotation) AppendF64(value);
+    out.push_back(1);
+    AppendZeros(out, 7);
+    for (const double value : {10.0, 20.0, 0.0, block.scale}) AppendF64(value);
+  }
   // An entry that is neither a point nor a curve.
   void Slot() {
     Head({});
@@ -1103,6 +1126,27 @@ class SketchWriter : public FeatureWriter {
       out.insert(out.end(), 11, 0xee);
     }
     AppendZeros(out, 60);
+  }
+  /// The plane of the sketch with the transform, which are in front of the
+  /// placement.
+  void Plane(const std::array<double, 3>& normal,
+             const std::optional<std::array<double, 9>>& rotation,
+             const std::array<double, 3>& translation) {
+    AppendZeros(out, 30);
+    Tag(kOtherTag);
+    AppendZeros(out, 24);
+    for (const double value : normal) AppendF64(value);
+    out.push_back(rotation ? 1 : 0);
+    if (rotation)
+      for (const double value : *rotation) AppendF64(value);
+    for (const double value : translation) AppendF64(value);
+    AppendF64(1);
+    AppendZeros(out, 1);
+    for (int i = 0; i < 4; ++i) AppendF64(0.05);
+    AppendZeros(out, 6);
+    AppendU32(out, 1);
+    AppendU32(out, 2);
+    AppendZeros(out, 40);
   }
   // That of a sketch on a face in the front plane.
   void EmptyPlacement() {

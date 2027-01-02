@@ -1466,6 +1466,29 @@ negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, t
 position is unknown. If the sketch is on a face in the front plane, all fields except for
 the last f64 can be zero. This only counts if no other position is found.
 
+Another feature can be stored inside of the sketch, in front of these fields. The plane of
+the sketch can then tell which position behind that feature is the right one. It is
+stored with a point and the normal (3 f64 each), and then the transform from the u8 on, a
+zero, four f64, 6 zeros, a u32 from 1 to 8 and an i32. In 757 of 769 sketches that have
+both, they are the same. The others were moved within their plane. The plane alone is
+therefore no proof, and only counts if the same position follows.
+
+### Blocks
+
+A block is stored inside of the sketch, in front of its own points and curves: first
+`moSketchBlockInst_c` and then `moSketchBlockDef_c`, which has the same lists as a sketch.
+Behind the points and curves of the sketch itself is a list with one `sgBlock`:
+
+| Contents |
+| --- |
+| u32 1, u32 number of the feature `moSketchBlockInst_c` |
+| class `sgBlock`, u32 0, u32 the same number, 64 bytes as in front of each curve |
+| rotation (9 f64), u8 1, 7 zeros, translation (3 f64), f64 1, probably the scale |
+
+A point of the block plus the translation is the point of the sketch. This was compared
+with the bodies. No known block is rotated, so how the rotation is applied is unknown.
+Such sketches are reported as unreadable, as are those with several blocks.
+
 ### Selected contours
 
 Behind the 3 zeros, or behind the three f64, a further f64 and a zero, are:

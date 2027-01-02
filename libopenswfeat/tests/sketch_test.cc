@@ -304,6 +304,41 @@ TEST(SketchTest, ReadsPlacementWithAnUnknownNumber) {
             (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
 }
 
+// Another feature is stored inside of the sketch, in front of its placement.
+TEST(SketchTest, ReadsPlacementBehindAnotherFeature) {
+  struct Case {
+    std::array<double, 3> normal;
+    double later_z;
+    bool is_found;
+  };
+  for (const auto& [normal, later_z, is_found] :
+       {Case{{0, 1, 0}, -5, true}, Case{{0, 1, 0}, -6, false},
+        Case{{0, 2, 0}, -5, false}}) {
+    auto in = Start();
+    AppendPoints(in);
+    in.Plane(normal, kTopRotation, {0, 0, -5});
+    in.Feature("moExtrusion_c", 70, "Inside");
+    in.Placement(0, kTopRotation, {0, 0, later_z});
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream && stream->features.at(1).sketch);
+    const auto& placement = stream->features[1].sketch->placement;
+    ASSERT_EQ(placement.has_value(), is_found) << normal[1] << later_z;
+    if (is_found)
+      EXPECT_EQ(*placement,
+                (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
+  }
+}
+
+TEST(SketchTest, PrefersThePlacementToThePlane) {
+  auto in = Start();
+  AppendPoints(in);
+  in.Plane({0, 1, 0}, kTopRotation, {0, 0, -5});
+  in.Placement(0, kTopRotation, {1, 0, -5});
+  const auto sketch = Read(std::move(in));
+  ASSERT_TRUE(sketch && sketch->placement);
+  EXPECT_EQ(sketch->placement->origin, (Point{-1, 5, 0}));
+}
+
 TEST(SketchTest, UncertainPlacementIsAbsent) {
   auto rotation = kTopRotation;
   rotation[0] = 2;

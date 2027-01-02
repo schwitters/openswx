@@ -64,6 +64,7 @@ add_library(openswfeat STATIC
   src/simple_hole.cc
   src/sketch_curve_stream.cc
   src/sketch_relation_stream.cc
+  src/sketch_block_stream.cc
   src/sketch_stream.cc
   src/sketch_use.cc
   src/face_history.cc
@@ -164,6 +165,7 @@ if(BUILD_TESTING)
     tests/simple_hole_test.cc
     tests/sketch_curve_test.cc
     tests/sketch_relation_test.cc
+    tests/sketch_block_test.cc
     tests/sketch_test.cc
     tests/sketch_use_test.cc
     tests/spatial_sketch_test.cc

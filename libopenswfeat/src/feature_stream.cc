@@ -48,6 +48,7 @@
 #include "sheet_metal_stream.h"
 #include "shell_stream.h"
 #include "simple_hole.h"
+#include "sketch_block_stream.h"
 #include "sketch_relation_stream.h"
 #include "sketch_stream.h"
 #include "sketch_use.h"
@@ -850,6 +851,27 @@ std::size_t FindSketchEnd(std::span<const uint8_t> data,
   return data.size();
 }
 
+// A block is stored within the sketch, too: the feature that inserts it, and
+// then its definition.
+//
+// @param position Of the sketch in `stored`.
+std::optional<StoredSketchBlock> FindSketchBlock(
+    std::span<const uint8_t> data, const std::vector<StoredFeature>& stored,
+    std::size_t position, const FeatureStream& stream) {
+  const std::size_t instance = position + 1, definition = position + 2;
+  const auto has_class = [&](std::size_t i, std::string_view name) {
+    return stream.features[stored[i].feature_index].class_name == name;
+  };
+  if (definition >= stored.size() ||
+      !has_class(instance, "moSketchBlockInst_c") ||
+      !has_class(definition, "moSketchBlockDef_c"))
+    return {};
+  return StoredSketchBlock{
+      .instance = stream.features[stored[instance].feature_index].id,
+      .range = {stored[definition].begin,
+                FindSketchEnd(data, stored, definition, stream)}};
+}
+
 void SetPlacement(const std::optional<FoundPlacement>& found,
                   StoredSketch& sketch) {
   sketch.sketch->placement.reset();
@@ -1486,6 +1508,11 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
       end = std::min(end, *limit);
     const auto kind = is_spatial ? SketchKind::kSpatial : SketchKind::kPlane;
     auto found = ReadSketch(data, begin, end, kind);
+    const auto block = FindSketchBlock(data, stored, i, result);
+    if (block && !is_spatial && !found.has_geometry) {
+      found = ReadSketchOfBlock(data, classes.declarations, *block);
+      end = block->range.end;
+    }
     if (found.sketch) {
       found.sketch->constraints =
           ReadSketchConstraints(data, classes.declarations, classes.numbers,

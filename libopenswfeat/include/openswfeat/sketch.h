@@ -324,7 +324,8 @@ enum class SketchKind {
 };
 
 /// What the user has drawn. Geometry of a body or of another sketch that this
-/// sketch only refers to is left out.
+/// sketch only refers to is left out. That of a block is at the end of the
+/// lists, without the constraints within the block.
 struct Sketch {
   SketchKind kind = SketchKind::kPlane;
   std::vector<SketchCurve> curves;
