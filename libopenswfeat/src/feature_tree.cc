@@ -150,12 +150,15 @@ void ReadShared(const openswx::ContainerInspection& inspection,
   const auto* data = FindStream(
       inspection, "Contents/Config-" + std::to_string(configuration.index));
   if (data == nullptr) return;
-  if (auto parameters = internal::ReadSharedDimensions(*data))
-    for (auto& parameter : *parameters)
-      configuration.shared_dimensions.push_back(std::move(parameter.dimension));
-  else
+  auto parameters = internal::ReadSharedDimensions(*data);
+  if (!parameters) {
     limitations.push_back(
         {LimitationCode::kUnreadableSharedDimensions, configuration.index});
+    return;
+  }
+  for (auto& parameter : *parameters)
+    if (!parameter.has_default_name)
+      configuration.shared_dimensions.push_back(std::move(parameter.dimension));
 }
 
 // The components that each feature has changed, by its number.

@@ -267,8 +267,8 @@ struct ConfigurationFeatures {
   /// Dimensions that features share, such as the thickness of sheet metal.
   /// The features that use them have them among their dimensions, too, if this
   /// is certain. The names depend on the language of SolidWorks. Entries that
-  /// have a name like D1 are left out, because their use is not known. Also
-  /// exists for configurations without `features`.
+  /// have a name like D1 are left out. Only sketches are known to use them.
+  /// Also exists for configurations without `features`.
   std::vector<Dimension> shared_dimensions;
   /// Also exists for configurations without `features`. Absent if they cannot
   /// be read, which is reported as LimitationCode::kUnreadableEquations.

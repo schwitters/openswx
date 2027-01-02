@@ -81,13 +81,17 @@ const Class* Find(const std::array<Class, kSize>& classes,
   return found == classes.end() ? nullptr : &*found;
 }
 
+// By which parameters the numbers of classes are found.
+enum class UsedParameters { kOfFeatures, kAll };
+
 // Finds the names that the class of an object can have.
 class ClassNames {
  public:
   ClassNames(const std::vector<ClassDeclaration>& declarations,
              const ResolvedClasses& classes,
              const std::vector<ClassDeclaration>& earlier_classes,
-             const std::vector<Parameter>& parameters)
+             const std::vector<Parameter>& parameters,
+             UsedParameters used = UsedParameters::kOfFeatures)
       : declarations_(declarations), classes_(classes) {
     // Classes with a smaller number come from the stream before. Only the
     // classes of dimensions matter.
@@ -97,7 +101,8 @@ class ClassNames {
         names.push_back(declaration.name);
     std::set<uint32_t> numbers;
     for (const auto& parameter : parameters)
-      if (parameter.dimension && parameter.object.class_number != 0 &&
+      if ((parameter.dimension || used == UsedParameters::kAll) &&
+          parameter.object.class_number != 0 &&
           classes_.IsOfOtherStream(parameter.object.class_number))
         numbers.insert(parameter.object.class_number);
     // The numbers have the order of the declarations.
@@ -269,7 +274,8 @@ std::optional<Tolerance> ReadTolerance(Cursor& in) {
     in.Fail();
   }
   const uint32_t type = in.U32();
-  in.Zeros(4);
+  constexpr uint32_t kMaxFlag = 1;  // one for some fits, not interpreted
+  if (in.U32() > kMaxFlag) in.Fail();
   Tolerance tolerance;
   tolerance.upper = in.F64();
   tolerance.lower = in.F64();
@@ -622,14 +628,16 @@ std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
 
 std::optional<ParameterEnd> ReadParameterEnd(std::span<const uint8_t> data,
                                              std::size_t value_end) {
-  constexpr uint32_t kMaxNumber = 100'000'000;
+  constexpr uint32_t kMaxNumber = 100'000'000, kNoNumber = 0xffffffff;
   Cursor in(data, value_end);
   in.Skip(1);
   ParameterEnd result;
   result.tolerance = ReadTolerance(in);
   // The number shows that the value was read at the right place.
   const uint32_t number = in.U32();
-  if (!in.ok() || number == 0 || number > kMaxNumber) return {};
+  const bool is_number =
+      number == kNoNumber || (number > 0 && number <= kMaxNumber);
+  if (!in.ok() || !is_number) return {};
   result.end = in.at();
   return result;
 }
@@ -659,11 +667,9 @@ bool ShowsValue(std::span<const uint8_t> data, std::size_t begin,
   return false;
 }
 
-// In the order of the stream.
-std::vector<SharedUse> FindSharedUses(
-    std::span<const uint8_t> data,
-    const std::vector<ClassDeclaration>& declarations, const ClassNames& names,
-    std::span<const SharedParameter> shared) {
+// Dimensions of which the number is not certain are null.
+std::map<uint32_t, const Dimension*> FindNumbers(
+    const ClassNames& names, std::span<const SharedParameter> shared) {
   std::map<uint32_t, const Dimension*> by_number;
   for (const auto& [number, class_names] : names.earlier())
     for (const auto& parameter : shared) {
@@ -676,12 +682,24 @@ std::vector<SharedUse> FindSharedUses(
       if (!is_new && known->second != &parameter.dimension)
         known->second = nullptr;
     }
+  return by_number;
+}
+
+// In the order of the stream.
+std::vector<SharedUse> FindSharedUses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations, const ClassNames& names,
+    std::span<const SharedParameter> shared) {
+  auto by_number = FindNumbers(names, shared);
+  std::erase_if(by_number, [](const auto& entry) {
+    return entry.second == nullptr || HasDefaultName(entry.second->name);
+  });
   if (by_number.empty()) return {};
   const TagFinder tags(data, declarations);
   std::vector<SharedUse> result;
   for (std::size_t at = kUsesSize; at + kTagSize <= data.size(); ++at) {
     const auto found = by_number.find(U16At(data, at));
-    if (found == by_number.end() || found->second == nullptr) continue;
+    if (found == by_number.end()) continue;
     const uint32_t uses = U32At(data, at - kUsesSize);
     if (uses == 0 || uses > kMaxUses) continue;
     const auto object = tags.EndingAt(at - kUsesSize);
@@ -699,6 +717,18 @@ std::vector<SharedUse> FindSharedUses(
 }
 
 }  // namespace
+
+NumberedDimensions NumberSharedDimensions(
+    const StreamClasses& classes, const std::vector<Parameter>& parameters,
+    std::span<const SharedParameter> shared) {
+  const ClassNames names(classes.declarations, classes.numbers,
+                         classes.earlier_declarations, parameters,
+                         UsedParameters::kAll);
+  NumberedDimensions result;
+  for (const auto& [number, dimension] : FindNumbers(names, shared))
+    if (dimension != nullptr) result.emplace(number, *dimension);
+  return result;
+}
 
 DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
@@ -868,15 +898,18 @@ std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
       class_name = declarations[parameter.object.declaration].name;
       number = 1;
     }
-    if (HasDefaultName(parameter.name)) continue;
+    const bool has_default_name = HasDefaultName(parameter.name);
     const auto quantity = FindSharedQuantity(declarations, parameter.object);
+    if (!quantity && has_default_name) continue;
     if (!quantity) return {};
     const auto value = ToValue(
         Cursor(configuration_data, parameter.value_at).F64(), *quantity);
+    if (!value && has_default_name) continue;
     if (!value) return {};
     result.push_back({{parameter.name, *value, DimensionForm::kUnknown, {}},
                       class_name,
-                      number});
+                      number,
+                      has_default_name});
   }
   return result;
 }

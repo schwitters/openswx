@@ -707,6 +707,7 @@ struct StoredTolerance {
   uint32_t type = 0;
   double upper = 0;
   double lower = 0;
+  uint32_t flag = 0;
 };
 
 struct SharedDimension {
@@ -818,7 +819,7 @@ class DimensionWriter : public EdgeWriter {
     if (tolerance) {
       Object("moDimTolerance_c");
       AppendU32(out, tolerance->type);
-      AppendU32(out, 0);
+      AppendU32(out, tolerance->flag);
       AppendF64(tolerance->upper);
       AppendF64(tolerance->lower);
       AppendZeros(out, 25);
@@ -930,6 +931,8 @@ struct StoredLink {
   bool is_outdated = false;
   /// In front of the references, only for dimensions.
   bool has_plane = false;
+  /// Of each reference. It has another value in a block.
+  uint32_t block = 0xffffffff;
 };
 
 struct StoredSpline {
@@ -958,6 +961,8 @@ class SketchWriter : public FeatureWriter {
   using FeatureWriter::FeatureWriter;
 
   HeadForm form = HeadForm::kNew;
+  /// Of the dimensions that follow.
+  uint32_t parameter_number = 77;
 
   // The number of entries of the list that follows.
   void Count(uint32_t count) {
@@ -1078,6 +1083,28 @@ class SketchWriter : public FeatureWriter {
     AppendF64(value);
     EndDimension(link);
   }
+  // Another stream declares the class of the parameter.
+  void DimensionWithTag(uint16_t count, uint32_t parameter_tag,
+                        std::string_view name, double value,
+                        const StoredLink& link) {
+    BeginDimension(count, [&] { Tag(parameter_tag); }, name);
+    AppendF64(value);
+    EndDimension(link);
+  }
+  // Only has the number of a parameter in another stream.
+  void SharedDimension(uint16_t count, uint16_t number,
+                       const StoredLink& link) {
+    AppendU16(out, count);
+    Object("sgLLDist");
+    AppendU32(out, 0);
+    AppendU16(out, number);
+    AppendU16(out, 0);
+    AppendU32(out, parameter_number);
+    AppendZeros(out, GapSize());
+    Link(link);
+    References(link);
+    AppendZeros(out, 40);
+  }
   void PatternCount(std::string_view name, uint32_t value,
                     const StoredLink& link) {
     BeginDimension(0, "moIntegerParameter_c", name);
@@ -1182,16 +1209,21 @@ class SketchWriter : public FeatureWriter {
     for (const auto& [class_name, position] : link.references) {
       Object(class_name);
       AppendU16(out, position);
-      AppendU32(out, 0xffffffff);
+      AppendU32(out, link.block);
       AppendU32(out, 0);
     }
   }
   void BeginDimension(uint16_t count, const std::string& parameter_class,
                       std::string_view name) {
+    BeginDimension(count, [&] { Object(parameter_class); }, name);
+  }
+  void BeginDimension(uint16_t count,
+                      const std::function<void()>& append_parameter,
+                      std::string_view name) {
     AppendU16(out, count);
     Object("sgLLDist");
     AppendU32(out, 0);
-    Object(parameter_class);
+    append_parameter();
     Tag(kNameTag);
     AppendText(out, name);
     AppendU32(out, 0);
@@ -1202,9 +1234,8 @@ class SketchWriter : public FeatureWriter {
     AppendU16(out, 0);
   }
   void EndDimension(const StoredLink& link) {
-    constexpr uint32_t kNumber = 77;
     AppendZeros(out, 3);
-    AppendU32(out, kNumber);
+    AppendU32(out, parameter_number);
     AppendZeros(out, GapSize());
     Link(link);
     References(link);

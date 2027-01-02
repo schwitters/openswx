@@ -1485,6 +1485,7 @@ std::set<std::size_t> FindOutdatedCopies(
 // @param limits Where a sketch inside of a feature ends at the latest, in
 // ascending order.
 // @param outdated Where the copies begin that do not count.
+// @param shared Dimensions that several sketches and features use.
 void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const FaceReader& faces,
                   const std::vector<Parameter>& parameters,
@@ -1492,7 +1493,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const EquationSketchReader& of_equations,
                   const std::vector<std::size_t>& limits,
                   const std::set<std::size_t>& outdated,
-                  FeatureStream& result) {
+                  const NumberedDimensions& shared, FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable, not_empty;
   std::map<std::size_t, StoredSketch> empty;
   for (std::size_t i = 0; i < stored.size(); ++i) {
@@ -1516,7 +1517,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
     if (found.sketch) {
       found.sketch->constraints =
           ReadSketchConstraints(data, classes.declarations, classes.numbers,
-                                parameters, found.layout);
+                                parameters, found.layout, shared);
     } else if (!found.has_geometry) {
       found = of_equations.Read(feature.id, kind);
       if (found.sketch && !is_spatial)
@@ -2836,10 +2837,13 @@ std::optional<FeatureStream> ReadFeatureStream(
                       std::back_inserter(sketch_limits));
     std::ranges::sort(sketch_limits);
   }
-  ReadSketches(data, stream_classes, faces, named.parameters, stored,
-               of_equations, sketch_limits,
-               FindOutdatedCopies(stored, is_rolled_back, result.features),
-               result);
+  ReadSketches(
+      data, stream_classes, faces, named.parameters, stored, of_equations,
+      sketch_limits,
+      FindOutdatedCopies(stored, is_rolled_back, result.features),
+      shared ? NumberSharedDimensions(stream_classes, named.parameters, *shared)
+             : NumberedDimensions{},
+      result);
   const NumberedStream numbered{data, declarations, classes};
   const AssemblyObjects assembly(numbered, configuration_data, *name_tag);
   ReadComponentsOfFeatures(numbered, assembly.chains(), stored, result);

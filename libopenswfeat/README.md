@@ -248,7 +248,8 @@ Features can share a dimension, such as the thickness of sheet metal. SolidWorks
 shows it at each of them, but stores it once in `Contents/Config-N`: directly in
 front of the first `moEnvFolder_c`, a number (u16) is followed by as many
 parameters. They end with the u8 behind the value. The list can also have entries
-with a name like `D1`. Their use is not known, so they are left out.
+with a name like `D1`. Only sketches are known to use them, so they are not returned as
+shared dimensions.
 
 A feature that uses such a dimension has the object that shows it and the number of its
 uses (u32), but only the number (u16) of the parameter. Each entry of the list takes two
@@ -1525,7 +1526,10 @@ Behind the curves are lists of dimensions and then lists of relations. A dimensi
 has the class of its kind, such as `sgLLDist`, a u32 zero and a parameter as
 described above. In front of the class is a u16 with the number of entries of the
 list. It is only valid at the first entry. After the parameter come 16 zeros, or
-17 bytes in files of SolidWorks 2025, and then a link. A relation has no name:
+17 bytes in files of SolidWorks 2025, and then a link. The parameter can also be the
+number (u16) of a shared one in `Contents/Config-N`, as described for features. Its
+tolerance and its number follow directly. 409 new distances between two points fit to
+these points. A relation has no name:
 
 | Contents |
 | --- |
@@ -1539,15 +1543,16 @@ The link says what is connected:
 | --- |
 | u32 type as in `swConstraintType_e` |
 | u16 state: 2, or 3 for a dimension that only measures |
-| u16, 1 if the entry is outdated. SolidWorks does not show it |
+| u16, 1 if the entry is outdated. SolidWorks does not show it. Only these have the state 6 |
 | Dimensions: u16, u16, which is 1 if 120 bytes with the plane of the dimension follow. Relations: 6 bytes |
-| for each reference: tag, u16 position, `ffffffff`, u32 zero |
+| for each reference: tag, u16 position, `ffffffff` or another number for something in a block, u32 zero |
 
 The class of a reference, such as `sgPointHandle`, `sgLineHandle` or `sgArcHandle`,
 selects the list of the sketch and the position the entry in it. Copies of outside
 geometry and deleted entries count, too. If the numbers of the lists do not match
 what is found, neither dimensions nor relations are read. The value of type 41 is
-twice the distance.
+twice the distance. Offsets (types 16 and 47) have no references. Their value is zero for
+most converted edges.
 
 ## Revolutions
 

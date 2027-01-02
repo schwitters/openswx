@@ -28,8 +28,16 @@
 //   for each reference: object, u16 position in its list, u32 ffffffff,
 //   u32 zero
 //
+// A reference to something in a block has another number instead of ffffffff.
+//
 // The link of a dimension has two u16 only. If the second one is one, as in 3D
 // sketches, 120 bytes with the plane of the dimension follow.
+//
+// Instead of the parameter, there can be the number of an object that the
+// stream of the configuration has, which several dimensions share. The name and
+// the value are missing then.
+//
+// The dimensions of offsets have no references.
 //
 // The state is 2, or 3 for a driven dimension. The entries that count the
 // instances of a pattern are not in a list of dimensions.
@@ -47,6 +55,8 @@ struct StoredReference {
   uint32_t class_number = 0;
   std::string_view class_name;
   uint32_t position = 0;
+  /// The position is not one in the lists of the sketch.
+  bool is_in_block = false;
 };
 
 struct Link {
@@ -72,9 +82,12 @@ std::optional<StoredReference> ReadReference(Cursor& in) {
     return {};
   }
   result.position = in.U16();
-  const bool is_reference = in.U32() == kMinusOne;
+  constexpr uint32_t kMaxBlock = 100'000'000;
+  const uint32_t block = in.U32();
+  result.is_in_block = block != kMinusOne;
   in.Zeros(4);
-  if (!in.ok() || !is_reference) return {};
+  if (!in.ok() || block == 0 || (result.is_in_block && block > kMaxBlock))
+    return {};
   return result;
 }
 
@@ -86,7 +99,7 @@ std::optional<Link> ReadLink(std::span<const uint8_t> data, std::size_t at,
   constexpr std::size_t kPlaneSize = 120;
   constexpr uint32_t kMaxType =
       static_cast<uint32_t>(SketchRelationType::kSameCurveLength);
-  constexpr uint32_t kMaxState = 4;
+  constexpr uint32_t kMaxState = 6;  // those above 4 are always outdated
   constexpr std::size_t kMaxReferences = 8;
   Cursor in(data, at);
   Link result;
@@ -191,6 +204,7 @@ class ReferenceFinder {
   // Nothing if more than one entry is possible.
   [[nodiscard]] std::optional<SketchEntry> FindEntry(
       const StoredReference& reference) const {
+    if (reference.is_in_block) return {};
     std::vector<SketchEntry> found;
     const auto add = [&](EntryKind kind, const auto& entries,
                          const auto& places) {
@@ -215,6 +229,7 @@ class ReferenceFinder {
   }
 
   [[nodiscard]] SketchReference Find(const StoredReference& reference) const {
+    if (reference.is_in_block) return UnknownReference{};
     std::optional<SketchReference> result;
     for (const auto name : ClassesOf(reference)) {
       const auto known =
@@ -288,6 +303,8 @@ ValueKind KindOfValue(SketchRelationType type) {
     case SketchRelationType::kDiameter:
     case SketchRelationType::kDoubleDistance:
     case SketchRelationType::kArcLength:
+    case SketchRelationType::kOffsetEdge:
+    case SketchRelationType::kSketchOffset:
       return ValueKind::kLength;
     case SketchRelationType::kAngle:
     case SketchRelationType::kAngleOfThreePoints:
@@ -314,11 +331,21 @@ DimensionForm FormOf(SketchRelationType type) {
 }
 
 struct StoredDimension {
+  std::size_t begin = 0;
   Dimension dimension;
   Link link;
   bool is_pattern_count = false;
+  bool is_shared = false;
   uint32_t count = 0;
 };
+
+// Whether a dimension of the kind can have these references.
+bool HasReferences(const Link& link) {
+  return !link.references.empty() ||
+         link.type == SketchRelationType::kOffsetEdge ||
+         link.type == SketchRelationType::kSketchOffset ||
+         KindOfValue(link.type) == ValueKind::kCount;
+}
 
 // Nothing if the parameter is not a dimension of a sketch.
 std::optional<StoredDimension> ReadStoredDimension(
@@ -330,6 +357,7 @@ std::optional<StoredDimension> ReadStoredDimension(
   const auto object = tags.EndingAt(parameter.object.begin - kUsesSize);
   if (!uses.ok() || !object || object->begin < kCountSize) return {};
   StoredDimension result;
+  result.begin = parameter.object.begin;
   result.count = U16At(data, object->begin - kCountSize);
   result.dimension.name = parameter.name;
   // The size of the value depends on the type, which follows it.
@@ -345,7 +373,7 @@ std::optional<StoredDimension> ReadStoredDimension(
       if (!link) continue;
       const auto kind = KindOfValue(link->type);
       if (kind == ValueKind::kNone || (kind == ValueKind::kCount) != is_count ||
-          !std::isfinite(number) || (link->references.empty() && !is_count))
+          !std::isfinite(number) || !HasReferences(*link))
         continue;
       if (kind == ValueKind::kLength)
         result.dimension.value = Length{number};
@@ -363,13 +391,57 @@ std::optional<StoredDimension> ReadStoredDimension(
   return {};
 }
 
+// Finds the dimensions from `begin` to `end` that have the number of a shared
+// one.
+std::vector<StoredDimension> FindSharedDimensions(
+    std::span<const uint8_t> data, const TagFinder& tags, std::size_t begin,
+    std::size_t end, const NumberedDimensions& shared) {
+  constexpr std::size_t kUsesSize = 4, kCountSize = 2;
+  // The fields behind a value start with a byte that is missing here.
+  constexpr std::size_t kMissing = 1;
+  std::vector<StoredDimension> result;
+  if (shared.empty()) return result;
+  end = std::min(end, data.size());
+  for (std::size_t at = begin + kUsesSize; at + kTagSize <= end; ++at) {
+    const auto known = shared.find(U16At(data, at));
+    if (known == shared.end() || U32At(data, at - kUsesSize) != 0) continue;
+    const auto object = tags.EndingAt(at - kUsesSize);
+    if (!object || object->begin < begin + kCountSize) continue;
+    const auto behind = ReadParameterEnd(data, at + kTagSize - kMissing);
+    if (!behind) continue;
+    for (const std::size_t gap : {kOldGap, kNewGap}) {
+      auto link = ReadLink(data, behind->end + gap, LinkOwner::kDimension);
+      if (!link || !HasReferences(*link)) continue;
+      const auto kind = KindOfValue(link->type);
+      const auto& value = known->second.value;
+      const bool is_length = std::holds_alternative<Length>(value);
+      const bool is_angle = std::holds_alternative<Angle>(value);
+      if (!(kind == ValueKind::kLength && is_length) &&
+          !(kind == ValueKind::kAngle && is_angle))
+        continue;
+      StoredDimension found;
+      found.begin = at;
+      found.dimension = known->second;
+      found.dimension.form = FormOf(link->type);
+      found.dimension.tolerance = behind->tolerance;
+      found.link = std::move(*link);
+      found.is_shared = true;
+      found.count = U16At(data, object->begin - kCountSize);
+      result.push_back(std::move(found));
+      break;
+    }
+  }
+  return result;
+}
+
 // Whether a dimension measures from something to itself. SolidWorks keeps such
 // dimensions, but does not use them.
 bool IsEmpty(const Link& link) {
   const auto& all = link.references;
   return all.size() == 2 && all[0].class_number != 0 &&
          all[0].class_number == all[1].class_number &&
-         all[0].position == all[1].position;
+         all[0].position == all[1].position && !all[0].is_in_block &&
+         !all[1].is_in_block;
 }
 
 }  // namespace
@@ -378,7 +450,7 @@ std::optional<SketchConstraints> ReadSketchConstraints(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
-    const SketchLayout& layout) {
+    const SketchLayout& layout, const NumberedDimensions& shared) {
   constexpr uint32_t kActive = 2, kDriven = 3;
   const ReferenceFinder finder(declarations, classes, layout);
   const TagFinder tags(data, declarations);
@@ -397,6 +469,10 @@ std::optional<SketchConstraints> ReadSketchConstraints(
     else
       is_behind = true;
   }
+  std::ranges::move(
+      FindSharedDimensions(data, tags, layout.curves_end, layout.end, shared),
+      std::back_inserter(dimensions));
+  std::ranges::sort(dimensions, {}, &StoredDimension::begin);
   auto relations = FindRelations(data, layout.curves_end, layout.end);
   std::vector<StoredDimension> listed;
   std::ranges::copy_if(dimensions, std::back_inserter(listed),
@@ -406,11 +482,18 @@ std::optional<SketchConstraints> ReadSketchConstraints(
   if (!AreComplete(listed) || !AreComplete(relations)) return {};
 
   SketchConstraints result;
-  std::set<std::string> names, unreadable;
-  for (auto& [dimension, link, is_pattern_count, count] : dimensions) {
+  std::set<std::string> names, shared_names, unreadable;
+  for (auto& [begin, dimension, link, is_pattern_count, is_shared, count] :
+       dimensions) {
     if (link.is_outdated) continue;
+    // All with the name of a shared dimension have the same value.
+    const bool is_repeated = is_shared
+                                 ? names.contains(dimension.name)
+                                 : shared_names.contains(dimension.name) ||
+                                       !names.insert(dimension.name).second;
+    if (is_shared) shared_names.insert(dimension.name);
     if ((link.state != kActive && link.state != kDriven) || IsEmpty(link) ||
-        !names.insert(dimension.name).second) {
+        is_repeated) {
       unreadable.insert(dimension.name);
       continue;
     }

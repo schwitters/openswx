@@ -98,7 +98,18 @@ struct SharedParameter {
   std::string class_name;
   /// Difference between its object number and the number of that class.
   uint32_t number_behind_class = 0;
+  /// Such as D1. Only known to be used by sketches.
+  bool has_default_name = false;
 };
+
+/// Shared dimensions by their object number in the stream of the features.
+using NumberedDimensions = std::map<uint32_t, Dimension>;
+
+/// @param parameters Those of the stream of the features.
+/// @return Without the dimensions of which the number is not certain.
+[[nodiscard]] NumberedDimensions NumberSharedDimensions(
+    const StreamClasses& classes, const std::vector<Parameter>& parameters,
+    std::span<const SharedParameter> shared);
 
 /// @param classes ResolvedClasses::by_number.
 /// @param earlier_classes Declarations of the stream `Contents/Config-N`.
@@ -115,7 +126,7 @@ struct SharedParameter {
     std::span<const SharedParameter> shared = {});
 
 /// Reads the dimensions that features share from the stream
-/// `Contents/Config-N`. Entries with a name like D1 are left out.
+/// `Contents/Config-N`.
 ///
 /// @return Nothing if they cannot be read for certain.
 [[nodiscard]] std::optional<std::vector<SharedParameter>> ReadSharedDimensions(

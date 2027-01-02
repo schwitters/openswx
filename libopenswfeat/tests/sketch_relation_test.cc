@@ -22,7 +22,8 @@ constexpr const char* kPoint = "sgPointHandle";
 constexpr const char* kLine = "sgLineHandle";
 constexpr const char* kArc = "sgArcHandle";
 constexpr uint32_t kDistance = 1, kHorizontal = 4, kParallel = 7,
-                   kCoincident = 9, kDiameter = 15, kPatternCount = 76;
+                   kCoincident = 9, kDiameter = 15, kOffsetEdge = 16,
+                   kSketchOffset = 47, kPatternCount = 76;
 
 // Two lines, a circle and a copy of an edge. The curves have the numbers 0, 1
 // and 2.
@@ -121,7 +122,8 @@ TEST(SketchConstraintsTest, LeavesOutOutdatedEntries) {
   auto in = Start();
   in.Dimension(2, "D1", 9, {kDistance, {{kPoint, 0}, {kPoint, 3}}, 2, true});
   in.Dimension(0, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
-  in.Relation(2, {kHorizontal, {{kLine, 0}}, 4, true});
+  in.Relation(3, {kHorizontal, {{kLine, 0}}, 4, true});
+  in.Relation(0, {kHorizontal, {{kLine, 0}}, 6, true});
   in.Relation(0, {kHorizontal, {{kLine, 2}}});
   const auto constraints = Read(std::move(in));
   ASSERT_TRUE(constraints);
@@ -182,6 +184,93 @@ TEST(SketchConstraintsTest, DeletedDimensionsAreNotOfTheSketch) {
   ASSERT_EQ(sketch.dimensions.size(), 2);
   EXPECT_EQ(sketch.dimensions[0].name, "Width");
   EXPECT_EQ(sketch.dimensions[1].name, "Uncertain");
+}
+
+TEST(SketchConstraintsTest, ReadsOffsetsWithoutReferences) {
+  auto in = Start();
+  in.Dimension(1, "D1", 0.5, {kOffsetEdge, {}});
+  in.Dimension(1, "D2", 0.7, {kSketchOffset, {}});
+  in.Dimension(1, "D3", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 3);
+  EXPECT_EQ(constraints->dimensions[0].type, Type::kOffsetEdge);
+  EXPECT_EQ(constraints->dimensions[0].dimension.value,
+            DimensionValue(Length{0.5}));
+  EXPECT_EQ(constraints->dimensions[1].type, Type::kSketchOffset);
+}
+
+TEST(SketchConstraintsTest, ReadsDimensionsWithoutNumber) {
+  auto in = Start();
+  in.parameter_number = 0xffffffff;
+  in.Dimension(1, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  EXPECT_EQ(constraints->dimensions.size(), 1);
+}
+
+TEST(SketchConstraintsTest, ReferencesIntoBlocksAreUnknown) {
+  auto in = Start();
+  StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 0}}};
+  link.block = 2000;
+  in.Dimension(1, "D1", 5, link);
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 1);
+  EXPECT_EQ(
+      constraints->dimensions[0].references,
+      (std::vector<SketchReference>{UnknownReference{}, UnknownReference{}}));
+}
+
+// The value is in the stream of the configuration. Several dimensions can use
+// the same one, even if it has a name like D1.
+TEST(SketchConstraintsTest, ReadsSharedDimensions) {
+  constexpr uint32_t kClass = kStart - 40;  // of the lengths
+  constexpr const char* kLength = "moLengthParameter_c";
+  const Bytes list =
+      SharedDimensions({{kLength, "D5", 3}, {kLength, "Width", 4}}, 2);
+  const StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 1}}};
+  auto in = Start();
+  in.DimensionWithTag(4, kClass, "D1", 5, link);
+  in.SharedDimension(0, kClass + 1, link);
+  in.SharedDimension(0, kClass + 3, link);
+  in.SharedDimension(0, kClass + 1, link);
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out, list);
+  ASSERT_TRUE(stream && stream->features.at(1).sketch);
+  const auto& constraints = stream->features[1].sketch->constraints;
+  ASSERT_TRUE(constraints);
+  EXPECT_TRUE(constraints->unreadable_dimensions.empty());
+  std::vector<std::pair<std::string, DimensionValue>> found;
+  for (const auto& item : constraints->dimensions)
+    found.emplace_back(item.dimension.name, item.dimension.value);
+  EXPECT_EQ(found, (std::vector<std::pair<std::string, DimensionValue>>{
+                       {"D1", Length{5}},
+                       {"D5", Length{3}},
+                       {"Width", Length{4}},
+                       {"D5", Length{3}}}));
+
+  // Without the list, the sketch has more dimensions than can be read.
+  const auto without = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(without && without->features.at(1).sketch);
+  EXPECT_FALSE(without->features[1].sketch->constraints);
+}
+
+// Both dimensions cannot have the name.
+TEST(SketchConstraintsTest, SharedDimensionWithAUsedNameIsUncertain) {
+  constexpr uint32_t kClass = kStart - 40;
+  const Bytes list = SharedDimensions({{"moLengthParameter_c", "D1", 3}}, 1);
+  const StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 1}}};
+  auto in = Start();
+  in.DimensionWithTag(2, kClass, "D1", 5, link);
+  in.SharedDimension(0, kClass + 1, link);
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out, list);
+  ASSERT_TRUE(stream && stream->features.at(1).sketch);
+  const auto& constraints = stream->features[1].sketch->constraints;
+  ASSERT_TRUE(constraints);
+  EXPECT_TRUE(constraints->dimensions.empty());
+  EXPECT_EQ(constraints->unreadable_dimensions, std::vector<std::string>{"D1"});
 }
 
 TEST(SketchConstraintsTest, UnknownReferences) {

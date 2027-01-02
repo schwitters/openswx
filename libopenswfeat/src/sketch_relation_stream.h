@@ -19,12 +19,13 @@ namespace openswfeat::internal {
 /// Reads the dimensions and relations of a sketch, which follow its curves.
 ///
 /// @param parameters Those of the stream, in its order.
+/// @param shared Dimensions that other sketches and features use as well.
 /// @return Nothing if the lists are not complete.
 [[nodiscard]] std::optional<SketchConstraints> ReadSketchConstraints(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
-    const SketchLayout& layout);
+    const SketchLayout& layout, const NumberedDimensions& shared = {});
 
 /// Something in a list of the sketch.
 struct SketchEntry {

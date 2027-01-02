@@ -374,16 +374,28 @@ TEST(SharedDimensionTest, ReadsTheListOfTheConfiguration) {
   ASSERT_TRUE(dimensions);
   const std::vector<Dimension> expected{
       {"Thickness", Length{0.002}, DimensionForm::kUnknown, {}},
+      {"D1", Length{1}, DimensionForm::kUnknown, {}},
       {"s", Length{0.1}, DimensionForm::kUnknown, {}},
   };
   ASSERT_EQ(dimensions->size(), expected.size());
   for (std::size_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ((*dimensions)[i].dimension, expected[i]);
     EXPECT_EQ((*dimensions)[i].class_name, kLength);
+    EXPECT_EQ((*dimensions)[i].has_default_name, i == 1);
   }
   // Each entry takes two numbers.
   EXPECT_EQ((*dimensions)[0].number_behind_class, 1);
-  EXPECT_EQ((*dimensions)[1].number_behind_class, 5);
+  EXPECT_EQ((*dimensions)[2].number_behind_class, 5);
+}
+
+TEST(DimensionTest, ReadsFitsWithAFlag) {
+  auto in = Start();
+  in.Feature("moExtrusion_c", 40, "Boss");
+  in.WithTolerance("D1", 0.01, {.type = 4, .flag = 1}, 33);
+  in.WithTolerance("D2", 0.01, {.type = 4, .flag = 2}, 34);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(1)), Strings{"D1"});
 }
 
 // A feature that uses a shared dimension only has its number.
