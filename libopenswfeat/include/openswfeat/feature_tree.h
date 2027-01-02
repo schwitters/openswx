@@ -136,6 +136,7 @@ struct Feature {
   std::optional<LinearPattern> linear_pattern;
   std::optional<CircularPattern> circular_pattern;
   std::optional<SketchPattern> sketch_pattern;
+  std::optional<FillPattern> fill_pattern;
   std::optional<Mirror> mirror;
   /// What a pattern or a mirror of an assembly repeats. Its directions, axis or
   /// plane are in the three members above, in the coordinates of the assembly.

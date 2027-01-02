@@ -455,6 +455,19 @@ Json ToJson(const openswfeat::SketchPattern& pattern) {
   return json;
 }
 
+Json ToJson(const openswfeat::FillPattern& pattern) {
+  return {{"layout", ToString(pattern.layout)},
+          {"direction", ToJson(pattern.direction)},
+          {"boundaries", ListToJson(pattern.boundaries)},
+          {"margin", OptionalToJson(pattern.margin)},
+          {"spacing", OptionalToJson(pattern.spacing)},
+          {"stagger_angle", OptionalToJson(pattern.stagger_angle)},
+          {"loop_spacing", OptionalToJson(pattern.loop_spacing)},
+          {"copies_geometry", OptionalToJson(pattern.copies_geometry)},
+          {"instances",
+           pattern.instances ? ListToJson(*pattern.instances) : Json(nullptr)}};
+}
+
 Json ToJson(const openswfeat::Mirror& mirror) {
   return {{"kind", ToString(mirror.kind)},
           {"origin", ToJson(mirror.origin)},
@@ -1053,6 +1066,8 @@ Json ToJson(const Feature& feature) {
     json["circular_pattern"] = ToJson(*feature.circular_pattern);
   if (feature.sketch_pattern)
     json["sketch_pattern"] = ToJson(*feature.sketch_pattern);
+  if (feature.fill_pattern)
+    json["fill_pattern"] = ToJson(*feature.fill_pattern);
   if (feature.mirror) json["mirror"] = ToJson(*feature.mirror);
   if (feature.repeated_components)
     json["repeated_components"] = ToJson(*feature.repeated_components);
@@ -1274,6 +1289,10 @@ void AddNodes(const std::vector<Feature>& features,
       AddNodes(*features[i].chamfer, faces, json[i]["chamfer"]);
     if (features[i].linear_pattern)
       AddNodes(*features[i].linear_pattern, faces, json[i]["linear_pattern"]);
+    if (const auto& fill = features[i].fill_pattern) {
+      AddNodes(fill->direction, faces, json[i]["fill_pattern"]["direction"]);
+      AddNodes(fill->boundaries, faces, json[i]["fill_pattern"]["boundaries"]);
+    }
     if (features[i].circular_pattern)
       AddNodes(features[i].circular_pattern->reference, faces,
                json[i]["circular_pattern"]["reference"]);

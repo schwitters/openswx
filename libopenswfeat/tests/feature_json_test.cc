@@ -858,6 +858,23 @@ TEST(FeatureJsonTest, WritesCircularPatterns) {
   EXPECT_TRUE(written["skipped"].is_null());
 }
 
+TEST(FeatureJsonTest, WritesFillPatterns) {
+  Feature feature;
+  auto& pattern = feature.fill_pattern.emplace();
+  pattern.layout = openswfeat::FillLayout::kPolygon;
+  pattern.boundaries.push_back(PatternFace());
+  pattern.loop_spacing = 0.5;
+  Json written = PatternJson(feature)["fill_pattern"];
+  EXPECT_EQ(written["layout"], "polygon");
+  EXPECT_EQ(written["boundaries"][0]["nodes"], Json::array({5}));
+  EXPECT_EQ(written["loop_spacing"], 0.5);
+  EXPECT_EQ(written["stagger_angle"], nullptr);
+  EXPECT_EQ(written["instances"], nullptr);
+  pattern.instances = {{1, 2, 3}};
+  written = PatternJson(feature)["fill_pattern"];
+  EXPECT_EQ(written["instances"][0], Json::array({1.0, 2.0, 3.0}));
+}
+
 TEST(FeatureJsonTest, WritesSketchPatterns) {
   Feature feature;
   feature.sketch_pattern = {

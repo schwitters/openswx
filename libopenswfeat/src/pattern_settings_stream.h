@@ -50,6 +50,11 @@ class PatternReader {
   [[nodiscard]] std::optional<StoredSketchPattern> ReadSketch(
       const PatternPlace& place) const;
 
+  /// @param features As above.
+  /// @return Nothing if the area that it fills is not certain.
+  [[nodiscard]] std::optional<FillPattern> ReadFill(
+      std::span<const Feature> features, const PatternPlace& place) const;
+
   /// @param features As above. Only the last one can have
   /// Feature::repeated_features.
   /// @return Nothing if the plane is not certain.
@@ -66,6 +71,23 @@ class PatternReader {
     std::optional<std::size_t> missing_in_front;
   };
 
+  /// What a fill pattern fills.
+  struct FillArea {
+    FillLayout layout = FillLayout::kPerforation;
+    /// Position and number of the boundaries among the references.
+    std::size_t first = 0;
+    std::size_t count = 0;
+    /// Where the dimensions behind them begin.
+    std::size_t sizes_begin = 0;
+  };
+
+  [[nodiscard]] std::optional<FillArea> FindFillArea(
+      std::span<const uint8_t> data,
+      std::span<const StoredReference> references) const;
+  /// @return Null if it is not certain.
+  [[nodiscard]] const StoredReference* FindFillDirection(
+      std::span<const uint8_t> data,
+      std::span<const StoredReference> references, std::size_t begin) const;
   [[nodiscard]] bool BeginsAt(const StoredReference& stored,
                               std::size_t at) const;
   [[nodiscard]] std::optional<LinearHead> ReadLinearHead(

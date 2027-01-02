@@ -1901,6 +1901,8 @@ void ReadPatterns(std::span<const uint8_t> data, const StreamClasses& classes,
       keep_same(feature.linear_pattern, reader.ReadLinear(features, place));
     else if (feature.class_name == "moCirPattern_c")
       keep_same(feature.circular_pattern, reader.ReadCircular(features, place));
+    else if (feature.class_name == "moAPattern_c")
+      keep_same(feature.fill_pattern, reader.ReadFill(features, place));
     else if (feature.class_name == "moMirrorPattern_c" ||
              feature.class_name == kBodyMirrorClass)
       keep_same(feature.mirror, reader.ReadMirror(features, place));

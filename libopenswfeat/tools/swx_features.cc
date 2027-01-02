@@ -615,6 +615,27 @@ void PrintSketchPattern(const Feature& feature) {
   PrintPatternOptions(feature, pattern.options);
 }
 
+void PrintFillPattern(const Feature& feature) {
+  if (!feature.fill_pattern) return;
+  const auto& pattern = *feature.fill_pattern;
+  std::cout << "fill pattern\t" << feature.id.value << "\t"
+            << ToString(pattern.layout);
+  PrintValue(pattern.spacing);
+  PrintValue(pattern.layout == openswfeat::FillLayout::kPerforation
+                 ? pattern.stagger_angle
+                 : pattern.loop_spacing);
+  PrintValue(pattern.margin);
+  std::cout << "\n";
+  PrintParent(feature, "fill direction", pattern.direction);
+  for (const auto& boundary : pattern.boundaries)
+    PrintParent(feature, "fill boundary", boundary);
+  PrintFlag(feature, "copies geometry", pattern.copies_geometry);
+  if (!pattern.instances) return;
+  for (const auto& instance : *pattern.instances)
+    std::cout << "instance\t" << feature.id.value << "\t"
+              << VectorText(instance) << "\n";
+}
+
 void PrintMirror(const Feature& feature) {
   if (!feature.mirror) return;
   const auto& mirror = *feature.mirror;
@@ -1275,6 +1296,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintLinearPattern(feature);
     PrintCircularPattern(feature);
     PrintSketchPattern(feature);
+    PrintFillPattern(feature);
     PrintMirror(feature);
     PrintRepeatedComponents(feature);
     PrintSheetMetal(feature);

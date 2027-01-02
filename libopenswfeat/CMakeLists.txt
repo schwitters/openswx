@@ -69,6 +69,7 @@ add_library(openswfeat STATIC
   src/feature_numbers.cc
   src/feature_stream.cc
   src/feature_tree.cc
+  src/fill_pattern_stream.cc
 )
 
 target_include_directories(openswfeat
@@ -136,6 +137,7 @@ if(BUILD_TESTING)
     tests/face_numbers_test.cc
     tests/fillet_test.cc
     tests/feature_tree_test.cc
+    tests/fill_pattern_test.cc
     tests/hole_specification_test.cc
     tests/hole_test.cc
     tests/sweep_test.cc

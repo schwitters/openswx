@@ -158,6 +158,42 @@ struct SketchPattern {
   bool operator==(const SketchPattern&) const = default;
 };
 
+enum class FillLayout {
+  /// Staggered rows.
+  kPerforation,
+  /// The others are loops around the original.
+  kCircular,
+  kSquare,
+  kPolygon,
+};
+
+/// Fills an area with instances.
+struct FillPattern {
+  FillLayout layout = FillLayout::kPerforation;
+  /// What gives the direction of the rows. ParentType::kUnknown if it is not
+  /// certain.
+  ParentReference direction;
+  /// The face that is filled, or the sketches and edges around the area.
+  std::vector<ParentReference> boundaries;
+  // Each of these is absent if it is not certain. Distances are in metres.
+  /// The smallest distance from the edge of the area.
+  std::optional<double> margin;
+  /// From each instance to the next one in a row or loop. SolidWorks can also
+  /// divide a loop into a number of instances. It is not known where a file
+  /// tells this, so that this distance can be without effect there.
+  std::optional<double> spacing;
+  /// Between the rows in radians. Only for FillLayout::kPerforation.
+  std::optional<double> stagger_angle;
+  /// From each loop to the next one. Only for loops.
+  std::optional<double> loop_spacing;
+  /// See PatternOptions.
+  std::optional<bool> copies_geometry;
+  /// How far each instance is moved from the original, without being turned.
+  /// The original is not among them.
+  std::optional<std::vector<Point>> instances;
+  bool operator==(const FillPattern&) const = default;
+};
+
 enum class MirroredKind {
   /// Not certain.
   kUnknown,
@@ -189,11 +225,13 @@ struct Mirror {
 [[nodiscard]] bool IsComplete(const LinearPattern& pattern);
 [[nodiscard]] bool IsComplete(const CircularPattern& pattern);
 [[nodiscard]] bool IsComplete(const SketchPattern& pattern);
+[[nodiscard]] bool IsComplete(const FillPattern& pattern);
 [[nodiscard]] bool IsComplete(const Mirror& mirror);
 
 [[nodiscard]] const char* ToString(LinearExtent extent) noexcept;
 [[nodiscard]] const char* ToString(CircularSpacing spacing) noexcept;
 [[nodiscard]] const char* ToString(PatternBase base) noexcept;
+[[nodiscard]] const char* ToString(FillLayout layout) noexcept;
 [[nodiscard]] const char* ToString(MirroredKind kind) noexcept;
 
 }  // namespace openswfeat

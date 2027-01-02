@@ -110,6 +110,7 @@ bool HasIncompletePattern(const std::vector<Feature>& features) {
     if (name == "moLPattern_c") return lacks(feature.linear_pattern);
     if (name == "moCirPattern_c") return lacks(feature.circular_pattern);
     if (name == "moSketchPattern_c") return lacks(feature.sketch_pattern);
+    if (name == "moAPattern_c") return lacks(feature.fill_pattern);
     if (name == "moMirrorPattern_c" || name == "moMirrorSolid_c")
       return lacks(feature.mirror);
     return false;
