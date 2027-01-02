@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <optional>
 #include <set>
 
@@ -41,7 +42,9 @@
 // be stored inside of the feature, and the other fields are behind it then. All
 // features that change a body have a number of their own, which is greater than
 // the one that the others share. Only some classes have the flag of sketches
-// that are folded or unfolded.
+// that are folded or unfolded, and threads always have one of their own. The
+// flags in front differ between chamfers and fillets, and between bosses and
+// cuts.
 //
 // The dimensions of a feature without inputs are directly behind it, unless it
 // is a part of another feature. The sizes of a fillet are radii, and bodies of
@@ -197,6 +200,43 @@ bool CanHaveFoldFlag(std::string_view name) {
   return !Contains(kNames, name);
 }
 
+bool IsNoThread(std::string_view name) { return name != "moCosmeticThread_c"; }
+
+// The flags directly behind the name.
+namespace state_flags {
+constexpr uint32_t kEdge = 0x1, kBoss = 0x40, kCut = 0x8e, kBossOrCut = 0x1ff;
+constexpr uint32_t kHigh = 0x80000000;
+// The only values of a moICE_c, which can be both.
+constexpr uint32_t kNewBoss = 0x140, kNewCut = 0x1ca;
+}  // namespace state_flags
+
+bool CanHaveEdgeFlag(std::string_view name) {
+  static constexpr std::array<std::string_view, 14> kNames{
+      "Fillet_c",           "moBaseBody_c",
+      "moBoss_c",           "moCirPattern_c",
+      "moCosmeticThread_c", "moCut_c",
+      "moExtrusion_c",      "moICE_c",
+      "moLPattern_c",       "moLibraryFeature_c",
+      "moProfileFeature_c", "moRefSurface_c",
+      "moRevCut_c",         "moRevolution_c"};
+  return !Contains(kNames, name);
+}
+bool CanLackEdgeFlag(std::string_view name) { return name != "Chamfer_c"; }
+bool CanHaveCutFlags(std::string_view name) {
+  return name != "moBoss_c" && name != "moExtrusion_c";
+}
+bool CanHaveBossFlag(std::string_view name) { return name != "moCut_c"; }
+bool IsNoIce(std::string_view name) { return name != "moICE_c"; }
+bool CanHaveHighFlag(std::string_view name) { return name != "moBaseBody_c"; }
+
+// Whether a class can have several inputs, all stored elsewhere, but no ends.
+bool CanHaveOnlyInputs(std::string_view name) {
+  static constexpr std::array<std::string_view, 6> kNames{
+      "moBoss_c", "moCut_c",    "moExtrusion_c",
+      "moICE_c",  "moRevCut_c", "moRevolution_c"};
+  return !Contains(kNames, name);
+}
+
 bool CanLackDimensions(std::string_view name) {
   return name != "moSheetMetal_c";
 }
@@ -214,11 +254,16 @@ bool CanHaveRadius(std::string_view name) {
 bool CanHaveCount(std::string_view name) {
   return name != "Chamfer_c" && name != "Fillet_c";
 }
+// Whether a class can have a distance as a dimension.
+bool CanHaveDistance(std::string_view name) {
+  return name != "moMirrorSolid_c" && name != "moPLine_c";
+}
 // Whether features of a class are never stored inside of others.
 bool IsNeverInside(std::string_view name) {
-  static constexpr std::array<std::string_view, 8> kNames{
-      "Chamfer_c", "Fillet_c",     "moCirPattern_c",    "moCornerFeat_c",
-      "moFold_c",  "moLPattern_c", "moSketchPattern_c", "moUnFold_c"};
+  static constexpr std::array<std::string_view, 10> kNames{
+      "Chamfer_c",         "Fillet_c",     "moCirPattern_c",  "moCornerFeat_c",
+      "moFold_c",          "moLPattern_c", "moMirrorSolid_c", "moPLine_c",
+      "moSketchPattern_c", "moUnFold_c"};
   return Contains(kNames, name);
 }
 
@@ -228,6 +273,7 @@ struct Header {
     uint32_t number = 0;
     uint32_t flags = 0;
   };
+  uint32_t state_flags = 0;
   uint32_t inputs = 0;
   /// Nothing if an input is stored inside or if the fields are not as expected.
   std::optional<Operation> operation;
@@ -238,21 +284,40 @@ struct DimensionKinds {
   bool has_any = false;
   bool has_radius = false;
   bool has_count = false;
+  bool has_distance = false;
   /// Whether there is one that can be a radius, but that is not certain.
   bool can_have_radius = false;
 };
 
+// What the flags directly behind the name tell.
+std::vector<IsClass> ProveByStateFlags(uint32_t flags) {
+  using namespace state_flags;  // NOLINT: only the names of the flags
+  std::vector<IsClass> result{(flags & kEdge) != 0 ? CanHaveEdgeFlag
+                                                   : CanLackEdgeFlag};
+  const uint32_t kind = flags & kBossOrCut;
+  if ((kind & kCut) != 0)
+    result.push_back(CanHaveCutFlags);
+  else if ((kind & kBoss) != 0)
+    result.push_back(CanHaveBossFlag);
+  if (kind != kNewBoss && kind != kNewCut) result.push_back(IsNoIce);
+  if ((flags & kHigh) != 0) result.push_back(CanHaveHighFlag);
+  return result;
+}
+
 // @return Nothing if the inputs cannot be read.
 std::optional<Header> ReadHeader(std::span<const uint8_t> data,
                                  std::size_t name_text) {
-  constexpr std::size_t kFieldsBehindName = 16, kZeros = 4, kUnknown = 6;
+  constexpr std::size_t kState = 4, kFieldsBehindFlags = 8, kZeros = 4,
+                        kUnknown = 6;
   constexpr uint32_t kMaxInputs = 1000;
   Cursor in(data, name_text);
   static_cast<void>(in.Text());
-  in.Skip(kFieldsBehindName);
+  in.Skip(kState);
+  const uint32_t state_flags = in.U32();
+  in.Skip(kFieldsBehindFlags);
   const auto inputs = ReadInputCount(in);
   if (!inputs || *inputs > kMaxInputs) return std::nullopt;
-  Header result{.inputs = *inputs, .operation = {}};
+  Header result{.state_flags = state_flags, .inputs = *inputs, .operation = {}};
   for (uint32_t i = 0; i < *inputs; ++i)
     if (!ReadStoredNumber(in)) return result;
   in.Zeros(kZeros);
@@ -333,13 +398,14 @@ class ClassProof {
   }
   [[nodiscard]] std::vector<IsClass> ProveByHeader(std::size_t index) const {
     constexpr uint32_t kNoOperation = 101, kFoldFlag = 0x200;
+    constexpr uint32_t kThreadFlag = 0x100;
     const auto& feature = features_[index];
     if (!IsOpen(feature) || !feature.name_text) return {};
     const auto header = ReadHeader(data_, *feature.name_text);
     if (!header) return {};
-    std::vector<IsClass> result;
+    auto result = ProveByStateFlags(header->state_flags);
     if (header->inputs == 0) {
-      result = ProveByDimensions(index);
+      std::ranges::copy(ProveByDimensions(index), std::back_inserter(result));
       result.push_back(CanHaveNoInputs);
     } else {
       result.push_back(header->inputs == 1 ? CanHaveOneInput : CanHaveInputs);
@@ -350,6 +416,10 @@ class ClassProof {
       if (operation->number == kNoOperation) result.push_back(CanBeNoOperation);
       result.push_back((operation->flags & kFoldFlag) != 0 ? CanHaveFoldFlag
                                                            : CanLackFoldFlag);
+      if ((operation->flags & kThreadFlag) == 0) result.push_back(IsNoThread);
+      if (header->inputs > 1 && !extrusions_.contains(index) &&
+          !revolutions_.contains(index))
+        result.push_back(CanHaveOnlyInputs);
     }
     return result;
   }
@@ -372,6 +442,7 @@ class ClassProof {
     if (!std::ranges::all_of(features_[index].names, IsNeverInside))
       return result;
     if (kinds.has_radius) result.push_back(CanHaveRadius);
+    if (kinds.has_distance) result.push_back(CanHaveDistance);
     if (kinds.has_count) result.push_back(CanHaveCount);
     if (!kinds.can_have_radius) result.push_back(CanLackRadius);
     return result;
@@ -391,6 +462,7 @@ class ClassProof {
         result.can_have_radius = true;
       if (names.size() != 1) continue;
       result.has_radius |= *names.begin() == "ThreeDRadiusDim_c";
+      result.has_distance |= *names.begin() == "ParallelPlaneDistanceDim_c";
       result.has_count |= *names.begin() == "moNumberDim_c";
     }
     return result;

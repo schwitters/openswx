@@ -186,6 +186,15 @@ The fields behind the name, see above, and the dimensions also exclude classes:
   sheet metal never have any. A hole of the hole wizard has at least two.
 - The number of the operation is 101 if the feature changes no body. Features that
   change one have greater numbers.
+- The flags directly behind the name differ. Bit 0 is set for chamfers and split lines,
+  but not for fillets, patterns, sketches and extrusions. One of the bits `8e` is set for
+  many cuts, but never for a boss. A boss can have bit `40` without them, a cut cannot.
+  The low 9 bits of a `moICE_c`, which can be both, are always `140` for a boss or `1ca`
+  for a cut. The highest bit is never set for a `moBaseBody_c`.
+- Cosmetic threads always have the flag 0x100 behind the number of the operation.
+- Extrusions and revolutions with several inputs that are all stored elsewhere have ends.
+  Library features have such inputs, but no ends.
+- Split lines and mirrored bodies have no distance as a dimension.
 - The flag 0x200 tells `moFoldUpDownSketchFolder_c` from the bends next to it.
 - The end of a folder has a general class like `moFtrFolder_c`.
 - A fillet has a radius as its dimension, a chamfer never has one. Only holes of the

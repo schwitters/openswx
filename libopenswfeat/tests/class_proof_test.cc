@@ -110,6 +110,9 @@ TEST(ClassProofTest, OnlyThreadsHaveTheirData) {
   ThreadWriter in;
   Declare(in, "moExtrusion_c", kThread, kThread);
   in.Feature(kThread, 40, "Last");
+  // The flag 0x100 that all threads have.
+  constexpr std::size_t kFlagsBeforeEnd = 10;
+  in.out[in.out.size() - kFlagsBeforeEnd + 1] = 1;
   in.Thread({});
   EXPECT_EQ(ReadLast(in.out), (Found{kThread, {}}));
 }
@@ -245,6 +248,8 @@ struct StoredHeader {
   std::vector<std::optional<uint16_t>> inputs;
   uint32_t operation = 300;
   uint32_t flags = 0;
+  /// Those directly behind the name.
+  uint32_t state_flags = 0;
   std::string name = "Any";
   bool is_folder_end = false;
   /// The classes of its dimensions.
@@ -270,7 +275,9 @@ Names Prove(const StoredHeader& header,
   in.Tag(kNameTag);
   feature.name_text = in.out.size();
   AppendText(in.out, header.name);
-  AppendZeros(in.out, 16);
+  AppendZeros(in.out, 4);
+  AppendU32(in.out, header.state_flags);
+  AppendZeros(in.out, 8);
   AppendText(in.out, "");
   AppendZeros(in.out, 6);
   AppendU16(in.out, static_cast<uint16_t>(header.inputs.size()));
@@ -311,20 +318,66 @@ Names Prove(const StoredHeader& header,
 }
 
 TEST(ClassProofTest, OnlyFeaturesOfSketchesHaveInputs) {
-  EXPECT_EQ(Prove({}, {"moCut_c", "Chamfer_c"}), (Names{"Chamfer_c"}));
+  EXPECT_EQ(Prove({.state_flags = 1}, {"moCut_c", "Chamfer_c"}),
+            (Names{"Chamfer_c"}));
   EXPECT_EQ(Prove({.inputs = {7}}, {"moCut_c", "moUiBend_c"}),
             (Names{"moCut_c"}));
   EXPECT_EQ(Prove({.inputs = {7, std::nullopt}}, {"moHoleWzd_c", "Fillet_c"}),
             (Names{"moHoleWzd_c"}));
   // Both can have them.
-  EXPECT_EQ(Prove({.inputs = {7}}, {"moCut_c", "Chamfer_c"}),
-            (Names{"Chamfer_c", "moCut_c"}));
+  EXPECT_EQ(Prove({.inputs = {7}}, {"moCut_c", "moPLine_c"}),
+            (Names{"moPLine_c", "moCut_c"}));
+}
+
+TEST(ClassProofTest, FlagsTellChamfersFromFillets) {
+  const std::vector<std::string_view> edges{"Chamfer_c", "Fillet_c"};
+  EXPECT_EQ(Prove({.state_flags = 0xc0000001}, edges), (Names{"Chamfer_c"}));
+  EXPECT_EQ(Prove({.state_flags = 0xc0000000}, edges), (Names{"Fillet_c"}));
+}
+
+TEST(ClassProofTest, FlagsTellBossesFromCuts) {
+  const auto prove = [](uint32_t flags,
+                        const std::vector<std::string_view>& names) {
+    return Prove({.inputs = {7}, .state_flags = flags}, names);
+  };
+  const std::vector<std::string_view> both{"moBoss_c", "moCut_c"};
+  for (const uint32_t flags : {0x4U, 0xaU, 0x8aU, 0xcaU, 0x1caU, 0x201caU})
+    EXPECT_EQ(prove(flags, both), (Names{"moCut_c"})) << flags;
+  for (const uint32_t flags : {0x40U, 0x140U})
+    EXPECT_EQ(prove(flags, both), (Names{"moBoss_c"})) << flags;
+  EXPECT_EQ(prove(0, both), Names(both.begin(), both.end()));
+
+  // This class can be a boss or a cut.
+  const std::vector<std::string_view> newer{"moCut_c", "moICE_c"};
+  EXPECT_EQ(prove(0x140, newer), (Names{"moICE_c"}));
+  EXPECT_EQ(prove(0xca, newer), (Names{"moCut_c"}));
+  EXPECT_EQ(prove(0x201ca, newer), Names(newer.begin(), newer.end()));
+}
+
+TEST(ClassProofTest, FlagsTellImportedSurfacesAndThreads) {
+  const std::vector<std::string_view> bodies{"moBaseBody_c", "moRefSurface_c"};
+  EXPECT_EQ(Prove({.state_flags = 0xc0000000}, bodies),
+            (Names{"moRefSurface_c"}));
+  EXPECT_EQ(Prove({.state_flags = 0x40000000}, bodies),
+            Names(bodies.begin(), bodies.end()));
+  const std::vector<std::string_view> names{"moBaseBody_c",
+                                            "moCosmeticThread_c"};
+  EXPECT_EQ(Prove({}, names), (Names{"moBaseBody_c"}));
+  EXPECT_EQ(Prove({.flags = 0x100}, names), Names(names.begin(), names.end()));
+}
+
+TEST(ClassProofTest, CutsWithSeveralInputsHaveEnds) {
+  const std::vector<std::string_view> names{"moLibraryFeature_c", "moRevCut_c"};
+  EXPECT_EQ(Prove({.inputs = {7, 8}}, names), (Names{"moLibraryFeature_c"}));
+  for (const auto& header :
+       {StoredHeader{.inputs = {7}}, StoredHeader{.inputs = {7, {}}}})
+    EXPECT_EQ(Prove(header, names), Names(names.begin(), names.end()));
 }
 
 TEST(ClassProofTest, HolesHaveSeveralInputs) {
   const std::vector<std::string_view> names{"moCut_c", "moHoleWzd_c"};
   EXPECT_EQ(Prove({.inputs = {7}}, names), (Names{"moCut_c"}));
-  EXPECT_EQ(Prove({.inputs = {7, 8}}, names),
+  EXPECT_EQ(Prove({.inputs = {7, std::nullopt}}, names),
             Names(names.begin(), names.end()));
 }
 
@@ -366,11 +419,16 @@ TEST(ClassProofTest, DimensionsTellTheClass) {
   const std::string kCount = "moNumberDim_c";
   const std::vector<std::string_view> edges{"Chamfer_c", "Fillet_c"};
   EXPECT_EQ(Prove({.dimensions = {kRadius}}, edges), (Names{"Fillet_c"}));
-  EXPECT_EQ(Prove({.dimensions = {kLength}}, edges), (Names{"Chamfer_c"}));
+  const std::vector<std::string_view> holes{"Fillet_c", "moFold_c"};
+  EXPECT_EQ(Prove({.dimensions = {kLength}}, holes), (Names{"moFold_c"}));
   // It can be a radius or a diameter.
-  EXPECT_EQ(Prove({.dimensions = {"ThreeDRadialOrDiameterDim_c"}}, edges),
-            Names(edges.begin(), edges.end()));
-  EXPECT_EQ(Prove({}, edges), Names(edges.begin(), edges.end()));
+  EXPECT_EQ(Prove({.dimensions = {"ThreeDRadialOrDiameterDim_c"}}, holes),
+            Names(holes.begin(), holes.end()));
+  EXPECT_EQ(Prove({}, holes), Names(holes.begin(), holes.end()));
+  for (const std::string_view other : {"moMirrorSolid_c", "moPLine_c"})
+    EXPECT_EQ(Prove({.state_flags = 1, .dimensions = {kLength}},
+                    {"Chamfer_c", other}),
+              (Names{"Chamfer_c"}));
   EXPECT_EQ(Prove({.dimensions = {kCount}}, {"Chamfer_c", "moLPattern_c"}),
             (Names{"moLPattern_c"}));
   EXPECT_EQ(Prove({}, {"moSheetMetal_c", "moUiBend_c"}), (Names{"moUiBend_c"}));
