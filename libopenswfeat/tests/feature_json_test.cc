@@ -767,6 +767,31 @@ TEST(FeatureJsonTest, WritesWraps) {
   EXPECT_EQ(written["faces"][0]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesFormTools) {
+  Feature feature;
+  auto& tool = feature.form_tool.emplace();
+  tool.file_name = "louver.sldprt";
+  EXPECT_EQ(PatternJson(feature)["form_tool"]["settings"], nullptr);
+  auto& settings = tool.settings.emplace();
+  settings.configuration = "Small";
+  settings.angle = 0.5;
+  settings.pick_point = {1, 2, 3};
+  Json written = PatternJson(feature)["form_tool"];
+  EXPECT_EQ(written["file_name"], "louver.sldprt");
+  EXPECT_EQ(written["settings"]["configuration"], "Small");
+  EXPECT_EQ(written["settings"]["angle"], 0.5);
+  EXPECT_EQ(written["settings"]["pick_point"], Json::array({1, 2, 3}));
+  EXPECT_EQ(written["settings"]["display"], nullptr);
+  EXPECT_EQ(written["settings"]["is_linked"], nullptr);
+  settings.display = {.punch = true, .profile = false, .center = true};
+  settings.is_linked = false;
+  written = PatternJson(feature)["form_tool"]["settings"];
+  EXPECT_EQ(written["display"]["punch"], true);
+  EXPECT_EQ(written["display"]["profile"], false);
+  EXPECT_EQ(written["display"]["center"], true);
+  EXPECT_EQ(written["is_linked"], false);
+}
+
 TEST(FeatureJsonTest, WritesHelices) {
   Feature feature;
   feature.helix = {.definition = openswfeat::HelixDefinition::kSpiral,

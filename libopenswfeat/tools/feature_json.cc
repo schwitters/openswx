@@ -23,6 +23,8 @@ constexpr int kFormatVersion = 1;
 
 // The templates below need the declarations.
 Json ToJson(const openswfeat::Point& p);
+Json ToJson(const openswfeat::FormToolDisplay& display);
+Json ToJson(const openswfeat::FormToolSettings& settings);
 Json ToJson(const openswfeat::Tolerance& tolerance);
 Json ToJson(const openswfeat::Dimension& dimension);
 Json ToJson(const openswfeat::LimitReference& reference);
@@ -631,6 +633,26 @@ Json ToJson(const openswfeat::CrossBreak& cross) {
           {"face", ToJson(cross.face)}};
 }
 
+Json ToJson(const openswfeat::FormToolDisplay& display) {
+  return {{"punch", display.punch},
+          {"profile", display.profile},
+          {"center", display.center}};
+}
+
+Json ToJson(const openswfeat::FormToolSettings& settings) {
+  return {
+      {"configuration", settings.configuration},
+      {"angle", settings.angle},
+      {"pick_point", ToJson(settings.pick_point)},
+      {"display", OptionalToJson(settings.display)},
+      {"is_linked", settings.is_linked ? Json(*settings.is_linked) : Json()}};
+}
+
+Json ToJson(const openswfeat::FormTool& tool) {
+  return {{"file_name", tool.file_name},
+          {"settings", OptionalToJson(tool.settings)}};
+}
+
 Json ToJson(const openswfeat::Wrap& wrap) {
   return {{"type", ToString(wrap.type)},
           {"thickness", wrap.thickness},
@@ -1092,6 +1114,7 @@ Json ToJson(const Feature& feature) {
   if (feature.helix) json["helix"] = ToJson(*feature.helix);
   if (feature.point_curve) json["point_curve"] = ToJson(*feature.point_curve);
   if (feature.wrap) json["wrap"] = ToJson(*feature.wrap);
+  if (feature.form_tool) json["form_tool"] = ToJson(*feature.form_tool);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
   if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);

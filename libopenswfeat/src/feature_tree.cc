@@ -278,6 +278,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->incomplete_wraps > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteWraps, configuration.index});
+  if (stream->incomplete_form_tools > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteFormTools, configuration.index});
   if (stream->incomplete_sweeps > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteSweeps, configuration.index});
@@ -423,6 +426,8 @@ const char* ToString(SketchRole role) noexcept {
       return "path";
     case SketchRole::kBendLines:
       return "bend lines";
+    case SketchRole::kOrientation:
+      return "orientation";
     case SketchRole::kCenterLine:
       return "center line";
     case SketchRole::kGuide:
@@ -492,6 +497,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "unreadable curves through points";
     case LimitationCode::kIncompleteWraps:
       return "wrapped sketches without sketch, faces or direction";
+    case LimitationCode::kIncompleteFormTools:
+      return "form tools without file, settings or sketches";
     case LimitationCode::kIncompleteSweeps:
       return "sweeps or lofts without options, sizes or path";
     case LimitationCode::kIncompleteSimpleHoles:

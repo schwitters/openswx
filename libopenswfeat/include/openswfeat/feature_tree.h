@@ -25,6 +25,7 @@
 #include "openswfeat/feature_bodies.h"
 #include "openswfeat/feature_id.h"
 #include "openswfeat/fillet.h"
+#include "openswfeat/form_tool.h"
 #include "openswfeat/helix.h"
 #include "openswfeat/hole.h"
 #include "openswfeat/loft.h"
@@ -178,6 +179,11 @@ struct Feature {
   /// cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteWraps, also if only some values are missing.
   std::optional<Wrap> wrap;
+  /// A form tool that is pressed into sheet metal. Absent for other features,
+  /// and if the name of its file is not certain. The latter is reported as
+  /// LimitationCode::kIncompleteFormTools, also if only some values are
+  /// missing.
+  std::optional<FormTool> form_tool;
   /// The options of a sweep or a loft. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
@@ -326,6 +332,9 @@ enum class LimitationCode {
   /// The sketches, faces or directions of some wrapped sketches of a
   /// configuration are not certain.
   kIncompleteWraps,
+  /// The files, settings or sketches of some form tools of a configuration are
+  /// not certain.
+  kIncompleteFormTools,
   /// The options, the sizes or the path of some sweeps, or the options or sizes
   /// of some lofts of a configuration are not certain.
   kIncompleteSweeps,

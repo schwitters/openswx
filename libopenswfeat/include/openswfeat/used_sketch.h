@@ -17,7 +17,7 @@ enum class SketchRole {
   /// a simple hole. For an edge flange or a hem the outline of each bend.
   kProfile,
   /// The points where the hole wizard has placed holes, or where a sketch
-  /// pattern repeats features.
+  /// pattern repeats features, or where form tools are.
   kPosition,
   /// What a sweep follows. This can also be a curve such as a helix.
   kPath,
@@ -28,6 +28,9 @@ enum class SketchRole {
   kCenterLine,
   /// The lines at which a sketched bend is.
   kBendLines,
+  /// How a form tool is turned. Without a sketch for the position, it is also
+  /// where the tool is.
+  kOrientation,
 };
 
 [[nodiscard]] const char* ToString(SketchRole role) noexcept;
@@ -36,7 +39,8 @@ struct UsedSketch {
   SketchRole role = SketchRole::kProfile;
   FeatureId id;
   /// Position in ConfigurationFeatures::features. The sketches of
-  /// holes, edge flanges and hems are behind the feature, others in front.
+  /// holes, form tools, edge flanges and hems are behind the feature, others in
+  /// front.
   std::size_t index = 0;
   bool operator==(const UsedSketch&) const = default;
 };

@@ -32,6 +32,7 @@
 #include "face_reader.h"
 #include "feature_numbers.h"
 #include "fillet_stream.h"
+#include "form_tool_stream.h"
 #include "helix_stream.h"
 #include "hole_stream.h"
 #include "object_search.h"
@@ -77,6 +78,7 @@ constexpr std::string_view kRipClass = "moRip_c";
 constexpr std::string_view kCornerBreakClass = "moBreakCornerFeat_c";
 constexpr std::string_view kCrossBreakClass = "moCrossBreak_c";
 constexpr std::string_view kWrapClass = "moEmboss_c";
+constexpr std::string_view kFormToolClass = "moFormToolInstance_c";
 constexpr std::string_view kSketchPatternClass = "moSketchPattern_c";
 constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
@@ -2466,6 +2468,61 @@ void ReadWraps(std::span<const uint8_t> data, const StreamClasses& classes,
       }));
 }
 
+// The sketches of a form tool are inside. The last one tells how the tool is
+// turned. In newer files, one with the positions is in front of it.
+//
+// @param position Of the form tool in `stored`.
+std::vector<UsedSketch> FindFormToolSketches(
+    const StoredFormTool& tool, const std::vector<StoredFeature>& stored,
+    const std::vector<Feature>& features, std::size_t position) {
+  constexpr std::size_t kMaxSketches = 2;
+  std::vector<UsedSketch> sketches;
+  for (std::size_t i = position + 1;
+       i < stored.size() && stored[i].begin < tool.at; ++i) {
+    const std::size_t index = stored[i].feature_index;
+    if (features[index].class_name != kSketchClass) return {};
+    sketches.push_back({SketchRole::kPosition, features[index].id, index});
+  }
+  if (sketches.empty() || sketches.size() > kMaxSketches) return {};
+  sketches.back().role = SketchRole::kOrientation;
+  return sketches;
+}
+
+// Reads the form tools. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadFormTools(std::span<const uint8_t> data,
+                   const std::vector<StoredFeature>& stored,
+                   FeatureStream& result) {
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (feature.class_name != kFormToolClass) continue;
+    const auto found = ReadWithOwnSketches(
+        stored, result.features, data.size(), i, [&](std::size_t end) {
+          return ReadFormTool(data, stored[i].name_text, end);
+        });
+    const auto tool = found ? std::optional(found->tool) : std::nullopt;
+    auto sketches =
+        found ? FindFormToolSketches(*found, stored, result.features, i)
+              : std::vector<UsedSketch>{};
+    if (read.insert(index).second) {
+      feature.form_tool = tool;
+      feature.sketches = std::move(sketches);
+      continue;
+    }
+    if (feature.form_tool != tool) feature.form_tool.reset();
+    if (feature.sketches != sketches) feature.sketches.clear();
+  }
+  result.incomplete_form_tools = static_cast<std::size_t>(
+      std::ranges::count_if(read, [&](std::size_t index) {
+        const auto& feature = result.features[index];
+        return !feature.form_tool || !IsComplete(*feature.form_tool) ||
+               feature.sketches.empty();
+      }));
+}
+
 bool IsSweepClass(std::string_view name) {
   return name == "moSweep_c" || name == "moSweepCut_c";
 }
@@ -2536,6 +2593,50 @@ void ReadSweeps(std::span<const uint8_t> data, const FaceReader& faces,
       std::ranges::count_if(result.features, LacksSweepOptions));
 }
 
+// Form tools contain the document of the tool with all of its features. They do
+// not belong to the part, but can have the names and numbers of its features.
+std::vector<ByteRange> FindToolDocuments(std::span<const uint8_t> data,
+                                         const std::vector<Node>& nodes) {
+  std::vector<std::size_t> tools;
+  for (const auto& node : nodes)
+    if (node.feature.class_name == kFormToolClass)
+      tools.push_back(node.feature.source_offset);
+  std::vector<ByteRange> documents;
+  for (std::size_t i = 0; i < tools.size(); ++i) {
+    const std::size_t end = i + 1 < tools.size() ? tools[i + 1] : data.size();
+    const auto tool = ReadFormTool(data, tools[i], end);
+    if (tool && tool->document) documents.push_back(*tool->document);
+  }
+  return documents;
+}
+
+void RemoveObjectsInside(const std::vector<ByteRange>& ranges,
+                         NamedObjects& named) {
+  const auto is_inside = [&](const auto& object) {
+    return std::ranges::any_of(ranges, [&](const ByteRange& range) {
+      return object.object.begin >= range.begin &&
+             object.object.begin < range.end;
+    });
+  };
+  std::erase_if(named.features, is_inside);
+  std::erase_if(named.parameters, is_inside);
+}
+
+// All positions stay the same. Zeros could be read as values, but no number,
+// text or object consists only of these bytes.
+//
+// @return A copy without the contents of the ranges.
+std::vector<uint8_t> Blank(std::span<const uint8_t> data,
+                           const std::vector<ByteRange>& ranges) {
+  constexpr uint8_t kBlank = 0xff;
+  std::vector<uint8_t> result(data.begin(), data.end());
+  for (const auto& range : ranges)
+    std::ranges::fill(
+        std::span(result).subspan(range.begin, range.end - range.begin),
+        kBlank);
+  return result;
+}
+
 }  // namespace
 
 std::optional<NamedStream> ReadNamedStream(std::span<const uint8_t> data) {
@@ -2575,6 +2676,12 @@ std::optional<FeatureStream> ReadFeatureStream(
   const auto feature_classes = classifier.List();
   for (std::size_t i = 0; i < nodes.size(); ++i)
     SetClass(nodes[i], feature_classes[i].names);
+  std::vector<uint8_t> without_tools;
+  if (const auto tools = FindToolDocuments(data, nodes); !tools.empty()) {
+    RemoveObjectsInside(tools, named);
+    without_tools = Blank(data, tools);
+    data = without_tools;
+  }
 
   FeatureStream result;
   // Parts do not have it.
@@ -2667,6 +2774,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadHelices(data, stream_classes, named.parameters, stored, result);
   ReadPointCurves(data, faces, stored, result);
   ReadWraps(data, stream_classes, faces, stored, result);
+  ReadFormTools(data, stored, result);
   ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);

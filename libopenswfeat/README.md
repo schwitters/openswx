@@ -87,6 +87,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Rips | Read: the edges with the direction of each, and the gap. Which wall becomes shorter is not told. See [Sheet metal](#sheet-metal) |
 | Broken corners and cross breaks | Read: fillet or chamfer, the size, and the selected edges and faces. For a corner trim the corners and their relief instead. For a cross break the angle, the radius, the direction and the face. Not read is whether the relief is centred on the bend lines. See [Sheet metal](#sheet-metal) |
 | Wrapped sketches | Read: the type, the thickness, the direction, the method, the faces and the pull direction. The sketch has the role `profile`. See [Wraps](#wraps) |
+| Form tools | Read: the name of the file, the configuration, the angle, the link, and what the flat pattern shows if the feature tells it. The places are the points of the sketch with the role `position`. Settings of older files are absent and reported, and the direction is not read. See [Form tools](#form-tools) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -545,7 +546,8 @@ In the 13032 cases in which the number alone tells the sketch and the one in fro
 it is always that one. Edge flanges and hems have one sketch for each of their bends
 inside, in front of the bends or behind them. Holes have their sketches inside, too. A
 hole wizard hole first has the one with its positions and then the one with its section.
-Its cosmetic threads can be in between.
+Its cosmetic threads can be in between. [Form tools](#form-tools) have theirs inside as
+well.
 
 The result was compared with the XML summary, which names the sketches of some features.
 
@@ -1162,6 +1164,47 @@ stored inside, behind the sketch:
 All 7 wraps of other files have these contents. The values agree with the API of
 SolidWorks 2025 for 6 synthetic wraps in `verification/wraps-and-corners-001` of the test
 data. The API does not tell the method, which agrees with what the wraps were made with.
+
+## Form tools
+
+A form tool (`moFormToolInstance_c`) has its sketches inside, directly behind its name:
+in newer files one with the positions, whose plane is on the face, and then one that
+tells how the tool is turned. Older files can have only the second one. Behind the
+sketches is a copy of the document of the tool (`moFormTool_c`) with its own features.
+This copy has the name of the file in these fields:
+
+| Contents | Meaning |
+| --- | --- |
+| u16 zero, u32, two tags | Not known |
+| Text | Path of the file. Only the name is returned, as the folders can have private names |
+| Tag, text | The name again, without folder and extension |
+
+The settings are behind this copy:
+
+| Contents | Meaning |
+| --- | --- |
+| Text | Configuration of the tool |
+| i32, 12 zeros, empty text | 0 for a linked tool, -1 for others |
+| i32 | The feature has its own display settings |
+| 3 i32, 12 zeros | The flat pattern shows the punch, the profile and the centre |
+| 3 f64 | Where the user has clicked. This is not the place if the sketch was changed later |
+| f64, 4 zeros | Angle, which is also a dimension of the second sketch |
+| u16 | Not known |
+| i32, i32 two | It is linked to the file |
+
+The features of the tool are between the name of its file and these settings. They are not
+returned, as they do not belong to the part. They can even have the same name and number
+as one of its features.
+
+Truth values are 1 or -1. Without its own display settings the three values have no
+effect and are not returned. The values agree with the API of SolidWorks 2025 for 13
+synthetic parts in `verification/form-tools-001` of the test data, one of them linked. In
+these parts, the bodies have the shape of the tool at the points of the first sketch. Of
+two other files, the older one has no name of the configuration and only 2 zeros instead
+of 12. Its point and angle are zero although the tool is elsewhere, so its settings are
+reported as missing. The transform in front of `moFormTool_c` can differ from the place of the tool.
+Not read is the direction: reversing it with the API changed neither the fields nor the
+bodies.
 
 ## Scales
 

@@ -52,6 +52,7 @@ add_library(openswfeat STATIC
   src/reference_stream.cc
   src/revolution_stream.cc
   src/sheet_metal_stream.cc
+  src/form_tool_stream.cc
   src/helix_stream.cc
   src/point_curve_stream.cc
   src/scale_stream.cc
@@ -151,6 +152,7 @@ if(BUILD_TESTING)
     tests/reference_geometry_test.cc
     tests/revolution_test.cc
     tests/sheet_metal_test.cc
+    tests/form_tool_test.cc
     tests/helix_test.cc
     tests/point_curve_test.cc
     tests/scale_test.cc

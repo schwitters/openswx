@@ -795,6 +795,26 @@ void PrintCrossBreak(const Feature& feature,
   PrintParent(feature, "broken face", cross.face);
 }
 
+void PrintFormTool(const Feature& feature) {
+  if (!feature.form_tool) return;
+  const auto& tool = *feature.form_tool;
+  std::cout << "form tool\t" << feature.id.value << "\t" << tool.file_name;
+  if (const auto& settings = tool.settings) {
+    std::cout << "\t" << settings->configuration << "\tangle "
+              << settings->angle << "\t"
+              << (!settings->is_linked   ? "unknown link"
+                  : *settings->is_linked ? "linked"
+                                         : "not linked");
+    if (const auto& display = settings->display)
+      std::cout << "\tshows" << (display->punch ? " punch" : "")
+                << (display->profile ? " profile" : "")
+                << (display->center ? " center" : "");
+  } else {
+    std::cout << "\tunknown settings";
+  }
+  std::cout << "\n";
+}
+
 void PrintWrap(const Feature& feature) {
   if (!feature.wrap) return;
   const auto& wrap = *feature.wrap;
@@ -1249,6 +1269,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteHelices ||
          code == LimitationCode::kUnreadablePointCurves ||
          code == LimitationCode::kIncompleteWraps ||
+         code == LimitationCode::kIncompleteFormTools ||
          code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
@@ -1305,6 +1326,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintHelix(feature);
     PrintPointCurve(feature);
     PrintWrap(feature);
+    PrintFormTool(feature);
     PrintSweep(feature);
     PrintLoft(feature);
     PrintCombineBodies(feature);
