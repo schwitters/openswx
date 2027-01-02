@@ -41,6 +41,7 @@
 #include "openswfeat/sweep.h"
 #include "openswfeat/thread.h"
 #include "openswfeat/used_sketch.h"
+#include "openswfeat/wrap.h"
 #include "openswx/container.h"
 #include "openswx/document.h"
 
@@ -155,6 +156,8 @@ struct Feature {
   std::optional<FlatPattern> flat_pattern;
   std::optional<ClosedCorner> closed_corner;
   std::optional<Rip> rip;
+  std::optional<CornerBreak> corner_break;
+  std::optional<CrossBreak> cross_break;
   /// The walls of a shell and the faces that it removes. Absent for other
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
@@ -170,6 +173,10 @@ struct Feature {
   /// and if its points or its coordinate system are not certain. The latter is
   /// reported as LimitationCode::kUnreadablePointCurves.
   std::optional<PointCurve> point_curve;
+  /// A sketch that is wrapped onto faces. Absent for other features, and if it
+  /// cannot be read for certain. The latter is reported as
+  /// LimitationCode::kIncompleteWraps, also if only some values are missing.
+  std::optional<Wrap> wrap;
   /// The options of a sweep or a loft. Each is absent for other features, and
   /// if it cannot be read for certain. The latter is reported as
   /// LimitationCode::kIncompleteSweeps, also if only some values are missing.
@@ -315,6 +322,9 @@ enum class LimitationCode {
   /// The points or the coordinate systems of some curves through points of a
   /// configuration are not certain.
   kUnreadablePointCurves,
+  /// The sketches, faces or directions of some wrapped sketches of a
+  /// configuration are not certain.
+  kIncompleteWraps,
   /// The options, the sizes or the path of some sweeps, or the options or sizes
   /// of some lofts of a configuration are not certain.
   kIncompleteSweeps,

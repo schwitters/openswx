@@ -57,6 +57,8 @@ add_library(openswfeat STATIC
   src/scale_stream.cc
   src/closed_corner_stream.cc
   src/rip_stream.cc
+  src/corner_break_stream.cc
+  src/wrap_stream.cc
   src/shell_stream.cc
   src/simple_hole.cc
   src/sketch_curve_stream.cc
@@ -152,6 +154,8 @@ if(BUILD_TESTING)
     tests/scale_test.cc
     tests/closed_corner_test.cc
     tests/rip_test.cc
+    tests/corner_break_test.cc
+    tests/wrap_test.cc
     tests/shell_test.cc
     tests/simple_hole_test.cc
     tests/sketch_curve_test.cc

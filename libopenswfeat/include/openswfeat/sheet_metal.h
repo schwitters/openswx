@@ -277,6 +277,45 @@ struct Rip {
   bool operator==(const Rip&) const = default;
 };
 
+enum class CornerBreakType { kFillet, kChamfer };
+
+/// What is cut out where the bends of a trimmed corner meet. The size is a
+/// diameter, a side length or a radius, in this order.
+enum class CornerTrimRelief { kCircular, kSquare, kBendWaist };
+
+/// Trims the corners between bends of the flat sheet.
+struct CornerTrim {
+  bool only_internal = false;
+  CornerTrimRelief relief = CornerTrimRelief::kCircular;
+  double relief_size = 0;
+  /// The edges at the corners. There is at least one.
+  std::vector<ParentReference> corners;
+  bool operator==(const CornerTrim&) const = default;
+};
+
+/// Rounds or chamfers the corners of a sheet.
+struct CornerBreak {
+  /// Absent if it is not certain.
+  std::optional<CornerBreakType> type;
+  /// Radius of the fillets or length of the chamfers.
+  double size = 0;
+  /// The selected edges and faces. A face stands for all of its corners. Empty
+  /// if the feature trims corners.
+  std::vector<ParentReference> entities;
+  std::optional<CornerTrim> trim;
+  bool operator==(const CornerBreak&) const = default;
+};
+
+/// Creases along the diagonals of a face that make it stiffer. They do not
+/// change the body.
+struct CrossBreak {
+  double angle = 0;
+  double radius = 0;
+  bool is_reversed = false;
+  ParentReference face;
+  bool operator==(const CrossBreak&) const = default;
+};
+
 /// Whether everything that a feature of this kind has could be read.
 [[nodiscard]] bool IsComplete(const SheetMetalParameters& parameters);
 [[nodiscard]] bool IsComplete(const EdgeFlange& flange);
@@ -287,6 +326,8 @@ struct Rip {
 [[nodiscard]] bool IsComplete(const FlatPattern& pattern);
 [[nodiscard]] bool IsComplete(const ClosedCorner& corner);
 [[nodiscard]] bool IsComplete(const Rip& rip);
+[[nodiscard]] bool IsComplete(const CornerBreak& corners);
+[[nodiscard]] bool IsComplete(const CrossBreak& cross);
 
 [[nodiscard]] const char* ToString(BendAllowanceType type) noexcept;
 [[nodiscard]] const char* ToString(BendReliefType type) noexcept;
@@ -297,6 +338,8 @@ struct Rip {
 [[nodiscard]] const char* ToString(HemType type) noexcept;
 [[nodiscard]] const char* ToString(ClosedCornerType type) noexcept;
 [[nodiscard]] const char* ToString(RipDirection direction) noexcept;
+[[nodiscard]] const char* ToString(CornerBreakType type) noexcept;
+[[nodiscard]] const char* ToString(CornerTrimRelief relief) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_SHEET_METAL_H_

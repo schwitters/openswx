@@ -85,6 +85,8 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Curves through points | Read: the points and the coordinate system that they are in. The path of the file is left out. See [Curves through points](#curves-through-points) |
 | Closed corners | Read: the type, the gap, the ratio, whether the bend region is open, and the faces that are extended, with those that they are extended to if the file has them. Whether the bend region is open is absent and reported for a few. See [Sheet metal](#sheet-metal) |
 | Rips | Read: the edges with the direction of each, and the gap. Which wall becomes shorter is not told. See [Sheet metal](#sheet-metal) |
+| Broken corners and cross breaks | Read: fillet or chamfer, the size, and the selected edges and faces. For a corner trim the corners and their relief instead. For a cross break the angle, the radius, the direction and the face. Not read is whether the relief is centred on the bend lines. See [Sheet metal](#sheet-metal) |
+| Wrapped sketches | Read: the type, the thickness, the direction, the method, the faces and the pull direction. The sketch has the role `profile`. See [Wraps](#wraps) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -1022,6 +1024,33 @@ Directly behind the last one are an object, u16 one, u16 and the gap (f64). All 
 other files have these contents. The values agree with the API of SolidWorks 2025 for 4
 synthetic rips in `verification/rips-001` of the test data.
 
+Broken corners (`moBreakCornerFeat_c`) have:
+
+| Contents | Meaning |
+| --- | --- |
+| Object, u16, references | Number of the selected faces, and the faces |
+| Object, u16, references | The same for the edges |
+| u32 | Type: 1 fillet, 2 chamfer. One file has 0, which is a fillet: the faces of the feature are cylinders with this radius |
+| f64, dimension | Size |
+
+Both lists are empty if the feature trims corners of the flat sheet. Then follow:
+
+| Contents | Meaning |
+| --- | --- |
+| u32 | Only internal corners |
+| Object, u16, references | Number of the corners, and an edge at each of them |
+| u32 | Relief: 0 circular, 1 square. 2 is a bend waist by the API, but no file has it |
+| f64, dimension | Size of the relief |
+
+A cross break (`moCrossBreak_c`) has the reference to its face behind its sketch, the
+number of the sketch and an object `moCrossBreakData_c`. This has u32 one, the angle (f64),
+the radius (f64), an empty text and a u32 that is one if it is reversed.
+
+All 3 features with broken corners and the only cross break of other files have these
+contents. The values agree with the API of SolidWorks 2025 for 6 and 3 synthetic features
+in `verification/wraps-and-corners-001` of the test data. The API does not tell the relief
+and the edges of trimmed corners. The relief agrees with what the features were made with.
+
 ## Shells
 
 A shell (`moShell_c`) has these contents behind its name:
@@ -1085,6 +1114,27 @@ turned like it. The body can be from before a change of the coordinate system. T
 of 3 synthetic curves in `verification/rips-001` of the test data agree with the API of
 SolidWorks 2025. None of them has a coordinate system, as the API does not set one. The
 path is not returned, as it can have private names.
+
+## Wraps
+
+A wrapped sketch (`moEmboss_c`) has these contents behind its name or, if its sketch is
+stored inside, behind the sketch:
+
+| Contents | Meaning |
+| --- | --- |
+| Number of an object | The sketch. It counts the objects of the stream like those of [patterns](#patterns-and-mirrors) |
+| u32 one, f64 | Thickness |
+| u8 | Type: 0 emboss, 1 deboss, 2 scribe |
+| 5 zeros, u16 zero or a reference | Pull direction |
+| u16 zero or a dimension | The thickness. A scribe has none |
+| u32, 8 zeros | It is reversed |
+| u32, references | Number of faces, and the faces |
+| u32, 10 zeros | Version, or zero in older files |
+| u32, u32 | Method: 0 analytical, 1 spline surface. Accuracy of the mesh |
+
+All 7 wraps of other files have these contents. The values agree with the API of
+SolidWorks 2025 for 6 synthetic wraps in `verification/wraps-and-corners-001` of the test
+data. The API does not tell the method, which agrees with what the wraps were made with.
 
 ## Scales
 

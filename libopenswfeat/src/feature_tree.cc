@@ -274,6 +274,9 @@ void ReadFeatures(const openswx::ContainerInspection& inspection,
   if (stream->unreadable_point_curves > 0)
     limitations.push_back(
         {LimitationCode::kUnreadablePointCurves, configuration.index});
+  if (stream->incomplete_wraps > 0)
+    limitations.push_back(
+        {LimitationCode::kIncompleteWraps, configuration.index});
   if (stream->incomplete_sweeps > 0)
     limitations.push_back(
         {LimitationCode::kIncompleteSweeps, configuration.index});
@@ -486,6 +489,8 @@ const char* ToString(LimitationCode code) noexcept {
       return "incomplete helices";
     case LimitationCode::kUnreadablePointCurves:
       return "unreadable curves through points";
+    case LimitationCode::kIncompleteWraps:
+      return "wrapped sketches without sketch, faces or direction";
     case LimitationCode::kIncompleteSweeps:
       return "sweeps or lofts without options, sizes or path";
     case LimitationCode::kIncompleteSimpleHoles:

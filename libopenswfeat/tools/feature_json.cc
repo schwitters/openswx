@@ -30,6 +30,7 @@ Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
 Json ToJson(const openswfeat::RippedEdge& ripped);
+Json ToJson(const openswfeat::CornerTrim& trim);
 Json ToJson(const openswfeat::ParentReference& parent);
 Json ToJson(const openswfeat::LoftEnd& end);
 Json ToJson(const openswfeat::EdgeSelection& selection);
@@ -596,6 +597,36 @@ Json ToJson(const openswfeat::ClosedCorner& corner) {
           {"matched_faces", ListToJson(corner.matched_faces)}};
 }
 
+Json ToJson(const openswfeat::CornerTrim& trim) {
+  return {{"only_internal", trim.only_internal},
+          {"relief", ToString(trim.relief)},
+          {"relief_size", trim.relief_size},
+          {"corners", ListToJson(trim.corners)}};
+}
+
+Json ToJson(const openswfeat::CornerBreak& corners) {
+  return {{"type", corners.type ? Json(ToString(*corners.type)) : Json()},
+          {"size", corners.size},
+          {"entities", ListToJson(corners.entities)},
+          {"trim", OptionalToJson(corners.trim)}};
+}
+
+Json ToJson(const openswfeat::CrossBreak& cross) {
+  return {{"angle", cross.angle},
+          {"radius", cross.radius},
+          {"is_reversed", cross.is_reversed},
+          {"face", ToJson(cross.face)}};
+}
+
+Json ToJson(const openswfeat::Wrap& wrap) {
+  return {{"type", ToString(wrap.type)},
+          {"thickness", wrap.thickness},
+          {"is_reversed", wrap.is_reversed ? Json(*wrap.is_reversed) : Json()},
+          {"method", wrap.method ? Json(ToString(*wrap.method)) : Json()},
+          {"faces", ListToJson(wrap.faces)},
+          {"pull_direction", OptionalToJson(wrap.pull_direction)}};
+}
+
 Json ToJson(const openswfeat::ShellWall& wall) {
   return {{"face", ToJson(wall.face)}, {"thickness", wall.thickness}};
 }
@@ -1038,10 +1069,14 @@ Json ToJson(const Feature& feature) {
   if (feature.closed_corner)
     json["closed_corner"] = ToJson(*feature.closed_corner);
   if (feature.rip) json["rip"] = ToJson(*feature.rip);
+  if (feature.corner_break)
+    json["corner_break"] = ToJson(*feature.corner_break);
+  if (feature.cross_break) json["cross_break"] = ToJson(*feature.cross_break);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (feature.scale) json["scale"] = ToJson(*feature.scale);
   if (feature.helix) json["helix"] = ToJson(*feature.helix);
   if (feature.point_curve) json["point_curve"] = ToJson(*feature.point_curve);
+  if (feature.wrap) json["wrap"] = ToJson(*feature.wrap);
   if (feature.sweep) json["sweep"] = ToJson(*feature.sweep);
   if (feature.loft) json["loft"] = ToJson(*feature.loft);
   if (feature.simple_hole) json["simple_hole"] = ToJson(*feature.simple_hole);
@@ -1209,6 +1244,14 @@ void AddSheetMetalNodes(const Feature& feature,
     AddNodes(corner->extended_faces, faces, target["extended_faces"]);
     AddNodes(corner->matched_faces, faces, target["matched_faces"]);
   }
+  if (const auto& corners = feature.corner_break) {
+    auto& target = json["corner_break"];
+    AddNodes(corners->entities, faces, target["entities"]);
+    if (corners->trim)
+      AddNodes(corners->trim->corners, faces, target["trim"]["corners"]);
+  }
+  if (feature.cross_break)
+    AddNodes(feature.cross_break->face, faces, json["cross_break"]["face"]);
 }
 
 void AddNodes(const openswfeat::Shell& shell,
@@ -1237,6 +1280,12 @@ void AddNodes(const std::vector<Feature>& features,
     if (features[i].mirror)
       AddNodes(features[i].mirror->plane, faces, json[i]["mirror"]["plane"]);
     AddSheetMetalNodes(features[i], faces, json[i]);
+    if (const auto& wrap = features[i].wrap) {
+      AddNodes(wrap->faces, faces, json[i]["wrap"]["faces"]);
+      if (wrap->pull_direction)
+        AddNodes(*wrap->pull_direction, faces,
+                 json[i]["wrap"]["pull_direction"]);
+    }
     if (features[i].sweep && features[i].sweep->path_edge)
       AddNodes(*features[i].sweep->path_edge, faces,
                json[i]["sweep"]["path_edge"]);

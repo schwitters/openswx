@@ -750,6 +750,46 @@ void PrintRip(const Feature& feature, const openswfeat::Rip& rip) {
               << rip.unreadable << "\n";
 }
 
+void PrintCornerBreak(const Feature& feature,
+                      const openswfeat::CornerBreak& corners) {
+  std::cout << "corner break\t" << feature.id.value << "\t"
+            << (corners.type ? ToString(*corners.type) : "unknown") << "\t"
+            << corners.size << "\n";
+  for (const auto& entity : corners.entities)
+    PrintParent(feature, "broken corner", entity);
+  if (!corners.trim) return;
+  const auto& trim = *corners.trim;
+  std::cout << "corner trim\t" << feature.id.value << "\t"
+            << (trim.only_internal ? "internal corners" : "all corners") << "\t"
+            << ToString(trim.relief) << "\t" << trim.relief_size << "\n";
+  for (const auto& corner : trim.corners)
+    PrintParent(feature, "trimmed corner", corner);
+}
+
+void PrintCrossBreak(const Feature& feature,
+                     const openswfeat::CrossBreak& cross) {
+  std::cout << "cross break\t" << feature.id.value << "\t" << cross.angle
+            << "\t" << cross.radius << "\t"
+            << (cross.is_reversed ? "reversed" : "normal") << "\n";
+  PrintParent(feature, "broken face", cross.face);
+}
+
+void PrintWrap(const Feature& feature) {
+  if (!feature.wrap) return;
+  const auto& wrap = *feature.wrap;
+  std::cout << "wrap\t" << feature.id.value << "\t" << ToString(wrap.type)
+            << "\t" << wrap.thickness << "\t"
+            << (!wrap.is_reversed   ? "unknown direction"
+                : *wrap.is_reversed ? "reversed"
+                                    : "normal")
+            << "\t" << (wrap.method ? ToString(*wrap.method) : "unknown method")
+            << "\n";
+  for (const auto& face : wrap.faces)
+    PrintParent(feature, "wrapped face", face);
+  if (wrap.pull_direction)
+    PrintParent(feature, "pull direction", *wrap.pull_direction);
+}
+
 void PrintSheetMetal(const Feature& feature) {
   if (feature.sheet_metal)
     PrintSheetMetalParameters(feature, *feature.sheet_metal);
@@ -758,6 +798,8 @@ void PrintSheetMetal(const Feature& feature) {
     PrintMiteredFlange(feature, *feature.mitered_flange);
   if (feature.hem) PrintHem(feature, *feature.hem);
   if (feature.rip) PrintRip(feature, *feature.rip);
+  if (feature.corner_break) PrintCornerBreak(feature, *feature.corner_break);
+  if (feature.cross_break) PrintCrossBreak(feature, *feature.cross_break);
   if (feature.sketched_bend) PrintSketchedBend(feature, *feature.sketched_bend);
   if (feature.bend_states) PrintBendStates(feature, *feature.bend_states);
   if (feature.flat_pattern)
@@ -1185,6 +1227,7 @@ bool ConcernsDimensions(openswfeat::LimitationCode code) {
          code == LimitationCode::kIncompleteScales ||
          code == LimitationCode::kIncompleteHelices ||
          code == LimitationCode::kUnreadablePointCurves ||
+         code == LimitationCode::kIncompleteWraps ||
          code == LimitationCode::kIncompleteSweeps ||
          code == LimitationCode::kIncompleteSimpleHoles ||
          code == LimitationCode::kIncompleteBodyOperations ||
@@ -1239,6 +1282,7 @@ void PrintFeatures(const std::vector<Feature>& features,
     PrintScale(feature);
     PrintHelix(feature);
     PrintPointCurve(feature);
+    PrintWrap(feature);
     PrintSweep(feature);
     PrintLoft(feature);
     PrintCombineBodies(feature);

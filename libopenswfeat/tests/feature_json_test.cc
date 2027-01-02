@@ -729,6 +729,44 @@ TEST(FeatureJsonTest, WritesRipsWithTheirEdges) {
   EXPECT_EQ(written["edges"][0]["faces"][1]["nodes"], Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesBrokenCornersAndCrossBreaks) {
+  Feature feature;
+  auto& corners = feature.corner_break.emplace();
+  corners.type = openswfeat::CornerBreakType::kChamfer;
+  corners.size = 0.5;
+  corners.trim = {
+      true, openswfeat::CornerTrimRelief::kBendWaist, 0.25, {PatternFace()}};
+  feature.cross_break = {1.5, 0.75, true, PatternFace()};
+  const Json json = PatternJson(feature);
+  const Json& written = json["corner_break"];
+  EXPECT_EQ(written["type"], "chamfer");
+  EXPECT_EQ(written["size"], 0.5);
+  EXPECT_EQ(written["entities"], Json::array());
+  EXPECT_EQ(written["trim"]["only_internal"], true);
+  EXPECT_EQ(written["trim"]["relief"], "bend waist");
+  EXPECT_EQ(written["trim"]["relief_size"], 0.25);
+  EXPECT_EQ(written["trim"]["corners"][0]["nodes"], Json::array({5}));
+  EXPECT_EQ(json["cross_break"]["angle"], 1.5);
+  EXPECT_EQ(json["cross_break"]["radius"], 0.75);
+  EXPECT_EQ(json["cross_break"]["is_reversed"], true);
+  EXPECT_EQ(json["cross_break"]["face"]["nodes"], Json::array({5}));
+}
+
+TEST(FeatureJsonTest, WritesWraps) {
+  Feature feature;
+  auto& wrap = feature.wrap.emplace();
+  wrap.type = openswfeat::WrapType::kDeboss;
+  wrap.thickness = 0.5;
+  wrap.faces.push_back(PatternFace());
+  const Json written = PatternJson(feature)["wrap"];
+  EXPECT_EQ(written["type"], "deboss");
+  EXPECT_EQ(written["thickness"], 0.5);
+  EXPECT_EQ(written["is_reversed"], nullptr);
+  EXPECT_EQ(written["method"], nullptr);
+  EXPECT_EQ(written["pull_direction"], nullptr);
+  EXPECT_EQ(written["faces"][0]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesHelices) {
   Feature feature;
   feature.helix = {.definition = openswfeat::HelixDefinition::kSpiral,

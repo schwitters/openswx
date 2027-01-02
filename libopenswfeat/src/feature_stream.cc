@@ -24,6 +24,7 @@
 #include "component_pattern_stream.h"
 #include "component_stream.h"
 #include "contour_stream.h"
+#include "corner_break_stream.h"
 #include "dimension_stream.h"
 #include "edge_stream.h"
 #include "equation_stream.h"
@@ -52,6 +53,7 @@
 #include "sweep_stream.h"
 #include "thread_copies.h"
 #include "thread_stream.h"
+#include "wrap_stream.h"
 
 // The bodies of most objects are not understood, so the stream cannot be read
 // from front to back. The features are found by the object that holds the name:
@@ -72,6 +74,9 @@ constexpr std::string_view kHelixClass = "moHelix_c";
 constexpr std::string_view kPointCurveClass = "moCurveInFile_c";
 constexpr std::string_view kMiteredFlangeClass = "moSMMiteredFlange_c";
 constexpr std::string_view kRipClass = "moRip_c";
+constexpr std::string_view kCornerBreakClass = "moBreakCornerFeat_c";
+constexpr std::string_view kCrossBreakClass = "moCrossBreak_c";
+constexpr std::string_view kWrapClass = "moEmboss_c";
 constexpr std::string_view kSketchPatternClass = "moSketchPattern_c";
 constexpr std::string_view kFlatPatternClass = "moFlatPattern_c";
 constexpr std::string_view kSketchClass = "moProfileFeature_c";
@@ -1980,7 +1985,8 @@ bool IsOfSheetMetal(const Feature& feature) {
           name == kEdgeFlangeClass || name == kMiteredFlangeClass ||
           name == kHemClass || name == kSketchedBendClass ||
           name == kFlatPatternClass || name == kClosedCornerClass ||
-          name == kRipClass);
+          name == kRipClass || name == kCornerBreakClass ||
+          name == kCrossBreakClass);
 }
 
 bool CanHaveClass(const Feature& feature, bool (*is_class)(std::string_view)) {
@@ -2135,7 +2141,29 @@ bool LacksSheetMetal(const Feature& feature) {
   if (name == kSketchedBendClass) return !is_complete(feature.sketched_bend);
   if (name == kClosedCornerClass) return !is_complete(feature.closed_corner);
   if (name == kRipClass) return !is_complete(feature.rip);
+  if (name == kCornerBreakClass) return !is_complete(feature.corner_break);
+  if (name == kCrossBreakClass) return !is_complete(feature.cross_break);
   return !is_complete(feature.flat_pattern);
+}
+
+// Reads a feature that can have its sketches inside. They are the next features
+// then, but those can also belong to another feature behind it. So first the
+// part without them is tried.
+//
+// @param position Of the feature in `stored`.
+// @param read Gets the end of the part and returns an optional.
+template <typename Read>
+auto ReadWithOwnSketches(const std::vector<StoredFeature>& stored,
+                         const std::vector<Feature>& features, std::size_t size,
+                         std::size_t position, const Read& read)
+    -> decltype(read(size)) {
+  for (std::size_t next = position + 1;; ++next) {
+    const bool is_last = next >= stored.size();
+    if (auto found = read(is_last ? size : stored[next].begin)) return found;
+    if (is_last ||
+        features[stored[next].feature_index].class_name != kSketchClass)
+      return std::nullopt;
+  }
 }
 
 // Reads the features of sheet metal. Those that are stored several times must
@@ -2151,6 +2179,7 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
   const SheetMetalReader reader(data, classes, faces, parameters);
   const ClosedCornerReader corners(data, classes, faces);
   const TagFinder tags(data, classes.declarations);
+  const ParentReader parents(data, classes, faces);
   FeatureNumbers numbers(data, classes.declarations, classes.numbers,
                          ToPlaces(data, stored, result.features));
   std::set<std::size_t> read;
@@ -2208,6 +2237,18 @@ void ReadSheetMetal(std::span<const uint8_t> data, const StreamClasses& classes,
           return !ResolveFaces(known, ripped.edge);
         });
       keep_same(feature.rip, rip);
+    } else if (name == kCornerBreakClass) {
+      keep_same(feature.corner_break,
+                ReadCornerBreak(data, tags, parents, faces, known, place.begin,
+                                place.end));
+    } else if (name == kCrossBreakClass) {
+      keep_same(feature.cross_break,
+                ReadWithOwnSketches(stored, result.features, data.size(), i,
+                                    [&](std::size_t end) {
+                                      return ReadCrossBreak(data, parents,
+                                                            faces, known,
+                                                            place.begin, end);
+                                    }));
     } else if (HasBendStates(name)) {
       keep_same(feature.bend_states,
                 std::optional(ToBendStates(reader.ReadBendStates(known, place),
@@ -2353,6 +2394,73 @@ void ReadPointCurves(std::span<const uint8_t> data, const FaceReader& faces,
   result.unreadable_point_curves = static_cast<std::size_t>(
       std::ranges::count_if(read, [&](std::size_t index) {
         return !result.features[index].point_curve;
+      }));
+}
+
+// Finds the sketch of a wrap. It can be inside the wrap or in front of it.
+//
+// @param position Of the wrap in `stored`.
+std::vector<UsedSketch> FindWrappedSketch(
+    const StoredWrap& wrap, const std::vector<StoredFeature>& stored,
+    const std::vector<Feature>& features, std::size_t position,
+    FeatureNumbers& numbers) {
+  const auto is_sketch = [&](std::size_t i) {
+    return i < stored.size() &&
+           features[stored[i].feature_index].class_name == kSketchClass;
+  };
+  std::optional<std::size_t> likely;
+  if (is_sketch(position + 1) && stored[position + 1].begin < wrap.at)
+    likely = position + 1;
+  else if (position > 0 && is_sketch(position - 1))
+    likely = position - 1;
+  const auto index = numbers.Find(wrap.sketch_number, wrap.at,
+                                  &FeaturePlace::can_be_sketch, likely);
+  if (!index || features[*index].class_name != kSketchClass) return {};
+  return {{SketchRole::kProfile, features[*index].id, *index}};
+}
+
+// Reads the wrapped sketches. Those that are stored several times must agree.
+//
+// @param stored The features in the order of the stream.
+void ReadWraps(std::span<const uint8_t> data, const StreamClasses& classes,
+               const FaceReader& faces,
+               const std::vector<StoredFeature>& stored,
+               FeatureStream& result) {
+  if (std::ranges::find(result.features, kWrapClass, &Feature::class_name) ==
+      result.features.end())
+    return;
+  const TagFinder tags(data, classes.declarations);
+  const ParentReader parents(data, classes, faces);
+  FeatureNumbers numbers(data, classes.declarations, classes.numbers,
+                         ToPlaces(data, stored, result.features));
+  std::set<std::size_t> read;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const std::size_t index = stored[i].feature_index;
+    auto& feature = result.features[index];
+    if (feature.class_name != kWrapClass) continue;
+    const auto known = std::span(result.features).first(index);
+    const auto wrap = ReadWithOwnSketches(
+        stored, result.features, data.size(), i, [&](std::size_t end) {
+          return ReadWrap(data, tags, parents, faces, known,
+                          stored[i].name_text, end);
+        });
+    const auto settings = wrap ? std::optional(wrap->wrap) : std::nullopt;
+    auto sketches =
+        wrap ? FindWrappedSketch(*wrap, stored, result.features, i, numbers)
+             : std::vector<UsedSketch>{};
+    if (read.insert(index).second) {
+      feature.wrap = settings;
+      feature.sketches = std::move(sketches);
+      continue;
+    }
+    if (feature.wrap != settings) feature.wrap.reset();
+    if (feature.sketches != sketches) feature.sketches.clear();
+  }
+  result.incomplete_wraps = static_cast<std::size_t>(
+      std::ranges::count_if(read, [&](std::size_t index) {
+        const auto& feature = result.features[index];
+        return !feature.wrap || !IsComplete(*feature.wrap) ||
+               feature.sketches.empty();
       }));
 }
 
@@ -2556,6 +2664,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadScales(data, stored, result);
   ReadHelices(data, stream_classes, named.parameters, stored, result);
   ReadPointCurves(data, faces, stored, result);
+  ReadWraps(data, stream_classes, faces, stored, result);
   ReadSweeps(data, faces, stored, result);
   const auto specifications =
       ReadHoles(data, declarations, classes, faces, stored, result);
