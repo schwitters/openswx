@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iterator>
 #include <map>
+#include <numbers>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -350,6 +351,27 @@ ValueClass FindClassByValue(std::span<const uint8_t> data,
   return result.value_or(value_class);
 }
 
+// Finds the numbers of classes that can stand for lengths or angles, but have a
+// parameter with the value of a full turn. No length has this value.
+std::set<uint32_t> FindAngleClasses(std::span<const uint8_t> data,
+                                    const ClassNames& names,
+                                    const std::vector<Parameter>& parameters) {
+  constexpr double kFullTurn = 2 * std::numbers::pi, kTolerance = 1e-12;
+  const std::set kLengthOrAngle{Quantity::kLength, Quantity::kAngle};
+  std::set<uint32_t> numbers;
+  for (const auto& parameter : parameters) {
+    if (!parameter.dimension ||
+        FindValueClass(names, parameter).possible != kLengthOrAngle)
+      continue;
+    const auto dimension =
+        ReadDimension(data, parameter, {ClassStatus::kKnown, Quantity::kAngle});
+    if (dimension && std::abs(std::get<Angle>(dimension->value).radians -
+                              kFullTurn) <= kTolerance)
+      numbers.insert(parameter.object.class_number);
+  }
+  return numbers;
+}
+
 std::optional<uint32_t> ReadNumber(std::span<const uint8_t> data,
                                    const Parameter& parameter,
                                    Quantity quantity) {
@@ -379,10 +401,16 @@ std::optional<uint32_t> ReadNumber(std::span<const uint8_t> data,
 // in between.
 constexpr uint32_t kFarthestNumber = 10;
 
+// What a dimension can be for a cosmetic thread. It has a length, which can be
+// absent, and then a diameter.
+enum class ThreadDimension { kUnknown, kLength, kDiameter, kNone };
+
 class OwnerFinder {
  public:
   explicit OwnerFinder(const std::vector<DimensionOwner>& owners)
-      : owners_(owners), complete_(owners.size()) {
+      : owners_(owners),
+        complete_(owners.size()),
+        has_diameter_(owners.size()) {
     for (std::size_t i = 0; i < owners.size(); ++i)
       complete_[i] = owners[i].has_ends;
   }
@@ -399,10 +427,10 @@ class OwnerFinder {
   ///
   /// @param at Position of the parameter.
   /// @param number That of the dimension, if it is known.
-  /// @param can_be_of_thread Whether a cosmetic thread can have it.
-  std::optional<std::size_t> FindNext(std::size_t at,
-                                      std::optional<uint32_t> number,
-                                      bool can_be_of_thread = true) {
+  /// @param kind Shows whether a cosmetic thread can have it.
+  std::optional<std::size_t> FindNext(
+      std::size_t at, std::optional<uint32_t> number,
+      ThreadDimension kind = ThreadDimension::kUnknown) {
     const auto last = FindLast(at);
     if (!last) return {};
     if (last != last_) {
@@ -412,10 +440,14 @@ class OwnerFinder {
     }
     if (number && !owners_[*last].is_component_pattern)
       if (const auto outer = FindOuter(*number)) owner_ = *outer;
-    if (owners_[owner_].is_thread && !can_be_of_thread) {
-      const auto revolution = FindRevolutionAround(owner_);
-      if (!revolution) return {};
-      owner_ = *revolution;
+    if (owners_[owner_].is_thread) {
+      if (kind == ThreadDimension::kNone || has_diameter_[owner_]) {
+        const auto around = FindFeatureAround(owner_, kind);
+        if (!around) return {};
+        owner_ = *around;
+      } else if (kind == ThreadDimension::kDiameter) {
+        has_diameter_[owner_] = true;
+      }
     }
     if (owners_[owner_].is_folder) return {};
     return owner_;
@@ -430,12 +462,18 @@ class OwnerFinder {
     if (!last_ || !CanHaveDimensions(owner_)) return;
     for (std::size_t i = owner_; i <= *last_; ++i) complete_[i] = true;
   }
-  // The revolution that has the threads up to `thread` inside.
-  [[nodiscard]] std::optional<std::size_t> FindRevolutionAround(
-      std::size_t thread) const {
+  // The feature that has the threads up to `thread` inside. Dimensions that no
+  // thread can have are those of a revolution. Lengths belong to an extrusion,
+  // or to the hole that has the sketch in front of the threads inside.
+  [[nodiscard]] std::optional<std::size_t> FindFeatureAround(
+      std::size_t thread, ThreadDimension kind) const {
     std::size_t i = thread;
     while (i > 0 && owners_[i].is_thread) --i;
-    if (!owners_[i].is_revolution) return {};
+    const auto& owner = owners_[i];
+    const bool fits = (kind == ThreadDimension::kNone && owner.is_revolution) ||
+                      (kind == ThreadDimension::kLength &&
+                       (owner.is_extrusion || owner.outer));
+    if (!fits) return {};
     return i;
   }
   // The feature with the next number of those that can still have dimensions.
@@ -455,6 +493,8 @@ class OwnerFinder {
 
   const std::vector<DimensionOwner>& owners_;
   std::vector<bool> complete_;
+  // Only for threads, which are then complete.
+  std::vector<bool> has_diameter_;
   // The last feature in front of the latest dimension and its owner.
   std::optional<std::size_t> last_;
   std::size_t owner_ = 0;
@@ -476,14 +516,22 @@ bool IsClose(std::optional<uint32_t> number, FeatureId feature) {
          feature.value - *number <= kFarthestNumber;
 }
 
-// Whether a dimension can belong to a cosmetic thread, which has no angle and
-// no diameter of a revolution.
-bool CanBeOfThread(const ClassNames& names, const Parameter& parameter) {
+// A thread has no angle and no diameter of a revolution.
+ThreadDimension FindThreadDimension(const ClassNames& names,
+                                    const Parameter& parameter) {
   const auto possible = names.Of(*parameter.dimension);
-  return possible.empty() ||
-         !std::ranges::all_of(possible, [](std::string_view name) {
-           return name == "AngleDim_c" || name == "moRevolvedRadiusDim_c";
-         });
+  const auto has_only = [&](std::string_view first, std::string_view second) {
+    return !possible.empty() &&
+           std::ranges::all_of(possible, [&](std::string_view name) {
+             return name == first || name == second;
+           });
+  };
+  if (has_only("AngleDim_c", "moRevolvedRadiusDim_c"))
+    return ThreadDimension::kNone;
+  if (has_only("ThreeDdiameterDim_c", {})) return ThreadDimension::kDiameter;
+  if (has_only("ParallelPlaneDistanceDim_c", {}))
+    return ThreadDimension::kLength;
+  return ThreadDimension::kUnknown;
 }
 
 // SolidWorks calls the dimensions of a sketch D1, D2 and so on. Only the hole
@@ -498,32 +546,51 @@ bool HasLetter(std::string_view name) {
                      [](char c) { return c < '0' || c > '9'; });
 }
 
-// Adds a dimension to those of its feature.
+// Collects the dimensions of the features.
 //
-// @param keep_quantities Whether values of different quantities are different
-//   dimensions, even if they have the same name.
-void Add(OwnedDimensions& owner, const std::string& name,
-         std::optional<Dimension> dimension, bool keep_quantities = false) {
-  if (std::find(owner.unreadable.begin(), owner.unreadable.end(), name) !=
-      owner.unreadable.end())
-    return;
-  const auto same =
-      std::find_if(owner.dimensions.begin(), owner.dimensions.end(),
-                   [&](const Dimension& other) {
-                     return other.name == name &&
-                            (!keep_quantities || !dimension ||
-                             other.value.index() == dimension->value.index());
-                   });
-  if (same == owner.dimensions.end() && dimension) {
-    owner.dimensions.push_back(std::move(*dimension));
-    return;
+// Each dimension of a feature has a fixed place, but the names can be there
+// twice. A feature can also be stored several times. If these copies have
+// different values, neither of them is certain.
+class DimensionCollector {
+ public:
+  explicit DimensionCollector(std::size_t feature_count)
+      : features_(feature_count), copies_(feature_count) {}
+
+  /// @param copy Shows which copy of the feature has the dimension.
+  /// @param dimension Nothing if it cannot be read.
+  void Add(std::size_t feature, std::size_t copy, const std::string& name,
+           std::optional<Dimension> dimension) {
+    auto& [dimensions, unreadable] = features_[feature];
+    auto& copies = copies_[feature];
+    if (std::ranges::find(unreadable, name) != unreadable.end()) return;
+    if (dimension &&
+        std::ranges::find(dimensions, *dimension) != dimensions.end())
+      return;
+    bool is_certain = dimension.has_value();
+    for (std::size_t i = 0; i < dimensions.size(); ++i)
+      if (dimensions[i].name == name && copies[i] != copy) is_certain = false;
+    if (is_certain) {
+      dimensions.push_back(*std::move(dimension));
+      copies.push_back(copy);
+      return;
+    }
+    for (std::size_t i = dimensions.size(); i-- > 0;) {
+      if (dimensions[i].name != name) continue;
+      dimensions.erase(dimensions.begin() + static_cast<std::ptrdiff_t>(i));
+      copies.erase(copies.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    unreadable.push_back(name);
   }
-  if (dimension && same != owner.dimensions.end() && *same == *dimension)
-    return;
-  // Two different values. Neither of them is certain.
-  if (same != owner.dimensions.end()) owner.dimensions.erase(same);
-  owner.unreadable.push_back(name);
-}
+
+  [[nodiscard]] std::vector<OwnedDimensions> Take() {
+    return std::move(features_);
+  }
+
+ private:
+  std::vector<OwnedDimensions> features_;
+  /// For each dimension of each feature.
+  std::vector<std::vector<std::size_t>> copies_;
+};
 
 // Finds the quantities of objects in a stream of which the class numbers are
 // not known. These numbers have the order of the declarations.
@@ -802,8 +869,9 @@ DimensionStream ReadDimensions(
     const std::vector<DimensionOwner>& owners, std::size_t feature_count,
     std::span<const SharedParameter> shared) {
   DimensionStream result;
-  result.features.resize(feature_count);
+  DimensionCollector collector(feature_count);
   const ClassNames names(declarations, classes, earlier_classes, parameters);
+  const auto angles = FindAngleClasses(data, names, parameters);
   OwnerFinder finder(owners);
   // Parameters of a sketch that have more than one state.
   std::set<std::pair<std::size_t, std::string>> seen, repeated;
@@ -814,13 +882,16 @@ DimensionStream ReadDimensions(
     for (; next_use != uses.end() && next_use->at < end; ++next_use)
       if (const auto owner = finder.FindNext(next_use->at, std::nullopt))
         if (!owners[*owner].is_sketch)
-          Add(result.features[owners[*owner].feature_index],
-              next_use->dimension.name, next_use->dimension);
+          collector.Add(owners[*owner].feature_index, *owner,
+                        next_use->dimension.name, next_use->dimension);
   };
   for (const auto& parameter : parameters) {
     auto value_class =
         FindClassByValue(data, parameter, FindValueClass(names, parameter));
     if (value_class.status == ClassStatus::kNoDimension) continue;
+    if (value_class.status == ClassStatus::kAmbiguous &&
+        angles.contains(parameter.object.class_number))
+      value_class = {ClassStatus::kKnown, Quantity::kAngle};
     add_uses_before(parameter.object.begin);
     if (!parameter.dimension) {
       const auto owner = finder.FindLast(parameter.object.begin);
@@ -838,7 +909,7 @@ DimensionStream ReadDimensions(
                             ? ReadNumber(data, parameter, value_class.quantity)
                             : std::nullopt;
     const auto owner = finder.FindNext(parameter.object.begin, number,
-                                       CanBeOfThread(names, parameter));
+                                       FindThreadDimension(names, parameter));
     // Behind a sketch, the dimension belongs to an object that is not known,
     // except inside a simple hole.
     if (!owner || (owners[*owner].is_sketch && !owners[*owner].outer)) {
@@ -855,9 +926,9 @@ DimensionStream ReadDimensions(
       value_class.form = DimensionForm::kDistance;
     const std::size_t feature =
         owners[*owner].outer.value_or(owners[*owner].feature_index);
-    Add(result.features[feature], parameter.name,
-        known ? ReadDimension(data, parameter, value_class) : std::nullopt,
-        owners[*owner].is_mitered_flange);
+    collector.Add(
+        feature, *owner, parameter.name,
+        known ? ReadDimension(data, parameter, value_class) : std::nullopt);
   }
   add_uses_before(data.size());
   // Which state of a parameter is the current one is not certain.
@@ -865,9 +936,11 @@ DimensionStream ReadDimensions(
     const auto value_class = FindValueClass(names, *parameter);
     const bool known = value_class.status == ClassStatus::kKnown &&
                        !repeated.contains({feature, parameter->name});
-    Add(result.features[feature], parameter->name,
+    collector.Add(
+        feature, 0, parameter->name,
         known ? ReadDimension(data, *parameter, value_class) : std::nullopt);
   }
+  result.features = collector.Take();
   return result;
 }
 

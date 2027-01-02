@@ -227,7 +227,8 @@ also keeps values that the type does not use. They are left out.
 
 The class of the parameter can be declared in `Contents/Config-N`, whose class
 numbers precede those of the features. If the numbers leave a count and one other class,
-the size of the value decides: the fields behind it only fit for one of them.
+the size of the value decides: the fields behind it only fit for one of them. If they leave
+lengths and angles, a parameter with the value 2π shows that the class is that of angles.
 
 A dimension belongs to the last feature before it. If that one is stored inside
 another feature, the numbers tell them apart: a feature gets its number after its
@@ -237,13 +238,19 @@ were added later are greater, and those of library features and other copied fea
 from the part that they come from. Dimensions behind a sketch belong to an object that is
 not recognised. They are only counted.
 
-A cosmetic thread can be stored inside a revolution. It only has a length and a
-diameter. An `AngleDim_c` or `moRevolvedRadiusDim_c` behind it thus belongs to the
-revolution, whatever its number is. This fits to the data of the threads: 475 of these
-diameters are neither the major nor the minor diameter of the thread in front of them.
+A cosmetic thread can be stored inside another feature. It only has a length, which can be
+absent, and then a diameter. An `AngleDim_c` or `moRevolvedRadiusDim_c` behind it thus
+belongs to the revolution around the thread, whatever its number is. This fits to the data of
+the threads: 475 of these diameters are neither the major nor the minor diameter of the
+thread in front of them. A length behind the diameter belongs to the extrusion or simple hole
+around the thread. Other dimensions behind the diameter are only counted. They can be those
+of an inserted part, with names such as `D1.Sketch1`.
 
-A mitered flange has two dimensions D2 and two D3: a length and a factor each. Both are
-returned. For other features, two values with the same name are not certain.
+The dimensions of a class have a fixed order, but a few features have the same name twice.
+A mitered flange has two dimensions D2 and two D3, a length and a factor each, and broken
+corners can have the name D1 for a radius and for a distance. Both are returned, unless they
+are equal. If a feature is stored several times, different values with the same name are not
+certain.
 
 Features can share a dimension, such as the thickness of sheet metal. SolidWorks
 shows it at each of them, but stores it once in `Contents/Config-N`: directly in
@@ -820,8 +827,7 @@ A fill pattern (`moAPattern_c`) has behind the options:
 | u32, u8 zero, three f64, f64 one, u8 zero | For each instance: its position, and its distance from the original |
 | Dimensions D7 and D8 | Unknown |
 
-The name D5 is there twice, so that it is listed as unreadable among the dimensions of
-the feature. D9 is the number of all instances with the original. Where it does not fit,
+The name D5 is there twice. D9 is the number of all instances with the original. Where it does not fit,
 or if instances are skipped, the instances are left out and reported. This was compared
 with the API of SolidWorks 2025 for 5 synthetic patterns in `verification/fill-patterns-001`
 of the test data. All their 252 instances are where the faces of the body are. The only

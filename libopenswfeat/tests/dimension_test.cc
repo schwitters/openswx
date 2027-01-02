@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -183,27 +184,73 @@ TEST(DimensionTest, ThreadsHaveNoDimensionsOfARevolution) {
   }
 }
 
-// Only for this class, the same name can stand for two dimensions.
-TEST(DimensionTest, MiteredFlangesHaveTwoDimensionsWithTheSameName) {
-  const auto read = [](const std::string& class_name, double second_length) {
+// A thread only has a length and then a diameter. The numbers do not fit to
+// the feature around it.
+TEST(DimensionTest, LengthsBehindAThreadBelongToTheFeatureAroundIt) {
+  for (const std::string class_name : {"moCut_c", "moShell_c"}) {
     auto in = Start();
-    in.Feature(class_name, 40, "Flange");
-    in.Dimension("moScalerDim_c", "moScalerParameter_c", "D2", 0.5, 45);
-    in.Dimension(kDistance, kLength, "D2", 0.01, 36);
-    in.Dimension(kDistance, kLength, "D2", second_length, 36);
+    in.Feature(class_name, 40, "Around");
+    in.Feature("moCosmeticThread_c", 60, "Thread");
+    in.Dimension(kDistance, kLength, "D1", 0.01, 58);
+    in.Dimension("ThreeDdiameterDim_c", kLength, "D2", 0.006, 59);
+    in.Dimension(kDistance, kLength, "D1", 0.02, 70);
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream);
+    EXPECT_EQ(Names(stream->features.at(2)), (Strings{"D1", "D2"}));
+    // A shell has no threads inside.
+    const bool is_cut = class_name == "moCut_c";
+    EXPECT_EQ(Names(stream->features.at(1)),
+              is_cut ? Strings{"D1"} : Strings{});
+    EXPECT_EQ(stream->dimensions_without_feature, is_cut ? 0 : 1);
+  }
+}
+
+// Such as those of an inserted part.
+TEST(DimensionTest, CompleteThreadsGetNoFurtherDimensions) {
+  auto in = Start();
+  in.Feature("moCut_c", 40, "Around");
+  in.Feature("moCosmeticThread_c", 60, "Thread");
+  in.Dimension("ThreeDdiameterDim_c", kLength, "D2", 0.006, 59);
+  in.Dimension("ThreeDdiameterDim_c", kLength, "D2.Other", 0.008, 70);
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D3.Other", 0.009, 71);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  EXPECT_EQ(Names(stream->features.at(2)), Strings{"D2"});
+  EXPECT_TRUE(stream->features.at(1).dimensions.empty());
+  EXPECT_EQ(stream->dimensions_without_feature, 2);
+}
+
+TEST(DimensionTest, FeaturesCanHaveTwoDimensionsWithTheSameName) {
+  auto in = Start();
+  in.Feature("moBreakCornerFeat_c", 40, "Corner");
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D1", 0.005, 35);
+  in.Dimension(kDistance, kLength, "D1", 0.001, 36);
+  in.Dimension("ThreeDRadiusDim_c", kLength, "D1", 0.005, 37);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  const auto& corner = stream->features.at(1);
+  ASSERT_EQ(Names(corner), (Strings{"D1", "D1"}));
+  EXPECT_EQ(corner.dimensions[0].value, DimensionValue(Length{0.005}));
+  EXPECT_EQ(corner.dimensions[1].value, DimensionValue(Length{0.001}));
+  EXPECT_TRUE(corner.unreadable_dimensions.empty());
+}
+
+TEST(DimensionTest, CopiesMustAgreeOnDimensionsWithTheSameName) {
+  const auto read = [](double second_value) {
+    auto in = Start();
+    for (const double value : {0.02, second_value}) {
+      in.Feature("moFlatPattern_c", 40, "Flat");
+      in.Dimension(kDistance, kLength, "D1", 0.01, 33);
+      in.Dimension(kDistance, kLength, "D1", value, 34);
+    }
     const auto stream = internal::ReadFeatureStream(in.out);
     EXPECT_TRUE(stream);
     return stream ? stream->features.at(1) : Feature{};
   };
-  const auto flange = read("moSMMiteredFlange_c", 0.01);
-  ASSERT_EQ(Names(flange), (Strings{"D2", "D2"}));
-  EXPECT_EQ(flange.dimensions[0].value, DimensionValue(Factor{0.5}));
-  EXPECT_EQ(flange.dimensions[1].value, DimensionValue(Length{0.01}));
-  EXPECT_TRUE(flange.unreadable_dimensions.empty());
-
-  EXPECT_EQ(read("moSMMiteredFlange_c", 0.02).unreadable_dimensions,
-            Strings{"D2"});
-  EXPECT_EQ(read("moEdgeFlange_c", 0.01).unreadable_dimensions, Strings{"D2"});
+  EXPECT_EQ(Names(read(0.02)), (Strings{"D1", "D1"}));
+  const auto different = read(0.03);
+  EXPECT_TRUE(different.dimensions.empty());
+  EXPECT_EQ(different.unreadable_dimensions, Strings{"D1"});
 }
 
 struct ForeignNumberCase {
@@ -339,6 +386,28 @@ TEST(DimensionTest, ValueProvesTheClass) {
   ASSERT_EQ(dimensions.size(), 2);
   EXPECT_EQ(dimensions[0].value, DimensionValue(Count{3}));
   EXPECT_EQ(dimensions[1].value, DimensionValue(Length{0.25}));
+}
+
+// A full turn tells an angle from a length, also for the other parameters.
+TEST(DimensionTest, FullTurnProvesTheClass) {
+  constexpr uint32_t kFirst = kStart - 20, kOtherDimension = kStart - 30;
+  constexpr double kFullTurn = 2 * std::numbers::pi;
+  ObjectWriter declarations(1);
+  for (const char* name : {kLength, kAngle}) declarations.Object(name);
+  const auto read = [&](double value) {
+    auto in = Start();
+    in.Feature("moExtrusion_c", 40, "Boss");
+    in.WithTags(kOtherDimension, kFirst, "D1", 0.25, 33);
+    in.WithTags(kOtherDimension, kFirst, "D2", value, 34);
+    const auto stream = internal::ReadFeatureStream(in.out, declarations.out);
+    EXPECT_TRUE(stream);
+    return stream ? stream->features.at(1) : Feature{};
+  };
+  const auto boss = read(kFullTurn);
+  ASSERT_EQ(Names(boss), (Strings{"D1", "D2"}));
+  EXPECT_EQ(boss.dimensions[0].value, DimensionValue(Angle{0.25}));
+  EXPECT_EQ(boss.dimensions[1].value, DimensionValue(Angle{kFullTurn}));
+  EXPECT_EQ(read(6.28).unreadable_dimensions, (Strings{"D1", "D2"}));
 }
 
 TEST(DimensionTest, ReportsInvalidValues) {
