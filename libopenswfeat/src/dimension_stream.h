@@ -36,6 +36,13 @@ struct Parameter {
 [[nodiscard]] std::optional<Parameter> ReadParameter(
     std::span<const uint8_t> data, const TagFinder& tags, std::size_t name_at);
 
+/// Reads a parameter that has no object with a name. SolidWorks keeps such
+/// dimensions in sketches.
+///
+/// @param at Position behind the object of the parameter.
+[[nodiscard]] std::optional<Parameter> ReadUnnamedParameter(
+    std::span<const uint8_t> data, const TagFinder& tags, std::size_t at);
+
 struct ParameterEnd {
   std::optional<Tolerance> tolerance;
   std::size_t end = 0;

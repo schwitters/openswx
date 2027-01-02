@@ -337,7 +337,7 @@ DimensionForm FormOf(SketchRelationType type) {
 
 struct StoredDimension {
   std::size_t begin = 0;
-  Dimension dimension;
+  Dimension dimension;  // without name if it is not known
   Link link;
   bool is_pattern_count = false;
   bool is_shared = false;
@@ -437,27 +437,45 @@ std::optional<NumberedUse> ReadUse(std::span<const uint8_t> data,
   return {};
 }
 
+bool HasKind(const DimensionValue& value, ValueKind kind) {
+  return kind == ValueKind::kLength ? std::holds_alternative<Length>(value)
+                                    : std::holds_alternative<Angle>(value);
+}
+
 // Finds the dimensions from `begin` to `end` that have the number of a shared
-// one.
+// one. Those with an unknown number have no name.
 std::vector<StoredDimension> FindSharedDimensions(
     std::span<const uint8_t> data, const TagFinder& tags, std::size_t begin,
     std::size_t end, const NumberedDimensions& shared) {
   constexpr std::size_t kInFront = 8;  // count, tag and u32
   std::vector<StoredDimension> result;
-  if (shared.empty()) return result;
   end = std::min(end, data.size());
   for (std::size_t at = begin + kInFront; at + kTagSize <= end; ++at) {
-    const auto known = shared.find(U16At(data, at));
-    if (known == shared.end()) continue;
     auto use = ReadUse(data, tags, at);
-    const auto& value = known->second.value;
-    if (!use || (use->kind == ValueKind::kLength
-                     ? !std::holds_alternative<Length>(value)
-                     : !std::holds_alternative<Angle>(value)))
-      continue;
-    use->dimension.dimension.name = known->second.name;
-    use->dimension.dimension.value = value;
+    if (!use) continue;
+    const auto known = shared.find(use->number);
+    if (known != shared.end() && HasKind(known->second.value, use->kind)) {
+      use->dimension.dimension.name = known->second.name;
+      use->dimension.dimension.value = known->second.value;
+    }
     result.push_back(std::move(use->dimension));
+  }
+  return result;
+}
+
+// Finds the dimensions from `begin` to `end` whose parameter has no name.
+std::vector<StoredDimension> FindUnnamedDimensions(
+    std::span<const uint8_t> data, const TagFinder& tags, std::size_t begin,
+    std::size_t end) {
+  constexpr std::size_t kInFront = 10;  // count, two tags and u32
+  std::vector<StoredDimension> result;
+  end = std::min(end, data.size());
+  for (std::size_t at = begin + kInFront; at + kTagSize <= end; ++at) {
+    if (U16At(data, at) != 0) continue;
+    const auto parameter = ReadUnnamedParameter(data, tags, at);
+    if (!parameter) continue;
+    if (auto dimension = ReadStoredDimension(data, tags, *parameter))
+      result.push_back(std::move(*dimension));
   }
   return result;
 }
@@ -500,6 +518,9 @@ std::optional<SketchConstraints> ReadSketchConstraints(
   std::ranges::move(
       FindSharedDimensions(data, tags, layout.curves_end, layout.end, shared),
       std::back_inserter(dimensions));
+  std::ranges::move(
+      FindUnnamedDimensions(data, tags, layout.curves_end, layout.end),
+      std::back_inserter(dimensions));
   std::ranges::sort(dimensions, {}, &StoredDimension::begin);
   auto relations = FindRelations(data, layout.curves_end, layout.end);
   std::vector<StoredDimension> listed;
@@ -514,6 +535,10 @@ std::optional<SketchConstraints> ReadSketchConstraints(
   for (auto& [begin, dimension, link, is_pattern_count, is_shared, count] :
        dimensions) {
     if (link.is_outdated) continue;
+    if (dimension.name.empty()) {
+      unreadable.emplace();
+      continue;
+    }
     // All with the name of a shared dimension have the same value.
     const bool is_repeated = is_shared
                                  ? names.contains(dimension.name)

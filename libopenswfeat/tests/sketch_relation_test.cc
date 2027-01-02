@@ -250,10 +250,13 @@ TEST(SketchConstraintsTest, ReadsSharedDimensions) {
                        {"Width", Length{4}},
                        {"D5", Length{3}}}));
 
-  // Without the list, the sketch has more dimensions than can be read.
+  // Without the list, neither names nor values of the others are known.
   const auto without = internal::ReadFeatureStream(in.out);
   ASSERT_TRUE(without && without->features.at(1).sketch);
-  EXPECT_FALSE(without->features[1].sketch->constraints);
+  const auto& unknown = without->features[1].sketch->constraints;
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(unknown->dimensions.size(), 1);
+  EXPECT_EQ(unknown->unreadable_dimensions, std::vector<std::string>{""});
 }
 
 // The list does not tell the numbers, because an earlier object declares the
@@ -340,10 +343,60 @@ TEST(SketchConstraintsTest, NumbersOfFollowingEntries) {
   EXPECT_FALSE(Read(std::move(in)));
 }
 
+// SolidWorks keeps outdated dimensions without a name. They count, too.
+TEST(SketchConstraintsTest, DimensionsWithoutName) {
+  for (const bool is_outdated : {true, false}) {
+    const StoredLink link{
+        kDistance, {{kPoint, 0}, {kPoint, 1}}, 2, is_outdated};
+    auto in = Start();
+    in.UnnamedDimension(3, 0, link);
+    in.Dimension(0, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+    in.UnnamedDimension(0, 7, link);
+    const auto constraints = Read(std::move(in));
+    ASSERT_TRUE(constraints);
+    ASSERT_EQ(constraints->dimensions.size(), 1);
+    EXPECT_EQ(constraints->dimensions[0].dimension.name, "D1");
+    EXPECT_EQ(constraints->unreadable_dimensions,
+              is_outdated ? std::vector<std::string>{}
+                          : std::vector<std::string>{""});
+  }
+}
+
+TEST(SketchConstraintsTest, OutdatedUsesOfUnknownParametersCount) {
+  auto in = Start();
+  in.SharedDimension(2, 700, {kDistance, {{kPoint, 0}, {kPoint, 1}}, 2, true});
+  in.Dimension(0, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  EXPECT_EQ(constraints->dimensions.size(), 1);
+  EXPECT_TRUE(constraints->unreadable_dimensions.empty());
+}
+
+TEST(SketchConstraintsTest, TextInFrontOfTheValueIsNotTheName) {
+  const StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 1}}};
+  auto in = Start();
+  in.DimensionWithText(1, "D1", "Text", 5, link);
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 1);
+  EXPECT_EQ(constraints->dimensions[0].dimension.name, "D1");
+  EXPECT_EQ(constraints->dimensions[0].dimension.value,
+            DimensionValue(Length{5}));
+
+  // An object of another class is not understood, so an entry is missing.
+  auto other = Start();
+  other.DimensionWithText(2, "D1", "Text", 5, link, kNameTag + 1);
+  other.Dimension(0, "D2", 5, link);
+  EXPECT_FALSE(Read(std::move(other)));
+}
+
 // No part may be read behind the end of the data.
 TEST(SketchConstraintsTest, CutStreams) {
   auto in = Start();
   in.Dimension(1, "D1", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.UnnamedDimension(1, 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.DimensionWithText(1, "D2", "Text", 5,
+                       {kDistance, {{kPoint, 0}, {kPoint, 3}}});
   in.Relation(1, {kHorizontal, {{kLine, 0}}});
   for (std::size_t size = 0; size < in.out.size(); ++size) {
     const Bytes cut(in.out.begin(),

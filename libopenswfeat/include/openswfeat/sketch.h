@@ -311,7 +311,8 @@ struct SketchConstraints {
   std::vector<SketchDimension> dimensions;
   /// Without those that belong to a dimension.
   std::vector<SketchRelation> relations;
-  /// Names of the dimensions that cannot be read.
+  /// Names of the dimensions that cannot be read. The name is empty for one or
+  /// more whose name is not known either.
   std::vector<std::string> unreadable_dimensions;
 
   bool operator==(const SketchConstraints&) const = default;

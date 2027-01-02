@@ -572,6 +572,34 @@ class OrderedClasses {
   std::map<uint32_t, std::size_t> first_objects_;
 };
 
+struct ParameterHead {
+  std::size_t object_end = 0;  // of the fields that are always there
+  std::size_t value_at = 0;
+};
+
+// Reads the fields between the name of a parameter and its value.
+//
+// @param name_tag That of the name. An object of the same class can precede the
+// value. Its text is not the name of the parameter.
+std::optional<ParameterHead> ReadParameterHead(
+    Cursor& in, std::optional<uint32_t> name_tag) {
+  constexpr uint32_t kMaxState = 1;  // not interpreted
+  in.Zeros(4);
+  in.Skip(kFlagsSize);
+  if (in.U32() != kNoFeature) return {};
+  ParameterHead result;
+  result.object_end = in.at();
+  if (in.U32() > kMaxState) return {};
+  in.Text();
+  if (const uint32_t tag = in.U16(); tag != 0) {
+    if (tag != name_tag) return {};
+    in.Text();
+  }
+  if (!in.ok()) return {};
+  result.value_at = in.at();
+  return result;
+}
+
 }  // namespace
 
 bool IsDimensionClass(std::string_view name) {
@@ -581,24 +609,17 @@ bool IsDimensionClass(std::string_view name) {
 std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
                                        const TagFinder& tags,
                                        std::size_t name_at) {
-  constexpr uint32_t kMaxState = 1;  // not interpreted
   auto object = tags.EndingAt(name_at);
   if (!object) return {};
   Cursor in(data, name_at + kTagSize);
   Parameter result;
   result.name = in.Text();
-  in.Zeros(4);
-  in.Skip(kFlagsSize);
-  if (in.U32() != kNoFeature) return {};
-  const std::size_t end = in.at();
-  if (in.U32() > kMaxState) return {};
-  in.Text();
-  in.Zeros(2);
-  if (!in.ok()) return {};
-  result.value_at = in.at();
+  const auto head = ReadParameterHead(in, U16At(data, name_at));
+  if (!head) return {};
+  result.value_at = head->value_at;
   object->kind = ObjectKind::kParameter;
   object->name_object = name_at;
-  object->end = end;
+  object->end = head->object_end;
   result.object = *object;
   if (object->begin < kUsesSize) return result;
   const std::size_t uses_at = object->begin - kUsesSize;
@@ -606,6 +627,21 @@ std::optional<Parameter> ReadParameter(std::span<const uint8_t> data,
   if (uses == 0 || uses > kMaxUses) return result;
   result.dimension = tags.EndingAt(uses_at);
   if (result.dimension) result.dimension->kind = ObjectKind::kDimension;
+  return result;
+}
+
+std::optional<Parameter> ReadUnnamedParameter(std::span<const uint8_t> data,
+                                              const TagFinder& tags,
+                                              std::size_t at) {
+  const auto object = tags.EndingAt(at);
+  if (!object) return {};
+  Cursor in(data, at);
+  in.Zeros(kTagSize);
+  const auto head = ReadParameterHead(in, {});
+  if (!head) return {};
+  Parameter result;
+  result.object = *object;
+  result.value_at = head->value_at;
   return result;
 }
 

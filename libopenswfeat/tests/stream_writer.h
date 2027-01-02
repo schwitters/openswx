@@ -1123,6 +1123,35 @@ class SketchWriter : public FeatureWriter {
     References(link);
     AppendZeros(out, 40);
   }
+  // The parameter has no object with a name.
+  void UnnamedDimension(uint16_t count, double value, const StoredLink& link) {
+    AppendU16(out, count);
+    Object("sgLLDist");
+    AppendU32(out, 0);
+    Object("moLengthParameter_c");
+    AppendU16(out, 0);
+    ParameterHead();
+    AppendU16(out, 0);
+    AppendF64(value);
+    EndDimension(link);
+  }
+  // An object with a text, which has the class of the names unless another tag
+  // is given, precedes the value.
+  void DimensionWithText(uint16_t count, std::string_view name,
+                         std::string_view text, double value,
+                         const StoredLink& link, uint32_t text_tag = kNameTag) {
+    AppendU16(out, count);
+    Object("sgLLDist");
+    AppendU32(out, 0);
+    Object("moLengthParameter_c");
+    Tag(kNameTag);
+    AppendText(out, name);
+    ParameterHead();
+    Tag(text_tag);
+    AppendText(out, text);
+    AppendF64(value);
+    EndDimension(link);
+  }
   void PatternCount(std::string_view name, uint32_t value,
                     const StoredLink& link) {
     BeginDimension(0, "moIntegerParameter_c", name);
@@ -1244,12 +1273,15 @@ class SketchWriter : public FeatureWriter {
     append_parameter();
     Tag(kNameTag);
     AppendText(out, name);
+    ParameterHead();
+    AppendU16(out, 0);
+  }
+  void ParameterHead() {
     AppendU32(out, 0);
     AppendU32(out, 0x40000000);
     AppendU32(out, 0xffffffff);
     AppendU32(out, 0);
     AppendText(out, "");
-    AppendU16(out, 0);
   }
   void EndDimension(const StoredLink& link) {
     AppendZeros(out, 3);

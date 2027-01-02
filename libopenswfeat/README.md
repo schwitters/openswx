@@ -215,8 +215,9 @@ A parameter consists of its class, an object with the name and its data:
 | 0 | u32, zero |
 | 4 | u32, flags |
 | 8 | u32, `ffffffff` instead of an object number |
-| 12 | u32 zero or one, text, u16 zero |
-| after the text | The value: u32 for `moIntegerParameter_c`, else f64 in metres or radians |
+| 12 | u32 zero or one, text |
+| after the text | u16 zero, or another object with a text and the class of the names. This text is not the name |
+| then | The value: u32 for `moIntegerParameter_c`, else f64 in metres or radians |
 | after the value | u8, tolerance, u32 number |
 
 The tolerance is zero (u16) or an object `moDimTolerance_c`: type (u32, as in
@@ -1531,10 +1532,12 @@ has the class of its kind, such as `sgLLDist`, a u32 zero and a parameter as
 described above. In front of the class is a u16 with the number of entries of the
 list. It is only valid at the first entry. The others have zero, or sometimes 1, `8000` or
 `ffff`, which is not understood. After the parameter come 16 zeros, or
-17 bytes in files of SolidWorks 2025, and then a link. The parameter can also be the
-number (u16) of a shared one in `Contents/Config-N`, as described for features. Its
-tolerance and its number follow directly. 409 new distances between two points fit to
-these points. A relation has no name:
+17 bytes in files of SolidWorks 2025, and then a link. A parameter can have zero (u16)
+instead of its name. All that have been found are outdated, but count as entries. The
+parameter can also be the number (u16) of a shared one in `Contents/Config-N`, as
+described for features. Its tolerance and its number follow directly. 409 new distances
+between two points fit to these points. If the number is not known, the dimension is
+listed as an unreadable one without name, unless it is outdated. A relation has no name:
 
 | Contents |
 | --- |
