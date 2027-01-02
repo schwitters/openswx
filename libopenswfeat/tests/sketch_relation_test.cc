@@ -256,6 +256,28 @@ TEST(SketchConstraintsTest, ReadsSharedDimensions) {
   EXPECT_FALSE(without->features[1].sketch->constraints);
 }
 
+// The list does not tell the numbers, because an earlier object declares the
+// class.
+TEST(SketchConstraintsTest, UsesOfSharedDimensionsProveTheirNumbers) {
+  constexpr const char* kLength = "moLengthParameter_c";
+  constexpr uint16_t kNumber = 0x100;
+  const Bytes list = SharedDimensionsWithEarlier(
+      {kLength, "D1", 9}, {0x58},
+      {{kLength, "Width", 3}, {kLength, "Height", 4}});
+  const StoredLink link{kDistance, {{kPoint, 0}, {kPoint, 1}}};
+  auto in = Start();
+  in.SharedDimension(2, kNumber + 1, link);
+  in.SharedDimension(0, kNumber + 3, link);
+  AppendZeros(in.out, 40);
+  const auto stream = internal::ReadFeatureStream(in.out, list);
+  ASSERT_TRUE(stream && stream->features.at(1).sketch);
+  const auto& constraints = stream->features[1].sketch->constraints;
+  ASSERT_TRUE(constraints);
+  ASSERT_EQ(constraints->dimensions.size(), 2);
+  EXPECT_EQ(constraints->dimensions[0].dimension.name, "Width");
+  EXPECT_EQ(constraints->dimensions[1].dimension.name, "Height");
+}
+
 // Both dimensions cannot have the name.
 TEST(SketchConstraintsTest, SharedDimensionWithAUsedNameIsUncertain) {
   constexpr uint32_t kClass = kStart - 40;
@@ -302,6 +324,20 @@ TEST(SketchConstraintsTest, IncompleteListsAreUnreadable) {
   auto state = Start();
   state.Relation(1, {kHorizontal, {{kLine, 0}}, 4});
   EXPECT_FALSE(Read(std::move(state)));
+}
+
+TEST(SketchConstraintsTest, NumbersOfFollowingEntries) {
+  for (const uint16_t number : {0, 1, 2, 0x7fff, 0x8000, 0x8001, 0xffff}) {
+    auto in = Start();
+    in.Dimension(2, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+    in.Dimension(number, "D2", 2, {kDistance, {{kPoint, 0}, {kPoint, 2}}});
+    const bool is_known = number <= 1 || number == 0x8000 || number == 0xffff;
+    EXPECT_EQ(Read(std::move(in)).has_value(), is_known) << number;
+  }
+  // It is not a count.
+  auto in = Start();
+  in.Dimension(0x8000, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
+  EXPECT_FALSE(Read(std::move(in)));
 }
 
 // No part may be read behind the end of the data.

@@ -252,9 +252,14 @@ class ReferenceFinder {
   const SketchLayout& layout_;
 };
 
-// Whether the lists contain as many entries as their first ones say. The others
-// have zero instead of a count, or sometimes 1 or ffff, which is not
-// understood.
+// Whether an entry behind the first one of a list can have the number instead
+// of a count. It is zero, or sometimes another one, which is not understood.
+bool CanFollow(uint32_t count) {
+  constexpr uint32_t kMark = 0x8000;
+  return count <= 1 || count == kNoCount || count == kMark;
+}
+
+// Whether the lists contain as many entries as their first ones say.
 template <typename Entry>
 bool AreComplete(const std::vector<Entry>& entries) {
   std::size_t next = 0;
@@ -262,7 +267,7 @@ bool AreComplete(const std::vector<Entry>& entries) {
     const std::size_t count = entries[next].count;
     if (count == 0 || count > entries.size() - next) return false;
     for (std::size_t i = next + 1; i < next + count; ++i)
-      if (entries[i].count > 1 && entries[i].count != kNoCount) return false;
+      if (!CanFollow(entries[i].count)) return false;
     next += count;
   }
   return true;
@@ -391,45 +396,68 @@ std::optional<StoredDimension> ReadStoredDimension(
   return {};
 }
 
+// A dimension that has the number of a shared one.
+struct NumberedUse {
+  uint32_t number = 0;
+  ValueKind kind = ValueKind::kNone;
+  StoredDimension dimension;  // without name and value
+};
+
+// @param at Where the number could be.
+std::optional<NumberedUse> ReadUse(std::span<const uint8_t> data,
+                                   const TagFinder& tags, std::size_t at) {
+  constexpr std::size_t kUsesSize = 4, kCountSize = 2;
+  // The fields behind a value start with a byte that is missing here.
+  constexpr std::size_t kMissing = 1;
+  if (at < kUsesSize || at + kTagSize > data.size()) return {};
+  NumberedUse result;
+  result.number = U16At(data, at);
+  if (result.number == 0 || (result.number & kClassFlag) != 0 ||
+      U32At(data, at - kUsesSize) != 0)
+    return {};
+  const auto object = tags.EndingAt(at - kUsesSize);
+  if (!object || object->begin < kCountSize) return {};
+  auto behind = ReadParameterEnd(data, at + kTagSize - kMissing);
+  if (!behind) return {};
+  for (const std::size_t gap : {kOldGap, kNewGap}) {
+    auto link = ReadLink(data, behind->end + gap, LinkOwner::kDimension);
+    if (!link || !HasReferences(*link)) continue;
+    result.kind = KindOfValue(link->type);
+    if (result.kind != ValueKind::kLength && result.kind != ValueKind::kAngle)
+      continue;
+    auto& dimension = result.dimension;
+    dimension.begin = at;
+    dimension.dimension.form = FormOf(link->type);
+    dimension.dimension.tolerance = std::move(behind->tolerance);
+    dimension.link = std::move(*link);
+    dimension.is_shared = true;
+    dimension.count = U16At(data, object->begin - kCountSize);
+    return result;
+  }
+  return {};
+}
+
 // Finds the dimensions from `begin` to `end` that have the number of a shared
 // one.
 std::vector<StoredDimension> FindSharedDimensions(
     std::span<const uint8_t> data, const TagFinder& tags, std::size_t begin,
     std::size_t end, const NumberedDimensions& shared) {
-  constexpr std::size_t kUsesSize = 4, kCountSize = 2;
-  // The fields behind a value start with a byte that is missing here.
-  constexpr std::size_t kMissing = 1;
+  constexpr std::size_t kInFront = 8;  // count, tag and u32
   std::vector<StoredDimension> result;
   if (shared.empty()) return result;
   end = std::min(end, data.size());
-  for (std::size_t at = begin + kUsesSize; at + kTagSize <= end; ++at) {
+  for (std::size_t at = begin + kInFront; at + kTagSize <= end; ++at) {
     const auto known = shared.find(U16At(data, at));
-    if (known == shared.end() || U32At(data, at - kUsesSize) != 0) continue;
-    const auto object = tags.EndingAt(at - kUsesSize);
-    if (!object || object->begin < begin + kCountSize) continue;
-    const auto behind = ReadParameterEnd(data, at + kTagSize - kMissing);
-    if (!behind) continue;
-    for (const std::size_t gap : {kOldGap, kNewGap}) {
-      auto link = ReadLink(data, behind->end + gap, LinkOwner::kDimension);
-      if (!link || !HasReferences(*link)) continue;
-      const auto kind = KindOfValue(link->type);
-      const auto& value = known->second.value;
-      const bool is_length = std::holds_alternative<Length>(value);
-      const bool is_angle = std::holds_alternative<Angle>(value);
-      if (!(kind == ValueKind::kLength && is_length) &&
-          !(kind == ValueKind::kAngle && is_angle))
-        continue;
-      StoredDimension found;
-      found.begin = at;
-      found.dimension = known->second;
-      found.dimension.form = FormOf(link->type);
-      found.dimension.tolerance = behind->tolerance;
-      found.link = std::move(*link);
-      found.is_shared = true;
-      found.count = U16At(data, object->begin - kCountSize);
-      result.push_back(std::move(found));
-      break;
-    }
+    if (known == shared.end()) continue;
+    auto use = ReadUse(data, tags, at);
+    const auto& value = known->second.value;
+    if (!use || (use->kind == ValueKind::kLength
+                     ? !std::holds_alternative<Length>(value)
+                     : !std::holds_alternative<Angle>(value)))
+      continue;
+    use->dimension.dimension.name = known->second.name;
+    use->dimension.dimension.value = value;
+    result.push_back(std::move(use->dimension));
   }
   return result;
 }
@@ -509,6 +537,17 @@ std::optional<SketchConstraints> ReadSketchConstraints(
     if (link.state != kActive) return {};
     result.relations.push_back({link.type, finder.Of(link)});
   }
+  return result;
+}
+
+std::vector<SharedDimensionUse> FindSharedDimensionUses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations) {
+  const TagFinder tags(data, declarations);
+  std::vector<SharedDimensionUse> result;
+  for (std::size_t at = 0; at + kTagSize <= data.size(); ++at)
+    if (const auto use = ReadUse(data, tags, at))
+      result.push_back({use->number, use->kind == ValueKind::kAngle});
   return result;
 }
 

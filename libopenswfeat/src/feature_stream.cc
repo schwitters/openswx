@@ -1478,6 +1478,17 @@ std::set<std::size_t> FindOutdatedCopies(
   return result;
 }
 
+NumberedDimensions NumberShared(std::span<const uint8_t> data,
+                                const StreamClasses& classes,
+                                const std::vector<Parameter>& parameters,
+                                const SharedParameters& shared) {
+  if (shared.parameters.empty()) return {};
+  auto result = NumberSharedDimensions(classes, parameters, shared.parameters);
+  if (!result.empty()) return result;
+  return NumberSharedDimensionsByUse(
+      shared, FindSharedDimensionUses(data, classes.declarations));
+}
+
 // Reads the plane sketches. Those that are stored several times must agree,
 // except for copies that are not current.
 //
@@ -2781,7 +2792,8 @@ std::optional<FeatureStream> ReadFeatureStream(
   auto dimensions = ReadDimensions(
       data, declarations, classes, earlier, named.parameters, owners,
       result.features.size(),
-      shared ? std::span(*shared) : std::span<const SharedParameter>{});
+      shared ? std::span<const SharedParameter>(shared->parameters)
+             : std::span<const SharedParameter>{});
   result.dimensions_without_feature = dimensions.without_feature;
   const StreamClasses stream_classes{declarations, classes, earlier};
   const FaceReader faces(data, stream_classes, configuration_data);
@@ -2841,7 +2853,7 @@ std::optional<FeatureStream> ReadFeatureStream(
       data, stream_classes, faces, named.parameters, stored, of_equations,
       sketch_limits,
       FindOutdatedCopies(stored, is_rolled_back, result.features),
-      shared ? NumberSharedDimensions(stream_classes, named.parameters, *shared)
+      shared ? NumberShared(data, stream_classes, named.parameters, *shared)
              : NumberedDimensions{},
       result);
   const NumberedStream numbered{data, declarations, classes};

@@ -525,23 +525,6 @@ void Add(OwnedDimensions& owner, const std::string& name,
   owner.unreadable.push_back(name);
 }
 
-// Without the class numbers of the stream, the class of an object is only
-// certain if a single one is possible.
-std::optional<Quantity> FindSharedQuantity(
-    const std::vector<ClassDeclaration>& declarations,
-    const KnownObject& object) {
-  std::set<Quantity> quantities;
-  for (std::size_t i = 0; i < declarations.size(); ++i) {
-    const bool is_possible = object.class_number == 0
-                                 ? i == object.declaration
-                                 : declarations[i].begin < object.begin;
-    const auto* found = Find(kParameterClasses, declarations[i].name);
-    if (is_possible && found != nullptr) quantities.insert(found->quantity);
-  }
-  if (quantities.size() != 1) return {};
-  return *quantities.begin();
-}
-
 // Finds the quantities of objects in a stream of which the class numbers are
 // not known. These numbers have the order of the declarations.
 template <typename Class, std::size_t kSize>
@@ -730,6 +713,50 @@ NumberedDimensions NumberSharedDimensions(
   return result;
 }
 
+NumberedDimensions NumberSharedDimensionsByUse(
+    const SharedParameters& shared, std::span<const SharedDimensionUse> uses) {
+  const auto& all = shared.parameters;
+  const bool is_known =
+      std::ranges::any_of(all, [](const SharedParameter& parameter) {
+        return !parameter.class_name.empty();
+      });
+  if (is_known) return {};
+  std::vector<SharedDimensionUse> own;
+  std::ranges::copy_if(uses, std::back_inserter(own),
+                       [&](const SharedDimensionUse& use) {
+                         return std::ranges::find(shared.earlier, use.number) ==
+                                shared.earlier.end();
+                       });
+  if (own.empty()) return {};
+  const auto fits = [&](const SharedDimensionUse& use, uint32_t start) {
+    return std::ranges::any_of(all, [&](const SharedParameter& parameter) {
+      const bool has_kind =
+          use.is_angle
+              ? std::holds_alternative<Angle>(parameter.dimension.value)
+              : std::holds_alternative<Length>(parameter.dimension.value);
+      return has_kind && use.number == start + parameter.number_behind_class;
+    });
+  };
+  std::optional<uint32_t> start;
+  for (const auto& parameter : all) {
+    if (parameter.number_behind_class > own.front().number) continue;
+    const uint32_t candidate =
+        own.front().number - parameter.number_behind_class;
+    if (!std::ranges::all_of(own, [&](const SharedDimensionUse& use) {
+          return fits(use, candidate);
+        }))
+      continue;
+    if (start) return {};
+    start = candidate;
+  }
+  NumberedDimensions result;
+  if (start)
+    for (const auto& parameter : all)
+      result.emplace(*start + parameter.number_behind_class,
+                     parameter.dimension);
+  return result;
+}
+
 DimensionStream ReadDimensions(
     std::span<const uint8_t> data,
     const std::vector<ClassDeclaration>& declarations,
@@ -855,10 +882,14 @@ std::vector<PlacedDimension> ReadPlacedDimensions(
   return result;
 }
 
-std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
+std::optional<SharedParameters> ReadSharedDimensions(
     std::span<const uint8_t> configuration_data) {
   constexpr std::size_t kValueSize = sizeof(double) + 1;
   constexpr std::size_t kCountSize = 2;
+  // Greater than any count that has been seen. The smallest number of a
+  // parameter is greater, too.
+  constexpr uint32_t kMinNumber = 0x40;
+  constexpr std::size_t kMaxEarlier = 4;
   const auto declarations = FindDeclarations(configuration_data);
   const auto list_end =
       std::find_if(declarations.begin(), declarations.end(),
@@ -870,28 +901,52 @@ std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
   // The start of the list is not known, so it is read from back to front.
   const TagFinder tags(configuration_data, declarations);
   std::map<std::size_t, Parameter> by_end;
+  std::vector<Parameter> earlier;
   for (std::size_t at = 0; at + kTagSize < list_end->begin; ++at)
     if (configuration_data[at + kTagSize] == 0xff)
-      if (auto parameter = ReadParameter(configuration_data, tags, at))
+      if (auto parameter = ReadParameter(configuration_data, tags, at)) {
+        earlier.push_back(*parameter);
         by_end[parameter->value_at + kValueSize] = std::move(*parameter);
+      }
+  std::vector<KnownObject> objects;
+  for (const auto& [end, parameter] : by_end)
+    objects.push_back(parameter.object);
+  const OrderedClasses classes(kParameterClasses, declarations, objects);
+
+  SharedParameters result;
+  // Parameters that the stream already has are null.
   std::vector<const Parameter*> list;
   std::size_t begin = list_end->begin;
-  for (auto entry = by_end.find(begin); entry != by_end.end();
-       entry = by_end.find(begin)) {
-    list.push_back(&entry->second);
-    begin = entry->second.object.begin;
+  while (true) {
+    if (const auto entry = by_end.find(begin); entry != by_end.end()) {
+      list.push_back(&entry->second);
+      begin = entry->second.object.begin;
+      continue;
+    }
+    if (begin < kCountSize) return {};
+    const uint32_t number = U16At(configuration_data, begin - kCountSize);
+    if (number == list.size()) break;
+    if (number < kMinNumber || (number & kClassFlag) != 0 ||
+        result.earlier.size() == kMaxEarlier)
+      return {};
+    result.earlier.push_back(number);
+    list.push_back(nullptr);
+    begin -= kCountSize;
   }
-  if (begin < kCountSize ||
-      U16At(configuration_data, begin - kCountSize) != list.size())
-    return {};
   std::ranges::reverse(list);
+  result.is_complete =
+      result.earlier.empty() ||
+      std::ranges::all_of(earlier, [begin](const Parameter& parameter) {
+        return parameter.object.begin >= begin ||
+               HasDefaultName(parameter.name);
+      });
 
   // Each entry takes a number for the parameter and one for its name.
   constexpr uint32_t kNumbersOfEntry = 2;
-  std::vector<SharedParameter> result;
   std::string class_name;
   uint32_t number = 0;
   for (const auto* entry : list) {
+    if (entry == nullptr) continue;
     const auto& parameter = *entry;
     number += kNumbersOfEntry;
     if (parameter.object.class_number == 0) {
@@ -899,17 +954,19 @@ std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
       number = 1;
     }
     const bool has_default_name = HasDefaultName(parameter.name);
-    const auto quantity = FindSharedQuantity(declarations, parameter.object);
-    if (!quantity && has_default_name) continue;
-    if (!quantity) return {};
-    const auto value = ToValue(
-        Cursor(configuration_data, parameter.value_at).F64(), *quantity);
+    const auto quantities = classes.Of(parameter.object);
+    if (quantities.size() != 1 && has_default_name) continue;
+    if (quantities.size() != 1) return {};
+    const auto value =
+        ToValue(Cursor(configuration_data, parameter.value_at).F64(),
+                *quantities.begin());
     if (!value && has_default_name) continue;
     if (!value) return {};
-    result.push_back({{parameter.name, *value, DimensionForm::kUnknown, {}},
-                      class_name,
-                      number,
-                      has_default_name});
+    result.parameters.push_back(
+        {{parameter.name, *value, DimensionForm::kUnknown, {}},
+         class_name,
+         number,
+         has_default_name});
   }
   return result;
 }

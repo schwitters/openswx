@@ -27,6 +27,12 @@ namespace openswfeat::internal {
     const ResolvedClasses& classes, const std::vector<Parameter>& parameters,
     const SketchLayout& layout, const NumberedDimensions& shared = {});
 
+/// Finds where sketches use the number of a shared dimension instead of a
+/// parameter.
+[[nodiscard]] std::vector<SharedDimensionUse> FindSharedDimensionUses(
+    std::span<const uint8_t> data,
+    const std::vector<ClassDeclaration>& declarations);
+
 /// Something in a list of the sketch.
 struct SketchEntry {
   EntryKind kind = EntryKind::kPoint;

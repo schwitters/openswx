@@ -249,13 +249,17 @@ shows it at each of them, but stores it once in `Contents/Config-N`: directly in
 front of the first `moEnvFolder_c`, a number (u16) is followed by as many
 parameters. They end with the u8 behind the value. The list can also have entries
 with a name like `D1`. Only sketches are known to use them, so they are not returned as
-shared dimensions.
+shared dimensions. An entry that the stream has already stored in front of the list is only
+the number (u16) of this object. Its name is not known, so the list is reported as
+incomplete, unless all earlier parameters have names like `D1`.
 
 A feature that uses such a dimension has the object that shows it and the number of its
 uses (u32), but only the number (u16) of the parameter. Each entry of the list takes two
 numbers behind that of its class. The dimension counts if the class of the object fits to
 its value. If this class is not known, the value has to follow within 1000 bytes: u32
-`ffffffff`, the value, 16 bytes and the value again.
+`ffffffff`, the value, 16 bytes and the value again. If the class of the parameters is
+declared in front of the list, their numbers only come from the sketches that use them: all
+uses have to fit to entries of the list, and only one solution may be possible.
 
 SolidWorks also stores dimensions that it does not show. A sketch also keeps the
 earlier states of its dimensions and those that the user has deleted. Its constraints
@@ -1525,7 +1529,8 @@ the notes of cadmpeg.
 Behind the curves are lists of dimensions and then lists of relations. A dimension
 has the class of its kind, such as `sgLLDist`, a u32 zero and a parameter as
 described above. In front of the class is a u16 with the number of entries of the
-list. It is only valid at the first entry. After the parameter come 16 zeros, or
+list. It is only valid at the first entry. The others have zero, or sometimes 1, `8000` or
+`ffff`, which is not understood. After the parameter come 16 zeros, or
 17 bytes in files of SolidWorks 2025, and then a link. The parameter can also be the
 number (u16) of a shared one in `Contents/Config-N`, as described for features. Its
 tolerance and its number follow directly. 409 new distances between two points fit to

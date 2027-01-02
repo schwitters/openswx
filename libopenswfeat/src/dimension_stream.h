@@ -102,6 +102,15 @@ struct SharedParameter {
   bool has_default_name = false;
 };
 
+struct SharedParameters {
+  std::vector<SharedParameter> parameters;
+  /// Object numbers of entries that the stream has stored in front of the list.
+  /// Their names are not known.
+  std::vector<uint32_t> earlier;
+  /// Whether all entries with a name of their own are known.
+  bool is_complete = true;
+};
+
 /// Shared dimensions by their object number in the stream of the features.
 using NumberedDimensions = std::map<uint32_t, Dimension>;
 
@@ -110,6 +119,19 @@ using NumberedDimensions = std::map<uint32_t, Dimension>;
 [[nodiscard]] NumberedDimensions NumberSharedDimensions(
     const StreamClasses& classes, const std::vector<Parameter>& parameters,
     std::span<const SharedParameter> shared);
+
+/// Where the stream of the features uses a shared dimension.
+struct SharedDimensionUse {
+  uint32_t number = 0;
+  bool is_angle = false;  // else a length
+};
+
+/// Finds the numbers of the dimensions by their uses, because the list does not
+/// tell them if an earlier object declares the class.
+///
+/// @return Empty if more than one solution is possible.
+[[nodiscard]] NumberedDimensions NumberSharedDimensionsByUse(
+    const SharedParameters& shared, std::span<const SharedDimensionUse> uses);
 
 /// @param classes ResolvedClasses::by_number.
 /// @param earlier_classes Declarations of the stream `Contents/Config-N`.
@@ -129,7 +151,7 @@ using NumberedDimensions = std::map<uint32_t, Dimension>;
 /// `Contents/Config-N`.
 ///
 /// @return Nothing if they cannot be read for certain.
-[[nodiscard]] std::optional<std::vector<SharedParameter>> ReadSharedDimensions(
+[[nodiscard]] std::optional<SharedParameters> ReadSharedDimensions(
     std::span<const uint8_t> configuration_data);
 
 /// A dimension of a feature in the stream `Contents/Config-N`.

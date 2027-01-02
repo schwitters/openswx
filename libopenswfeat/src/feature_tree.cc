@@ -156,7 +156,10 @@ void ReadShared(const openswx::ContainerInspection& inspection,
         {LimitationCode::kUnreadableSharedDimensions, configuration.index});
     return;
   }
-  for (auto& parameter : *parameters)
+  if (!parameters->is_complete)
+    limitations.push_back(
+        {LimitationCode::kUnreadableSharedDimensions, configuration.index});
+  for (auto& parameter : parameters->parameters)
     if (!parameter.has_default_name)
       configuration.shared_dimensions.push_back(std::move(parameter.dimension));
 }

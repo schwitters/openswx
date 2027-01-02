@@ -836,6 +836,24 @@ class DimensionWriter : public EdgeWriter {
   }
 };
 
+// A list with entries that the stream already has. They are in front of the
+// others and only have a number.
+inline Bytes SharedDimensionsWithEarlier(
+    const SharedDimension& earlier, const std::vector<uint16_t>& numbers,
+    const std::vector<SharedDimension>& dimensions) {
+  DimensionWriter in;
+  in.Object("moConfiguration_c");
+  AppendZeros(in.out, 8);
+  in.Shared(earlier);
+  AppendZeros(in.out, 8);
+  AppendU16(in.out, numbers.size() + dimensions.size());
+  for (const uint16_t number : numbers) AppendU16(in.out, number);
+  for (const auto& dimension : dimensions) in.Shared(dimension);
+  in.Object("moEnvFolder_c");
+  AppendZeros(in.out, 8);
+  return in.out;
+}
+
 // The part of the stream Contents/Config-N that lists the shared dimensions.
 inline Bytes SharedDimensions(const std::vector<SharedDimension>& dimensions,
                               std::size_t count) {

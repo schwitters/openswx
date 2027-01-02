@@ -377,15 +377,17 @@ TEST(SharedDimensionTest, ReadsTheListOfTheConfiguration) {
       {"D1", Length{1}, DimensionForm::kUnknown, {}},
       {"s", Length{0.1}, DimensionForm::kUnknown, {}},
   };
-  ASSERT_EQ(dimensions->size(), expected.size());
+  ASSERT_EQ(dimensions->parameters.size(), expected.size());
+  EXPECT_TRUE(dimensions->is_complete);
+  EXPECT_TRUE(dimensions->earlier.empty());
   for (std::size_t i = 0; i < expected.size(); ++i) {
-    EXPECT_EQ((*dimensions)[i].dimension, expected[i]);
-    EXPECT_EQ((*dimensions)[i].class_name, kLength);
-    EXPECT_EQ((*dimensions)[i].has_default_name, i == 1);
+    EXPECT_EQ(dimensions->parameters[i].dimension, expected[i]);
+    EXPECT_EQ(dimensions->parameters[i].class_name, kLength);
+    EXPECT_EQ(dimensions->parameters[i].has_default_name, i == 1);
   }
   // Each entry takes two numbers.
-  EXPECT_EQ((*dimensions)[0].number_behind_class, 1);
-  EXPECT_EQ((*dimensions)[2].number_behind_class, 5);
+  EXPECT_EQ(dimensions->parameters[0].number_behind_class, 1);
+  EXPECT_EQ(dimensions->parameters[2].number_behind_class, 5);
 }
 
 TEST(DimensionTest, ReadsFitsWithAFlag) {
@@ -472,7 +474,61 @@ TEST(SharedDimensionTest, EmptyList) {
   const auto dimensions =
       internal::ReadSharedDimensions(SharedDimensions({}, 0));
   ASSERT_TRUE(dimensions);
-  EXPECT_TRUE(dimensions->empty());
+  EXPECT_TRUE(dimensions->parameters.empty());
+}
+
+// SolidWorks only stores the number of an object that it has already stored.
+TEST(SharedDimensionTest, EntriesThatAreStoredEarlier) {
+  for (const bool has_default_name : {true, false}) {
+    const auto dimensions =
+        internal::ReadSharedDimensions(SharedDimensionsWithEarlier(
+            {kLength, has_default_name ? "D1" : "Pitch", 3}, {0x58},
+            {{kLength, "Width", 4}}));
+    ASSERT_TRUE(dimensions);
+    ASSERT_EQ(dimensions->parameters.size(), 1);
+    EXPECT_EQ(dimensions->parameters[0].dimension.name, "Width");
+    EXPECT_EQ(dimensions->earlier, std::vector<uint32_t>{0x58});
+    // The entry could be the earlier one with a name of its own.
+    EXPECT_EQ(dimensions->is_complete, has_default_name);
+  }
+  // Neither a class nor many numbers can be in the list.
+  for (const auto& numbers : std::vector<std::vector<uint16_t>>{
+           {0x8058}, {0x50, 0x51, 0x52, 0x53, 0x54}})
+    EXPECT_FALSE(internal::ReadSharedDimensions(SharedDimensionsWithEarlier(
+        {kLength, "D1", 3}, numbers, {{kLength, "Width", 4}})));
+}
+
+TEST(SharedDimensionTest, UsesShowTheNumbers) {
+  using internal::NumberSharedDimensionsByUse;
+  using Uses = std::vector<internal::SharedDimensionUse>;
+  internal::SharedParameters shared;
+  const auto add = [&](const char* name, DimensionValue value,
+                       uint32_t number) {
+    internal::SharedParameter parameter;
+    parameter.dimension = {name, value, DimensionForm::kUnknown, {}};
+    parameter.number_behind_class = number;
+    shared.parameters.push_back(parameter);
+  };
+  add("Width", Length{1}, 1);
+  add("Height", Length{2}, 3);
+  add("Pitch", Length{3}, 7);
+  shared.earlier = {50};
+  // Only 1 and 7 have this distance.
+  const auto numbers = NumberSharedDimensionsByUse(
+      shared, Uses{{101, false}, {107, false}, {50, false}});
+  ASSERT_EQ(numbers.size(), 3);
+  EXPECT_EQ(numbers.at(103).name, "Height");
+  // A single use can belong to each of them.
+  EXPECT_TRUE(NumberSharedDimensionsByUse(shared, Uses{{101, false}}).empty());
+  EXPECT_TRUE(NumberSharedDimensionsByUse(shared, Uses{}).empty());
+  EXPECT_TRUE(NumberSharedDimensionsByUse(shared, Uses{{50, false}}).empty());
+  // No entry fits, or none is an angle.
+  EXPECT_TRUE(
+      NumberSharedDimensionsByUse(shared, Uses{{101, false}, {110, false}})
+          .empty());
+  EXPECT_TRUE(
+      NumberSharedDimensionsByUse(shared, Uses{{101, true}, {107, false}})
+          .empty());
 }
 
 TEST(SharedDimensionTest, Unreadable) {
