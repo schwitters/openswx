@@ -82,7 +82,8 @@ INSTANTIATE_TEST_SUITE_P(
                 {EndCondition::kBlind, EndCondition::kBlind, false}},
         EndCase{{.second_end = 4, .is_single = false},
                 {EndCondition::kBlind, EndCondition::kUnknown, false}},
-        EndCase{{.end = 7}, {EndCondition::kUnknown, {}, false}},
+        EndCase{{.end = 7}, {EndCondition::kUpToBody, {}, false}},
+        EndCase{{.end = 8}, {EndCondition::kUnknown, {}, false}},
         EndCase{{.has_axis = false}, {EndCondition::kBlind, {}, {}}}));
 
 TEST(RevolutionTest, CountsWhatHasNoFeature) {

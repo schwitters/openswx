@@ -328,7 +328,13 @@ behind them has the same class as the one behind other ends in the stream.
 
 The start is in an object `moFromEndSpec_c`. In front of it are a u32 zero and three
 u32 that are 0 or 1. The first of them is 1 if a boss is merged with the bodies that it
-touches. The meaning of the others is not known. The first u32 of the object is:
+touches. The meaning of the others is not known. For an extrusion up to a body, the
+second one is another number. Whether the result is merged and the body are then not
+read.
+
+The number of this class is not always known either. It is certain if the first u32 is 1,
+or if the drafts below are in front of the object and have no dimensions. The first u32
+of the object is:
 
 | Value | Start |
 | --- | --- |

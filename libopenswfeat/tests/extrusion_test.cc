@@ -64,7 +64,8 @@ INSTANTIATE_TEST_SUITE_P(
                     EndCase{4, EndCondition::kUpToSurface},
                     EndCase{5, EndCondition::kOffsetFromSurface},
                     EndCase{6, EndCondition::kMidPlane},
-                    EndCase{7, EndCondition::kUnknown},
+                    EndCase{7, EndCondition::kUpToBody},
+                    EndCase{8, EndCondition::kUnknown},
                     EndCase{9, EndCondition::kThroughAllBoth},
                     EndCase{11, EndCondition::kUpToNext}));
 
@@ -547,6 +548,39 @@ TEST(ExtrusionTest, StartIsUnknownWithoutProof) {
   EXPECT_EQ(start(1), StartCondition::kOffset);
   EXPECT_EQ(start(2), StartCondition::kUnknown);
   EXPECT_EQ(start(3), StartCondition::kUnknown);
+}
+
+TEST(ExtrusionTest, DraftsProveTheStart) {
+  for (const auto& [drafts, expected] :
+       {std::pair{StoredDrafts{}, StartCondition::kOffset},
+        std::pair{StoredDrafts{.flags = {1, 0, 0, 0}},
+                  StartCondition::kUnknown}}) {
+    auto in = Start();
+    in.Feature("moExtrusion_c", 32, "First");
+    in.Extrusion({.start = 0});
+    in.Feature("moCut_c", 40, "Second");
+    in.Extrusion({.start = 5, .start_flags = {0, 0, 0}, .drafts = drafts});
+    const auto stream = internal::ReadFeatureStream(in.out);
+    ASSERT_TRUE(stream && stream->features.at(2).extrusion);
+    EXPECT_EQ(stream->features[2].extrusion->start, expected);
+  }
+}
+
+TEST(ExtrusionTest, ReadsTheStartOfAnExtrusionUpToABody) {
+  constexpr uint32_t kAnyNumber = 1260;
+  auto in = Start();
+  in.Feature("moExtrusion_c", 32, "First");
+  in.Extrusion({.start = 0});
+  in.Feature("moExtrusion_c", 40, "Second");
+  in.Extrusion({.start = 5});
+  in.Feature("moExtrusion_c", 50, "Third");
+  in.Extrusion({.end = 7, .start = 5, .start_flags = {0, kAnyNumber, 0}});
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream && stream->features.at(3).extrusion);
+  const auto& extrusion = *stream->features[3].extrusion;
+  EXPECT_EQ(extrusion.end, EndCondition::kUpToBody);
+  EXPECT_EQ(extrusion.start, StartCondition::kOffset);
+  EXPECT_FALSE(extrusion.merges_result);
 }
 
 // Two blind directions are stored as zeros, which can be anything.

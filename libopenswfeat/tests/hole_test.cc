@@ -61,7 +61,8 @@ INSTANTIATE_TEST_SUITE_P(
         EndCase{3, StoredReference::kVertex, EndCondition::kUpToVertex},
         EndCase{4, StoredReference::kFace, EndCondition::kUpToSurface},
         EndCase{5, StoredReference::kFace, EndCondition::kOffsetFromSurface},
-        EndCase{7, StoredReference::kNone, EndCondition::kUnknown},
+        EndCase{7, StoredReference::kNone, EndCondition::kUpToBody},
+        EndCase{8, StoredReference::kNone, EndCondition::kUnknown},
         EndCase{11, StoredReference::kNone, EndCondition::kUpToNext}));
 
 TEST(HoleTest, SkipsWhatIsStoredInside) {

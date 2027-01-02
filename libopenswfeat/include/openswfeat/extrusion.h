@@ -25,6 +25,8 @@ enum class EndCondition {
   kUpToSurface,
   kOffsetFromSurface,
   kMidPlane,
+  /// The body is not read.
+  kUpToBody,
   kThroughAllBoth,
   kUpToNext,
 };

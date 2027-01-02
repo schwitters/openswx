@@ -58,6 +58,8 @@ EndCondition ToEndCondition(uint32_t value) {
       return EndCondition::kOffsetFromSurface;
     case 6:
       return EndCondition::kMidPlane;
+    case 7:
+      return EndCondition::kUpToBody;
     case 9:
       return EndCondition::kThroughAllBoth;
     case 11:
@@ -225,6 +227,51 @@ StartCondition ToStartCondition(uint32_t value) {
   }
 }
 
+struct Drafts {
+  Draft first;
+  Draft second;
+  bool operator==(const Drafts&) const = default;
+};
+
+constexpr std::size_t kDraftsSize = 36;  // up to the first dimension
+constexpr std::size_t kOffsetFlag = 28;  // see ReadOffset
+
+// Fails if the fields do not fit.
+std::optional<Drafts> ReadDraftFields(std::span<const uint8_t> data,
+                                      std::size_t at) {
+  constexpr double kMaxLength = 1e4;  // metres
+  Cursor in(data, at);
+  in.Zeros(1);
+  if (in.U8() != 1) return std::nullopt;
+  in.Zeros(2);
+  const double length = in.F64();
+  const std::array<uint32_t, 4> flags{in.U32(), in.U32(), in.U32(), in.U32()};
+  in.Skip(kDraftsSize - kOffsetFlag);
+  if (!in.ok() || !(std::abs(length) <= kMaxLength) ||
+      std::ranges::any_of(flags, [](uint32_t flag) { return flag > 1; }))
+    return std::nullopt;
+  const auto draft = [](uint32_t is_used, uint32_t is_outward) {
+    if (is_used == 0) return Draft{DraftType::kNone};
+    return Draft{is_outward == 1 ? DraftType::kOutward : DraftType::kInward};
+  };
+  return Drafts{draft(flags[0], flags[2]), draft(flags[1], flags[3])};
+}
+
+// Finds the fields of the drafts of an extrusion without dimensions. They are
+// always at the same place in front of its moFromEndSpec_c at `end`.
+std::optional<std::size_t> FindUnusedDrafts(std::span<const uint8_t> data,
+                                            std::size_t end) {
+  constexpr std::size_t kSize = 72;
+  constexpr Drafts kNoDrafts{{DraftType::kNone}, {DraftType::kNone}};
+  if (end < kSize) return std::nullopt;
+  const std::size_t at = end - kSize;
+  Cursor behind(data.first(end), at + kDraftsSize);
+  behind.Zeros(2 * sizeof(uint16_t));
+  if (!behind.ok() || ReadDraftFields(data, at) != kNoDrafts)
+    return std::nullopt;
+  return at;
+}
+
 // How well the fields in front of a moFromEndSpec_c fit.
 enum class Fit { kNone, kPossible, kProved };
 
@@ -234,7 +281,9 @@ Fit FitsInFront(std::span<const uint8_t> data, std::size_t at) {
   Cursor in(data, at - kSizeBefore);
   in.Zeros(4);
   const uint32_t first = in.U32(), second = in.U32(), third = in.U32();
-  if (!in.ok() || first > 1 || second > 1 || third > 1) return Fit::kNone;
+  // The second one is greater for an extrusion up to a body.
+  if (!in.ok() || first > 1 || third > 1) return Fit::kNone;
+  if (second > 1) return Fit::kPossible;
   // Zeros alone can be anything.
   return first == 1 ? Fit::kProved : Fit::kPossible;
 }
@@ -297,7 +346,8 @@ std::vector<StoredStart> ReadStarts(
   if (!index) return stored;
   const auto& declaration = declarations[*index];
   std::vector<Tag> objects;
-  std::set<uint32_t> proved;
+  // The drafts only count if no flag proves the number of the class.
+  std::set<uint32_t> proved, proved_by_drafts;
   if (!classes.ranges.empty())
     for (const auto& tag :
          FindTags(data, declaration.end, data.size(), classes.ranges[*index])) {
@@ -307,7 +357,10 @@ std::vector<StoredStart> ReadStarts(
         continue;
       objects.push_back(tag);
       if (fit == Fit::kProved) proved.insert(tag.number);
+      if (FindUnusedDrafts(data, tag.begin))
+        proved_by_drafts.insert(tag.number);
     }
+  if (proved.empty()) proved = proved_by_drafts;
   if (proved.size() == 1)
     std::erase_if(
         objects, [&](const Tag& tag) { return tag.number != *proved.begin(); });
@@ -338,36 +391,6 @@ std::vector<StoredStart> ReadStarts(
   return stored;
 }
 
-struct Drafts {
-  Draft first;
-  Draft second;
-  bool operator==(const Drafts&) const = default;
-};
-
-constexpr std::size_t kDraftsSize = 36;  // up to the first dimension
-constexpr std::size_t kOffsetFlag = 28;  // see ReadOffset
-
-// Fails if the fields do not fit.
-std::optional<Drafts> ReadDraftFields(std::span<const uint8_t> data,
-                                      std::size_t at) {
-  constexpr double kMaxLength = 1e4;  // metres
-  Cursor in(data, at);
-  in.Zeros(1);
-  if (in.U8() != 1) return std::nullopt;
-  in.Zeros(2);
-  const double length = in.F64();
-  const std::array<uint32_t, 4> flags{in.U32(), in.U32(), in.U32(), in.U32()};
-  in.Skip(kDraftsSize - kOffsetFlag);
-  if (!in.ok() || !(std::abs(length) <= kMaxLength) ||
-      std::ranges::any_of(flags, [](uint32_t flag) { return flag > 1; }))
-    return std::nullopt;
-  const auto draft = [](uint32_t is_used, uint32_t is_outward) {
-    if (is_used == 0) return Draft{DraftType::kNone};
-    return Draft{is_outward == 1 ? DraftType::kOutward : DraftType::kInward};
-  };
-  return Drafts{draft(flags[0], flags[2]), draft(flags[1], flags[3])};
-}
-
 // Whether the dimensions behind the fields of the drafts fit to them. Files can
 // have dimensions of drafts that are not used, but not the reverse.
 bool HasDimensionsOfDrafts(std::span<const uint8_t> data, std::size_t at,
@@ -383,16 +406,9 @@ bool HasDimensionsOfDrafts(std::span<const uint8_t> data, std::size_t at,
 // up to its moFromEndSpec_c at `end`.
 std::optional<std::size_t> FindDrafts(std::span<const uint8_t> data,
                                       std::size_t begin, std::size_t end) {
-  // Without dimensions, the fields are always at the same place.
-  constexpr std::size_t kSizeWithoutDimensions = 72;
-  constexpr Drafts kNoDrafts{{DraftType::kNone}, {DraftType::kNone}};
+  const auto unused = FindUnusedDrafts(data, end);
+  if (unused && *unused >= begin) return unused;
   data = data.first(end);
-  if (end >= begin + kSizeWithoutDimensions) {
-    const std::size_t at = end - kSizeWithoutDimensions;
-    Cursor behind(data, at + kDraftsSize);
-    behind.Zeros(2 * sizeof(uint16_t));
-    if (behind.ok() && ReadDraftFields(data, at) == kNoDrafts) return at;
-  }
   std::optional<std::size_t> result;
   for (std::size_t at = begin; at + kDraftsSize < end; ++at) {
     const auto drafts = ReadDraftFields(data, at);
@@ -423,8 +439,10 @@ std::optional<SurfaceOffset> ReadOffset(std::span<const uint8_t> data,
 
 // Whether the result is merged, from the fields in front of a moFromEndSpec_c.
 std::optional<bool> ReadMerge(std::span<const uint8_t> data, std::size_t at) {
-  constexpr std::size_t kSizeBefore = 12;
+  constexpr std::size_t kSizeBefore = 12, kSecondBefore = 8;
   if (FitsInFront(data, at) == Fit::kNone) return std::nullopt;
+  // It is not known whether the first field has the same meaning then.
+  if (U32At(data, at - kSecondBefore) > 1) return std::nullopt;
   return U32At(data, at - kSizeBefore) == 1;
 }
 
@@ -622,6 +640,8 @@ const char* ToString(EndCondition condition) noexcept {
       return "offset from surface";
     case EndCondition::kMidPlane:
       return "mid plane";
+    case EndCondition::kUpToBody:
+      return "up to body";
     case EndCondition::kThroughAllBoth:
       return "through all both";
     case EndCondition::kUpToNext:
