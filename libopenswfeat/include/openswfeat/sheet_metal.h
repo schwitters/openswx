@@ -257,6 +257,26 @@ struct ClosedCorner {
   bool operator==(const ClosedCorner&) const = default;
 };
 
+/// To which side of an edge the walls are separated. The names are those of the
+/// API, which does not tell which wall becomes shorter.
+enum class RipDirection { kCurrent, kOther, kBoth };
+
+struct RippedEdge {
+  Edge edge;
+  RipDirection direction = RipDirection::kBoth;
+  bool operator==(const RippedEdge&) const = default;
+};
+
+/// Separates walls that meet at edges.
+struct Rip {
+  /// In the order of the stream.
+  std::vector<RippedEdge> edges;
+  /// Number of further edges that cannot be read for certain.
+  std::size_t unreadable = 0;
+  double gap = 0;
+  bool operator==(const Rip&) const = default;
+};
+
 /// Whether everything that a feature of this kind has could be read.
 [[nodiscard]] bool IsComplete(const SheetMetalParameters& parameters);
 [[nodiscard]] bool IsComplete(const EdgeFlange& flange);
@@ -266,6 +286,7 @@ struct ClosedCorner {
 [[nodiscard]] bool IsComplete(const BendStates& states);
 [[nodiscard]] bool IsComplete(const FlatPattern& pattern);
 [[nodiscard]] bool IsComplete(const ClosedCorner& corner);
+[[nodiscard]] bool IsComplete(const Rip& rip);
 
 [[nodiscard]] const char* ToString(BendAllowanceType type) noexcept;
 [[nodiscard]] const char* ToString(BendReliefType type) noexcept;
@@ -275,6 +296,7 @@ struct ClosedCorner {
 [[nodiscard]] const char* ToString(FlangeLengthStart start) noexcept;
 [[nodiscard]] const char* ToString(HemType type) noexcept;
 [[nodiscard]] const char* ToString(ClosedCornerType type) noexcept;
+[[nodiscard]] const char* ToString(RipDirection direction) noexcept;
 
 }  // namespace openswfeat
 #endif  // OPENSWFEAT_SHEET_METAL_H_

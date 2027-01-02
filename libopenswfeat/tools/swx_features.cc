@@ -739,6 +739,17 @@ void PrintClosedCorner(const Feature& feature,
     PrintParent(feature, "matched face", face);
 }
 
+void PrintRip(const Feature& feature, const openswfeat::Rip& rip) {
+  std::cout << "rip\t" << feature.id.value << "\t" << rip.gap << "\n";
+  for (const auto& [edge, direction] : rip.edges)
+    std::cout << "ripped edge\t" << feature.id.value << "\t"
+              << ToString(direction) << "\t" << FaceText(edge.first_face)
+              << "\t" << FaceText(edge.second_face) << "\n";
+  if (rip.unreadable > 0)
+    std::cout << "unreadable edges\t" << feature.id.value << "\t"
+              << rip.unreadable << "\n";
+}
+
 void PrintSheetMetal(const Feature& feature) {
   if (feature.sheet_metal)
     PrintSheetMetalParameters(feature, *feature.sheet_metal);
@@ -746,6 +757,7 @@ void PrintSheetMetal(const Feature& feature) {
   if (feature.mitered_flange)
     PrintMiteredFlange(feature, *feature.mitered_flange);
   if (feature.hem) PrintHem(feature, *feature.hem);
+  if (feature.rip) PrintRip(feature, *feature.rip);
   if (feature.sketched_bend) PrintSketchedBend(feature, *feature.sketched_bend);
   if (feature.bend_states) PrintBendStates(feature, *feature.bend_states);
   if (feature.flat_pattern)

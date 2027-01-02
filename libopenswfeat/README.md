@@ -84,6 +84,7 @@ takes a list of `face_ids` from the `libopenparasolid` model of the part.
 | Helices and spirals | Read: how they are defined, height, pitch, revolutions, start angle, both directions, taper and radius. Where a variable pitch or diameter changes is not read and reported. See [Helices](#helices) |
 | Curves through points | Read: the points and the coordinate system that they are in. The path of the file is left out. See [Curves through points](#curves-through-points) |
 | Closed corners | Read: the type, the gap, the ratio, whether the bend region is open, and the faces that are extended, with those that they are extended to if the file has them. Whether the bend region is open is absent and reported for a few. See [Sheet metal](#sheet-metal) |
+| Rips | Read: the edges with the direction of each, and the gap. Which wall becomes shorter is not told. See [Sheet metal](#sheet-metal) |
 | Hole wizard holes | Read: the type, the standard, the size, the dimensions of each part independent of the language, and the face or plane where the hole starts. The centres are the points of the sketch with the role `position`. A few dimensions are absent because SolidWorks has not stored them. The start is absent for 3D sketches. In an assembly, it has the component, and tells whether a feature of the component or of the assembly has made the face. See [Holes](#holes). The dimensions are also those of the profile sketch, with names in the language of SolidWorks |
 | Plane sketches | Read: lines, circles, arcs, ellipses, parabolas, conics, splines, texts, construction lines, points and the position in the part. Not read are the outlines of texts, whether they are bold or italic and which curve they follow, and the formula of a curve. A sketch without any points is read as empty, such as the bend lines of a flat pattern that was never shown. If copies of a sketch contradict each other and it is not certain which one counts, or if it is not certain whether a sketch is empty, this is reported |
 | 3D sketches | Read as plane sketches, in the coordinates of the part. Sketch planes are not read |
@@ -1010,6 +1011,17 @@ the faces to extend agree with the API of SolidWorks 2025 for 10 synthetic corne
 `verification/closed-corners-001` of the test data. The API does not tell the faces to
 match. In other files, there are always as many as faces to extend, or none.
 
+A rip (`moRip_c`) has the number of its edges (u16), and then for each of them:
+
+| Contents | Meaning |
+| --- | --- |
+| `smRipEdgeDirEntry_c`, `moCompEdge_c` | The reference to the edge |
+| u32, u16 zero | Direction: 0 current, 1 other, 2 both |
+
+Directly behind the last one are an object, u16 one, u16 and the gap (f64). All 3 rips of
+other files have these contents. The values agree with the API of SolidWorks 2025 for 4
+synthetic rips in `verification/rips-001` of the test data.
+
 ## Shells
 
 A shell (`moShell_c`) has these contents behind its name:
@@ -1069,8 +1081,10 @@ of its points:
 
 The bodies in other files show that these are the points of the curve: they begin and end
 at the first and the last one. With a coordinate system, this is so after they have been
-turned like it. The body can be from before a change of the coordinate system. The path is
-not returned, as it can have private names.
+turned like it. The body can be from before a change of the coordinate system. The points
+of 3 synthetic curves in `verification/rips-001` of the test data agree with the API of
+SolidWorks 2025. None of them has a coordinate system, as the API does not set one. The
+path is not returned, as it can have private names.
 
 ## Scales
 

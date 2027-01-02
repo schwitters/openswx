@@ -29,6 +29,7 @@ Json ToJson(const openswfeat::LimitReference& reference);
 Json ToJson(const openswfeat::RevolutionAxis& axis);
 Json ToJson(const openswfeat::FaceStep& step);
 Json ToJson(const openswfeat::Edge& edge);
+Json ToJson(const openswfeat::RippedEdge& ripped);
 Json ToJson(const openswfeat::ParentReference& parent);
 Json ToJson(const openswfeat::LoftEnd& end);
 Json ToJson(const openswfeat::EdgeSelection& selection);
@@ -342,6 +343,18 @@ Json ToJson(const openswfeat::ParentReference& parent) {
 Json ToJson(const openswfeat::ReplacedEdges& replaced) {
   return {{"edges", ListToJson(replaced.edges)},
           {"unreadable", replaced.unreadable}};
+}
+
+Json ToJson(const openswfeat::RippedEdge& ripped) {
+  Json json = ToJson(ripped.edge);
+  json["direction"] = ToString(ripped.direction);
+  return json;
+}
+
+Json ToJson(const openswfeat::Rip& rip) {
+  return {{"gap", rip.gap},
+          {"edges", ListToJson(rip.edges)},
+          {"unreadable", rip.unreadable}};
 }
 
 Json ToJson(const openswfeat::EdgeSelection& selection) {
@@ -1024,6 +1037,7 @@ Json ToJson(const Feature& feature) {
     json["flat_pattern"] = ToJson(*feature.flat_pattern);
   if (feature.closed_corner)
     json["closed_corner"] = ToJson(*feature.closed_corner);
+  if (feature.rip) json["rip"] = ToJson(*feature.rip);
   if (feature.shell) json["shell"] = ToJson(*feature.shell);
   if (feature.scale) json["scale"] = ToJson(*feature.scale);
   if (feature.helix) json["helix"] = ToJson(*feature.helix);
@@ -1187,6 +1201,9 @@ void AddSheetMetalNodes(const Feature& feature,
   if (feature.flat_pattern)
     AddNodes(feature.flat_pattern->fixed_face, faces,
              json["flat_pattern"]["fixed_face"]);
+  if (feature.rip)
+    for (std::size_t i = 0; i < feature.rip->edges.size(); ++i)
+      AddNodes(feature.rip->edges[i].edge, faces, json["rip"]["edges"][i]);
   if (const auto& corner = feature.closed_corner) {
     auto& target = json["closed_corner"];
     AddNodes(corner->extended_faces, faces, target["extended_faces"]);

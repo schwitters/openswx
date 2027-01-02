@@ -716,6 +716,19 @@ TEST(FeatureJsonTest, WritesMiteredFlangesWithTheirEdges) {
             Json::array({5}));
 }
 
+TEST(FeatureJsonTest, WritesRipsWithTheirEdges) {
+  Feature feature;
+  auto& rip = feature.rip.emplace();
+  rip.gap = 0.5;
+  rip.edges.push_back({{PatternFace().face, PatternFace().face},
+                       openswfeat::RipDirection::kOther});
+  const Json written = PatternJson(feature)["rip"];
+  EXPECT_EQ(written["gap"], 0.5);
+  EXPECT_EQ(written["unreadable"], 0);
+  EXPECT_EQ(written["edges"][0]["direction"], "other");
+  EXPECT_EQ(written["edges"][0]["faces"][1]["nodes"], Json::array({5}));
+}
+
 TEST(FeatureJsonTest, WritesHelices) {
   Feature feature;
   feature.helix = {.definition = openswfeat::HelixDefinition::kSpiral,

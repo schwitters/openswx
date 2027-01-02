@@ -154,6 +154,7 @@ struct Feature {
   std::optional<BendStates> bend_states;
   std::optional<FlatPattern> flat_pattern;
   std::optional<ClosedCorner> closed_corner;
+  std::optional<Rip> rip;
   /// The walls of a shell and the faces that it removes. Absent for other
   /// features. What is not certain is reported as
   /// LimitationCode::kIncompleteShells.
