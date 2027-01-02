@@ -1579,7 +1579,9 @@ geometry and deleted entries count, too. If the numbers of the lists do not matc
 what is found, neither dimensions nor relations are read. The value of type 41 is
 twice the distance. A dimension only measures if the 14 zeros behind its parameter are
 followed by the u16 1. In SolidWorks, 340 dimensions of 32 parts have the same state and
-measure or not as read here. Offsets (types 16 and 47) have no references. Their value
+measure or not as read here. Only a distance from something to itself lacks this mark. It is
+zero and the origin of ordinate dimensions. SolidWorks lists it and says that it is driven,
+as for 3 of them in a sketch. They are returned in the same way. Offsets (types 16 and 47) have no references. Their value
 is zero for most converted edges.
 
 ## Revolutions

@@ -381,6 +381,17 @@ bool HasReferences(const Link& link) {
          KindOfValue(link.type) == ValueKind::kCount;
 }
 
+// Whether a dimension measures from something to itself. Ordinate dimensions
+// have one of these for their origin. It is not recognised if the first
+// reference declares its class, which has not been seen.
+bool IsFromItself(const Link& link) {
+  const auto& all = link.references;
+  return all.size() == 2 && all[0].class_number != 0 &&
+         all[0].class_number == all[1].class_number &&
+         all[0].position == all[1].position && !all[0].is_in_block &&
+         !all[1].is_in_block;
+}
+
 // Nothing if the parameter is not a dimension of a sketch.
 std::optional<StoredDimension> ReadStoredDimension(
     std::span<const uint8_t> data, const TagFinder& tags,
@@ -419,6 +430,8 @@ std::optional<StoredDimension> ReadStoredDimension(
       result.dimension.form = FormOf(link->type);
       result.dimension.tolerance = std::move(end->tolerance);
       result.link = std::move(*link);
+      // Such a dimension cannot change the sketch, but lacks the mark for that.
+      if (IsFromItself(result.link)) result.link.is_driven = true;
       return result;
     }
   }
@@ -509,16 +522,6 @@ std::vector<StoredDimension> FindUnnamedDimensions(
   return result;
 }
 
-// Whether a dimension measures from something to itself. SolidWorks keeps such
-// dimensions, but does not use them.
-bool IsEmpty(const Link& link) {
-  const auto& all = link.references;
-  return all.size() == 2 && all[0].class_number != 0 &&
-         all[0].class_number == all[1].class_number &&
-         all[0].position == all[1].position && !all[0].is_in_block &&
-         !all[1].is_in_block;
-}
-
 }  // namespace
 
 std::optional<SketchConstraints> ReadSketchConstraints(
@@ -574,7 +577,9 @@ std::optional<SketchConstraints> ReadSketchConstraints(
                                        !names.insert(dimension.name).second;
     if (is_shared) shared_names.insert(dimension.name);
     const auto state = StateOf(link);
-    if (!state || IsEmpty(link) || is_repeated) {
+    const bool is_contradiction =
+        IsFromItself(link) && dimension.value != DimensionValue(Length{0});
+    if (!state || is_contradiction || is_repeated) {
       unreadable.insert(dimension.name);
       continue;
     }

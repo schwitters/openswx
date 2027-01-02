@@ -171,8 +171,8 @@ TEST(SketchConstraintsTest, UncertainDimensionsAreListed) {
   auto in = Start();
   in.Dimension(4, "D1", 1, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
   in.Dimension(0, "D1", 2, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
-  // From something to itself
-  in.Dimension(0, "D2", 0, {kDistance, {{kPoint, 1}, {kPoint, 1}}});
+  // From something to itself, but not zero
+  in.Dimension(0, "D2", 3, {kDistance, {{kPoint, 1}, {kPoint, 1}}});
   in.Dimension(0, "D3", 4, {kDistance, {{kPoint, 0}, {kPoint, 1}}});
   const auto constraints = Read(std::move(in));
   ASSERT_TRUE(constraints);
@@ -180,6 +180,24 @@ TEST(SketchConstraintsTest, UncertainDimensionsAreListed) {
   EXPECT_EQ(constraints->dimensions[0].dimension.name, "D3");
   EXPECT_EQ(constraints->unreadable_dimensions,
             (std::vector<std::string>{"D1", "D2"}));
+}
+
+// Ordinate dimensions have such a dimension for their origin. SolidWorks says
+// that it is driven.
+TEST(SketchConstraintsTest, ReadsDimensionsFromSomethingToItself) {
+  auto in = Start();
+  in.Dimension(2, "D2", 5, {kDistance, {{kPoint, 0}, {kPoint, 3}}});
+  in.Dimension(0, "D1", 0, {kDistance, {{kPoint, 3}, {kPoint, 3}}});
+  const auto constraints = Read(std::move(in));
+  ASSERT_TRUE(constraints);
+  EXPECT_TRUE(constraints->unreadable_dimensions.empty());
+  ASSERT_EQ(constraints->dimensions.size(), 2);
+  const auto& origin = constraints->dimensions[1];
+  EXPECT_EQ(origin.dimension.value, DimensionValue(Length{0}));
+  EXPECT_TRUE(origin.is_driven);
+  EXPECT_EQ(origin.references, (std::vector<SketchReference>{
+                                   SketchPoint{4, 3}, SketchPoint{4, 3}}));
+  EXPECT_FALSE(constraints->dimensions[0].is_driven);
 }
 
 // Only the constraints tell which state of a dimension is the current one.
@@ -208,7 +226,7 @@ TEST(SketchConstraintsTest, DeletedDimensionsAreNotOfTheSketch) {
   in.Dimension(0, "Deleted", 2, deleted);
   in.Dimension(0, "Deleted twice", 3, deleted);
   in.Dimension(0, "Deleted twice", 4, deleted);
-  // From something to itself, which is not certain.
+  // From something to itself, but not zero, which is not certain.
   in.Dimension(0, "Uncertain", 5, {kDistance, {{kPoint, 1}, {kPoint, 1}}});
   AppendZeros(in.out, 40);
   const auto stream = internal::ReadFeatureStream(in.out);
