@@ -100,6 +100,28 @@ class FeatureWriter : public ObjectWriter {
     AppendU16(out, suppressed ? 1 : 0);
     AppendZeros(out, 20);
   }
+  /// Marks the last feature as a copy that is not the current one. Nothing may
+  /// be behind its own fields yet.
+  void MarkAsOtherCopy() {
+    constexpr std::size_t kFlagsToEnd = 47;
+    constexpr uint8_t kFlags = 0x40;
+    out.at(out.size() - kFlagsToEnd) = kFlags;
+  }
+  /// A sketch that several features use.
+  ///
+  /// @param use One for the first further use.
+  /// @param original The object number of the sketch with the geometry.
+  void FurtherUse(const std::string& class_name, uint32_t id,
+                  std::string_view name, uint32_t use, uint32_t original) {
+    Feature(class_name, id, name);
+    AppendZeros(out, 21);
+    AppendText(out, name);
+    AppendZeros(out, 60);
+    out.push_back(1);
+    AppendZeros(out, 13);
+    AppendU32(out, use);
+    AppendU16(out, original);
+  }
   /// The features that it contains have to follow.
   void FeatureWithParts(const std::string& class_name, uint32_t id,
                         std::string_view name, uint32_t count) {

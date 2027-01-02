@@ -16,6 +16,7 @@
 #include "openswfeat/contour_selection.h"
 #include "openswfeat/dimension.h"
 #include "openswfeat/extrusion.h"
+#include "openswfeat/feature_id.h"
 
 namespace openswfeat {
 
@@ -349,6 +350,10 @@ struct Sketch {
   std::optional<SketchConstraints> constraints;
   /// What the feature uses that the sketch belongs to.
   ContourSelection selection;
+  /// The sketch that this one is a further use of. SolidWorks then shows it
+  /// as "Sketch1<2>". Both have the same geometry and constraints, but each has
+  /// its own selection. Absent for other sketches.
+  std::optional<FeatureId> original = {};
 
   bool operator==(const Sketch&) const = default;
 };

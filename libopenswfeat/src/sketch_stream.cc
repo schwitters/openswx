@@ -642,6 +642,38 @@ bool AreNear(const SketchPlacement& a, const SketchPlacement& b) {
 
 }  // namespace
 
+// Behind the name are:
+//
+//   16 bytes, text with the comment, 55 bytes, text, 60 bytes, u8 one,
+//   13 zeros, u32 use, number of the feature with the original
+//
+// The use is one for "Sketch1<2>", two for "Sketch1<3>" and so on. It is zero
+// for a sketch with its own geometry, which then follows.
+std::optional<StoredUse> FindUse(std::span<const uint8_t> data,
+                                 std::size_t name_text) {
+  constexpr std::size_t kBeforeComment = 16, kBeforeText = 55;
+  constexpr std::size_t kBehindText = 60, kZeros = 13;
+  constexpr uint32_t kMaxUse = 1000;
+  Cursor in(data, name_text);
+  static_cast<void>(in.Text());
+  in.Skip(kBeforeComment);
+  static_cast<void>(in.Text());
+  in.Skip(kBeforeText);
+  static_cast<void>(in.Text());
+  in.Skip(kBehindText);
+  if (in.U8() != 1) return std::nullopt;
+  in.Zeros(kZeros);
+  const uint32_t use = in.U32();
+  if (!in.ok() || use == 0 || use > kMaxUse) return std::nullopt;
+  StoredUse result;
+  result.begin = in.at();
+  const auto original = ReadNumber(in);
+  if (!original) return std::nullopt;
+  result.end = in.at();
+  result.original = *original;
+  return result;
+}
+
 // The fields behind the name always have the same size if the sketch has no
 // comment. They end with
 //

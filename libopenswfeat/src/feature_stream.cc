@@ -1461,12 +1461,36 @@ void AddOutdatedFlatPatterns(const std::vector<StoredFeature>& stored,
   }
 }
 
+// Leaves out the other copies if exactly one of a sketch has the flag of the
+// current one. Several can have it, and then it does not tell them apart.
+void AddUnmarkedCopies(std::span<const uint8_t> data,
+                       const std::vector<StoredFeature>& stored,
+                       std::set<std::size_t>& outdated) {
+  constexpr uint32_t kIsCurrent = 0x80000000;
+  constexpr std::size_t kZeros = 4;
+  std::map<std::size_t, std::vector<std::size_t>> marked;
+  for (const auto& [begin, index, name_text] : stored) {
+    Cursor in(data, name_text);
+    static_cast<void>(in.Text());
+    in.Skip(kZeros);
+    const uint32_t flags = in.U32();
+    if (in.ok() && (flags & kIsCurrent) != 0) marked[index].push_back(begin);
+  }
+  for (const auto& copy : stored) {
+    const auto current = marked.find(copy.feature_index);
+    if (current == marked.end() || current->second.size() != 1) continue;
+    const std::size_t begin = current->second.front();
+    if (copy.begin != begin && !outdated.contains(begin))
+      outdated.insert(copy.begin);
+  }
+}
+
 // @param is_rolled_back For each of the stored features, whether it is from a
 // model that was rolled back to a point in front of it.
 // @return Where the copies of sketches begin that do not count, as there is a
 // current one.
 std::set<std::size_t> FindOutdatedCopies(
-    const std::vector<StoredFeature>& stored,
+    std::span<const uint8_t> data, const std::vector<StoredFeature>& stored,
     const std::vector<bool>& is_rolled_back,
     const std::vector<Feature>& features) {
   std::set<std::size_t> with_current, result;
@@ -1476,6 +1500,7 @@ std::set<std::size_t> FindOutdatedCopies(
     if (is_rolled_back[i] && with_current.contains(stored[i].feature_index))
       result.insert(stored[i].begin);
   AddOutdatedFlatPatterns(stored, is_rolled_back, features, result);
+  AddUnmarkedCopies(data, stored, result);
   return result;
 }
 
@@ -1488,6 +1513,64 @@ NumberedDimensions NumberShared(std::span<const uint8_t> data,
   if (!result.empty()) return result;
   return NumberSharedDimensionsByUse(
       shared, FindSharedDimensionUses(data, classes.declarations));
+}
+
+std::vector<FeaturePlace> ToPlaces(std::span<const uint8_t> data,
+                                   const std::vector<StoredFeature>& stored,
+                                   const std::vector<Feature>& features) {
+  std::vector<FeaturePlace> places;
+  for (std::size_t i = 0; i < stored.size(); ++i) {
+    const auto& [begin, index, name_text] = stored[i];
+    auto place = ToFeaturePlace(features[index]);
+    place.begin = begin;
+    place.end = i + 1 < stored.size() ? stored[i + 1].begin : data.size();
+    place.name_text = name_text;
+    place.feature_index = index;
+    places.push_back(place);
+  }
+  return places;
+}
+
+// Reads the further uses of sketches that several features use. Those that are
+// stored several times must agree.
+//
+// @param layouts Of the sketches that have been read.
+// @return The sketches, or nothing for those whose original is not certain.
+std::map<std::size_t, std::optional<Sketch>> ReadFurtherUses(
+    std::span<const uint8_t> data, const StreamClasses& classes,
+    const FaceReader& faces, const std::vector<StoredFeature>& stored,
+    const std::map<std::size_t, SketchLayout>& layouts,
+    const std::vector<Feature>& features) {
+  std::vector<std::pair<std::size_t, StoredUse>> uses;
+  for (const auto& copy : stored) {
+    const auto& name = features[copy.feature_index].class_name;
+    if (name != kSketchClass && name != kSpatialSketchClass) continue;
+    if (const auto use = FindUse(data, copy.name_text))
+      uses.emplace_back(copy.feature_index, *use);
+  }
+  std::map<std::size_t, std::optional<Sketch>> result;
+  if (uses.empty()) return result;
+  FeatureNumbers numbers(data, classes.declarations, classes.numbers,
+                         ToPlaces(data, stored, features));
+  for (const auto& [index, use] : uses) {
+    std::optional<Sketch> sketch;
+    const auto original =
+        numbers.Find(use.original, use.begin, &FeaturePlace::can_be_sketch);
+    const auto layout = original ? layouts.find(*original) : layouts.end();
+    if (layout != layouts.end() &&
+        features[*original].class_name == features[index].class_name) {
+      sketch = features[*original].sketch;
+      if (sketch) {
+        sketch->original = features[*original].id;
+        sketch->selection = ReadContourSelectionOfUse(
+            data, use.end, classes, faces, layout->second.curve_numbers,
+            features[index].id);
+      }
+    }
+    const auto [known, is_new] = result.emplace(index, sketch);
+    if (!is_new && known->second != sketch) known->second.reset();
+  }
+  return result;
 }
 
 // Reads the plane sketches. Those that are stored several times must agree,
@@ -1508,6 +1591,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
                   const NumberedDimensions& shared, FeatureStream& result) {
   std::set<std::size_t> all, with_geometry, unreadable, not_empty;
   std::map<std::size_t, StoredSketch> empty;
+  std::map<std::size_t, SketchLayout> layouts;
   for (std::size_t i = 0; i < stored.size(); ++i) {
     const auto& [begin, index, name_text] = stored[i];
     auto& feature = result.features[index];
@@ -1554,6 +1638,7 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
       unreadable.insert(index);
     with_geometry.insert(index);
     feature.sketch = std::move(found.sketch);
+    layouts[index] = std::move(found.layout);
   }
   for (const std::size_t index : unreadable)
     result.features[index].sketch.reset();
@@ -1564,6 +1649,10 @@ void ReadSketches(std::span<const uint8_t> data, const StreamClasses& classes,
       with_geometry.insert(index);
       result.features[index].sketch = std::move(sketch.sketch);
     }
+  for (auto& [index, sketch] :
+       ReadFurtherUses(data, classes, faces, stored, layouts, result.features))
+    if (sketch && with_geometry.insert(index).second)
+      result.features[index].sketch = std::move(sketch);
   for (const std::size_t index : all) CorrectDimensions(result.features[index]);
   result.unreadable_sketches = unreadable.size();
   result.unreadable_constraints = static_cast<std::size_t>(
@@ -1844,22 +1933,6 @@ std::optional<RepeatedFeatures> ReadRepeatedFeatures(
       ++result.unreadable;
   }
   return result;
-}
-
-std::vector<FeaturePlace> ToPlaces(std::span<const uint8_t> data,
-                                   const std::vector<StoredFeature>& stored,
-                                   const std::vector<Feature>& features) {
-  std::vector<FeaturePlace> places;
-  for (std::size_t i = 0; i < stored.size(); ++i) {
-    const auto& [begin, index, name_text] = stored[i];
-    auto place = ToFeaturePlace(features[index]);
-    place.begin = begin;
-    place.end = i + 1 < stored.size() ? stored[i + 1].begin : data.size();
-    place.name_text = name_text;
-    place.feature_index = index;
-    places.push_back(place);
-  }
-  return places;
 }
 
 // Reads which features and sketches others use. Features that are stored
@@ -2853,7 +2926,7 @@ std::optional<FeatureStream> ReadFeatureStream(
   ReadSketches(
       data, stream_classes, faces, named.parameters, stored, of_equations,
       sketch_limits,
-      FindOutdatedCopies(stored, is_rolled_back, result.features),
+      FindOutdatedCopies(data, stored, is_rolled_back, result.features),
       shared ? NumberShared(data, stream_classes, named.parameters, *shared)
              : NumberedDimensions{},
       result);

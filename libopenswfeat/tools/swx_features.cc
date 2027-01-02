@@ -1250,6 +1250,9 @@ void PrintSketch(const Feature& feature) {
   } else {
     std::cout << "\tunknown\n";
   }
+  if (const auto& original = feature.sketch->original)
+    std::cout << "original sketch\t" << feature.id.value << "\t"
+              << original->value << "\n";
   for (const auto& curve : feature.sketch->curves)
     std::cout << "curve\t" << feature.id.value << "\t"
               << (curve.is_construction ? "construction" : "-") << "\t"

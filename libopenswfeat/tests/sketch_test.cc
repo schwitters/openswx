@@ -602,6 +602,95 @@ TEST(SketchTest, CopiesOfRolledBackModelsDoNotCount) {
   EXPECT_EQ(sketch->points, (std::vector{SketchPoint{2, 0}}));
 }
 
+// @param copies For each one the position of its point, and whether it is
+// marked as the current one.
+std::optional<Sketch> ReadCopies(
+    const std::vector<std::pair<double, bool>>& copies) {
+  SketchWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  for (const auto& [x, is_marked] : copies) {
+    in.Feature(kSketchClass, 30, "Sketch1");
+    if (!is_marked) in.MarkAsOtherCopy();
+    in.Count(1);
+    in.Point(x, 0, 1);
+  }
+  return Read(std::move(in));
+}
+
+TEST(SketchTest, OnlyTheMarkedCopyCounts) {
+  const std::vector<std::vector<std::pair<double, bool>>> cases = {
+      {{1, false}, {5, true}},
+      {{5, true}, {1, false}},
+      {{1, false}, {2, false}, {5, true}},
+      {{5, false}}};
+  for (const auto& copies : cases) {
+    const auto sketch = ReadCopies(copies);
+    ASSERT_TRUE(sketch);
+    EXPECT_EQ(sketch->points, (std::vector{SketchPoint{5, 0}}));
+  }
+}
+
+TEST(SketchTest, SeveralOrNoMarkedCopiesMustAgree) {
+  EXPECT_FALSE(ReadCopies({{1, true}, {5, true}}));
+  EXPECT_FALSE(ReadCopies({{1, false}, {5, true}, {2, true}}));
+  EXPECT_FALSE(ReadCopies({{1, false}, {5, false}}));
+  EXPECT_TRUE(ReadCopies({{5, true}, {5, true}}));
+}
+
+constexpr uint32_t kOriginal = 30, kFurtherUse = 31;
+
+// A sketch with a line, which is used for a second time.
+//
+// @param distance From the number of the sketch to the one that the further use
+// refers to.
+std::optional<internal::FeatureStream> ReadFurtherUse(uint32_t use = 1,
+                                                      uint32_t distance = 0) {
+  SketchWriter in;
+  in.Feature("moSensorFolder_c", 22, "Sensors");
+  // The class is declared here, and has the number in front.
+  const uint32_t original = in.next() + 1;
+  in.Feature(kSketchClass, kOriginal, "Sketch1");
+  AppendPoints(in);
+  in.Count(1);
+  in.Line(0, 1);
+  in.Placement(2, kTopRotation, {0, 0, -5});
+  in.FurtherUse(kSketchClass, kFurtherUse, "Sketch1<2>", use,
+                original + distance);
+  AppendZeros(in.out, 40);
+  return internal::ReadFeatureStream(in.out);
+}
+
+TEST(SketchTest, FurtherUseHasTheGeometryOfTheOriginal) {
+  const auto stream = ReadFurtherUse();
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 3);
+  const auto& original = stream->features[1].sketch;
+  const auto& use = stream->features[2].sketch;
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(use);
+  EXPECT_FALSE(original->original);
+  EXPECT_EQ(use->original, FeatureId{kOriginal});
+  EXPECT_EQ(use->curves.size(), 1);
+  EXPECT_EQ(use->curves, original->curves);
+  EXPECT_EQ(use->points, original->points);
+  EXPECT_TRUE(use->placement);
+  EXPECT_EQ(use->placement, original->placement);
+  EXPECT_EQ(stream->sketches_without_geometry, 0);
+}
+
+TEST(SketchTest, FurtherUseNeedsItsOriginal) {
+  constexpr uint32_t kTooLargeUse = 100000;
+  for (const auto& [use, distance] :
+       {std::pair{1U, 1U}, {1U, 5000U}, {0U, 0U}, {kTooLargeUse, 0U}}) {
+    const auto stream = ReadFurtherUse(use, distance);
+    ASSERT_TRUE(stream);
+    ASSERT_EQ(stream->features.size(), 3);
+    EXPECT_TRUE(stream->features[1].sketch);
+    EXPECT_FALSE(stream->features[2].sketch);
+    EXPECT_EQ(stream->sketches_without_geometry, 1);
+  }
+}
+
 struct FlatPatternCopy {
   double size = 0;
   uint32_t state_of_frame = kCurrent;

@@ -71,6 +71,22 @@ struct StoredSketch {
                                       std::size_t begin, std::size_t end,
                                       SketchKind sketch);
 
+/// A further use of a sketch. SolidWorks shows a sketch that several features
+/// use once for each of them, as "Sketch1<2>". Only the original has the
+/// geometry.
+struct StoredUse {
+  /// Where the number of the original is stored.
+  std::size_t begin = 0;
+  std::size_t end = 0;
+  /// By which objects refer to the feature of the original, see FeatureNumbers.
+  uint32_t original = 0;
+};
+
+/// @param name_text Position of the text with the name of the sketch.
+/// @return Nothing if it has its own geometry, or if this is not certain.
+[[nodiscard]] std::optional<StoredUse> FindUse(std::span<const uint8_t> data,
+                                               std::size_t name_text);
+
 /// Whether a sketch has no points, and thus no curves either. SolidWorks keeps
 /// such sketches for bends, and for a flat pattern that was never shown.
 ///

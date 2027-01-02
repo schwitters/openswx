@@ -1441,6 +1441,18 @@ state that the model had there. Bit 0 of the state behind the name is then set i
 state is in front of the feature. The state and the sketch are only taken from such a copy
 if there is no other one.
 
+Bit 31 of the u32 flags behind that state marks the current copy of a sketch. In all 111
+cases in which something else also tells which of several different copies counts, and only
+one has the bit, it was that one. If several have it, they must agree.
+
+SolidWorks shows a sketch that several features use once for each of them, as
+"Sketch1<2>". Such a further use has no geometry. Behind its name are 16 bytes, the text
+with the comment, 55 bytes, a text, 60 bytes, u8 1, 13 zeros, the u32 use (1 for
+"Sketch1<2>"), and the object number of the feature with the original. Its
+`moContourChooser_c` follows directly. The library returns the geometry, placement and
+constraints of the original, whose number is in `Sketch::original`. All 8 known ones lead
+to the sketch with the matching name.
+
 A flat pattern is followed by the sketch with its bend lines and the one with its frame.
 Only the frame tells whether both are outdated. Of the other copies, the last one counts.
 Its sketches are empty if the flat pattern was not calculated since the last change. If

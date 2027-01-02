@@ -169,6 +169,7 @@ TEST(FeatureJsonTest, WritesWhatIsNotKnown) {
   EXPECT_TRUE(json["sketch"]["placement"].is_null());
   EXPECT_TRUE(json["sketch"]["constraints"].is_null());
   EXPECT_EQ(json["sketch"]["contour_selection"]["type"], "unknown");
+  EXPECT_TRUE(json["sketch"]["original"].is_null());
   EXPECT_TRUE(json["sketch"]["contour_selection"]["contours"].empty());
   EXPECT_EQ(json["sketch"]["curves"][0]["type"], "unread");
 }
@@ -322,9 +323,11 @@ TEST(FeatureJsonTest, WritesSketches) {
         openswfeat::SketchPoint{1, 2}},
        openswfeat::SketchConstraintState::kOverDefining}};
   sketch.selection = {openswfeat::ContourSelectionType::kContours, {{{1, 0}}}};
+  sketch.original = openswfeat::FeatureId{30};
   Feature feature;
   feature.sketch = sketch;
   Json json = FeatureJson(feature)["sketch"];
+  EXPECT_EQ(json["original"], 30);
   EXPECT_EQ(json["curves"][0]["end"], Json::array({1.0, 2.0}));
   EXPECT_EQ(json["curves"][0]["construction"], true);
   EXPECT_EQ(json["curves"][1]["index"], 1);

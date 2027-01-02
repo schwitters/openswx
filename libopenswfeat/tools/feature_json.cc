@@ -939,6 +939,8 @@ Json ToJson(const openswfeat::Sketch& sketch) {
                             ? ConstraintsToJson(*sketch.constraints, write)
                             : Json(nullptr);
   json["contour_selection"] = ToJson(sketch.selection);
+  json["original"] =
+      sketch.original ? Json(sketch.original->value) : Json(nullptr);
   return json;
 }
 

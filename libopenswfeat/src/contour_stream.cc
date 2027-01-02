@@ -201,6 +201,28 @@ std::optional<std::vector<std::size_t>> FindCurves(
   return result;
 }
 
+// @param in At the chooser, if there is one.
+// @param curve_numbers Of the curves of the sketch.
+ContourSelection ReadSelection(Cursor in, std::span<const uint8_t> data,
+                               const StreamClasses& classes,
+                               const FaceReader& faces,
+                               const std::vector<uint32_t>& curve_numbers,
+                               FeatureId sketch) {
+  const ContourSelection whole{ContourSelectionType::kWholeSketch, {}};
+  if (Cursor object = in; ReadStoredNumber(object) == 0U) return whole;
+  if (!SkipChooserTag(in, data, classes)) return {};
+  const auto stored = ReadChooser(in, data, faces, sketch);
+  if (!stored) return {};
+  if (stored->empty()) return whole;
+  ContourSelection result{ContourSelectionType::kContours, {}};
+  for (const auto& contour : *stored) {
+    auto curves = FindCurves(contour, curve_numbers);
+    if (!curves) return {};
+    result.contours.push_back({*std::move(curves)});
+  }
+  return result;
+}
+
 }  // namespace
 
 ContourSelection ReadContourSelection(std::span<const uint8_t> data,
@@ -220,18 +242,17 @@ ContourSelection ReadContourSelection(std::span<const uint8_t> data,
   const bool is_new_form = in.U32() == kNewForm;
   in.Zeros(kZeros);
   in.Skip(kUnknown);
-  if (Cursor object = in; ReadStoredNumber(object) == 0U) return whole;
-  if (!is_new_form || !SkipChooserTag(in, data, classes)) return {};
-  const auto stored = ReadChooser(in, data, faces, sketch);
-  if (!stored) return {};
-  if (stored->empty()) return whole;
-  ContourSelection result{ContourSelectionType::kContours, {}};
-  for (const auto& contour : *stored) {
-    auto curves = FindCurves(contour, layout.curve_numbers);
-    if (!curves) return {};
-    result.contours.push_back({*std::move(curves)});
-  }
-  return result;
+  if (Cursor object = in; !is_new_form && ReadStoredNumber(object) != 0U)
+    return {};
+  return ReadSelection(in, data, classes, faces, layout.curve_numbers, sketch);
+}
+
+ContourSelection ReadContourSelectionOfUse(
+    std::span<const uint8_t> data, std::size_t begin,
+    const StreamClasses& classes, const FaceReader& faces,
+    const std::vector<uint32_t>& curve_numbers, FeatureId sketch) {
+  return ReadSelection(Cursor(data, begin), data, classes, faces, curve_numbers,
+                       sketch);
 }
 
 }  // namespace openswfeat::internal

@@ -320,6 +320,26 @@ TEST(ContourTest, EndOfTheDataMakesTheSelectionUnknown) {
   }
 }
 
+// Each use of a sketch has its own selection.
+TEST(ContourTest, FurtherUseHasItsOwnSelection) {
+  constexpr uint32_t kUse = 31, kNumberOfSketch = 104;
+  ContourWriter in;
+  in.PlacementOf();
+  AppendU16(in.out, 0);
+  in.FurtherUse("moProfileFeature_c", kUse, "Sketch1<2>", 1, kNumberOfSketch);
+  in.Chooser(0);
+  in.Arrays(1);
+  in.Array({{15}});
+  AppendZeros(in.out, 60);
+  const auto stream = internal::ReadFeatureStream(in.out);
+  ASSERT_TRUE(stream);
+  ASSERT_EQ(stream->features.size(), 3);
+  ASSERT_TRUE(stream->features[1].sketch);
+  EXPECT_EQ(stream->features[1].sketch->selection, kWhole);
+  ASSERT_TRUE(stream->features[2].sketch);
+  EXPECT_EQ(stream->features[2].sketch->selection, Contours({{{4}}}));
+}
+
 TEST(ContourTest, NamesTheTypes) {
   EXPECT_STREQ(ToString(ContourSelectionType::kUnknown), "unknown");
   EXPECT_STREQ(ToString(ContourSelectionType::kWholeSketch), "whole sketch");
