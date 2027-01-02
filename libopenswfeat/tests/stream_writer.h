@@ -1201,13 +1201,19 @@ class SketchWriter : public FeatureWriter {
     Head({});
     AppendZeros(out, 80);
   }
+  /// The plane or the feature with the face that the sketches are on.
+  struct PlacedOn {
+    uint32_t feature = 20;
+    uint32_t time = 0x6b33861f;
+  };
+  PlacedOn placed_on;
   void Placement(uint32_t plane,
                  const std::optional<std::array<double, 9>>& rotation,
                  const std::array<double, 3>& translation,
                  bool is_marked = true, uint16_t unknown = 0) {
     AppendZeros(out, 30);
-    AppendU32(out, 20);
-    AppendU32(out, 0x6b33861f);
+    AppendU32(out, placed_on.feature);
+    AppendU32(out, placed_on.time);
     AppendU16(out, unknown);
     AppendU32(out, plane);
     out.push_back(rotation ? 1 : 0);

@@ -1490,6 +1490,10 @@ negative i32, or else by a zero, u16 1, u8 and three f64. If neither is found, t
 position is unknown. If the sketch is on a face in the front plane, all fields except for
 the last f64 can be zero. This only counts if no other position is found.
 
+Sketches inside of form tools and library features can have `ffffffff` instead of the number
+of the feature, and then always the time 2592000. In the 13 parts with form tools in the test
+data, such a sketch is at the first place of the tool and turned by its angle.
+
 Another feature can be stored inside of the sketch, in front of these fields. The plane of
 the sketch can then tell which position behind that feature is the right one. It is
 stored with a point and the normal (3 f64 each), and then the transform from the u8 on, a

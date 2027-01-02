@@ -304,6 +304,23 @@ TEST(SketchTest, ReadsPlacementWithAnUnknownNumber) {
             (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
 }
 
+// Such as the sketches inside of form tools.
+TEST(SketchTest, ReadsPlacementWithoutAFeature) {
+  constexpr uint32_t kNoFeature = 0xffffffff, kNoTime = 2'592'000;
+  for (const uint32_t time : {kNoTime, kNoTime + 1}) {
+    auto in = Start();
+    AppendPoints(in);
+    in.placed_on = {.feature = kNoFeature, .time = time};
+    in.Placement(0, kTopRotation, {0, 0, -5});
+    const auto sketch = Read(std::move(in));
+    ASSERT_TRUE(sketch);
+    ASSERT_EQ(sketch->placement.has_value(), time == kNoTime);
+    if (sketch->placement)
+      EXPECT_EQ(*sketch->placement,
+                (SketchPlacement{{0, 5, 0}, {1, 0, 0}, {0, 0, -1}}));
+  }
+}
+
 // Another feature is stored inside of the sketch, in front of its placement.
 TEST(SketchTest, ReadsPlacementBehindAnotherFeature) {
   struct Case {

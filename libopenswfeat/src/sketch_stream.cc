@@ -557,6 +557,9 @@ std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
                                              bool has_rotation) {
   constexpr std::size_t kFieldsSize = 15, kNumberSize = 8;
   constexpr uint32_t kMaxPlane = 3, kMaxId = 100'000'000;
+  // Instead of a feature, for sketches inside of form tools and library
+  // features. The time is then always the same.
+  constexpr uint32_t kNoFeature = 0xffffffff, kNoTime = 2'592'000;
   const std::size_t size = kFieldsSize + kNumberSize * (has_rotation ? 12 : 3);
   if (one_at < begin + size) return {};
   Cursor in(data, one_at - size);
@@ -565,7 +568,8 @@ std::optional<StoredPlacement> ReadPlacement(std::span<const uint8_t> data,
   const uint32_t unknown = in.U16();
   const uint32_t plane = in.U32();
   const uint32_t flag = in.U8();
-  if (!in.ok() || feature > kMaxId || plane > kMaxPlane ||
+  const bool has_no_feature = feature == kNoFeature && time == kNoTime;
+  if (!in.ok() || (feature > kMaxId && !has_no_feature) || plane > kMaxPlane ||
       flag != (has_rotation ? 1U : 0U))
     return {};
   // A face has neither. Without this check, the end of a rotation that is not
